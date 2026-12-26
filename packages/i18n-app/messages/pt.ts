@@ -959,6 +959,7 @@ export default {
         undo: 'Desfazer',
         redo: 'Refazer',
         navigateBack: 'Recuar',
+        navigateBackTo: 'Voltar à página {page}',
         navigateForward: 'Avançar',
         toggleSidebar: 'Alternar painel lateral',
         annotations: 'Anotações',
@@ -1125,7 +1126,7 @@ export default {
         penTabletModeHelp:
             'As ferramentas ficam ativas após cada marca. Assim que usar uma caneta, ela desenha e o rato seleciona e move. Escolha uma ferramenta com o rato para a usar com o rato. O botão lateral ou a borracha da caneta apaga traços.',
         draw: 'Desenhar',
-        text: 'Texto',
+        text: 'Caixa de texto',
         highlight: 'Realce',
         underline: 'Sublinhado',
         strikethrough: 'Rasurado',
@@ -1151,15 +1152,15 @@ export default {
         pencil: 'Lápis',
         marker: 'Marcador',
         createNotes: 'Adicionar nota',
-        stickyDescription: 'Coloque uma nota adesiva na página.',
-        placeHint: 'Clique dentro do documento para colocar uma nota adesiva.',
+        stickyDescription: 'Coloque uma nota na página.',
+        placeHint: 'Clique dentro do documento para colocar uma nota.',
         pressAgainToStop: 'Prima novamente para parar.',
         formFieldTitle: 'Este formulário ainda não pode ser preenchido aqui.',
         formFieldDescription: 'Em alternativa, pode colocar uma caixa de texto.',
         formFieldAction: 'Colocar uma caixa de texto',
         page: 'Página',
         annotations: 'Anotações',
-        select: 'Selecionar',
+        select: 'Selecionar anotações',
         searchAnnotations: 'Pesquisar anotações, texto, autor, página...',
         copyOrSave: 'Copiar ou guardar anotações',
         copyAll: 'Copiar todas as anotações',
@@ -1211,9 +1212,9 @@ export default {
         underlineLabel: 'Sublinhado',
         strikeOutLabel: 'Rasurado',
         squiggleLabel: 'Ondulado',
-        stickyNoteLabel: 'Nota Adesiva',
-        popUpNoteLabel: 'Nota Pop-up',
-        inlineNoteLabel: 'Nota em Linha',
+        stickyNoteLabel: 'Nota',
+        popUpNoteLabel: 'Nota',
+        inlineNoteLabel: 'Caixa de texto',
         freehandLineLabel: 'Linha à Mão Livre',
         rectangleLabel: 'Retângulo',
         circleLabel: 'Círculo',
@@ -1229,6 +1230,7 @@ export default {
     },
     annotationProperties: {
         color: 'Cor',
+        customColor: 'Cor personalizada',
         fill: 'Preenchimento',
         opacity: 'Opacidade',
         picker: {
@@ -1661,6 +1663,9 @@ export default {
         extractSelectedPages: 'Extrair Páginas Selecionadas...',
         rotateClockwise: 'Rodar no Sentido Horário',
         rotateCounterclockwise: 'Rodar no Sentido Anti-horário',
+        extractCurrentPage: 'Extrair Página Atual...',
+        rotateCurrentPageClockwise: 'Rodar Página Atual no Sentido Horário',
+        rotateCurrentPageCounterclockwise: 'Rodar Página Atual no Sentido Anti-horário',
         rotateViewClockwise: 'Rodar Vista no Sentido Horário',
         rotateViewCounterclockwise: 'Rodar Vista no Sentido Anti-horário',
         navigateBack: 'Recuar',
@@ -2159,6 +2164,7 @@ export default {
         unavailableRemoved: 'Os ficheiros indisponíveis foram removidos dos ficheiros recentes',
         searchRecentFiles: 'Pesquisar nos ficheiros recentes',
         noRecentFiles: 'Ainda não há ficheiros recentes',
+        noRecentFilesHint: 'Abra um ficheiro ou largue um aqui.',
         noSearchResults: 'Nenhum ficheiro recente correspondente',
         preparingBatch: 'A preparar documento...',
         preparingBatchEta: 'Tempo restante estimado: {eta}',
@@ -2188,13 +2194,21 @@ export default {
         outlineMenu: 'Ações do marcador',
         annotationMenu: 'Ações da anotação',
         deleteAnnotation: 'Eliminar anotação',
+        deleteAnnotations: plural({
+            one: 'Eliminar {count} anotação',
+            other: 'Eliminar {count} anotações',
+        }),
+        annotationsSelected: plural({
+            one: '{count} anotação',
+            other: '{count} anotações',
+        }),
         deleteImage: 'Eliminar imagem',
-        deleteStickyNote: 'Eliminar nota adesiva',
+        deleteStickyNote: 'Eliminar nota',
         deleteHighlight: 'Eliminar realce',
         deleteUnderline: 'Eliminar sublinhado',
         deleteStrikethrough: 'Eliminar rasurado',
         deleteSquiggly: 'Eliminar sublinhado ondulado',
-        openPopUpNote: 'Abrir Nota Pop-up',
+        openPopUpNote: 'Abrir nota',
         copyTextToClipboard: 'Copiar Texto para a Área de Transferência',
         copyWithPageNumber: 'Copiar com número de página',
         citedPage: '(p. {page})',
@@ -2480,7 +2494,7 @@ export default {
         general: 'Geral',
         author: 'Nome do autor',
         authorPlaceholder: 'O seu nome para anotações',
-        authorDescription: 'Apresentado como autor em notas adesivas e comentários.',
+        authorDescription: 'Apresentado como autor em notas e comentários.',
         suppressUnencryptedSaveNotice: 'Não avisar antes de remover a proteção por palavra-passe do PDF',
         suppressUnencryptedSaveNoticeDescription: 'O PDF guardado não exigirá a palavra-passe original.',
         warnBeforeUnprotectedSave: 'Avisar antes de guardar um PDF sem a sua palavra-passe',
@@ -2878,11 +2892,17 @@ export default {
                 'O EVB Viewer não consegue escrever na pasta deste PDF, por isso não foi guardado. Escolha «Guardar como» para guardar as alterações noutra pasta.',
             fileReadOnly:
                 'Este PDF é só de leitura ou está bloqueado, por isso o EVB Viewer não o conseguiu guardar. Desative a opção só de leitura ou o bloqueio do ficheiro e guarde novamente, ou escolha «Guardar como» para guardar as alterações num novo ficheiro.',
+            takesLong:
+                'Guardar {fileName} está a demorar. A unidade pode não estar a responder. Até lá, este separador não pode guardar, nem com outro nome. Para continuar, saia da aplicação e inicie-a de novo: as suas alterações estão guardadas neste computador e voltam a aparecer.',
+            driveSilent:
+                'A unidade deste ficheiro não responde, por isso nada foi escrito. As suas alterações continuam abertas. Tente novamente quando ela responder ou use «Guardar como» noutro disco.',
             fileBusy:
                 'O ficheiro está em uso por outro programa, por isso não foi possível escrevê-lo. Feche esse programa e tente novamente, ou escolha «Guardar como» para guardar as alterações noutro local.',
             diskFull: 'O disco está cheio. Liberte espaço ou use «Guardar como» noutro disco.',
             appDiskFull:
                 'O disco com os dados da aplicação está cheio, por isso não é possível guardar nem proteger as suas alterações. Mantenha o documento aberto, liberte espaço no disco onde está esta pasta e tente novamente: {path}',
+            otherUnknown:
+                'Não guardado: a aplicação não consegue verificar se outra gravação ainda pode alterar este ficheiro. As suas alterações continuam abertas. Tente novamente ou guarde uma cópia com um novo nome numa pasta à sua escolha. Depois disso, o documento pode continuar a aparecer como não guardado. Se isto se mantiver, verifique os seus direitos de acesso a esta pasta: {path}',
             temporaryDiskFull:
                 'O disco com os ficheiros temporários da aplicação está cheio, por isso não foi possível concluir a gravação. O seu ficheiro não foi alterado e as suas alterações continuam abertas. Liberte espaço no disco onde está esta pasta e guarde novamente: {path}',
             writeFailed:
@@ -3111,6 +3131,13 @@ export default {
                 '{fileName} foi alterado enquanto a aplicação estava fechada. As suas alterações não guardadas são mostradas na nova versão. Verifique se estão no lugar certo e use «Guardar como».',
             earlierVersionShownDescription:
                 '{fileName} foi alterado enquanto a aplicação estava fechada. Está a ver a versão anterior com as suas alterações não guardadas, não o ficheiro novo. Para manter as suas alterações, use «Guardar como».',
+            driveSilentDescription: '{fileName} está numa unidade que não responde. As suas alterações não guardadas são mantidas.',
+            driveSilentFileDescription: '{fileName} está numa unidade que não responde.',
+            fileArrivesDescription:
+                '{fileName} ainda está a caminho deste computador. Abre aqui assim que chegar. As suas alterações não guardadas são mantidas.',
+            fileArrivesFileDescription: '{fileName} ainda está a caminho deste computador. Abre aqui assim que chegar.',
+            driveSilentCopyShownDescription:
+                'A unidade de {fileName} não responde. Está a ver a cópia deste computador com as suas alterações não guardadas. Para as guardar agora, use «Guardar como».',
             changesDoNotFitDescription:
                 '{fileName} foi alterado enquanto a aplicação estava fechada e não foi possível associar as suas alterações não guardadas às páginas, por isso não são mostradas. São mantidas em {path}. Para as recuperar, volte a colocar a versão anterior do ficheiro no seu lugar e reinicie a aplicação.',
         },
@@ -3139,7 +3166,8 @@ export default {
             startupDescription: 'A aplicação não conseguiu concluir a inicialização. Recarregue-a e tente novamente.',
             startupFailed:
                 'Não foi possível iniciar a aplicação. Abra-a novamente. Se não resultar, reinicie o computador. Os seus documentos e o trabalho não guardado continuam neste computador.',
-            startupInUse: 'A aplicação já está aberta, mas não responde. Feche-a e abra-a novamente. Se não a vir, reinicie o computador.',
+            startupInUse:
+                'A aplicação já está aberta, mas não responde. Feche-a e abra-a novamente. Se não a vir, pode ainda estar à espera da unidade de um ficheiro que estava a guardar. Volte a ligar essa unidade ou reinicie o computador.',
             startupDiskFull:
                 'Não há espaço livre suficiente no disco para iniciar a aplicação. Liberte espaço e abra-a novamente. O trabalho não guardado é mantido.',
             startupNoAccess:
@@ -3220,6 +3248,7 @@ export default {
         scopeRange: 'Intervalo de páginas',
         rangePlaceholder: 'ex.: 3-12',
         scopeSelected: 'Páginas selecionadas ({count})',
+        scopeSelectedPage: 'Página selecionada ({page})',
         apply: 'Aplicar recorte',
         removeCrop: 'Remover recorte',
     },

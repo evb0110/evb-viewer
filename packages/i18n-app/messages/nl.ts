@@ -957,6 +957,7 @@ export default {
         undo: 'Ongedaan maken',
         redo: 'Opnieuw',
         navigateBack: 'Terug',
+        navigateBackTo: 'Terug naar pagina {page}',
         navigateForward: 'Vooruit',
         toggleSidebar: 'Zijbalk in-/uitschakelen',
         annotations: 'Annotaties',
@@ -1125,7 +1126,7 @@ export default {
         penTabletModeHelp:
             'Gereedschappen blijven actief na elke markering. Zodra u een pen gebruikt, tekent de pen en selecteert en verplaatst de muis. Kies een gereedschap met de muis om het met de muis te gebruiken. De zijknop of gum van de pen wist streken.',
         draw: 'Tekenen',
-        text: 'Tekst',
+        text: 'Tekstvak',
         highlight: 'Markering',
         underline: 'Onderstreping',
         strikethrough: 'Doorhaling',
@@ -1151,15 +1152,15 @@ export default {
         pencil: 'Potlood',
         marker: 'Markeerstift',
         createNotes: 'Notitie toevoegen',
-        stickyDescription: 'Plaats een plaknotitie op de pagina.',
-        placeHint: 'Klik in het document om een plaknotitie te plaatsen.',
+        stickyDescription: 'Plaats een notitie op de pagina.',
+        placeHint: 'Klik in het document om een notitie te plaatsen.',
         pressAgainToStop: 'Druk opnieuw om te stoppen.',
         formFieldTitle: 'Dit formulier kan hier nog niet worden ingevuld.',
         formFieldDescription: 'U kunt in plaats daarvan een tekstvak plaatsen.',
         formFieldAction: 'Tekstvak plaatsen',
         page: 'Pagina',
         annotations: 'Annotaties',
-        select: 'Tekening selecteren',
+        select: 'Annotaties selecteren',
         searchAnnotations: 'Zoek annotaties, tekst, auteur, pagina...',
         copyOrSave: 'Annotaties kopiëren of opslaan',
         copyAll: 'Alle annotaties kopiëren',
@@ -1211,9 +1212,9 @@ export default {
         underlineLabel: 'Onderstreping',
         strikeOutLabel: 'Doorhaling',
         squiggleLabel: 'Kronkellijn',
-        stickyNoteLabel: 'Plaknotitie',
-        popUpNoteLabel: 'Pop-upnotitie',
-        inlineNoteLabel: 'Inlinenotitie',
+        stickyNoteLabel: 'Notitie',
+        popUpNoteLabel: 'Notitie',
+        inlineNoteLabel: 'Tekstvak',
         freehandLineLabel: 'Vrije lijn',
         rectangleLabel: 'Rechthoek',
         circleLabel: 'Cirkel',
@@ -1229,6 +1230,7 @@ export default {
     },
     annotationProperties: {
         color: 'Kleur',
+        customColor: 'Aangepaste kleur',
         fill: 'Vulling',
         opacity: 'Dekking',
         picker: {
@@ -1661,6 +1663,9 @@ export default {
         extractSelectedPages: 'Geselecteerde pagina’s extraheren...',
         rotateClockwise: 'Rechtsom draaien',
         rotateCounterclockwise: 'Linksom draaien',
+        extractCurrentPage: 'Huidige pagina extraheren...',
+        rotateCurrentPageClockwise: 'Huidige pagina rechtsom draaien',
+        rotateCurrentPageCounterclockwise: 'Huidige pagina linksom draaien',
         rotateViewClockwise: 'Weergave rechtsom draaien',
         rotateViewCounterclockwise: 'Weergave linksom draaien',
         navigateBack: 'Terug',
@@ -2163,6 +2168,7 @@ export default {
         unavailableRemoved: 'Niet-beschikbare bestanden zijn uit recente bestanden verwijderd',
         searchRecentFiles: 'Zoeken in recente bestanden',
         noRecentFiles: 'Nog geen recente bestanden',
+        noRecentFilesHint: 'Open een bestand of sleep er een hierheen.',
         noSearchResults: 'Geen overeenkomende recente bestanden',
         preparingBatch: 'Document voorbereiden...',
         preparingBatchEta: 'Geschatte resterende tijd: {eta}',
@@ -2192,13 +2198,21 @@ export default {
         outlineMenu: 'Bladwijzeracties',
         annotationMenu: 'Annotatieacties',
         deleteAnnotation: 'Annotatie verwijderen',
+        deleteAnnotations: plural({
+            one: '{count} annotatie verwijderen',
+            other: '{count} annotaties verwijderen',
+        }),
+        annotationsSelected: plural({
+            one: '{count} annotatie',
+            other: '{count} annotaties',
+        }),
         deleteImage: 'Afbeelding verwijderen',
-        deleteStickyNote: 'Plaknotitie verwijderen',
+        deleteStickyNote: 'Notitie verwijderen',
         deleteHighlight: 'Markering verwijderen',
         deleteUnderline: 'Onderstreping verwijderen',
         deleteStrikethrough: 'Doorhaling verwijderen',
         deleteSquiggly: 'Golvende onderstreping verwijderen',
-        openPopUpNote: 'Pop-upnotitie openen',
+        openPopUpNote: 'Notitie openen',
         copyTextToClipboard: 'Tekst naar klembord kopiëren',
         copyWithPageNumber: 'Met paginanummer kopiëren',
         citedPage: '(p. {page})',
@@ -2483,7 +2497,7 @@ export default {
         general: 'Algemeen',
         author: 'Auteursnaam',
         authorPlaceholder: 'Uw naam voor annotaties',
-        authorDescription: 'Wordt weergegeven als auteur bij plaknotities en opmerkingen.',
+        authorDescription: 'Wordt weergegeven als auteur bij notities en opmerkingen.',
         suppressUnencryptedSaveNotice: 'Niet waarschuwen voordat de pdf-wachtwoordbeveiliging wordt verwijderd',
         suppressUnencryptedSaveNoticeDescription: 'Voor de opgeslagen pdf is het oorspronkelijke wachtwoord niet nodig.',
         warnBeforeUnprotectedSave: 'Waarschuwen voordat een PDF zonder wachtwoord wordt opgeslagen',
@@ -2884,11 +2898,17 @@ export default {
                 'EVB Viewer kan niet schrijven in de map van deze PDF, dus die is niet opgeslagen. Kies ‘Opslaan als’ om uw wijzigingen in een andere map op te slaan.',
             fileReadOnly:
                 'Deze PDF is alleen-lezen of vergrendeld, daarom kon EVB Viewer hem niet opslaan. Zet alleen-lezen of de vergrendeling van het bestand uit en sla opnieuw op, of kies ‘Opslaan als’ om uw wijzigingen als nieuw bestand op te slaan.',
+            takesLong:
+                'Het opslaan van {fileName} duurt lang. Het station antwoordt misschien niet. Tot die tijd kan dit tabblad niet opslaan, ook niet onder een andere naam. Sluit de app af en start deze opnieuw om verder te gaan: uw wijzigingen zijn op deze computer bewaard en komen terug.',
+            driveSilent:
+                'Het station van dit bestand antwoordt niet, dus er is niets geschreven. Uw wijzigingen zijn nog geopend. Probeer het opnieuw wanneer het antwoordt, of gebruik ‘Opslaan als’ op een andere schijf.',
             fileBusy:
                 'Het bestand wordt gebruikt door een ander programma, daarom kon het niet worden geschreven. Sluit dat programma en probeer het opnieuw, of kies ‘Opslaan als’ om uw wijzigingen elders op te slaan.',
             diskFull: 'De schijf is vol. Maak ruimte vrij of gebruik ‘Opslaan als’ op een andere schijf.',
             appDiskFull:
                 'De schijf met de eigen gegevens van de app is vol. De app kan uw wijzigingen daarom niet opslaan of beschermen. Houd het document open, maak ruimte vrij op de schijf met deze map en probeer het opnieuw: {path}',
+            otherUnknown:
+                'Niet opgeslagen: de app kan niet nagaan of een andere opslagactie dit bestand nog kan wijzigen. Uw wijzigingen staan nog open. Probeer het opnieuw of sla een kopie op onder een nieuwe naam in een map naar keuze. Daarna kan het document nog als niet opgeslagen gelden. Blijft dit zo, controleer dan uw toegangsrechten voor deze map: {path}',
             temporaryDiskFull:
                 'De schijf met de tijdelijke bestanden van de app is vol, dus het opslaan kon niet worden voltooid. Uw bestand is ongewijzigd en uw wijzigingen staan nog open. Maak ruimte vrij op de schijf met deze map en sla opnieuw op: {path}',
             writeFailed:
@@ -3120,6 +3140,13 @@ export default {
                 '{fileName} is gewijzigd terwijl de app gesloten was. Uw niet-opgeslagen wijzigingen staan op de nieuwe versie. Controleer of ze op de juiste plaats staan en gebruik daarna ‘Opslaan als’.',
             earlierVersionShownDescription:
                 '{fileName} is gewijzigd terwijl de app gesloten was. U ziet de eerdere versie met uw niet-opgeslagen wijzigingen, niet het nieuwe bestand. Gebruik ‘Opslaan als’ om uw wijzigingen te behouden.',
+            driveSilentDescription: '{fileName} staat op een station dat niet antwoordt. Uw niet-opgeslagen wijzigingen blijven bewaard.',
+            driveSilentFileDescription: '{fileName} staat op een station dat niet antwoordt.',
+            fileArrivesDescription:
+                '{fileName} is nog onderweg naar deze computer. Het bestand wordt hier geopend zodra het er is. Uw niet-opgeslagen wijzigingen blijven bewaard.',
+            fileArrivesFileDescription: '{fileName} is nog onderweg naar deze computer. Het bestand wordt hier geopend zodra het er is.',
+            driveSilentCopyShownDescription:
+                'Het station van {fileName} antwoordt niet. U ziet de kopie op deze computer met uw niet-opgeslagen wijzigingen. Gebruik ‘Opslaan als’ om ze nu op te slaan.',
             changesDoNotFitDescription:
                 '{fileName} is gewijzigd terwijl de app gesloten was en uw niet-opgeslagen wijzigingen konden niet aan de pagina’s worden gekoppeld, dus ze worden niet getoond. Ze worden bewaard in {path}. Zet de eerdere versie van het bestand terug en start de app opnieuw om ze terug te krijgen.',
         },
@@ -3149,7 +3176,7 @@ export default {
             startupFailed:
                 'De app kon niet worden gestart. Start de app opnieuw. Helpt dat niet, start dan de computer opnieuw op. Uw documenten en uw niet-opgeslagen werk blijven op deze computer staan.',
             startupInUse:
-                'De app is al geopend, maar reageert niet. Sluit de app en start die opnieuw. Ziet u de app niet, start dan de computer opnieuw op.',
+                'De app is al geopend, maar reageert niet. Sluit de app en start die opnieuw. Ziet u de app niet, dan wacht die misschien nog op het station van een bestand dat werd opgeslagen. Sluit dat station weer aan of start de computer opnieuw op.',
             startupDiskFull:
                 'Er is niet genoeg vrije schijfruimte om de app te starten. Maak ruimte vrij en start de app opnieuw. Uw niet-opgeslagen werk blijft bewaard.',
             startupNoAccess:
@@ -3230,6 +3257,7 @@ export default {
         scopeRange: 'Paginabereik',
         rangePlaceholder: 'bijv. 3-12',
         scopeSelected: 'Geselecteerde pagina’s ({count})',
+        scopeSelectedPage: 'Geselecteerde pagina ({page})',
         apply: 'Bijsnijden toepassen',
         removeCrop: 'Bijsnijden verwijderen',
     },

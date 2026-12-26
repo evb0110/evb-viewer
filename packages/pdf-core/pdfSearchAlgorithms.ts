@@ -647,6 +647,7 @@ const SEARCH_LIGATURE_FOLDS: Readonly<Record<string, string>> = {
     // Long s, as early printed books and their OCR spell it.
     '\u017F': 's',
     '\u2019': "'", // Typographic apostrophe; the left quote, ayin in transliteration, stays apart.
+    '\u00AD': '', // Soft hyphen / broken-line marker; mirrors BROKEN_LINE in native/pdf-search/src/lib.rs.
 };
 
 interface INormalizedSearchText {

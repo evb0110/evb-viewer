@@ -6,7 +6,7 @@
 //! editors are shared directly with `viewport/styles.rs` (single owner).
 use super::{
     Viewer,
-    editor::{SWATCHES, Tool},
+    editor::{SWATCHES, Tool, color_name},
     figures::Figure,
     styles::{
         Controls, DRAW_PRESETS, Property, Stepper, TURN_LEFT, TURN_RIGHT, Target, draw_preset,
@@ -660,7 +660,9 @@ impl Viewer {
                 let picked = current
                     .as_deref()
                     .is_some_and(|c| c.eq_ignore_ascii_case(color));
-                let swatch_label = format!("{color_prefix} {color}");
+                let swatch_label = color_name(color)
+                    .map_or(color, |key| labels.text(key))
+                    .to_owned();
                 let id = SharedString::from(format!("panel-swatch-{color}"));
                 let fill = Some(gpui::rgb(rgb).into());
                 let swatch_el = swatch::swatch(id, fill, picked, px(swatch_size), theme)
@@ -692,7 +694,11 @@ impl Viewer {
                 .filter(|c| !SWATCHES.iter().any(|s| s.eq_ignore_ascii_case(c)));
             let custom_rgb = custom_active.and_then(crate::shell::settings::parse_hex_rrggbb);
             let initial_custom = current.clone().unwrap_or_default();
-            let custom_label = format!("{color_prefix} {}", custom_active.unwrap_or("#rrggbb"));
+            let custom_label = {
+                let custom = labels.text("annotationProperties.customColor");
+                custom_active
+                    .map_or_else(|| format!("{custom}…"), |color| format!("{custom} {color}"))
+            };
             let custom_el = match custom_rgb {
                 Some(rgb) => {
                     let fill = Some(gpui::rgb(rgb).into());
@@ -1793,17 +1799,72 @@ mod tests {
     }
 
     #[gpui::test]
+    fn colour_buttons_are_called_by_name_and_only_a_custom_colour_by_code(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("annotations-colour-names", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1024.0), px(700.0)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.arm(Tool::Draw, cx);
+                viewer.pick_color("#ef4444", cx);
+            });
+        });
+        cx.run_until_parked();
+        let labels = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                crate::ui::a11y_nodes(window)
+                    .values()
+                    .filter_map(|node| node["aria"]["label"].as_str().map(str::to_owned))
+                    .collect()
+            })
+        };
+        let shown = labels(cx);
+        for name in [
+            "Black",
+            "Red",
+            "Orange",
+            "Yellow",
+            "Green",
+            "Cyan",
+            "Blue",
+            "Purple",
+            "Pink",
+            "Custom color…",
+        ] {
+            assert!(shown.iter().any(|label| label == name), "{name}: {shown:?}");
+        }
+        assert!(!shown.iter().any(|label| label.contains('#')), "{shown:?}");
+
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.pick_color("#09a570", cx)));
+        cx.run_until_parked();
+        let shown = labels(cx);
+        assert!(
+            shown.iter().any(|label| label == "Custom color #09a570"),
+            "{shown:?}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn keep_active_persists_and_controls_tool_auto_reset(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("annotations-keep-active", cx);
         cx.update(|_, cx| {
             cx.set_global(Settings::load(Some(&dir)));
             let viewer = view.read(cx);
+            assert!(!viewer.keep_tool_active(Tool::Draw, cx));
             assert!(!viewer.keep_tool_active(Tool::Shape(Figure::Rectangle), cx));
             assert!(!viewer.keep_tool_active(Tool::Text, cx));
             assert!(!viewer.keep_tool_active(Tool::Note, cx));
 
             Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
             let viewer = view.read(cx);
+            assert!(viewer.keep_tool_active(Tool::Draw, cx));
             assert!(viewer.keep_tool_active(Tool::Shape(Figure::Rectangle), cx));
             assert!(viewer.keep_tool_active(Tool::Highlight, cx));
             assert!(viewer.keep_tool_active(Tool::Text, cx));
@@ -2132,7 +2193,7 @@ mod tests {
         cx.update(|_, cx| {
             let mut edits = PilotEdit::new(board.clone(), None);
             edits.import(Vec::new(), "rev-1").unwrap();
-            let shared = crate::workspace::document::prepared(board, edits, cx);
+            let shared = crate::workspace::document::prepared(board, None, edits, cx);
             for (view, width) in [(a, 350.), (b, 800.)] {
                 view.update(cx, |viewer, cx| {
                     viewer.continuous = true;
@@ -2182,7 +2243,7 @@ mod tests {
             a.update(cx, |viewer, cx| {
                 let mut edits = PilotEdit::new(board.clone(), None);
                 edits.import(Vec::new(), "rev-1").unwrap();
-                let shared = crate::workspace::document::prepared(board.clone(), edits, cx);
+                let shared = crate::workspace::document::prepared(board.clone(), None, edits, cx);
                 viewer.set_owner(shared);
                 viewer.add_whiteboard_page(cx);
                 viewer.add_whiteboard_page(cx); // immediate second press is a no-op
@@ -2857,7 +2918,7 @@ mod tests {
             Settings::set_preference(PreferenceEdit::AnnotationKeepActive(true), cx);
             let mut edits = crate::pilot_edit::PilotEdit::new(board.clone(), None);
             edits.import(Vec::new(), "rev-1").unwrap();
-            let shared = crate::workspace::document::prepared(board, edits, cx);
+            let shared = crate::workspace::document::prepared(board, None, edits, cx);
             view.update(cx, |viewer, cx| {
                 viewer.set_owner(shared);
                 let entries = viewer.annotations_more_entries(cx);

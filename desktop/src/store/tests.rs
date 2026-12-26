@@ -1520,6 +1520,474 @@ fn a_kept_original_takes_the_next_name_beside_an_unproved_file() {
     }
 }
 
+/// No lock covers this name, so another app can take it until the last moment. Its file stays, on a volume with a
+/// step that replaces nothing and on one without.
+#[test]
+fn a_kept_original_never_replaces_a_file_that_appears_at_the_last_moment() {
+    for (point, refused) in [
+        ("move-exclusive-rename", &["move-hard-link"][..]),
+        (
+            "move-plain-rename",
+            &["move-hard-link", "move-exclusive-rename"],
+        ),
+    ] {
+        let fixture = Fixture::new(&format!("kept-arrival-{point}"));
+        let source = fixture.file("source", ORIGINAL);
+        let first = fixture.files.join("Scan (original).pdf");
+        refuse_moves(&["move-write-through"]);
+        refuse_moves(refused);
+        let arrival = first.clone();
+        let is_there = std::cell::Cell::new(false);
+        hooks::on(point, move || {
+            if !is_there.replace(true) {
+                fs::write(&arrival, EXTERNAL)?;
+            }
+            Ok(())
+        });
+        let kept = publication::keep_original_beside(&source, &fixture.files.join("Scan.pdf"));
+        hooks::clear();
+        let second = fixture.files.join("Scan (original 2).pdf");
+        assert_eq!(kept.unwrap(), second, "{point}");
+        assert_eq!(fs::read(&first).unwrap(), EXTERNAL, "{point}");
+        assert_eq!(fs::read(&second).unwrap(), ORIGINAL, "{point}");
+        assert_eq!(fixture.beside().len(), 2, "{point}");
+    }
+}
+
+/// A kept version has two names for a moment, or an empty file at the new one. Another app can choose that one for a
+/// Save As: it must neither lose its file after it was told that it is saved, nor take the last name of the version.
+#[cfg(unix)]
+#[test]
+fn a_save_as_to_the_name_of_a_kept_original_waits_until_it_is_there_for_good() {
+    for (point, refused) in [
+        ("move-linked", &[][..]),
+        ("kept-proved", &[]),
+        (
+            "move-reserved",
+            &["move-hard-link", "move-exclusive-rename"],
+        ),
+    ] {
+        let fixture = Fixture::new(&format!("kept-{point}"));
+        let state = fixture.base.join("profile-copy");
+        fs::create_dir(&state).unwrap();
+        // Under another path the same locks are those of another process.
+        let theirs = fixture.files.join("../profile-copy");
+        super::name_locks::begin(&state);
+        let book = fixture.file("Scan.pdf", ORIGINAL);
+        let other = fixture.file("Other.pdf", ORIGINAL);
+        let kept = fixture.files.join("Scan (original).pdf");
+        let mut first = fixture.open_from(&book);
+        append(&mut first, EDIT_A);
+        // An earlier version that the first Save keeps, or has begun to.
+        let displaced = publication::displaced_path(&book);
+        fs::write(&displaced, EXTERNAL).unwrap();
+        if point == "kept-proved" {
+            fs::hard_link(&displaced, &kept).unwrap();
+        }
+        refuse_moves(refused);
+        let second = fixture.base.join("second-profile");
+        let is_saved = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (target, seen) = (kept.clone(), is_saved.clone());
+        hooks::on(point, move || {
+            if seen.get().is_some() || !target.exists() {
+                return Ok(());
+            }
+            let (state, second) = (theirs.clone(), second.clone());
+            let (other, target) = (other.clone(), target.clone());
+            let save = std::thread::spawn(move || {
+                super::name_locks::begin(&state);
+                refuse_moves(refused);
+                // Only the name itself can be in the way.
+                drop(super::lease::lock_destination(&other).unwrap());
+                let store = Store::open(&second).unwrap();
+                let mut doc = elsewhere(&store, "second-doc", &other);
+                let approved = witness::choice(&target).unwrap().unwrap();
+                let current = doc.state();
+                let saved = doc.save(SaveOptions {
+                    expected: current.current.map(|version| version.id),
+                    byte_revision: Some(current.byte_revision),
+                    save_as: Some(&target),
+                    save_as_expected: Expected::Version(approved),
+                    ..SaveOptions::default()
+                });
+                matches!(saved, Ok(SaveResult::Saved { .. }))
+            });
+            seen.set(Some(save.join().unwrap()));
+            Ok(())
+        });
+        let result = save(&mut first);
+        hooks::clear();
+        assert!(matches!(result, SaveResult::Saved { .. }), "{result:?}");
+        assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+        let files = fixture.beside();
+        let holds = |bytes: &[u8]| {
+            let mut files = files.iter().map(|name| fixture.files.join(name));
+            files.any(|file| fs::read(file).unwrap() == bytes)
+        };
+        assert!(holds(EXTERNAL), "{point}: the version is lost, {files:?}");
+        if is_saved.get().unwrap() {
+            let saved = concat(&[ORIGINAL, EDIT_B]);
+            assert!(holds(&saved), "{point}: a saved file is lost, {files:?}");
+        }
+        assert_eq!(is_saved.get(), Some(false), "{point}");
+        assert_eq!(fs::read(&kept).unwrap(), EXTERNAL, "{point}");
+        assert_eq!(files.len(), 3, "{point}: {files:?}");
+    }
+}
+
+#[cfg(unix)]
+const KEEPS: &str = "EVB_TEST_KEEPS";
+#[cfg(unix)]
+const LIMITED: [&str; 3] = ["move-hard-link", "move-exclusive-rename", "s4-exchange"];
+
+/// Saves Scan.pdf, beside which an earlier version waits for a name of its own.
+#[cfg(unix)]
+#[test]
+fn keeping_child() {
+    let Some(limited) = std::env::var_os(KEEPS) else {
+        return;
+    };
+    let base = PathBuf::from(std::env::var_os(BASE_ENV).unwrap());
+    super::name_locks::begin(&base.join("state"));
+    let fixture = Fixture::at(base);
+    let book = fixture.file("Scan.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    fs::write(publication::displaced_path(&book), EXTERNAL).unwrap();
+    if limited == "yes" {
+        refuse_moves(&LIMITED);
+    }
+    assert_saved(&save(&mut doc));
+}
+
+/// The other way round: a Save As has the lock of a free name and is about to take it, when another process looks
+/// for the name of a version that it keeps. Its drive can answer it otherwise than the first one.
+#[cfg(unix)]
+#[test]
+fn a_kept_original_leaves_a_name_to_the_save_as_that_has_its_lock() {
+    for limited in ["yes", "no"] {
+        let fixture = Fixture::new(&format!("kept-behind-{limited}"));
+        super::name_locks::begin(&fixture.base.join("state"));
+        let store = Store::open(&fixture.base.join("other-profile")).unwrap();
+        let mut doc = elsewhere(&store, "other", &fixture.file("Other.pdf", ORIGINAL));
+        let target = fixture.files.join("Scan (original).pdf");
+        refuse_moves(&LIMITED);
+        let (base, asked) = (fixture.base.clone(), std::cell::Cell::new(false));
+        hooks::on("move-plain-rename", move || {
+            if asked.replace(true) {
+                return Ok(());
+            }
+            let child = Command::new(std::env::current_exe()?)
+                .args(["--exact", "store::tests::keeping_child"])
+                .env(KEEPS, limited)
+                .env(BASE_ENV, &base)
+                .output()?;
+            assert!(child.status.success(), "{child:?}");
+            Ok(())
+        });
+        let state = doc.state();
+        let saved = doc.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            save_as: Some(&target),
+            save_as_expected: Expected::Missing,
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        assert_saved(&saved.unwrap());
+        let read = |name: &str| fs::read(fixture.files.join(name)).ok();
+        let names = fixture.beside();
+        assert_eq!(read("Scan.pdf"), Some(concat(&[ORIGINAL, EDIT_A])));
+        assert_eq!(
+            read("Scan (original).pdf"),
+            Some(concat(&[ORIGINAL, EDIT_B]))
+        );
+        assert_eq!(
+            read("Scan (original 2).pdf"),
+            Some(EXTERNAL.into()),
+            "{names:?}"
+        );
+        assert_eq!(names.len(), 4, "{names:?}");
+    }
+}
+
+/// A copy that is saved without a lock is there for others before its Save has ended. One of them can be in the
+/// middle of its own Save then, with the file moved aside.
+#[cfg(unix)]
+#[test]
+fn a_copy_without_a_lock_leaves_the_save_of_one_that_found_it_alone() {
+    use std::sync::mpsc;
+    const SOON: Duration = Duration::from_secs(60);
+    let fixture = Fixture::new("fresh-found");
+    let unusable = fixture.base.join("unusable");
+    fs::write(&unusable, b"").unwrap();
+    super::name_locks::begin(&unusable);
+    let theirs = fixture.base.join("profile-copy");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let (go_on, waits) = mpsc::channel::<()>();
+    let waits = std::cell::RefCell::new(Some(waits));
+    let (files, second) = (fixture.files.clone(), fixture.base.join("second-profile"));
+    let other = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let started = other.clone();
+    hooks::on("s4-replaced", move || {
+        let Some(waits) = waits.borrow_mut().take() else {
+            return Ok(());
+        };
+        let mut names = fsio::list(&files)?;
+        names.retain(|name| name.starts_with("Book ("));
+        let copy = files.join(&names[0]);
+        let (theirs, second) = (theirs.clone(), second.clone());
+        let (moved, is_moved) = mpsc::channel();
+        *started.borrow_mut() = Some(std::thread::spawn(move || {
+            super::name_locks::begin(&theirs);
+            let store = Store::open(&second).unwrap();
+            let mut doc = elsewhere(&store, "second-doc", &copy);
+            foreign::no_exchange();
+            hooks::on("s4-displaced", move || {
+                moved.send(()).unwrap();
+                let _ = waits.recv_timeout(SOON);
+                Ok(())
+            });
+            let saved = save(&mut doc);
+            hooks::clear();
+            (copy, saved)
+        }));
+        is_moved.recv_timeout(SOON).unwrap();
+        Ok(())
+    });
+    let saved = save_a_copy_of(&mut doc, &book);
+    hooks::clear();
+    let beside = fixture.beside();
+    go_on.send(()).unwrap();
+    let (copy, theirs) = other.borrow_mut().take().unwrap().join().unwrap();
+    // The file is not there for this moment, so the first one cannot say that it is saved.
+    assert!(!matches!(saved, Ok(SaveResult::Saved { .. })), "{saved:?}");
+    assert!(doc.state().dirty);
+    let displaced = publication::displaced_path(&copy);
+    let displaced = displaced.file_name().unwrap().to_string_lossy();
+    assert!(beside.iter().any(|name| *name == displaced), "{beside:?}");
+    assert_saved(&theirs);
+    let both = concat(&[ORIGINAL, EDIT_A, EDIT_B]);
+    assert_eq!(fs::read(&copy).unwrap(), both);
+    assert_eq!(fixture.beside().len(), 2, "{:?}", fixture.beside());
+}
+
+/// A server can give a new file the short name that was free when a Save As to it began.
+#[test]
+fn a_save_as_to_a_new_name_never_replaces_a_file_that_gets_it_at_the_last_moment() {
+    let fixture = Fixture::new("alias-arrival");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let target = fixture.files.join("ANOTHE~1.PDF");
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    refuse_moves(&[
+        "move-write-through",
+        "move-hard-link",
+        "move-exclusive-rename",
+    ]);
+    let arrival = target.clone();
+    hooks::on("move-plain-rename", move || {
+        if !arrival.exists() {
+            fs::write(&arrival, EXTERNAL)?;
+        }
+        Ok(())
+    });
+    let state = doc.state();
+    let result = doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        save_as: Some(&target),
+        save_as_expected: Expected::Missing,
+        ..SaveOptions::default()
+    });
+    hooks::clear();
+    assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
+    let is_refused = matches!(result, Ok(SaveResult::Conflict { .. }));
+    assert!(is_refused && doc.state().dirty, "{result:?}");
+    assert_eq!(fixture.beside().len(), 2, "{:?}", fixture.beside());
+    // The same name works on that volume while nobody else takes it.
+    fs::remove_file(&target).unwrap();
+    refuse_moves(&[
+        "move-write-through",
+        "move-hard-link",
+        "move-exclusive-rename",
+    ]);
+    let result = save_as(&mut doc, &target);
+    hooks::clear();
+    assert_saved(&result.unwrap());
+    assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+/// On that volume a crash can leave an empty file at the new name. The work is in the document, and the reader can
+/// save it under that name or where the document came from.
+#[test]
+fn an_empty_file_of_a_crashed_save_as_loses_no_work_and_refuses_no_save() {
+    for again in ["New.pdf", "Book.pdf"] {
+        let (fixture, book) = drill("empty-new", "save-as-new", "move-reserved");
+        let new = fixture.files.join("New.pdf");
+        assert_eq!(fs::read(&new).unwrap(), b"");
+        let mut doc = fixture.reopen();
+        let edited = concat(&[ORIGINAL, EDIT_A]);
+        assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+        assert!(doc.state().dirty && doc.snapshot().pending_publish.is_none());
+        assert_eq!(current_bytes(&doc), edited);
+        assert_eq!(doc.state().destination.unwrap(), resolved(&book));
+        assert!(doc.take_kept_originals().is_empty());
+        let saved = if again == "New.pdf" {
+            // As the chooser approves a file that is there.
+            let approved = witness::choice(&new).unwrap().unwrap();
+            let state = doc.state();
+            doc.save(SaveOptions {
+                expected: state.current.map(|current| current.id),
+                byte_revision: Some(state.byte_revision),
+                save_as: Some(&new),
+                save_as_expected: Expected::Version(approved),
+                ..SaveOptions::default()
+            })
+            .unwrap()
+        } else {
+            save(&mut doc)
+        };
+        assert_saved(&saved);
+        assert!(!doc.state().dirty);
+        assert_eq!(fs::read(fixture.files.join(again)).unwrap(), edited);
+        assert_eq!(
+            fixture.beside(),
+            [".0123456789abcdef.tmp", "Book.pdf", "New.pdf", "Other.pdf"]
+        );
+    }
+}
+
+/// What stands beside a copy under a made up name is of one that found it. Windows looked for it there.
+#[test]
+fn a_copy_under_a_made_up_name_recovers_nothing() {
+    let fixture = Fixture::new("fresh-journal");
+    let staged = fixture.file("staged", ORIGINAL);
+    let copy = fixture.files.join("Book (0123456789abcdef).pdf");
+    let journal = fixture.file(
+        "Book (0123456789abcdef).pdf.evb-atomic-replace.json",
+        b"of another",
+    );
+    replace::atomic_replace(&staged, &copy, replace::Target::Fresh, &mut || Ok(())).unwrap();
+    assert_eq!(fs::read(&copy).unwrap(), ORIGINAL);
+    assert_eq!(fs::read(&journal).unwrap(), b"of another");
+}
+
+/// The empty file is replaced only while it is still that one, and a name that another writer has locked is not
+/// taken. Where every name gets lost, the version stays where it is.
+#[cfg(unix)]
+#[test]
+fn a_kept_original_takes_the_next_name_when_the_first_is_changed_or_locked() {
+    for case in ["written", "replaced", "locked", "always"] {
+        let fixture = Fixture::new(&format!("kept-next-{case}"));
+        let state = fixture.base.join("profile-copy");
+        super::name_locks::begin(&state);
+        let source = fixture.file("source", ORIGINAL);
+        let first = fixture.files.join("Scan (original).pdf");
+        let second = fixture.files.join("Scan (original 2).pdf");
+        refuse_moves(&["move-hard-link", "move-exclusive-rename"]);
+        let _left = (case == "locked").then(|| super::name_locks::testing::left(&state, &first));
+        let (files, target) = (fixture.files.clone(), first.clone());
+        let is_done = std::cell::Cell::new(case == "locked");
+        hooks::on("move-reserved", move || {
+            match case {
+                "always" => {
+                    for name in fsio::list(&files)? {
+                        if name != "source" {
+                            fs::write(files.join(name), EXTERNAL)?;
+                        }
+                    }
+                }
+                _ if is_done.replace(true) => {}
+                "written" => fs::write(&target, EXTERNAL)?,
+                _ => {
+                    // The old one stays open, so the new one cannot get its id.
+                    let _old = fs::File::open(&target)?;
+                    fs::remove_file(&target)?;
+                    fs::write(&target, b"")?;
+                }
+            }
+            Ok(())
+        });
+        let kept = publication::keep_original_beside(&source, &fixture.files.join("Scan.pdf"));
+        hooks::clear();
+        if case == "always" {
+            assert_eq!(kept.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&source).unwrap(), ORIGINAL);
+            continue;
+        }
+        assert_eq!(kept.unwrap(), second, "{case}");
+        assert_eq!(fs::read(&second).unwrap(), ORIGINAL, "{case}");
+        match case {
+            "written" => assert_eq!(fs::read(&first).unwrap(), EXTERNAL),
+            "replaced" => assert_eq!(fs::read(&first).unwrap(), b""),
+            _ => assert!(!first.exists()),
+        }
+    }
+}
+
+/// The lock of a document is that of every name a Save makes beside it, whichever way it goes. A new kind of
+/// helper that `place` does not know fails here.
+#[test]
+fn every_file_a_save_makes_beside_a_document_has_its_slot_or_a_random_name() {
+    use super::place;
+    use std::{cell::RefCell, rc::Rc};
+    const POINTS: [&str; 9] = [
+        "s3-copied",
+        "s3-staged",
+        "s4-checked",
+        "s4-swap",
+        "s4-exchanged",
+        "s4-displaced",
+        "s4-journal-displaced",
+        "s4-replaced",
+        "move-linked",
+    ];
+    let seen = Rc::new(RefCell::new(std::collections::BTreeSet::new()));
+    for way in ["exchange", "displace", "journal"] {
+        let fixture = Fixture::new(&format!("helpers-{way}"));
+        let book = fixture.file("A book.pdf", ORIGINAL);
+        let target = fixture.file("Its other name.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        for point in POINTS {
+            let (seen, files) = (seen.clone(), fixture.files.clone());
+            hooks::on(point, move || {
+                seen.borrow_mut().extend(fsio::list(&files)?);
+                Ok(())
+            });
+        }
+        match way {
+            "displace" => foreign::no_exchange(),
+            "journal" => hooks::on("s4-in-place", || Err(io::Error::other(drill::Forced))),
+            _ => {}
+        }
+        if way == "journal" {
+            assert_saved(&save_as(&mut doc, &target).unwrap());
+        } else {
+            assert_saved(&save(&mut doc));
+        }
+        hooks::clear();
+    }
+    let slot = |name: &str| place::slots(&[Path::new(name)]);
+    let documents = ["A book.pdf", "Its other name.pdf"].map(slot);
+    assert_ne!(documents[0], documents[1]);
+    let seen = seen.borrow();
+    for name in seen.iter() {
+        let slot = slot(name);
+        assert!(slot.is_none() || documents.contains(&slot), "{name}");
+    }
+    for made in [".tmp", ".evb-replaced", ".evb-atomic-replace.json"] {
+        assert!(
+            seen.iter().any(|name| name.ends_with(made)),
+            "{made}: {seen:?}"
+        );
+    }
+    assert!(seen.iter().any(|name| name.contains(".bak-")), "{seen:?}");
+}
+
 /// 0.1.637 writes `rawPath` as the tab has it, and in `lookupPath` the folder as the disk spells it, without
 /// `\\?\`. It folds the file name only where another file showed that the folder ignores case.
 #[cfg(windows)]
@@ -2095,6 +2563,20 @@ fn run_scenario(scenario: &str, fixture: &Fixture) {
                 expected: doc.state().current.map(|current| current.id),
                 save_as: Some(&target),
                 save_as_expected: super::publication::Expected::Version(fact),
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        }
+        "save-as-new" => {
+            refuse_moves(&[
+                "move-write-through",
+                "move-hard-link",
+                "move-exclusive-rename",
+            ]);
+            doc.save(SaveOptions {
+                expected: doc.state().current.map(|current| current.id),
+                save_as: Some(&fixture.files.join("New.pdf")),
+                save_as_expected: Expected::Missing,
                 ..SaveOptions::default()
             })
             .unwrap();
@@ -3284,4 +3766,837 @@ fn an_undo_does_not_approve_a_changed_file() {
     let restored = doc.restore(Some(2), 1, DraftsAfter::Keep, None).unwrap();
     assert!(matches!(restored, RestoreResult::Committed(_)));
     assert!(!doc.holds_unsaved_work());
+}
+
+/// A thread that hangs in a dead drive keeps the files of its process open after the exit, and shares the
+/// ownership so that nothing drops it. A child that holds both files stands for it here.
+#[cfg(unix)]
+#[test]
+fn the_next_start_has_the_store_although_work_hangs_past_the_exit() {
+    const CHILD: &str = "EVB_TEST_EXIT_WITH_HANGING_WORK";
+    let claim = crate::application::Instance::claim_for_test;
+    if let Some(profile) = std::env::var_os(CHILD).map(PathBuf::from) {
+        let owned = super::Ownership {
+            store: Some(super::installed::lock::StoreLock::new(&profile).unwrap()),
+            instance: claim(&profile).unwrap().unwrap(),
+            activation: None,
+            unrecorded: Default::default(),
+        };
+        owned.store.as_ref().unwrap().share_for_test();
+        owned.instance.share_lock_for_test();
+        let hanging = (Command::new("sleep").arg("120"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        fs::write(profile.join("hanging"), hanging.id().to_string()).unwrap();
+        std::mem::forget(owned.until_exit());
+        std::process::exit(0);
+    }
+    let profile = testing::scratch("exit-with-hanging-work");
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "store::tests::the_next_start_has_the_store_although_work_hangs_past_the_exit",
+        ])
+        .env(CHILD, &profile)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let next = claim(&profile);
+    let store = super::installed::lock::StoreLock::new(&profile);
+    let hanging = fs::read_to_string(profile.join("hanging")).unwrap();
+    // SAFETY: the test started this process, and nothing has waited for it yet that could free its number.
+    assert_eq!(
+        unsafe { libc::kill(hanging.parse().unwrap(), libc::SIGKILL) },
+        0
+    );
+    assert!(next.unwrap().is_some());
+    store.unwrap();
+    fs::remove_dir_all(profile).unwrap();
+}
+
+/// An update starts the app again at once, while the threads of the old process still run. A child stands for
+/// that process: its Save waits in the drive, or it is about to cut a copy, it gives the store back, and its
+/// thread goes on only after the next owner has opened the document.
+#[cfg(unix)]
+#[test]
+fn a_save_that_outlives_the_release_changes_nothing_of_the_next_owner() {
+    const CHILD: &str = "EVB_TEST_SAVE_AFTER_RELEASE";
+    const CUT: &str = "copy-before-cut";
+    let wait_for = |file: &Path| {
+        let since = Instant::now();
+        while !file.exists() {
+            assert!(since.elapsed() < Duration::from_secs(60), "{file:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let parts = |base: &Path| (base.join("profile-copy"), base.join("files/book.pdf"));
+    if let Some(base) = std::env::var_os(CHILD).map(PathBuf::from) {
+        let fixture = Fixture::at(base.clone());
+        let (profile, book) = parts(&base);
+        fs::create_dir_all(&profile).unwrap();
+        let owned = super::Ownership {
+            store: Some(super::installed::lock::StoreLock::new(&profile).unwrap()),
+            instance: crate::application::Instance::claim_for_test(&profile)
+                .unwrap()
+                .unwrap(),
+            activation: None,
+            unrecorded: Default::default(),
+        };
+        let _owned = owned.until_exit();
+        fs::write(&book, ORIGINAL).unwrap();
+        let mut doc = DocumentDirectory::create(
+            &fixture.store,
+            Name::File("book.pdf"),
+            None,
+            Init::Destination(&book),
+        )
+        .unwrap();
+        doc.mutate(None, Mutation::new(Change::Append(EDIT_A)))
+            .unwrap();
+        let (waits, waiting) = std::sync::mpsc::channel();
+        let point = fs::read_to_string(base.join("point")).unwrap();
+        let is_cut = point == CUT;
+        if is_cut {
+            // Undo, with a redo that names more of the same file.
+            let first = doc.state().current.unwrap().id;
+            let second = append(&mut doc, EDIT_B).id;
+            doc.retain(&[first, second]).unwrap();
+            doc.restore(Some(second), first, DraftsAfter::Clear, None)
+                .unwrap();
+            assert!(doc.state().history.iter().any(|kept| kept.id() == second));
+        }
+        let opened = base.join("opened");
+        let late = std::thread::spawn(move || {
+            hooks::on(&point, move || {
+                waits.send(()).unwrap();
+                wait_for(&opened);
+                Ok(())
+            });
+            let state = doc.state();
+            if is_cut {
+                assert!(doc.own_current_file().is_err());
+            } else {
+                let _ = doc.save(SaveOptions {
+                    expected: state.current.map(|current| current.id),
+                    byte_revision: Some(state.byte_revision),
+                    ..SaveOptions::default()
+                });
+            }
+            let next = doc.state().current.map(|current| current.id);
+            assert!(
+                doc.mutate(next, Mutation::new(Change::Append(EDIT_B)))
+                    .is_err()
+            );
+            assert!(doc.clean_up().is_err());
+        });
+        waiting.recv().unwrap();
+        super::release_owned();
+        fs::write(base.join("released"), b"").unwrap();
+        late.join().unwrap();
+        let kept = super::kept_notices::KeptOriginal::new(
+            &book,
+            base.join("kept.pdf"),
+            KeptCause::FailedSave,
+        );
+        assert!(super::kept_notices::note(&profile, &kept).is_err());
+        return;
+    }
+    fn files(dir: &Path, found: &mut Vec<(PathBuf, Vec<u8>)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files(&path, found);
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                found.push((path, bytes));
+            }
+        }
+        found.sort();
+    }
+    for (point, is_installed) in [
+        ("s4-checked", false),
+        ("s5-before-acknowledge", true),
+        (CUT, false),
+    ] {
+        let base = testing::scratch(&format!("save-after-release-{point}"));
+        fs::write(base.join("point"), point).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "store::tests::a_save_that_outlives_the_release_changes_nothing_of_the_next_owner",
+            ])
+            .env(CHILD, &base)
+            .spawn()
+            .unwrap();
+        wait_for(&base.join("released"));
+        let (profile, book) = parts(&base);
+        let next = crate::application::Instance::claim_for_test(&profile);
+        assert!(next.unwrap().is_some(), "{point}");
+        super::installed::lock::StoreLock::new(&profile).unwrap();
+        let store = Fixture::at(base.clone()).store.clone();
+        let id = store.document_ids().unwrap().pop().unwrap();
+        let mut doc = DocumentDirectory::open(&store, &id).unwrap();
+        let edited = [ORIGINAL, EDIT_A].concat();
+        assert_eq!(current_bytes(&doc), edited, "{point}");
+        if point == CUT {
+            // The name of the copy that the old process is about to cut, for more bytes than it leaves.
+            let copy = format!("r{}.pdf", doc.snapshot().next);
+            let bytes = EDIT_B.repeat(3);
+            append(&mut doc, &bytes);
+            assert_eq!(doc.snapshot().current.as_ref().unwrap().file, copy);
+        }
+        let now = || {
+            let mut found = Vec::new();
+            files(store.root(), &mut found);
+            files(book.parent().unwrap(), &mut found);
+            found
+        };
+        let before = now();
+        fs::write(base.join("opened"), b"").unwrap();
+        assert!(child.wait().unwrap().success(), "{point}");
+        assert!(now() == before, "{point}");
+        let saved = if is_installed { &edited[..] } else { ORIGINAL };
+        assert_eq!(fs::read(&book).unwrap(), saved, "{point}");
+        drop(doc);
+        fs::remove_dir_all(base).unwrap();
+    }
+}
+
+/// A copy of unsaved changes gets its name while the app ends. The disk is slow, so the exit cannot wait for it:
+/// it gives nothing away, and the copy that is not in place yet never comes. One that begins after the exit
+/// makes not even its folder.
+#[cfg(unix)]
+#[test]
+fn a_copy_of_unsaved_changes_never_outlives_the_release() {
+    use super::installed::left_out;
+    const CHILD: &str = "EVB_TEST_COPY_AFTER_RELEASE";
+    const DRAFTS: &str = "drafts-1.json";
+    if let Some(base) = std::env::var_os(CHILD).map(PathBuf::from) {
+        let profile = base.join("profile-copy");
+        let owned = super::Ownership {
+            store: Some(super::installed::lock::StoreLock::new(&profile).unwrap()),
+            instance: crate::application::Instance::claim_for_test(&profile)
+                .unwrap()
+                .unwrap(),
+            activation: None,
+            unrecorded: Default::default(),
+        };
+        let _owned = owned.until_exit();
+        let drafts = base.join(DRAFTS);
+        let (waits, waiting) = std::sync::mpsc::channel();
+        let (store, late_drafts, opened) =
+            (base.join("store"), drafts.clone(), base.join("opened"));
+        let late = std::thread::spawn(move || {
+            hooks::on("move-hard-link", move || {
+                waits.send(()).unwrap();
+                wait_for(&opened);
+                Ok(())
+            });
+            assert!(left_out::keep_changes(&store, "book", DRAFTS, &late_drafts).is_err());
+            assert_eq!(fsio::list(&store.join("left-out")).unwrap(), [""; 0]);
+        });
+        waiting.recv().unwrap();
+        super::release_owned();
+        fs::write(base.join("released"), b"").unwrap();
+        late.join().unwrap();
+        let other = base.join("other-store");
+        assert!(left_out::keep_changes(&other, "book", DRAFTS, &drafts).is_err());
+        assert_eq!(fsio::list(&other).unwrap(), [""; 0]);
+        return;
+    }
+    let base = testing::scratch("copy-after-release");
+    for folder in ["profile-copy", "store", "other-store"] {
+        fs::create_dir(base.join(folder)).unwrap();
+    }
+    fs::write(base.join(DRAFTS), b"unsaved text").unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "store::tests::a_copy_of_unsaved_changes_never_outlives_the_release",
+        ])
+        .env(CHILD, &base)
+        .spawn()
+        .unwrap();
+    wait_for(&base.join("released"));
+    let next = super::installed::lock::StoreLock::new(&base.join("profile-copy"));
+    fs::write(base.join("opened"), b"").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(next.is_err(), "the store is given away under a change");
+    super::installed::lock::StoreLock::new(&base.join("profile-copy")).unwrap();
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// Waits for a file that the other process of a test writes.
+#[cfg(unix)]
+fn wait_for(file: &Path) {
+    let since = Instant::now();
+    while !file.exists() {
+        assert!(since.elapsed() < Duration::from_secs(60), "{file:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(unix)]
+const LATE_STEP: &str = "EVB_TEST_LATE_STEP";
+
+/// The old process of the tests below. It gives the store away while the system has the call after the
+/// point `step` of its Save, which happens only once the file `opened` is there.
+#[cfg(unix)]
+#[test]
+fn late_step_child() {
+    let Some(base) = std::env::var_os(LATE_STEP).map(PathBuf::from) else {
+        return;
+    };
+    let fixture = Fixture::at(base.clone());
+    let profile = base.join("profile-copy");
+    fs::create_dir_all(&profile).unwrap();
+    let owned = super::Ownership {
+        store: Some(super::installed::lock::StoreLock::new(&profile).unwrap()),
+        instance: crate::application::Instance::claim_for_test(&profile)
+            .unwrap()
+            .unwrap(),
+        activation: None,
+        unrecorded: Default::default(),
+    };
+    let _owned = owned.until_exit();
+    let step = fs::read_to_string(base.join("step")).unwrap();
+    let mut doc = fixture.open_from(&fixture.file("Book.pdf", ORIGINAL));
+    append(&mut doc, EDIT_A);
+    let (waits, waiting) = std::sync::mpsc::channel();
+    let late = std::thread::spawn(move || {
+        super::name_locks::begin(&profile);
+        if step != "s4-swap" {
+            hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
+        }
+        hooks::on(&step, move || {
+            waits.send(()).unwrap();
+            wait_for(&base.join("opened"));
+            Ok(())
+        });
+        assert!(save_fails(&mut doc));
+    });
+    waiting.recv().unwrap();
+    super::release_owned();
+    fs::write(fixture.base.join("released"), b"").unwrap();
+    late.join().unwrap();
+}
+
+/// Starts the process above and takes the store after it.
+#[cfg(unix)]
+fn after_a_late_step(label: &str, step: &str) -> (Fixture, std::process::Child) {
+    after_a_late_step_in(Fixture::new(label), step)
+}
+
+/// Waits until the process has done all of its exit but the last call.
+#[cfg(unix)]
+fn after_a_late_step_in(fixture: Fixture, step: &str) -> (Fixture, std::process::Child) {
+    fs::write(fixture.base.join("step"), step).unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "store::tests::late_step_child"])
+        .env(LATE_STEP, &fixture.base)
+        .spawn()
+        .unwrap();
+    wait_for(&fixture.base.join("released"));
+    let profile = fixture.base.join("profile-copy");
+    let next = crate::application::Instance::claim_for_test(&profile);
+    assert!(next.unwrap().is_some());
+    super::installed::lock::StoreLock::new(&profile).unwrap();
+    (fixture, child)
+}
+
+/// The old process is past its last question and the system has its call, but the drive has not done it yet.
+/// Nobody can take that back. So the next owner leaves the file and the record of the Save alone until it is
+/// done, and then settles the Save as it went.
+#[cfg(unix)]
+#[test]
+fn a_step_still_under_way_after_the_release_keeps_its_record_and_its_file() {
+    use super::{lease, name_locks};
+    let ways = ["s4-displace", "s4-swap"]
+        .into_iter()
+        .flat_map(|step| [(step, false), (step, true)]);
+    for (step, tries_to_save) in ways {
+        if step == "s4-swap" && !exchange_supported() {
+            continue;
+        }
+        let (fixture, mut child) =
+            after_a_late_step(&format!("under-way-{step}-{tries_to_save}"), step);
+        let profile = fixture.base.join("profile-copy");
+        name_locks::begin(&profile);
+        let book = fixture.files.join("Book.pdf");
+        let edited = concat(&[ORIGINAL, EDIT_A]);
+
+        let beside = fixture.beside();
+        let mut doc = fixture.reopen();
+        assert_eq!(current_bytes(&doc), edited);
+        assert!(doc.snapshot().pending_publish.is_some());
+        assert!(lease::is_left_locked(&book));
+        assert!(!lease::is_left_locked(&fixture.files.join("Other.pdf")));
+        // The Save can still change what it named after the file, and nobody can tell whose a random name is.
+        for helper in [
+            publication::displaced_path(&book),
+            replace::journal_path(&book),
+            replace::sibling_temp(&book),
+        ] {
+            assert!(lease::is_left_locked(&helper), "{helper:?}");
+        }
+        if tries_to_save {
+            assert!(save_fails(&mut doc));
+        }
+        assert_eq!(fixture.beside(), beside);
+        assert!(doc.take_kept_originals().is_empty());
+        drop(doc);
+
+        fs::write(fixture.base.join("opened"), b"").unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(!lease::is_left_locked(&book));
+        let mut doc = fixture.reopen();
+        assert!(doc.snapshot().pending_publish.is_none());
+        assert_eq!(current_bytes(&doc), edited);
+        let told = doc.take_kept_originals();
+        if step == "s4-swap" {
+            assert_eq!(fs::read(&book).unwrap(), edited);
+            assert_eq!(told.len(), 1);
+            assert_eq!(fs::read(&told[0].kept).unwrap(), ORIGINAL);
+        } else {
+            // It was moved aside and nothing took its place, so it is back.
+            assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+            assert!(told.is_empty());
+        }
+        if !tries_to_save {
+            assert_eq!(doc.state().dirty, step != "s4-swap");
+            append(&mut doc, EDIT_B);
+            assert_saved(&save(&mut doc));
+            let saved = concat(&[ORIGINAL, EDIT_A, EDIT_B]);
+            assert_eq!(fs::read(&book).unwrap(), saved);
+        }
+    }
+}
+
+/// The first one can hang, and nobody has given it up: the reader looks at the other one.
+#[test]
+fn a_second_step_on_a_file_is_refused_when_the_first_does_not_end() {
+    use super::{lease, reach::drills};
+    let fixture = Fixture::new("second-step");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let first = lease::lock_destination(&book).unwrap();
+    let (done, second) = std::sync::mpsc::channel();
+    let asked = book.clone();
+    std::thread::spawn(move || {
+        // Only for its short limit.
+        let _drive = drills::Dead::new(&asked.with_file_name("Elsewhere.pdf"));
+        let refused = lease::lock_destination(&asked).err();
+        let _ = done.send(refused.map(|error| error.kind()));
+    });
+    let refused = second.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(refused, Some(io::ErrorKind::TimedOut));
+    drop(first);
+    lease::lock_destination(&book).unwrap();
+}
+
+/// Another step in this app and a Save of another one wait for a slow copy as long as it gets on: here 64 KiB each
+/// 150 ms, so a whole MiB takes longer than either waits for a silent drive.
+#[test]
+fn a_second_step_waits_for_a_copy_that_gets_on() {
+    use super::{lease, name_locks, place, reach::drills};
+    let fixture = Fixture::new("slow-copy");
+    let book = fixture.file("Book.pdf", &vec![b'x'; 2 << 20]);
+    let state = fixture.base.join("locks");
+    fs::create_dir(&state).unwrap();
+    name_locks::begin(&state);
+    let first = lease::lock_destination(&book).unwrap();
+    let (done, others) = std::sync::mpsc::channel();
+    let (asked, locks, here) = (book.clone(), state.clone(), done.clone());
+    std::thread::spawn(move || {
+        name_locks::begin(&locks);
+        // Only for its short limit.
+        let _drive = drills::Dead::new(&asked.with_file_name("Elsewhere.pdf"));
+        let refused = lease::lock_destination(&asked).err();
+        let _ = here.send(("here", refused.map(|error| error.kind())));
+    });
+    let asked = book.clone();
+    std::thread::spawn(move || {
+        name_locks::begin(&state);
+        // Only the lock files, as another process has them.
+        let slots = place::slots(&[&asked]);
+        let refused = name_locks::take(slots.as_ref(), Duration::from_secs(2)).err();
+        let _ = done.send(("elsewhere", refused.map(|error| error.kind())));
+    });
+    fsio::NO_CLONE.set(true);
+    hooks::on("piece-copied", || {
+        // chance-ok: this is the slow drive
+        std::thread::sleep(Duration::from_millis(150));
+        Ok(())
+    });
+    fsio::copy_new(&book, &fixture.files.join("Copy.pdf")).unwrap();
+    hooks::clear();
+    fsio::NO_CLONE.set(false);
+    drop(first);
+    for _ in 0..2 {
+        let (who, refused) = others.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(refused, None, "{who}");
+    }
+    let copy = fs::read(fixture.files.join("Copy.pdf")).unwrap();
+    assert_eq!(copy, fs::read(&book).unwrap());
+}
+
+/// The system can tell only once that written bytes are lost. The last flush then succeeds, and the copy is not good.
+#[test]
+fn a_failed_flush_within_a_copy_is_never_a_good_save() {
+    let fixture = Fixture::new("lost-writeback");
+    let original = vec![b'x'; 512 << 10];
+    let book = fixture.file("Book.pdf", &original);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let is_copying = std::rc::Rc::new(std::cell::Cell::new(false));
+    let copies = is_copying.clone();
+    fsio::NO_CLONE.set(true);
+    hooks::on("piece-copied", move || {
+        copies.set(true);
+        Ok(())
+    });
+    let fails = is_copying.clone();
+    let failed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counts = failed.clone();
+    hooks::on("full-sync", move || {
+        if fails.get() && counts.get() == 0 {
+            counts.set(1);
+            return Err(io::Error::other("bytes lost"));
+        }
+        Ok(())
+    });
+    assert!(save_fails(&mut doc));
+    hooks::clear();
+    fsio::NO_CLONE.set(false);
+    assert_eq!(failed.get(), 1);
+    assert!(doc.state().dirty);
+    assert_eq!(fs::read(&book).unwrap(), original);
+    assert_eq!(fixture.beside(), ["Book.pdf"]);
+    assert_saved(&save(&mut doc));
+}
+
+/// The record of a replacement is a file. A folder that takes its name belongs to somebody else.
+#[test]
+fn the_end_of_a_replacement_removes_no_folder() {
+    let fixture = Fixture::new("journal-folder");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let target = fixture.file("Other.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("s4-in-place", || Err(io::Error::other(drill::Forced)));
+    let files = fixture.files.clone();
+    let kept = std::rc::Rc::new(std::cell::RefCell::new(PathBuf::new()));
+    let made = kept.clone();
+    hooks::on("s4-journal-displaced", move || {
+        let names = fsio::list(&files)?;
+        let journal = names
+            .iter()
+            .find(|name| name.ends_with(".evb-atomic-replace.json"));
+        let folder = files.join(journal.unwrap());
+        fs::remove_file(&folder)?;
+        fs::create_dir(&folder)?;
+        *made.borrow_mut() = folder.join("mine.txt");
+        fs::write(folder.join("mine.txt"), b"mine")
+    });
+    let _ = save_as(&mut doc, &target);
+    hooks::clear();
+    assert_eq!(fs::read(&*kept.borrow()).unwrap(), b"mine");
+}
+
+/// A document of another profile, with an edit of its own.
+#[cfg(unix)]
+fn elsewhere(store: &Store, id: &str, file: &Path) -> DocumentDirectory {
+    let name = file.file_name().unwrap().to_string_lossy();
+    let init = Init::Destination(file);
+    let mut doc =
+        DocumentDirectory::create(store, Name::File(&name), Some(id.into()), init).unwrap();
+    append(&mut doc, EDIT_B);
+    doc
+}
+
+fn save_a_copy_of(doc: &mut DocumentDirectory, base: &Path) -> Result<SaveResult, StoreError> {
+    let state = doc.state();
+    doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        save_as: Some(base),
+        save_as_expected: Expected::Fresh(None),
+        ..SaveOptions::default()
+    })
+}
+
+fn save_a_copy(doc: &mut DocumentDirectory, base: &Path) -> Result<PathBuf, StoreError> {
+    let saved = save_a_copy_of(doc, base)?;
+    assert_saved(&saved);
+    Ok(doc.state().destination.unwrap().into())
+}
+
+/// The process above has ended for its user, and the last step of its Save on Book.pdf still waits in the drive. It
+/// holds the lock of that name, or of every name where those of the names cannot be used. Another profile then
+/// writes no name that can be the same, whichever way it takes its own lock, and nothing of either is lost.
+#[cfg(unix)]
+#[test]
+fn two_profiles_never_write_one_name_whichever_locks_they_can_use() {
+    use super::name_locks::{self, COMMON, FOLDER};
+    use std::os::unix::fs::PermissionsExt as _;
+    for has_all in [false, true] {
+        let fixture = Fixture::new(&format!("two-profiles-{has_all}"));
+        let state = fixture.base.join("profile-copy");
+        let table = state.join(FOLDER);
+        fs::create_dir_all(&state).unwrap();
+        if has_all {
+            fs::write(&table, b"in the way").unwrap();
+        }
+        let (fixture, mut child) = after_a_late_step_in(fixture, "s4-displace");
+        name_locks::begin(&state);
+        let second = Store::open(&fixture.base.join("second")).unwrap();
+        let twin = fixture.base.join("twin");
+        fs::create_dir(&twin).unwrap();
+        // The same file, the same name under what could be another mount, and another name.
+        let files = [
+            fixture.files.join("Book.pdf"),
+            twin.join("BOOK.pdf"),
+            fixture.file("Other.pdf", ORIGINAL),
+        ];
+        fs::write(&files[1], ORIGINAL).unwrap();
+        let mut docs = ["book", "twin", "other"]
+            .iter()
+            .zip(&files)
+            .map(|(id, file)| elsewhere(&second, id, file))
+            .collect::<Vec<_>>();
+        let beside = fixture.beside();
+        let is_refused = |doc: &mut DocumentDirectory, file: &Path, at: &str| {
+            assert!(save_fails(doc), "{at}");
+            assert!(doc.state().dirty, "{at}");
+            assert_eq!(fs::read(file).unwrap(), ORIGINAL, "{at}");
+            assert_eq!(fixture.beside(), beside, "{at}");
+        };
+
+        if has_all {
+            fs::remove_file(&table).unwrap();
+        }
+        for (doc, file) in docs.iter_mut().zip(&files).take(2) {
+            is_refused(doc, file, "by its name");
+        }
+        if has_all {
+            is_refused(&mut docs[2], &files[2], "all names are taken");
+        }
+        // The other order: this one needs all names.
+        if table.exists() {
+            fs::rename(&table, state.join("away")).unwrap();
+        }
+        fs::write(&table, b"in the way").unwrap();
+        for (doc, file) in docs.iter_mut().zip(&files) {
+            is_refused(doc, file, "by all names");
+        }
+        // No lock at all can be used. Only a name that nobody can know is written.
+        let common = state.join(COMMON);
+        fs::set_permissions(&common, fs::Permissions::from_mode(0o0)).unwrap();
+        let is_unusable = fs::File::open(&common).is_err();
+        if is_unusable {
+            is_refused(&mut docs[2], &files[2], "without a lock");
+            let refused = super::lease::lock_destination(&files[2]).err().unwrap();
+            assert_eq!(name_locks::unknown(&refused), Some(&*state));
+        }
+        let mut copied = elsewhere(&second, "copied", &files[0]);
+        let copy = save_a_copy(&mut copied, &twin.join("Book.pdf")).unwrap();
+        let edited = concat(&[ORIGINAL, EDIT_B]);
+        assert_eq!(fs::read(&copy).unwrap(), edited);
+        // It is a known name from now on.
+        append(&mut copied, EDIT_A);
+        assert!(save_fails(&mut copied));
+        assert_eq!(fs::read(&copy).unwrap(), edited);
+        fs::set_permissions(&common, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::remove_file(&table).unwrap();
+        // With the lock there and all names taken it works too.
+        let next = save_a_copy(&mut copied, &twin.join("Book.pdf")).unwrap();
+        assert_ne!(next, copy);
+        assert_eq!(fs::read(&next).unwrap(), concat(&[&edited, EDIT_A]));
+        assert_eq!(fs::read(&files[1]).unwrap(), ORIGINAL);
+        assert_eq!(fixture.beside(), beside);
+
+        // The file and the record of the first are as they were, and its Save ends as it would have alone.
+        fs::write(fixture.base.join("opened"), b"").unwrap();
+        assert!(child.wait().unwrap().success());
+        let mut first = fixture.reopen();
+        assert!(first.snapshot().pending_publish.is_none());
+        assert_eq!(current_bytes(&first), concat(&[ORIGINAL, EDIT_A]));
+        assert!(first.state().dirty && first.take_kept_originals().is_empty());
+        for (doc, file) in docs.iter_mut().zip(&files) {
+            assert_saved(&save(doc));
+            assert_eq!(fs::read(file).unwrap(), edited);
+        }
+    }
+}
+
+/// A drive that hangs does not keep another file from being saved.
+#[cfg(unix)]
+#[test]
+fn another_file_is_saved_while_a_save_hangs_in_its_drive() {
+    let (fixture, mut child) = after_a_late_step("other-saved", "s4-displace");
+    super::name_locks::begin(&fixture.base.join("profile-copy"));
+    let second = Store::open(&fixture.base.join("second")).unwrap();
+    let other = fixture.file("Other.pdf", ORIGINAL);
+    assert_saved(&save(&mut elsewhere(&second, "other", &other)));
+    assert_eq!(fs::read(&other).unwrap(), concat(&[ORIGINAL, EDIT_B]));
+    fs::write(fixture.base.join("opened"), b"").unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+/// Another file gets the made-up name at the last moment, on a volume with and without a step that replaces nothing.
+#[test]
+fn a_copy_never_replaces_a_file_that_appears_at_the_last_moment() {
+    for can_create in [true, false] {
+        let fixture = Fixture::new(&format!("copy-arrival-{can_create}"));
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        if !can_create {
+            refuse_moves(&["move-hard-link", "move-exclusive-rename"]);
+        }
+        let record = fixture.doc_dir().join(manifest::MANIFEST_NAME);
+        let arrived = std::rc::Rc::new(std::cell::RefCell::new(PathBuf::new()));
+        let seen = arrived.clone();
+        hooks::on("s4-checked", move || {
+            let record: Value = serde_json::from_slice(&fs::read(&record)?)?;
+            let name = record["pendingPublish"]["destination"].as_str().unwrap();
+            *seen.borrow_mut() = name.into();
+            fs::write(name, EXTERNAL)
+        });
+        let refused = save_a_copy(&mut doc, &book);
+        hooks::clear();
+        assert!(matches!(refused, Err(StoreError::NameTaken)), "{refused:?}");
+        let arrived = arrived.borrow().clone();
+        assert_ne!(arrived, book);
+        assert_eq!(fs::read(&arrived).unwrap(), EXTERNAL);
+        assert_eq!(fs::read(&book).unwrap(), ORIGINAL);
+        assert!(doc.state().dirty);
+        // The next try has another name.
+        let copy = save_a_copy(&mut doc, &book).unwrap();
+        assert_ne!(copy, arrived);
+        assert_eq!(fs::read(&copy).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+        assert_eq!(fs::read(&arrived).unwrap(), EXTERNAL);
+    }
+}
+
+/// The state folder can be on a drive of its own, which does not answer.
+#[test]
+fn a_lock_whose_drive_is_silent_ends_in_time_and_counts_as_unusable() {
+    use super::{lease, name_locks, reach::drills};
+    let fixture = Fixture::new("locks-silent");
+    let state = fixture.base.join("state");
+    name_locks::begin(&state);
+    let drive = drills::Dead::new(&state);
+    let since = Instant::now();
+    let refused = lease::lock_destination(&fixture.files.join("Book.pdf"));
+    assert_eq!(name_locks::unknown(&refused.err().unwrap()), Some(&*state));
+    let (_, lock) = lease::fresh(&fixture.files.join("Book.pdf")).unwrap();
+    assert!(lock.is_none());
+    // chance-ok: an end in time is what is tested, with a drive that never answers
+    assert!(since.elapsed() < Duration::from_secs(20));
+    drive.answer();
+    drills::next_start(&state);
+    lease::lock_destination(&fixture.files.join("Book.pdf")).unwrap();
+}
+
+#[cfg(unix)]
+const AT_ONCE: &str = "EVB_TEST_AT_ONCE";
+#[cfg(unix)]
+const ROUNDS: usize = 300;
+
+/// Takes the same file again and again, as fast as it can.
+#[cfg(unix)]
+#[test]
+fn at_once_child() {
+    if let Some(base) = std::env::var_os(AT_ONCE).map(PathBuf::from) {
+        assert_eq!(take_at_once(&base, "child", "parent"), ROUNDS);
+    }
+}
+
+/// How often this process got the file. Never while the other one had it.
+#[cfg(unix)]
+fn take_at_once(base: &Path, me: &str, other: &str) -> usize {
+    use super::{lease, name_locks};
+    name_locks::begin(&base.join("state"));
+    fs::write(base.join(me), b"").unwrap();
+    wait_for(&base.join(other));
+    let (file, taken) = (base.join("Book.pdf"), base.join("taken"));
+    let mut got = 0;
+    for _ in 0..ROUNDS {
+        if let Ok(_lock) = lease::lock_destination(&file) {
+            got += 1;
+            fs::File::create_new(&taken).expect("the other process has the file too");
+            std::thread::yield_now();
+            fs::remove_file(&taken).unwrap();
+        }
+    }
+    got
+}
+
+/// Each waits for the other, so both get the file every time.
+#[cfg(unix)]
+#[test]
+fn two_processes_never_have_one_file_at_once_and_none_goes_without_it() {
+    let fixture = Fixture::new("at-once");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "store::tests::at_once_child"])
+        .env(AT_ONCE, &fixture.base)
+        .spawn()
+        .unwrap();
+    let got = take_at_once(&fixture.base, "parent", "child");
+    assert!(child.wait().unwrap().success());
+    assert_eq!(got, ROUNDS);
+}
+
+/// The short name that Windows gives a file leads to the long one, which the file keeps after a Save.
+#[cfg(windows)]
+#[test]
+fn a_save_by_the_short_name_keeps_the_long_one() {
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let fixture = Fixture::new("short-name");
+    let long = PathBuf::from(resolved(&fixture.file("A long name.pdf", ORIGINAL)));
+    let path = super::fsio::wide(&long).unwrap();
+    let mut short = [0u16; 1024];
+    // SAFETY: the path ends with a zero, and the buffer has the length that is given.
+    let length = unsafe { GetShortPathNameW(path.as_ptr(), short.as_mut_ptr(), 1024) };
+    assert!((1..1024).contains(&length), "{length}");
+    let short = PathBuf::from(String::from_utf16_lossy(&short[..length as usize]));
+    let short = long.with_file_name(short.file_name().unwrap());
+    // Without one this test would prove nothing, so it does not pass there.
+    assert_ne!(
+        short, long,
+        "the volume of the temporary folder gives no short names"
+    );
+    assert_eq!(resolved(&short), long.to_string_lossy());
+    let slots = super::place::slots(&[&short]).unwrap();
+    assert_eq!(slots.len(), 2);
+    assert!(slots.is_superset(&super::place::slots(&[&long]).unwrap()));
+    let mut doc = fixture.open_from(&short);
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fixture.beside(), ["A long name.pdf"]);
+    assert_eq!(fs::read(&long).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+/// The folder answers from memory, and its list never comes.
+#[test]
+fn a_look_for_what_a_save_left_has_a_plain_limit() {
+    use super::{publication, reach::drills};
+    let fixture = Fixture::new("left-silent");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    assert!(!publication::may_have_left(book.to_str().unwrap(), None));
+    let drive = drills::Dead::in_reads(&fixture.files);
+    let since = std::time::Instant::now();
+    assert!(publication::may_have_left(book.to_str().unwrap(), None));
+    // chance-ok: an end in time is what is tested, with a drive that never answers
+    assert!(since.elapsed() < Duration::from_secs(8));
+    // The next one in that folder does not wait again.
+    let since = std::time::Instant::now();
+    assert!(publication::may_have_left(book.to_str().unwrap(), None));
+    // chance-ok: no second wait is what is tested; one takes 2 s
+    assert!(since.elapsed() < Duration::from_secs(1));
+    drive.answer();
+    drills::next_start(&fixture.files);
 }

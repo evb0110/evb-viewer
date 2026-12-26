@@ -4,7 +4,7 @@
 //! does; a Save of the document waits while it applies.
 use super::{SharedDocument, session};
 use crate::{
-    jobs,
+    jobs::{self, files},
     ocr::{
         chooser::Pages,
         run::{self, Event, Finish, Request},
@@ -129,30 +129,34 @@ impl SharedDocument {
                     }
                 };
                 // Adoption: the store commits the copy if the bytes it read are still current.
-                let Ok(Some((edits, revision, notes))) = this.update(cx, |document, cx| {
+                let Ok(Some((edits, revision, notes, place))) = this.update(cx, |document, cx| {
                     let mut edits = document.edits.clone()?;
                     edits.review = document.review.snapshot();
                     document.ocr.status = Status::Applying;
                     session::log(json!({"event": "ocr-applying"}), cx);
                     cx.notify();
-                    Some((edits, document.revision.clone(), document.notes.clone()))
+                    let place = document.destination();
+                    Some((
+                        edits,
+                        document.revision.clone(),
+                        document.notes.clone(),
+                        place,
+                    ))
                 }) else {
                     return;
                 };
                 let (candidate, outline) = candidate;
                 let stopped = handle.clone();
                 let basis = basis.clone();
-                let committed = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let result =
-                            edits.adopt_ocr(&basis, &revision, candidate.path(), &notes, &|| {
-                                stopped.cancelled()
-                            });
-                        drop(candidate);
-                        result
-                    })
-                    .await;
+                let committed = files::run(place, cx.background_executor(), move || {
+                    let result =
+                        edits.adopt_ocr(&basis, &revision, candidate.path(), &notes, &|| {
+                            stopped.cancelled()
+                        });
+                    drop(candidate);
+                    result
+                })
+                .await;
                 let _ = this.update(cx, |document, cx| match committed {
                     Ok(adopted) => document.ocr_committed(&run, adopted, outline, cx),
                     Err(error) if error.code == "cancelled" => {
@@ -199,9 +203,10 @@ impl SharedDocument {
         cx.notify();
         let revision = self.revision.clone();
         let notes = self.notes.clone();
-        let committed = cx
-            .background_executor()
-            .spawn(async move { edits.correct_ocr(&basis, &revision, &page, &correction, &notes) });
+        let place = self.destination();
+        let committed = files::run(place, cx.background_executor(), move || {
+            edits.correct_ocr(&basis, &revision, &page, &correction, &notes)
+        });
         Some(cx.spawn(async move |this, cx| {
             let committed = committed.await;
             this.update(cx, |document, cx| {
@@ -234,7 +239,8 @@ impl SharedDocument {
     ) {
         if let Some(edits) = &mut self.edits {
             edits.ocr_adopted(adopted);
-            self.working = edits.working().map(Arc::new);
+            let projection = edits.projection();
+            self.adopt_projection(projection);
         }
         self.advance_generation(None);
         self.drafts.stored = None;

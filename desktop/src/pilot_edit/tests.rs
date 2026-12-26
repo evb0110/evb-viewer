@@ -544,6 +544,29 @@ fn a_press_finds_the_topmost_annotation_of_its_page() {
 }
 
 #[test]
+fn a_note_date_without_a_time_zone_keeps_its_written_time() {
+    let mut imported: Value = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
+    let note = imported
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["kind"] == "note")
+        .unwrap();
+    // Both say 14:00 on 15 June 2026. Only the second says UTC.
+    let created = 1_781_532_000_000_i64;
+    let modified = created;
+    note["createdAt"] = created.into();
+    note["modifiedAt"] = modified.into();
+    note["zonelessDates"] = json!(["createdAt"]);
+    let entity = kinds::from_parse(note).unwrap();
+    let read = entity.fields["createdAt"].as_i64().unwrap();
+    let shown = crate::local_time::local_datetime(read).unwrap();
+    assert_eq!(shown.to_string(), "2026-06-15T14:00:00");
+    assert_eq!(entity.fields["modifiedAt"], modified);
+    assert!(!entity.fields.contains_key("zonelessDates"));
+}
+
+#[test]
 fn moving_imported_text_keeps_its_paint_until_an_edit_or_resize() {
     for inline in [true, false] {
         let scratch = Scratch::create().unwrap();
@@ -4021,6 +4044,120 @@ fn undo_of_a_file_change_waits_for_a_worker_off_the_ui_thread() {
     assert!(edits.can_redo() && !edits.dirty());
 }
 
+/// A worker holds the directory for as long as a drive takes. The window thread draws, begins a Save and closes
+/// the document meanwhile.
+#[test]
+fn the_window_thread_never_waits_for_the_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let mut edits = with_file_entry(root.path());
+    let document = edits.document.clone();
+    let before = edits.projection();
+    let token = document.shown().token;
+    let held = document.hold();
+    let now = edits.projection();
+    assert_eq!(now.destination, before.destination);
+    assert_eq!(now.directory, before.directory);
+    assert_eq!(now.version, before.version);
+    let path = |working: Option<store::lease::ReadLease>| working.map(|lease| lease.path.clone());
+    let working = path(before.working);
+    assert!(working.is_some());
+    assert_eq!(path(now.working), working);
+    assert_eq!(path(edits.working()), working);
+    assert!(!edits.is_away());
+    assert_eq!(document.shown().token, token);
+    assert!(edits.begin_save(None, "", Arc::from([]), false).is_ok());
+    drop(held);
+    assert_eq!(path(edits.working()), working);
+}
+
+/// The last view closes while the first draft still waits for the drive. Whoever makes the directory then
+/// removes it.
+#[test]
+fn a_document_closed_during_its_first_draft_leaves_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source.pdf");
+    std::fs::write(&source, ORIGINAL).unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    let revision = engine::file_revision(&source).unwrap();
+    let mut held = edits.document.hold();
+    let (kept, unsettled) = edits.close(true).unwrap();
+    assert!(kept.is_empty() && unsettled.is_none());
+    ensure_directory(&mut held, &edits.document, &source, &revision).unwrap();
+    assert_eq!(store.document_ids().unwrap().len(), 1);
+    drop(held);
+    assert!(store.document_ids().unwrap().is_empty());
+    assert!(edits.projection().directory.is_none());
+}
+
+/// A Save whose outcome is not known closes without a look at the drive. The next start settles it: discarded
+/// work is gone and the replaced version stays beside the file, and work nobody discarded comes back.
+#[test]
+fn closing_after_an_unsettled_save_leaves_the_drive_to_the_next_start() {
+    use crate::store::{
+        drill::{Forced, testing},
+        reach::{self, drills},
+    };
+    use crate::workspace::checkpoint::{Checkpoints, holds_unsaved_work};
+    for discarded in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let mut edits = with_file_entry(root.path());
+        // In the first case the new bytes took the name, in the other one they did not.
+        let points: &[&str] = match discarded {
+            true => &["s4-exchange", "move-write-through", "move-linked"],
+            false => &["s4-exchange", "s4-displaced"],
+        };
+        for point in points {
+            testing::on(point, || Err(std::io::Error::other(Forced)));
+        }
+        let failed = edits.save(None, "", &[]);
+        testing::clear();
+        assert_eq!(failed.unwrap_err().code, "publication");
+        let store = edits.document.store.clone().unwrap();
+        let id = edits.projection().directory.unwrap();
+        let file = edits.projection().destination;
+        let is_settled = || {
+            let manifest = store
+                .root()
+                .join("documents")
+                .join(&id)
+                .join("manifest.json");
+            let manifest = std::fs::read(manifest).unwrap();
+            store::manifest::decode_bytes(&manifest)
+                .unwrap()
+                .is_settled()
+        };
+        assert!(!is_settled());
+
+        let drive = drills::Dead::new(&file);
+        let (kept, unsettled) = edits.close(discarded).unwrap();
+        assert!(kept.is_empty());
+        assert_eq!(
+            unsettled.map(|it| it.file()),
+            discarded.then(|| file.clone())
+        );
+        drop(edits);
+        assert!(!is_settled());
+
+        let start = || Checkpoints::new(store.clone()).plan_claim().unwrap();
+        assert!(reach::is_silent(&file));
+        let offered = usize::from(!discarded);
+        assert_eq!(start().documents(), offered);
+        assert!(!is_settled());
+        drive.answer();
+        drills::next_start(&file);
+        let claim = start();
+        assert_eq!(claim.documents(), offered);
+        assert_eq!(holds_unsaved_work(store.root(), &id), !discarded);
+        assert_eq!(store.document_ids().unwrap().len(), offered);
+        assert_eq!(claim.kept_originals.len(), usize::from(discarded));
+        if discarded {
+            let kept = std::fs::read(&claim.kept_originals[0].kept).unwrap();
+            assert_eq!(kept, ORIGINAL);
+        }
+    }
+}
+
 /// An OCR result the store holds and the history does not yet: Undo would cross the wrong entry.
 #[test]
 fn undo_before_a_committed_result_is_recorded_can_be_tried_again() {
@@ -4483,6 +4620,317 @@ fn recovered_metadata_waits_until_the_catalog_can_be_read() {
     assert_eq!(edits.metadata().opening, changed.opening);
     let shown = edits.metadata().bookmarks.as_ref().unwrap();
     assert_eq!(shown[0]["title"], "Level 0");
+    drop(edits);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Unsaved work that is whole in the store opens while the drive of its file is silent. A plain Save writes
+/// nothing then and works once the drive answers; Save As works at once.
+#[test]
+fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
+    use crate::store::reach::{self, drills};
+    // Where the first Save goes, and what another program did to the file before its drive answers again.
+    for case in ["elsewhere", "untouched", "changed", "removed"] {
+        let elsewhere = case == "elsewhere";
+        let root = store::testing::scratch(&format!("silent-save-{case}"));
+        let store = Store::open(&root.join("store")).unwrap();
+        let source = root.join("far.pdf");
+        std::fs::write(&source, b"%PDF-1.4\n").unwrap();
+        let mut directory = DocumentDirectory::create(
+            &store,
+            Name::File("far.pdf"),
+            None,
+            Init::Destination(&source),
+        )
+        .unwrap();
+        directory
+            .mutate(None, Mutation::new(Change::Append(b"an edit\n")))
+            .unwrap();
+        let id = directory.id().to_owned();
+        // As the store spells it: Windows can have a short name for a folder on the way.
+        let source = PathBuf::from(directory.snapshot().destination.clone().unwrap());
+        drop(directory);
+        let edited = b"%PDF-1.4\nan edit\n";
+
+        let drive = drills::Dead::new(&source);
+        assert!(reach::is_silent(&source));
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (edits, _) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+        assert!(edits.is_away() && edits.dirty());
+        assert!(!edits.changed_since_crash() && !edits.on_earlier_version());
+        let shown = edits.working().unwrap();
+        assert_eq!(std::fs::read(&shown.path).unwrap(), edited);
+
+        let save = |save_as: Option<&Path>| save_as_it_is(&edits, save_as);
+        assert_eq!(save(None).unwrap_err(), "drive-silent");
+        assert_eq!(std::fs::read(&source).unwrap(), b"%PDF-1.4\n");
+        if elsewhere {
+            let other = root.join("near.pdf");
+            assert_eq!(save(Some(&other)), Ok(()));
+            assert_eq!(std::fs::read(&other).unwrap(), edited);
+            assert_eq!(std::fs::read(&source).unwrap(), b"%PDF-1.4\n");
+        }
+        let others = b"%PDF-1.4\nof another program\n";
+        match case {
+            "changed" => std::fs::write(&source, others).unwrap(),
+            "removed" => std::fs::remove_file(&source).unwrap(),
+            _ => {}
+        }
+        drive.answer();
+        match case {
+            "untouched" => {
+                assert_eq!(save(None), Ok(()));
+                assert_eq!(std::fs::read(&source).unwrap(), edited);
+            }
+            "changed" | "removed" => {
+                // The drive answers, so a second try is no different from the first.
+                for _ in 0..2 {
+                    assert_eq!(save(None).unwrap_err(), "conflict", "{case}");
+                    let now = std::fs::read(&source).ok();
+                    assert_eq!(now, (case == "changed").then(|| others.to_vec()));
+                }
+                let other = root.join("near.pdf");
+                assert_eq!(save(Some(&other)), Ok(()), "{case}");
+                assert_eq!(std::fs::read(&other).unwrap(), edited);
+            }
+            _ => {}
+        }
+        drills::next_start(&source);
+        drop(shown);
+        drop(edits);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// The drive goes silent while the document is open. Nobody has asked it since.
+#[test]
+fn a_save_elsewhere_does_without_a_drive_that_went_silent_meanwhile() {
+    use crate::store::reach::{self, drills};
+    for has_copy in [true, false] {
+        let root = store::testing::scratch(&format!("went-silent-{has_copy}"));
+        let store = Store::open(&root.join("store")).unwrap();
+        let source = root.join("far.pdf");
+        std::fs::write(&source, b"%PDF-1.4\n").unwrap();
+        let mut directory = DocumentDirectory::create(
+            &store,
+            Name::File("far.pdf"),
+            None,
+            Init::Destination(&source),
+        )
+        .unwrap();
+        if has_copy {
+            directory
+                .mutate(None, Mutation::new(Change::Append(b"an edit\n")))
+                .unwrap();
+        }
+        let source = PathBuf::from(directory.snapshot().destination.clone().unwrap());
+        let (edits, _) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+        assert!(!edits.is_away());
+
+        let drive = drills::Dead::new(&source);
+        let near = root.join("near.pdf");
+        let saved = save_as_it_is(&edits, Some(&near));
+        assert!(reach::is_known_silent(&source));
+        if has_copy {
+            assert_eq!(saved, Ok(()));
+            assert_eq!(std::fs::read(&near).unwrap(), b"%PDF-1.4\nan edit\n");
+        } else {
+            // Only the drive has the bytes. The refusal comes at once and writes nothing.
+            assert_eq!(saved.unwrap_err(), "drive-silent");
+            assert!(!near.exists());
+        }
+        drive.answer();
+        drills::next_start(&source);
+        drop(edits);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// A Save of `edits` that adds nothing to the working copy.
+fn save_as_it_is(edits: &PilotEdit, save_as: Option<&Path>) -> Result<(), String> {
+    let mut history = edits.history.clone();
+    let pending = Arc::make_mut(&mut history).begin_save(None);
+    let during = DuringSave::new(edits.clone());
+    let mut slot = edits.document.directory.lock().unwrap();
+    let (_, result, _) = publish(
+        slot.as_mut().unwrap(),
+        &edits.document,
+        save_as,
+        Expected::Any,
+        &[],
+        (&[], &mut Vec::new()),
+        &[],
+        &serde_json::Map::new(),
+        (&pending, &during),
+        &[],
+        false,
+        false,
+    );
+    result.map(drop).map_err(|error| error.code)
+}
+
+/// The start gave up a recovery that waited for a drive, and opened the same work without it. When the
+/// first one goes on, it finds what the running app has made of that work since.
+#[test]
+fn a_recovery_that_goes_on_late_leaves_the_work_the_app_uses_now() {
+    use crate::store::reach::{self, drills};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn files(dir: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files(&path, found);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                found.insert(path, bytes);
+            }
+        }
+    }
+
+    for case in ["open", "saved elsewhere", "closed"] {
+        let root = store::testing::scratch("late-recovery");
+        let store = Store::open(&root.join("store")).unwrap();
+        let source = root.join("far.pdf");
+        std::fs::write(&source, b"%PDF-1.4\n").unwrap();
+        let mut directory = DocumentDirectory::create(
+            &store,
+            Name::File("far.pdf"),
+            None,
+            Init::Destination(&source),
+        )
+        .unwrap();
+        directory
+            .mutate(None, Mutation::new(Change::Append(b"an edit\n")))
+            .unwrap();
+        let id = directory.id().to_owned();
+        // As the store spells it: Windows can have a short name for a folder on the way.
+        let source = PathBuf::from(directory.snapshot().destination.clone().unwrap());
+        let home = directory.path("");
+        drop(directory);
+
+        let drive = drills::Dead::in_reads(&source);
+        let ended = Arc::new(AtomicUsize::new(0));
+        let (edits, _) = {
+            let (id, source, ended) = (id.clone(), source.clone(), ended.clone());
+            store
+                .on_drive(&id.clone(), move |store| {
+                    let found = DocumentDirectory::open(store, &id)
+                        .map_err(|error| Unrecovered::from(error.to_string()))
+                        .and_then(|directory| {
+                            PilotEdit::recover(source.clone(), store, directory, "tab", |_| None)
+                        });
+                    ended.fetch_add(1, Ordering::SeqCst);
+                    found
+                })
+                .unwrap()
+        };
+        assert!(edits.is_away() && edits.dirty());
+        assert_eq!(ended.load(Ordering::SeqCst), 1);
+        if case != "open" {
+            assert_eq!(save_as_it_is(&edits, Some(&root.join("near.pdf"))), Ok(()));
+        }
+        let mut kept = None;
+        if case == "closed" {
+            let directory = edits.document.directory.lock().unwrap().take().unwrap();
+            directory.clean_up().unwrap();
+            assert!(!home.exists());
+        } else {
+            // A step the app is in the middle of: a longer working copy and a new revision, which no
+            // manifest names yet. A start removes both.
+            let shown = {
+                let directory = edits.document.directory.lock().unwrap();
+                directory.as_ref().unwrap().lease_current().unwrap()
+            };
+            let mut current = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&shown.path)
+                .unwrap();
+            std::io::Write::write_all(&mut current, b"the next edit\n").unwrap();
+            std::fs::write(home.join("r9.pdf"), b"%PDF-1.4\nthe next revision\n").unwrap();
+            kept = Some(shown);
+        }
+        let mut before = BTreeMap::new();
+        files(&root, &mut before);
+
+        drive.answer();
+        let since = std::time::Instant::now();
+        while !reach::ask_again(std::slice::from_ref(&source)) {
+            assert!(since.elapsed() < Duration::from_secs(30), "{case}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(ended.load(Ordering::SeqCst), 2, "{case}");
+        let mut after = BTreeMap::new();
+        files(&root, &mut after);
+        assert!(before == after, "{case}: {:?}", after.keys());
+        drills::next_start(&source);
+        drop(kept);
+        drop(edits);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// A step of the start still waits in the drive with the lock of the file. What it asked for can happen at
+/// any moment, so nothing may be written to that name until it has ended.
+#[test]
+fn a_save_is_refused_while_an_earlier_step_waits_in_the_drive_of_its_file() {
+    use crate::store::{
+        lease,
+        reach::{self, drills},
+    };
+    let root = store::testing::scratch("left-lock");
+    let store = Store::open(&root.join("store")).unwrap();
+    let folder = root.join("drive");
+    std::fs::create_dir(&folder).unwrap();
+    let source = folder.join("far.pdf");
+    std::fs::write(&source, b"%PDF-1.4\n").unwrap();
+    let near = root.join("near.pdf");
+    std::fs::write(&near, b"%PDF-1.4\n").unwrap();
+    let mut directory = DocumentDirectory::create(
+        &store,
+        Name::File("near.pdf"),
+        None,
+        Init::Destination(&near),
+    )
+    .unwrap();
+    directory
+        .mutate(None, Mutation::new(Change::Append(b"an edit\n")))
+        .unwrap();
+    let (edits, _) = PilotEdit::recover(near.clone(), &store, directory, "tab", |_| None).unwrap();
+
+    let drive = drills::Dead::in_copies(&source);
+    let asked = source.clone();
+    let found = reach::work(std::slice::from_ref(&source), move || {
+        let _lock = lease::lock_destination(&asked).unwrap();
+        drills::copy(&asked);
+    });
+    assert!(found.is_none());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&folder, root.join("other-name")).unwrap();
+    let mut spellings = vec![source.clone(), root.join("other-name").join("far.pdf")];
+    // Making a link needs a right on Windows that not every user has.
+    spellings.truncate(if cfg!(unix) { 2 } else { 1 });
+    for name in &spellings {
+        let refused = save_as_it_is(&edits, Some(name));
+        assert_eq!(refused.unwrap_err(), "drive-silent", "{name:?}");
+        // Whoever comes without asking first is refused by the lock, and does not wait for it.
+        assert!(lease::lock_destination(name).is_err());
+    }
+    assert_eq!(std::fs::read(&source).unwrap(), b"%PDF-1.4\n");
+    // Any other file can be saved.
+    assert_eq!(save_as_it_is(&edits, None), Ok(()));
+
+    drive.answer();
+    let since = std::time::Instant::now();
+    while lease::is_left_locked(&source) || !reach::ask_again(std::slice::from_ref(&source)) {
+        assert!(since.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(save_as_it_is(&edits, Some(&source)), Ok(()));
+    assert_eq!(std::fs::read(&source).unwrap(), b"%PDF-1.4\nan edit\n");
+    drills::next_start(&source);
     drop(edits);
     std::fs::remove_dir_all(root).unwrap();
 }

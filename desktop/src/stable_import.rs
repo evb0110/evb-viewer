@@ -1815,7 +1815,9 @@ fn copy_verified_model(
         return ModelCopyOutcome::Skipped;
     }
 
-    if fsio::retry_windows(|| fs::rename(&temp, dest)).is_err() {
+    let placed = crate::store::gate::write()
+        .and_then(|_write| fsio::retry_windows(|| fs::rename(&temp, dest)));
+    if placed.is_err() {
         let _ = fs::remove_file(&temp);
         return ModelCopyOutcome::Retryable;
     }

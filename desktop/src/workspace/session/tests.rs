@@ -9,6 +9,7 @@ use gpui::AppContext;
 mod ahead;
 mod assistant_save;
 mod pictures;
+mod quit_in_front;
 mod recovery;
 mod scan_results;
 mod unknown_place;
@@ -2348,6 +2349,7 @@ fn kept_original_notice_shows_on_open_until_dismissed(cx: &mut gpui::TestAppCont
             .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
             .unwrap();
     });
+    cx.run_until_parked();
     assert_eq!(crate::store::kept_notices::find(&root, &pdf), [failed]);
 
     // The Save names all the copies, each until its own notice is closed.
@@ -5799,7 +5801,7 @@ fn opening_in_a_new_tab_keeps_the_view_it_came_from(cx: &mut gpui::TestAppContex
     gpui::TestAppContext::update(&view, |cx| {
         let path = root.join("locked.pdf");
         std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-        crate::workspace::session::open_prepared(path, true, cx);
+        crate::workspace::session::open_prepared(path, None, true, cx);
         let tabs = handle.read(cx).unwrap().agent_tabs().1;
         assert_eq!(tabs.len(), 5, "a prepared open starts in a separate tab");
         assert!(tabs.iter().any(|tab| tab.0 == &start));
@@ -10694,7 +10696,8 @@ fn r17_1_shared_chrome_isolates_renders_and_binds_directly_to_active_pane(
         (wn, a, b, tb, sb)
     };
 
-    // 1. Scroll active Pane A: WorkspaceWindow gets 0 notifies, inactive Pane B gets 0 renders.
+    // 1. Scroll within page 1 of active Pane A: WorkspaceWindow gets 0 notifies,
+    //    inactive Pane B gets 0 renders, and unchanged shared chrome stays cached.
     let (wn0, a0, b0, tb0, sb0) = snap(&mut view);
     view.update(|_, cx| {
         viewer_a.update(cx, |v, cx| v.scroll_for_test(120., cx));
@@ -10707,8 +10710,44 @@ fn r17_1_shared_chrome_isolates_renders_and_binds_directly_to_active_pane(
         b1, b0,
         "scrolling Pane A must not re-render inactive Pane B"
     );
-    assert!(tb1 > tb0, "shared toolbar observes active Pane A");
-    assert!(sb1 > sb0, "shared status bar observes active Pane A");
+    assert_eq!(
+        tb1, tb0,
+        "within-page scroll must keep shared toolbar cached"
+    );
+    assert_eq!(
+        sb1, sb0,
+        "within-page scroll must keep shared status bar cached"
+    );
+
+    // 1b. Turn to page 2 in active Pane A: shared toolbar updates its page indicator while
+    //     shared status bar (unchanged zoom and file metrics) stays cached.
+    view.update(|window, cx| {
+        viewer_a.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::NextPage,
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (wn1b, a1b, b1b, tb1b, sb1b) = snap(&mut view);
+    assert_eq!(
+        wn1b, wn1,
+        "turning page in Pane A must not notify WorkspaceWindow"
+    );
+    assert!(a1b > a1, "active Pane A must render on page turn");
+    assert_eq!(
+        b1b, b1,
+        "turning page in Pane A must not re-render inactive Pane B"
+    );
+    assert!(tb1b > tb1, "shared toolbar must update on page turn");
+    assert_eq!(
+        sb1b, sb1,
+        "uniform-page turn must keep shared status bar cached"
+    );
+    assert_eq!(view.read(|cx| viewer_a.read(cx).page_for_test()), 2);
 
     // 2. Change tool / zoom in active Pane A: acts only on Pane A, 0 notifies on WorkspaceWindow,
     //    0 renders on inactive Pane B.
@@ -10727,16 +10766,16 @@ fn r17_1_shared_chrome_isolates_renders_and_binds_directly_to_active_pane(
     view.update(|window, cx| window.draw(cx).clear(cx));
     let (wn2, a2, b2, tb2, sb2) = snap(&mut view);
     assert_eq!(
-        wn2, wn1,
+        wn2, wn1b,
         "tool/zoom change in Pane A must not notify WorkspaceWindow"
     );
-    assert!(a2 > a1, "active Pane A must render on zoom change");
+    assert!(a2 > a1b, "active Pane A must render on zoom change");
     assert_eq!(
-        b2, b1,
+        b2, b1b,
         "tool/zoom change in Pane A must not re-render inactive Pane B"
     );
-    assert!(tb2 > tb1);
-    assert!(sb2 > sb1);
+    assert!(tb2 > tb1b);
+    assert!(sb2 > sb1b);
     assert!(view.read(|cx| viewer_a.read(cx).zoom_scale_for_test()) > zoom_a_before);
     assert_eq!(
         view.read(|cx| viewer_b.read(cx).zoom_scale_for_test()),
@@ -10797,6 +10836,844 @@ fn r17_1_shared_chrome_isolates_renders_and_binds_directly_to_active_pane(
     assert_eq!(sb5, sb4, "shared status bar must unbind Pane A on switch");
 
     let _ = tab_a;
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Shared toolbar and status bar skip unchanged scroll frames, still update on page turns,
+/// mixed-size FitHeight zoom changes, tool changes, dirty edits, sidebar toggles, and survive
+/// `free_rebuildable_caches` cleanly.
+#[gpui::test]
+fn shared_chrome_skips_unchanged_scroll_and_updates_on_visible_state_changes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("shared-chrome-dirty-filter");
+    let path = root.join("mixed-heights.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n%mixed\n").unwrap();
+    let standard = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let tall = crate::layout::PageBox {
+        view_box: [0., 0., 612., 1584.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![standard, standard, tall]);
+        let rev = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], &rev).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), rev, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared);
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    view.run_until_parked();
+
+    let viewer = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    for _ in 0..3 {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let chrome = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, _, cx| {
+                (
+                    w.chrome().toolbar_renders(cx),
+                    w.chrome().status_bar_renders(cx),
+                )
+            })
+            .unwrap()
+    };
+
+    // 1. Multiple within-page scrolls keep both toolbar and status bar cached.
+    let (tb0, sb0) = chrome(&mut view);
+    for _ in 0..10 {
+        view.update(|_, cx| {
+            viewer.update(cx, |v, cx| v.scroll_for_test(15., cx));
+        });
+        view.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let (tb1, sb1) = chrome(&mut view);
+    assert_eq!(tb1, tb0, "within-page scrolls must not repaint toolbar");
+    assert_eq!(sb1, sb0, "within-page scrolls must not repaint status bar");
+
+    // 2. Switch to FitHeight, then move to the double-height page 3: both toolbar and status bar
+    //    must repaint because the FitHeight zoom percentage drops on page 3.
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::Reader(crate::shell::catalog::Command::FitHeight),
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let zoom_p1 = view.read(|cx| viewer.read(cx).zoom_scale_for_test());
+    let (tb2, sb2) = chrome(&mut view);
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::NextPage,
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+            v.run_action(
+                crate::shell::commands::Action::NextPage,
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb3, sb3) = chrome(&mut view);
+    assert_eq!(view.read(|cx| viewer.read(cx).page_for_test()), 3);
+    assert!(view.read(|cx| viewer.read(cx).zoom_scale_for_test()) < zoom_p1 * 0.75);
+    assert!(tb3 > tb2, "page 3 FitHeight turn must repaint toolbar");
+    assert!(
+        sb3 > sb2,
+        "mixed-height FitHeight zoom change must repaint status bar"
+    );
+
+    // 3. Tool toggle repaints toolbar without needing status bar repaint.
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::Reader(crate::shell::catalog::Command::DragMode),
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb4, sb4) = chrome(&mut view);
+    assert!(tb4 > tb3, "toggling DragMode must repaint toolbar");
+    assert_eq!(sb4, sb3, "toggling DragMode must keep status bar cached");
+
+    // 4. Sidebar open repaints toolbar (toggle button + reading width change).
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| v.toggle_sidebar(window, cx));
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb5, _) = chrome(&mut view);
+    assert!(tb5 > tb4, "opening sidebar must repaint toolbar");
+
+    // 5. Free Memory clears rebuildable caches (including toolbar label widths) cleanly,
+    //    and a subsequent mode change repaints the toolbar without needing a status bar repaint.
+    view.update(|_, cx| {
+        viewer.update(cx, |v, cx| {
+            let _ = v.free_rebuildable_caches(cx);
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb6, sb6) = chrome(&mut view);
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.run_action(
+                crate::shell::commands::Action::Reader(crate::shell::catalog::Command::TextSelect),
+                crate::shell::commands::Origin::Toolbar,
+                window,
+                cx,
+            );
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb7, sb7) = chrome(&mut view);
+    assert!(
+        tb7 > tb6,
+        "toolbar must repaint cleanly after free_rebuildable_caches"
+    );
+    assert_eq!(
+        sb7, sb6,
+        "switching to TextSelect must keep status bar cached"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Point 2 audit (#3840): sidebar page highlight and auto-follow must track continuous
+/// scrolling (both normal and fast wheel flings) in the active pane, the inactive second
+/// pane, and fullscreen.
+#[gpui::test]
+fn audit_3840_sidebar_page_highlight_follows_scroll_in_second_pane_and_fullscreen(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("audit-3840-sidebar-highlight");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path_a = root.join("pane-a.pdf");
+    let path_b = root.join("pane-b.pdf");
+    std::fs::write(&path_a, b"%PDF-1.4\n%a\n").unwrap();
+    std::fs::write(&path_b, b"%PDF-1.4\n%b\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened_a = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path_a.clone(), vec![page; 24]);
+        let rev_a = crate::engine::file_revision(&path_a).unwrap();
+        let mut edits_a = PilotEdit::new(path_a.clone(), None);
+        edits_a.import(vec![], &rev_a).unwrap();
+        let shared_a = cx.new(|cx| SharedDocument::new(path_a.clone(), rev_a, Some(edits_a), cx));
+        let mut seed_a = Seed::opened(Ok(opened_a));
+        seed_a.tab.shared = Some(shared_a);
+
+        let opened_b = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path_b.clone(), vec![page; 24]);
+        let rev_b = crate::engine::file_revision(&path_b).unwrap();
+        let mut edits_b = PilotEdit::new(path_b.clone(), None);
+        edits_b.import(vec![], &rev_b).unwrap();
+        let shared_b = cx.new(|cx| SharedDocument::new(path_b.clone(), rev_b, Some(edits_b), cx));
+        let mut seed_b = Seed::opened(Ok(opened_b));
+        seed_b.tab.shared = Some(shared_b);
+
+        window::open(options, vec![seed_a, seed_b], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_accessibility_activation();
+    view.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(760.)));
+    view.run_until_parked();
+
+    // Split second tab into Pane B, then reactivate Pane A so Pane B is the inactive second pane.
+    let (tab_a, viewer_a, tab_b, viewer_b) = handle
+        .update(&mut view, |w, window, cx| {
+            let tabs = w.agent_tabs().1;
+            let tab_a = tabs[0].0.clone();
+            let viewer_a = tabs[0].3.clone();
+            let tab_b = tabs[1].0.clone();
+            let viewer_b = tabs[1].3.clone();
+            w.activate_tab(&tab_a, window, cx);
+            w.choose_split_move_tab_for_test(&tab_b, window, cx);
+            w.activate_tab(&tab_a, window, cx);
+            (tab_a, viewer_a, tab_b, viewer_b)
+        })
+        .unwrap();
+    view.run_until_parked();
+    let pane_b_id = handle
+        .update(&mut view, |w, _, _| {
+            w.agent_tabs()
+                .1
+                .into_iter()
+                .find(|(id, ..)| **id == tab_b)
+                .unwrap()
+                .1
+                .clone()
+        })
+        .unwrap();
+
+    // Open Pages sidebar in BOTH Pane A (active) and Pane B (inactive).
+    view.update(|window, cx| {
+        viewer_a.update(cx, |v, cx| v.toggle_sidebar(window, cx));
+        viewer_b.update(cx, |v, cx| v.toggle_sidebar(window, cx));
+    });
+    for _ in 0..3 {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let _ = tab_a;
+
+    // Helper: collect all AccessKit ListItem nodes marked selected (1-based page numbers).
+    let selected_pages = |view: &mut gpui::VisualTestContext| -> Vec<usize> {
+        view.update(|window, _| {
+            let mut out: Vec<usize> = crate::ui::a11y_nodes(window)
+                .values()
+                .filter(|node| {
+                    node["aria"]["role"] == "ListItem"
+                        && node["aria"]["selected"].as_bool() == Some(true)
+                })
+                .filter_map(|node| node["aria"]["position_in_set"].as_u64())
+                .map(|pos| pos as usize + 1)
+                .collect();
+            out.sort_unstable();
+            out
+        })
+    };
+
+    assert_eq!(
+        selected_pages(&mut view),
+        vec![1, 1],
+        "both panes start highlighting page 1"
+    );
+
+    // 1a. Single scroll in inactive Pane B WITHOUT clicking/activating Pane B and WITHOUT
+    //     forcing an artificial extra draw beyond app-scheduled frames (`run_until_parked`):
+    //     the Pages sidebar highlight and auto-follow must update on the very frame of the scroll.
+    view.update(|_, cx| {
+        viewer_b.update(cx, |v, cx| v.scroll_for_test(4500.0, cx));
+    });
+    view.run_until_parked();
+
+    let page_b_step = view.read(|cx| viewer_b.read(cx).page_for_test());
+    let followed_b_step = view.read(|cx| viewer_b.read(cx).rail_followed_for_test());
+    let rail_scroll_b_step = view.read(|cx| viewer_b.read(cx).rail_scroll_for_test());
+    assert!(
+        page_b_step >= 4,
+        "Pane B single scroll must advance well past page 1, got page {page_b_step}"
+    );
+    assert_eq!(
+        followed_b_step, page_b_step,
+        "inactive Pane B pages sidebar must auto-follow to page {page_b_step} on single scroll (followed={followed_b_step}, rail_scroll={rail_scroll_b_step})"
+    );
+    assert!(
+        rail_scroll_b_step > 0.0,
+        "inactive Pane B pages sidebar must scroll to reveal page {page_b_step}, got rail_scroll={rail_scroll_b_step}"
+    );
+    assert_eq!(
+        selected_pages(&mut view),
+        vec![1, page_b_step],
+        "AccessKit selected ListItems must reflect Pane A page 1 and inactive Pane B page {page_b_step}"
+    );
+
+    // 1b. Fast wheel fling in inactive Pane B across more pages, then let quiet window settle
+    //     via app-scheduled timers only (no manual extra draw).
+    let content_b = view
+        .debug_bounds(Box::leak(format!("content-{pane_b_id}").into_boxed_str()))
+        .expect("Pane B content bounds");
+    let scroll_point = gpui::point(content_b.right() - gpui::px(80.), content_b.center().y);
+    for _ in 0..8 {
+        view.simulate_event(gpui::ScrollEvent {
+            position: scroll_point,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-700.))),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::default(),
+        });
+    }
+    view.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    view.run_until_parked();
+
+    let page_b = view.read(|cx| viewer_b.read(cx).page_for_test());
+    let followed_b = view.read(|cx| viewer_b.read(cx).rail_followed_for_test());
+    let rail_scroll_b = view.read(|cx| viewer_b.read(cx).rail_scroll_for_test());
+    assert!(
+        page_b > page_b_step,
+        "Pane B wheel fling must advance further past page {page_b_step}, got page {page_b}"
+    );
+    assert_eq!(
+        followed_b, page_b,
+        "inactive Pane B pages sidebar must auto-follow to page {page_b} after fast wheel scroll (followed={followed_b}, rail_scroll={rail_scroll_b})"
+    );
+    assert!(
+        rail_scroll_b > rail_scroll_b_step,
+        "inactive Pane B pages sidebar must scroll further to reveal page {page_b}"
+    );
+    assert_eq!(
+        selected_pages(&mut view),
+        vec![1, page_b],
+        "AccessKit selected ListItems must reflect Pane A page 1 and inactive Pane B page {page_b}"
+    );
+
+    // 2. Fullscreen: enter fullscreen on Pane A, scroll Pane A down several pages with NO
+    //    artificial extra draw, and verify its Pages sidebar highlight & auto-follow stay in sync
+    //    even while SharedToolbar is hidden.
+    view.update(|window, _| window.toggle_fullscreen());
+    view.run_until_parked();
+    assert!(view.update(|window, _| window.is_fullscreen()));
+
+    view.update(|_, cx| {
+        viewer_a.update(cx, |v, cx| v.scroll_for_test(6000.0, cx));
+    });
+    view.run_until_parked();
+
+    let page_a_fs = view.read(|cx| viewer_a.read(cx).page_for_test());
+    let followed_a_fs = view.read(|cx| viewer_a.read(cx).rail_followed_for_test());
+    let rail_scroll_a_fs = view.read(|cx| viewer_a.read(cx).rail_scroll_for_test());
+    assert!(
+        page_a_fs >= 5,
+        "fullscreen scroll must advance well past page 1, got page {page_a_fs}"
+    );
+    assert_eq!(
+        followed_a_fs, page_a_fs,
+        "fullscreen pages sidebar must auto-follow to page {page_a_fs} (followed={followed_a_fs}, rail_scroll={rail_scroll_a_fs})"
+    );
+    assert!(
+        rail_scroll_a_fs > 0.0,
+        "fullscreen pages sidebar must scroll to reveal page {page_a_fs}"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Point 1 audit (#3840): verify every toolbar and status bar value redraws on state change
+/// (page scroll/jump, pinch zoom %, undo/redo, unsaved mark, selection tools, busy/save progress,
+/// theme, language, fullscreen, second pane, another tab, screen-reader labels, tooltips & open
+/// menu while scrolling, keyboard focus, and window activation).
+#[gpui::test]
+fn audit_3840_chrome_updates_for_every_visible_value_and_interaction(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::shell::{
+        catalog::Command,
+        commands::{Action, Origin},
+        settings::PreferenceEdit,
+    };
+
+    let root = crate::store::testing::scratch("audit-3840-chrome-values");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path_a = root.join("doc-a.pdf");
+    let path_b = root.join("doc-b.pdf");
+    std::fs::write(&path_a, b"%PDF-1.4\n%doc-a\n").unwrap();
+    std::fs::write(&path_b, b"%PDF-1.4\n%doc-b\n").unwrap();
+
+    let (shared_a, shared_b) = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened_a = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path_a.clone(), vec![page; 10]);
+        let rev_a = crate::engine::file_revision(&path_a).unwrap();
+        let mut edits_a = PilotEdit::new(path_a.clone(), None);
+        edits_a.import(vec![], &rev_a).unwrap();
+        let shared_a = cx.new(|cx| SharedDocument::new(path_a.clone(), rev_a, Some(edits_a), cx));
+        let mut seed_a = Seed::opened(Ok(opened_a));
+        seed_a.tab.shared = Some(shared_a.clone());
+
+        let opened_b = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path_b.clone(), vec![page; 5]);
+        let rev_b = crate::engine::file_revision(&path_b).unwrap();
+        let mut edits_b = PilotEdit::new(path_b.clone(), None);
+        edits_b.import(vec![], &rev_b).unwrap();
+        let shared_b = cx.new(|cx| SharedDocument::new(path_b.clone(), rev_b, Some(edits_b), cx));
+        let mut seed_b = Seed::opened(Ok(opened_b));
+        seed_b.tab.shared = Some(shared_b.clone());
+
+        window::open(options, vec![seed_a, seed_b], None, cx);
+        (shared_a, shared_b)
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(820.)));
+    view.run_until_parked();
+
+    let (tab_a, viewer_a, tab_b, viewer_b) = handle
+        .update(&mut view, |w, window, cx| {
+            let tabs = w.agent_tabs().1;
+            let tab_a = tabs[0].0.clone();
+            let viewer_a = tabs[0].3.clone();
+            let tab_b = tabs[1].0.clone();
+            let viewer_b = tabs[1].3.clone();
+            w.activate_tab(&tab_a, window, cx);
+            (tab_a, viewer_a, tab_b, viewer_b)
+        })
+        .unwrap();
+    view.run_until_parked();
+    for _ in 0..3 {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    let chrome = |view: &mut gpui::VisualTestContext| {
+        handle
+            .update(view, |w, _, cx| {
+                (
+                    w.chrome().toolbar_renders(cx),
+                    w.chrome().status_bar_renders(cx),
+                )
+            })
+            .unwrap()
+    };
+
+    // 1. Pinch zoom %: both toolbar and status bar must repaint immediately on PinchEvent.
+    let (tb0, sb0) = chrome(&mut view);
+    let place0 = view.read(|cx| viewer_a.read(cx).drawn_place().0);
+    let area = view.read(|cx| viewer_a.read(cx).drawn_area().expect("drawn page area").0);
+    view.simulate_event(gpui::PinchEvent {
+        position: area.center(),
+        delta: 0.25,
+        modifiers: gpui::Modifiers::none(),
+        phase: gpui::TouchPhase::Moved,
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb1, sb1) = chrome(&mut view);
+    let place1 = view.read(|cx| viewer_a.read(cx).drawn_place().0);
+    assert!(tb1 > tb0, "pinch zoom must repaint shared toolbar");
+    assert!(sb1 > sb0, "pinch zoom must repaint shared status bar");
+    assert_ne!(
+        place1, place0,
+        "pinch zoom must update toolbar zoom label: {place0} -> {place1}"
+    );
+
+    // 2. Continuous scroll across a page boundary & jump: toolbar updates page number.
+    let (tb2, _) = chrome(&mut view);
+    view.update(|_, cx| {
+        viewer_a.update(cx, |v, cx| v.scroll_for_test(2400.0, cx));
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb3, _) = chrome(&mut view);
+    let page_scrolled = view.read(|cx| viewer_a.read(cx).page_for_test());
+    assert!(page_scrolled >= 2);
+    assert!(
+        tb3 > tb2,
+        "scrolling across a page boundary must repaint toolbar"
+    );
+    assert!(
+        view.read(|cx| viewer_a.read(cx).drawn_place().0)
+            .ends_with(&format!("page {page_scrolled}")),
+        "toolbar drawn_place must show page {page_scrolled}"
+    );
+    view.update(|window, cx| {
+        viewer_a.update(cx, |v, cx| {
+            v.run_action(Action::LastPage, Origin::Toolbar, window, cx);
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(view.read(|cx| viewer_a.read(cx).page_for_test()), 10);
+    assert!(
+        view.read(|cx| viewer_a.read(cx).drawn_place().0)
+            .ends_with("page 10")
+    );
+
+    // 3. Unsaved mark + Undo / Redo: both toolbar and status bar update on edit, undo, redo.
+    let (tb4, sb4) = chrome(&mut view);
+    view.update(|_, cx| {
+        shared_a.update(cx, |doc, cx| {
+            doc.edits
+                .as_mut()
+                .unwrap()
+                .highlight(0, page, &[[50., 700., 200., 700., 50., 680., 200., 680.]])
+                .unwrap();
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb5, sb5) = chrome(&mut view);
+    assert!(view.read(|cx| shared_a.read(cx).dirty()));
+    assert!(tb5 > tb4, "dirty edit must repaint toolbar (Save + Undo)");
+    assert!(
+        sb5 > sb4,
+        "dirty edit must repaint status bar (unsaved mark)"
+    );
+
+    view.update(|window, cx| {
+        viewer_a.update(cx, |v, cx| {
+            v.run_action(Action::Reader(Command::Undo), Origin::Toolbar, window, cx);
+        });
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb6, sb6) = chrome(&mut view);
+    assert!(!view.read(|cx| shared_a.read(cx).dirty()));
+    assert!(tb6 > tb5, "Undo must repaint toolbar (Undo/Redo/Save)");
+    assert!(sb6 > sb5, "Undo to clean must repaint status bar");
+
+    view.update(|window, cx| {
+        viewer_a.update(cx, |v, cx| {
+            v.run_action(Action::Reader(Command::Redo), Origin::Toolbar, window, cx);
+        });
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb7, sb7) = chrome(&mut view);
+    assert!(view.read(|cx| shared_a.read(cx).dirty()));
+    assert!(tb7 > tb6, "Redo must repaint toolbar");
+    assert!(sb7 > sb6, "Redo must repaint status bar");
+
+    // 4. Busy / Save progress after 300ms reveal delay: both toolbar and status bar update.
+    let (tb8, sb8) = chrome(&mut view);
+    view.update(|_, cx| {
+        shared_a.update(cx, |doc, cx| {
+            doc.saving = true;
+            cx.notify();
+        });
+        viewer_a.update(cx, |v, cx| {
+            v.force_busy_elapsed_for_test(std::time::Duration::from_millis(400));
+            cx.notify();
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb9, sb9) = chrome(&mut view);
+    assert!(
+        tb9 > tb8,
+        "saving >300ms must repaint toolbar (busy/disabled Save)"
+    );
+    assert!(
+        sb9 > sb8,
+        "saving >300ms must repaint status bar (saving progress)"
+    );
+    view.update(|_, cx| {
+        shared_a.update(cx, |doc, cx| {
+            doc.saving = false;
+            cx.notify();
+        });
+        viewer_a.update(cx, |_, cx| cx.notify());
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb10, sb10) = chrome(&mut view);
+    assert!(tb10 > tb9, "finishing save must repaint toolbar");
+    assert!(sb10 > sb9, "finishing save must repaint status bar");
+
+    // 5. Selection tools (DragMode, QuickNote, ZoomToArea, TextSelect): toolbar repaints each time.
+    for action in [
+        Action::Reader(Command::DragMode),
+        Action::Reader(Command::QuickNote),
+        Action::ZoomToArea,
+        Action::Reader(Command::TextSelect),
+    ] {
+        let (before, _) = chrome(&mut view);
+        view.update(|window, cx| {
+            viewer_a.update(cx, |v, cx| {
+                v.run_action(action, Origin::Toolbar, window, cx)
+            });
+        });
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let (after, _) = chrome(&mut view);
+        assert!(
+            after > before,
+            "tool switch {action:?} must repaint toolbar"
+        );
+    }
+
+    // 6. Theme and Language changes: both toolbar and status bar repaint immediately.
+    //    Also check status-bar update status while a11y is still OFF (`cache_chrome == true`).
+    view.update(|_, cx| {
+        crate::application::update::test_support::install_mock(
+            crate::application::update::StateSummary::Idle,
+            cx,
+        );
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (_, sb_upd0) = chrome(&mut view);
+    view.update(|_, cx| {
+        crate::application::update::test_support::set_state(
+            crate::application::update::StateSummary::Checking,
+            cx,
+        );
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (_, sb_upd1) = chrome(&mut view);
+    assert!(
+        sb_upd1 > sb_upd0,
+        "update status change must repaint SharedStatusBar even when cached (a11y off)"
+    );
+    view.update(|_, cx| {
+        crate::application::update::test_support::set_state(
+            crate::application::update::StateSummary::Downloading {
+                version: "0.2.1".into(),
+                percent: 42,
+            },
+            cx,
+        );
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (_, sb_upd2) = chrome(&mut view);
+    assert!(
+        sb_upd2 > sb_upd1,
+        "update download progress must repaint SharedStatusBar even when cached (a11y off)"
+    );
+    let (tb_theme0, sb_theme0) = chrome(&mut view);
+    view.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::Dark(true), cx);
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb_theme1, sb_theme1) = chrome(&mut view);
+    assert!(tb_theme1 > tb_theme0, "theme switch must repaint toolbar");
+    assert!(
+        sb_theme1 > sb_theme0,
+        "theme switch must repaint status bar"
+    );
+
+    view.simulate_accessibility_activation();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb_lang0, sb_lang0) = chrome(&mut view);
+    let label_before_lang = view.read(|cx| {
+        cx.global::<Settings>()
+            .active
+            .strings
+            .text("toolbar.readerToolbar")
+            .to_owned()
+    });
+    view.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::Locale(1), cx);
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb_lang1, sb_lang1) = chrome(&mut view);
+    assert!(tb_lang1 > tb_lang0, "language switch must repaint toolbar");
+    assert!(
+        sb_lang1 > sb_lang0,
+        "language switch must repaint status bar"
+    );
+    let has_updated_toolbar_label = view.update(|window, cx| {
+        let expected = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("toolbar.readerToolbar");
+        assert_ne!(expected, label_before_lang);
+        crate::ui::a11y_nodes(window)
+            .values()
+            .any(|node| node["aria"]["role"] == "Toolbar" && node["aria"]["label"] == expected)
+    });
+    assert!(
+        has_updated_toolbar_label,
+        "screen-reader toolbar label must reflect updated language"
+    );
+    view.update(|_, cx| {
+        Settings::set_preference(PreferenceEdit::Locale(0), cx);
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    // 7. Fullscreen: scrolling while hidden in fullscreen must show updated page upon exiting.
+    view.update(|window, _| window.toggle_fullscreen());
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.update(|window, cx| {
+        viewer_a.update(cx, |v, cx| {
+            v.run_action(Action::FirstPage, Origin::Keyboard, window, cx);
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.update(|window, _| window.toggle_fullscreen());
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        view.read(|cx| viewer_a.read(cx).drawn_place().0)
+            .ends_with("page 1"),
+        "exiting fullscreen must repaint toolbar with the page changed during fullscreen"
+    );
+
+    // 8. Open menu while scrolling: toolbar stays uncacheable while menu is open and recovers cleanly.
+    let save_options = view
+        .read(|cx| viewer_a.read(cx).button_bounds_for_test("save"))
+        .expect("save button bounds");
+    let _ = save_options;
+    view.update(|window, cx| {
+        viewer_a.update(cx, |v, cx| {
+            v.run_action(Action::Menu, Origin::Platform, window, cx);
+        });
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        !view.read(|cx| viewer_a.read(cx).toolbar_cacheable(cx)),
+        "open menu must make toolbar uncacheable"
+    );
+    let (tb_menu0, _) = chrome(&mut view);
+    view.update(|_, cx| {
+        viewer_a.update(cx, |v, cx| v.scroll_for_test(80.0, cx));
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb_menu1, _) = chrome(&mut view);
+    assert!(
+        tb_menu1 > tb_menu0,
+        "scrolling with open menu must repaint toolbar"
+    );
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        view.read(|cx| viewer_a.read(cx).toolbar_cacheable(cx)),
+        "closing menu via Escape must restore cacheable toolbar"
+    );
+
+    // 9. Another tab + second pane switch: toolbar & status bar switch to the newly active tab/pane.
+    let (tb_tab0, sb_tab0) = chrome(&mut view);
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&tab_b, window, cx);
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let (tb_tab1, sb_tab1) = chrome(&mut view);
+    assert!(tb_tab1 > tb_tab0, "switching tab must repaint toolbar");
+    assert!(sb_tab1 > sb_tab0, "switching tab must repaint status bar");
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, cx| w
+                .chrome()
+                .bound_viewer(cx)
+                .map(|v| v.entity_id()))
+            .unwrap(),
+        Some(viewer_b.entity_id())
+    );
+
+    // 10. Window activation & keyboard focus: activating/deactivating window and Tab-stepping
+    //     inside the toolbar works cleanly while SharedToolbar/SharedStatusBar use `.cached()`.
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.update(|window, _| window.is_window_active()));
+    view.update(|window, cx| {
+        viewer_b.update(cx, |v, cx| {
+            v.run_action(
+                Action::Reader(Command::PageNavigation),
+                Origin::Keyboard,
+                window,
+                cx,
+            );
+        });
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let focused_after_escape = view.update(|window, cx| window.focused(cx));
+    assert!(
+        focused_after_escape.is_some(),
+        "Escape from page box must leave keyboard focus on the toolbar button"
+    );
+    view.simulate_keystrokes("tab");
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let focused_after_tab = view.update(|window, cx| window.focused(cx));
+    assert!(
+        focused_after_tab.is_some() && focused_after_tab != focused_after_escape,
+        "Tab inside cached toolbar must advance keyboard focus to the next toolbar control"
+    );
+    view.deactivate_window();
+    view.run_until_parked();
+    assert!(!view.update(|window, _| window.is_window_active()));
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    assert!(view.update(|window, _| window.is_window_active()));
+    // Open Find sidebar and verify it renders (search count lives in Viewer's sidebar, not SharedChrome).
+    view.update(|window, cx| {
+        viewer_b.update(cx, |v, cx| {
+            v.run_action(Action::Find, Origin::Toolbar, window, cx)
+        });
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        view.debug_bounds("sidebar-search-input").is_some()
+            || view.update(|window, _| {
+                crate::ui::a11y_nodes(window)
+                    .values()
+                    .any(|n| n["aria"]["role"] == "SearchBox")
+            }),
+        "Find sidebar search box must render"
+    );
+    let _ = (tab_a, shared_b);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -13491,7 +14368,7 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
         }
 
         // There is no engine here to read the pages.
-        let mut restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
+        let mut restored = claim_reading(&checkpoints, &Waiting::default(), move |_| {
             Box::new(move |_| Some(page))
         })
         .unwrap();
@@ -13588,7 +14465,7 @@ fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
             drop(edits);
 
             // There is no engine here to read the pages.
-            let restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
+            let restored = claim_reading(&checkpoints, &Waiting::default(), move |_| {
                 Box::new(move |_| Some(page))
             })
             .unwrap();
@@ -13637,7 +14514,7 @@ fn a_note_written_during_a_save_outlives_a_start_on_a_full_disk() {
     drop(edits);
 
     let start = || {
-        claim_reading(&checkpoints, &Waiting::default(), |_| {
+        claim_reading(&checkpoints, &Waiting::default(), move |_| {
             Box::new(move |_| Some(page))
         })
         .unwrap()
@@ -13976,6 +14853,17 @@ fn missing_generated_directory_is_reported_instead_of_trying_a_disk_name() {
     assert_eq!(std::fs::read(other).unwrap(), other_bytes);
 }
 
+/// The document that already holds the file at `path` when it asks for its password.
+fn prepared_at(
+    path: &std::path::Path,
+    cx: &gpui::App,
+) -> Option<gpui::Entity<document::SharedDocument>> {
+    document::find_prepared(
+        &crate::application::grant::Grant::acquire(path.to_owned()).unwrap(),
+        cx,
+    )
+}
+
 /// An encrypted open also consults shared-document identity before asking for
 /// a password. The new generated document must never take that disk file's place.
 #[gpui::test]
@@ -13991,7 +14879,7 @@ fn suggested_combine_path_is_not_a_prepared_open_destination(cx: &mut gpui::Test
         let edits = PilotEdit::generated_in(&store, outside.clone(), &generated).unwrap();
         let shared = document::recovered(outside.clone(), edits, Default::default(), cx);
         // This is the exact lookup called by Viewer::unlock before opening the PDF.
-        assert!(document::find_prepared(&outside, cx).is_none());
+        assert!(prepared_at(&outside, cx).is_none());
         assert!(shared.read(cx).published_path().is_none());
         // Positive: genuine on-disk file with an already named owner is still joinable.
         let disk = document::recovered(
@@ -14000,7 +14888,7 @@ fn suggested_combine_path_is_not_a_prepared_open_destination(cx: &mut gpui::Test
             Default::default(),
             cx,
         );
-        assert_eq!(document::find_prepared(&outside, cx), Some(disk));
+        assert_eq!(prepared_at(&outside, cx), Some(disk));
     });
 }
 
@@ -14171,10 +15059,99 @@ fn moved_file_draft_settlement_releases_the_old_disk_name(cx: &mut gpui::TestApp
         assert!(doc.requires_save_as);
         assert!(doc.published_path().is_none());
         assert!(!doc.shows(&grant));
-        assert!(document::find_prepared(&path, cx).is_none());
+        assert!(prepared_at(&path, cx).is_none());
         assert_eq!(std::fs::read(doc.view_path()).unwrap(), original);
     });
     assert_eq!(std::fs::read(path).unwrap(), replacement);
+}
+
+/// A reader can begin before a Save and end after it. It has the replaced file under the document's name, and must
+/// not become the disk version of what was saved.
+#[gpui::test]
+fn a_reader_from_before_a_save_never_joins_the_saved_document(cx: &mut gpui::TestAppContext) {
+    use crate::application::grant::Grant;
+    let root = tempfile::tempdir().unwrap();
+    let path = full_name(&root.path().join("Book.pdf"));
+    std::fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let before = Grant::acquire(path.clone()).unwrap();
+    let staged = root.path().join("staged");
+    std::fs::write(&staged, crate::whiteboard::build_blank_pdf(2)).unwrap();
+    std::fs::rename(&staged, &path).unwrap();
+    let after = Grant::acquire(path.clone()).unwrap();
+    cx.update(|cx| {
+        test_session(cx);
+        let doc = cx.new(|cx| SharedDocument::new(path, "saved".into(), None, cx));
+        doc.update(cx, |doc, _| {
+            doc.saved_for_test();
+            assert!(!doc.shows(&before));
+            doc.adopt_grant(&before);
+            // It is still without a file of its own, so the right one is known by its version.
+            assert!(doc.shows(&after));
+            doc.adopt_grant(&after);
+            assert!(doc.shows(&after));
+            assert!(!doc.shows(&before));
+        });
+    });
+}
+
+/// The drive of a protected file can stop to answer once its open has ended. Showing the open tab of that file asks
+/// it nothing, and the next file does not wait. What was cancelled shows nothing.
+#[gpui::test]
+fn showing_a_protected_file_asks_its_drive_nothing(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing as hooks;
+    let (root, handle, mut view) = window_of("prepared-asks-nothing", &["one.pdf", "two.pdf"], cx);
+    let [first, second] = cx.read(|cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        [tabs[0].0.clone(), tabs[1].0.clone()]
+    });
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&first, window, cx)
+        })
+        .unwrap();
+    view.run_until_parked();
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().unwrap().clone());
+    viewer.update(&mut view, |viewer, cx| {
+        drop(viewer.linked_seed(cx).unwrap())
+    });
+    handle
+        .update(&mut view, |w, window, cx| {
+            w.activate_tab(&second, window, cx)
+        })
+        .unwrap();
+    view.run_until_parked();
+    let files = [
+        (root.join("one.pdf"), "encrypted"),
+        (root.join("two.pdf"), "file-type"),
+    ];
+    for is_cancelled in [true, false] {
+        view.update(|_, cx| crate::application::refuse_for_test(&files, cx));
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counts = asked.clone();
+        hooks::on("grant-acquired", move || {
+            counts.set(counts.get() + 1);
+            Ok(())
+        });
+        view.update(|_, cx| {
+            if is_cancelled {
+                crate::application::cancel(cx);
+            }
+            crate::application::present_for_test(cx);
+        });
+        view.run_until_parked();
+        hooks::clear();
+        assert_eq!(asked.get(), 0);
+        cx.read(|cx| {
+            assert_eq!(crate::application::pending(cx), 0);
+            let workspace = handle.read(cx).unwrap();
+            let shown = if is_cancelled { &second } else { &first };
+            assert_eq!(workspace.agent_tabs().0, Some(shown));
+            assert_eq!(workspace.agent_tabs().1.len(), 2);
+            let notices = workspace.toasts().read(cx).dismissible_count();
+            assert_eq!(notices, usize::from(!is_cancelled));
+        });
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Moves the shown tab through the Move Tab to New Window command.
@@ -14254,10 +15231,10 @@ fn a_password_answer_after_a_replacement_opens_the_new_file(cx: &mut gpui::TestA
     let file = std::fs::File::options().write(true).open(&replacement);
     file.unwrap().set_modified(time).unwrap();
     std::fs::rename(&replacement, &path).unwrap();
-    view.update(|_, cx| assert_eq!(document::find_prepared(&path, cx), None));
+    view.update(|_, cx| assert_eq!(prepared_at(&path, cx), None));
     let second = answer_password(&viewers[1], &path, &mut view);
     assert_ne!(first, second, "the new file has a document of its own");
-    view.update(|_, cx| assert_eq!(document::find_prepared(&path, cx), Some(second)));
+    view.update(|_, cx| assert_eq!(prepared_at(&path, cx), Some(second)));
     std::fs::remove_dir_all(root).unwrap();
 }
 

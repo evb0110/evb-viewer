@@ -159,6 +159,27 @@ describe('PDF annotation parse IPC contracts', () => {
         ).toThrow(/unsupported field/iu);
     });
 
+    it('accepts the dates the engine names as having no time zone', () => {
+        const highlight = {
+            kind: 'highlight' as const,
+            pageIndex: 0,
+            objectNumber: 7,
+            generationNumber: 0,
+            name: 'highlight-7',
+            author: null,
+            createdAt: 1_781_532_000_000,
+            modifiedAt: null,
+            zonelessDates: ['createdAt'],
+            subtype: 'Highlight',
+            quadPoints: [],
+            color: '#ffff00',
+            opacity: 1,
+            contents: '',
+        };
+        expect(decodeEntries({ entries: [highlight] }).entries[0]).toMatchObject({ zonelessDates: ['createdAt'] });
+        expect(() => decodeEntries({ entries: [{ ...highlight, zonelessDates: ['yesterday'] }] })).toThrow();
+    });
+
     it('reads a date before 1970 as unknown instead of rejecting the note', () => {
         // D:19691231235959Z parses to -1000 ms.
         const decoded = decodeEntries({
@@ -172,6 +193,7 @@ describe('PDF annotation parse IPC contracts', () => {
                     author: null,
                     createdAt: -1_000,
                     modifiedAt: 1_788_091_200_000,
+                    zonelessDates: ['modifiedAt'],
                     position: {
                         left: 0.4,
                         top: 0.1,
@@ -197,6 +219,7 @@ describe('PDF annotation parse IPC contracts', () => {
 
         expect(decoded.entries[0]).toMatchObject({
             contents: 'An old note',
+            zonelessDates: ['modifiedAt'],
             createdAt: null,
             modifiedAt: 1_788_091_200_000,
             replies: [{ modifiedAt: null }],

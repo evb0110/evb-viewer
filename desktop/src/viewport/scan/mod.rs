@@ -5137,7 +5137,7 @@ mod tests {
                     path: dir.join("copy.pdf"),
                     fact: None,
                 };
-                view.update(cx, |viewer, cx| viewer.publish(copy, cx));
+                view.update(cx, |viewer, cx| viewer.publish_with_receipt(copy, None, cx));
             });
             cx.run_until_parked();
             cx.read(|cx| view.read(cx).scan_toast("tab-1", &view, cx))

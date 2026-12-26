@@ -343,13 +343,20 @@ pub fn stronger(index: usize, inspection: Option<&Inspection>) -> Option<usize> 
 /// The longest side of a preview raster (`PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION`).
 const PREVIEW_MAX: f64 = 1200.;
 
+/// The rows available for one side of the comparison, including any blanks
+/// the renderer had to leave in a damaged picture.
+pub struct PreviewRaster {
+    pub image: image::RgbaImage,
+    pub partial: bool,
+}
+
 /// Page `page` (1-based) of `source` and of `candidate`, rendered at the same size for comparison
 /// (`renderOptimizedPdfPreviewPair`). On a worker.
 pub fn render_pair(
     source: &Path,
     candidate: &Path,
     page: u32,
-) -> Result<(image::RgbaImage, image::RgbaImage), Error> {
+) -> Result<(PreviewRaster, PreviewRaster), Error> {
     let sizes = engine::read_page_sizes(source)?;
     let info = sizes
         .pages
@@ -367,19 +374,24 @@ pub fn render_pair(
     let (matrix, width, height) =
         crate::layout::page_transform(view_box, info.user_unit, scale, rotation);
     let (width, height) = (width.round().max(1.) as u32, height.round().max(1.) as u32);
-    let render = |path: &Path| -> Result<image::RgbaImage, Error> {
+    let render = |path: &Path| -> Result<PreviewRaster, Error> {
         let scratch = Scratch::create()?;
         let job = json!({"kind": "pdf-operation", "options": {
             "operation": "renderPageTile", "pages": [page],
             "payload": {"width": width, "height": height, "matrix": matrix, "opaque": true,
                 "slice": {"intent": "none"}}
         }});
-        let output = engine::run(&[path], &scratch, job)?
+        let result = engine::run(&[path], &scratch, job)?;
+        let output = result
             .output
             .ok_or_else(|| Error::new("protocol", "No preview raster"))?;
         let bytes = fs::read(output)?;
-        image::RgbaImage::from_raw(width, height, bytes)
-            .ok_or_else(|| Error::new("protocol", "A preview raster of the wrong size"))
+        let image = image::RgbaImage::from_raw(width, height, bytes)
+            .ok_or_else(|| Error::new("protocol", "A preview raster of the wrong size"))?;
+        Ok(PreviewRaster {
+            image,
+            partial: result.report["data"]["partial"] == true,
+        })
     };
     Ok((render(source)?, render(candidate)?))
 }

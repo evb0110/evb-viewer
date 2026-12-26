@@ -248,7 +248,7 @@ pub(crate) fn open_document_with_hash(
                 .to_str()
                 .is_some_and(|s| s.starts_with('p') && s.ends_with(".jpg"))
             {
-                let _ = fs::remove_file(entry.path());
+                let _ = fsio::remove(&entry.path());
             }
         }
     }
@@ -286,9 +286,7 @@ pub(crate) fn open_document_with_hash(
 
 /// Whether this version made the document folder `dir`.
 fn is_current(dir: &Path) -> bool {
-    fs::read(dir.join(META_NAME))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Meta>(&bytes).ok())
+    read_meta(dir)
         .is_some_and(|meta| meta.schema_version == SCHEMA_VERSION && meta.width == PREVIEW_WIDTH_PX)
 }
 
@@ -306,7 +304,7 @@ pub(crate) fn remove_other_versions(root: &Path) {
             && entry.file_name().to_str().is_some_and(is_valid_hash)
             && !is_current(&entry.path())
         {
-            let _ = fs::remove_dir_all(entry.path());
+            let _ = fsio::remove(&entry.path());
         }
     }
 }
@@ -331,7 +329,7 @@ fn remove_files(dir: &Path) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_type()?.is_file() && entry.file_name().to_str().is_some_and(is_cache_file) {
-            removed = removed.and(fs::remove_file(entry.path()));
+            removed = removed.and(fsio::remove(&entry.path()));
         }
     }
     // Anything else in it keeps the folder.
@@ -414,17 +412,33 @@ fn dir_size(dir: &Path) -> u64 {
         .sum()
 }
 
-fn read_touched_ms(dir: &Path) -> u64 {
-    if let Ok(bytes) = fs::read(dir.join(META_NAME))
-        && let Ok(meta) = serde_json::from_slice::<Meta>(&bytes)
-    {
+fn read_meta(dir: &Path) -> Option<Meta> {
+    serde_json::from_slice(&fs::read(dir.join(META_NAME)).ok()?).ok()
+}
+
+/// When `dir` was last used. A time after `now` comes from a clock that was ahead: it counts as
+/// `now`, and is stored so, or the entry would stay the newest until the clock catches up.
+fn touched_by(dir: &Path, now: u64) -> u64 {
+    // Without a readable record the folder's own time counts. Version 0 keeps
+    // its pages unusable even after the clock correction.
+    let mut meta = read_meta(dir).unwrap_or_else(|| Meta {
+        schema_version: 0,
+        touched_ms: fs::metadata(dir)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64),
+        page_count: 0,
+        width: 0,
+    });
+    if meta.touched_ms <= now {
         return meta.touched_ms;
     }
-    fs::metadata(dir)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis() as u64)
+    meta.touched_ms = now;
+    if let Ok(bytes) = serde_json::to_vec(&meta) {
+        let _ = fsio::write_atomic(&dir.join(META_NAME), &bytes);
+    }
+    now
 }
 
 /// Removes expired document caches and evicts oldest entries until both
@@ -445,7 +459,7 @@ pub(crate) fn prune(
     let mut docs: Vec<(String, PathBuf, u64, u64)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
@@ -454,10 +468,10 @@ pub(crate) fn prune(
         if !is_valid_hash(&name) {
             continue;
         }
-        let touched = read_touched_ms(&path);
+        let touched = touched_by(&path, now);
         let bytes = dir_size(&path);
         if keep_hash != Some(name.as_str()) && now.saturating_sub(touched) > max_age_ms {
-            let _ = fs::remove_dir_all(&path);
+            let _ = fsio::remove(&path);
             continue;
         }
         docs.push((name, path, touched, bytes));
@@ -475,7 +489,7 @@ pub(crate) fn prune(
         if kept_count <= max_docs && total_bytes <= max_bytes {
             break;
         }
-        if fs::remove_dir_all(&path).is_ok() {
+        if fsio::remove(&path).is_ok() {
             kept_count = kept_count.saturating_sub(1);
             total_bytes = total_bytes.saturating_sub(bytes);
         }
@@ -511,7 +525,7 @@ fn trim_active_dir_pages(dir: &Path, mut excess: u64) {
         if excess == 0 {
             break;
         }
-        if fs::remove_file(&path).is_ok() {
+        if fsio::remove(&path).is_ok() {
             excess = excess.saturating_sub(len);
         }
     }
@@ -755,6 +769,37 @@ mod tests {
             "over byte budget must be pruned"
         );
         assert!(root.join(&keep_hash).exists(), "active document stays kept");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pruning_does_not_date_a_folder_linked_into_the_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("a".repeat(64))).unwrap();
+        prune(root.path(), 1_000, 500, 32, u64::MAX, None);
+        assert!(!outside.path().join(META_NAME).exists());
+    }
+
+    #[test]
+    fn an_entry_from_the_future_counts_as_used_now() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("preview-cache");
+        let hashes = [1u64, 2, 3].map(|n| format!("{n:064x}"));
+        let [ahead, bare, later] = &hashes;
+        open_document_with_hash(&root, ahead, 10, 9_000_000).unwrap();
+        // No record: the folder's own time counts, long after this test's clock.
+        fs::create_dir_all(root.join(bare)).unwrap();
+        prune(&root, 1_000, 500, 32, u64::MAX, None);
+        for hash in [ahead, bare] {
+            assert_eq!(read_meta(&root.join(hash)).unwrap().touched_ms, 1_000);
+        }
+        // Another document is used after them, so they are the oldest and age as any other.
+        open_document_with_hash(&root, later, 10, 1_400).unwrap();
+        prune(&root, 1_501, 500, 32, u64::MAX, None);
+        assert!(!root.join(ahead).exists());
+        assert!(!root.join(bare).exists());
+        assert!(root.join(later).exists());
     }
 
     #[test]
