@@ -1,6 +1,5 @@
 //! Whether this user can get a setup past the question for an administrator.
 
-use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::fs;
 use std::io;
@@ -81,7 +80,7 @@ fn judge(install_dir: &Path) -> Installation {
             Ok(Record::Settled) => {}
             Ok(Record::Doubtful) => {
                 unclear = Some(format!(
-                    "a later proof does not name the record of setup for {hive:?}"
+                    "a proof does not name the record of setup for {hive:?}"
                 ));
             }
             // A setup for the other scope has installed here at some time, without a
@@ -105,50 +104,86 @@ enum Record {
     /// There is none for this folder, or the version there is proven since.
     Settled,
     Open,
-    /// Only the clock says that the other scope has proven it later.
+    /// The other scope has proven a version there, and nobody can say when.
     Doubtful,
 }
 
-/// Every record has its own `Since`, and a proof names the one that it settles:
-/// `WholeAt` in the same record, which setup removes before it begins again, and
-/// `AnswerAt` in the record of the other scope, because only an administrator may
-/// change the one for all users. A `WholeAt` that is later comes from setups up to
-/// 0.2.0, which wrote the time of the proof there.
+/// A proof names the record that it settles by its `Id`: `WholeId` in the same record,
+/// which setup removes before it begins again, and `AnswerAt` in the record of the other
+/// scope, because only an administrator may change the one for all users. Setups up to
+/// 0.2.0 write no `Id`, only times, and a clock can be set back. So their time counts
+/// only in the own record, and any other proof for this folder leaves doubt, unless it
+/// names another record in full: that one was there before.
 fn record(install_dir: &Path, root: HKEY, other: HKEY, key: &str) -> io::Result<Record> {
     let Some(folder) = registry_value(root, key, "Folder")? else {
         return Ok(Record::Settled);
     };
-    match fs::canonicalize(&folder) {
-        Ok(dir) if dir == fs::canonicalize(install_dir)? => {}
-        Ok(_) => return Ok(Record::Settled),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Record::Settled),
-        Err(error) => return Err(error),
+    let here = fs::canonicalize(install_dir);
+    let names_it = |folder: &str| match fs::canonicalize(folder) {
+        Ok(dir) => match &here {
+            Ok(here) => Ok(dir == *here),
+            Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    };
+    if !names_it(&folder)? {
+        return Ok(Record::Settled);
     }
-    let time = |root, name| -> io::Result<Option<u64>> {
-        Ok(registry_value(root, key, name)?.and_then(|time| time.parse().ok()))
+    let text = |root, name| -> io::Result<String> {
+        Ok(registry_value(root, key, name)?.unwrap_or_default())
     };
-    let since = time(root, "Since")?;
-    // How the time of a proof for this folder compares. None without both times.
-    let proven = |root, name, at| -> io::Result<Option<Ordering>> {
-        if registry_value(root, key, name)?.as_deref() != Some(folder.as_str()) {
-            return Ok(None);
+    let since = text(root, "Since")?;
+    let id = record_id(root, key)?;
+    let own = || -> io::Result<bool> {
+        if text(root, "Whole")? != folder {
+            return Ok(false);
         }
-        Ok(time(root, at)?.zip(since).map(|(at, since)| at.cmp(&since)))
+        if let Some(id) = &id {
+            return Ok(text(root, "WholeId")? == *id);
+        }
+        let times = (text(root, "WholeAt")?.parse::<u64>(), since.parse::<u64>());
+        Ok(matches!(times, (Ok(proof), Ok(since)) if proof > since))
     };
+    // What the other scope says of this folder: its proof, and the record it names.
+    let answer = (text(other, "Answer"), text(other, "AnswerAt"));
+    let answered = matches!((&answer, &id), ((Ok(at), Ok(named)), Some(id))
+        if *at == folder && named == id);
     // One proof is enough, whatever cannot be read elsewhere.
-    let own = proven(root, "Whole", "WholeAt");
-    let answer = proven(other, "Answer", "AnswerAt");
-    if matches!(own, Ok(Some(Ordering::Equal | Ordering::Greater)))
-        || matches!(answer, Ok(Some(Ordering::Equal)))
-    {
+    let own = own();
+    if answered || matches!(own, Ok(true)) {
         return Ok(Record::Settled);
     }
     own?;
-    answer?;
-    Ok(match proven(other, "Whole", "WholeAt")? {
-        Some(Ordering::Greater) => Record::Doubtful,
-        _ => Record::Open,
+    let about = |folder: &str, time: &str| {
+        if folder.is_empty() {
+            Ok(!time.is_empty())
+        } else {
+            names_it(folder)
+        }
+    };
+    let (at, named) = (answer.0?, answer.1?);
+    let another = !at.is_empty() && !named.is_empty() && named != since;
+    let doubt = (!another && about(&at, &named)?)
+        || about(&text(other, "Whole")?, &text(other, "WholeAt")?)?;
+    Ok(if doubt {
+        Record::Doubtful
+    } else {
+        Record::Open
     })
+}
+
+/// The `Id` of the record under `root`. A setup of 0.2.0 leaves the one of an earlier
+/// record behind, but not its `Since`, which the `Id` begins with.
+pub(super) fn record_id(root: HKEY, key: &str) -> io::Result<Option<String>> {
+    let (id, since) = (
+        registry_value(root, key, "Id")?,
+        registry_value(root, key, "Since")?,
+    );
+    Ok(id.zip(since).and_then(|(id, since)| {
+        let rest = id.strip_prefix(&since)?;
+        (!since.is_empty() && rest.starts_with('-')).then_some(id)
+    }))
 }
 
 /// Whether a setup of this app runs in this session. It holds a mutex with the

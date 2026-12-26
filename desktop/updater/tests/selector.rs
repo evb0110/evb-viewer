@@ -12,7 +12,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use evb_updater::{
     Arch, Candidate, Channel, CheckRequest, Disposition, Os, Problem, PublisherEvidence,
     PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag, Selection, Target, Updater,
-    fixture::FixtureConfig,
+    fixture::{self, Computer, FixtureConfig},
 };
 use serde_json::{Value, json};
 use server::{Response, Server};
@@ -1829,4 +1829,106 @@ fn an_image_that_the_release_does_not_vouch_for_is_not_offered() {
         updater.check(&request),
         Err(Refusal::UnsupportedTarget(_))
     ));
+}
+
+/// Runs `test` once for a download from GitHub and once for one that the mirror takes over.
+fn from_both_sources(test: impl Fn(&Release, &Updater, &CheckRequest<'_>, &Candidate, &Path)) {
+    for slow in [false, true] {
+        let release = Release::new(WIN, LATER);
+        if slow {
+            let slow = Response::ok(BYTES).slowly(Duration::from_millis(550));
+            release.server.set(&release.asset(), slow);
+        }
+        let running = tag(NATIVE);
+        let request = stable(&running);
+        let updater = release.updater(WIN, UNSIGNED);
+        let candidate = available(&updater, &request);
+        let root = tempfile::tempdir().unwrap();
+        test(&release, &updater, &request, &candidate, root.path());
+        let mirrored = release.mirrored(&release.artifact);
+        assert_eq!(!release.ranges(&mirrored).is_empty(), slow);
+    }
+}
+
+fn quietly(_: Option<u8>) -> ControlFlow<()> {
+    ControlFlow::Continue(())
+}
+
+#[test]
+fn a_download_never_replaces_an_installer_that_a_setup_awaits() {
+    from_both_sources(|release, updater, request, candidate, dir| {
+        // The release was replaced under the same file name.
+        let awaited = dir.join(&release.artifact);
+        fs::write(&awaited, "the setup that was cut off").unwrap();
+        fixture::set_computer(Computer {
+            awaited: Some(vec![awaited.clone()]),
+            free_space: 0,
+        });
+        let old = || fs::read(&awaited).unwrap();
+        for _ in 0..2 {
+            // The second time the copy is there.
+            let stage = updater.stage(request, candidate, dir, &Signer(""), quietly);
+            let stage = stage.unwrap();
+            assert_ne!(stage.artifact_path(), awaited);
+            assert_eq!(stage.artifact_path().extension().unwrap(), "exe");
+            assert_eq!(fs::read(stage.artifact_path()).unwrap(), BYTES);
+            assert_eq!(old(), b"the setup that was cut off");
+        }
+        assert_eq!(release.ranges(&release.asset()).len(), 1);
+        let again = updater.recheck(request, dir, &Signer("")).unwrap();
+        assert_eq!(fs::read(again.artifact_path()).unwrap(), BYTES);
+        drop(again);
+        Updater::discard(dir).unwrap();
+        assert_eq!(old(), b"the setup that was cut off");
+        // Lock and awaited installer.
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    });
+}
+
+#[test]
+fn an_awaited_installer_with_the_same_bytes_is_the_update() {
+    let release = Release::new(WIN, LATER);
+    let running = tag(NATIVE);
+    let request = stable(&running);
+    let updater = release.updater(WIN, UNSIGNED);
+    let candidate = available(&updater, &request);
+    let root = tempfile::tempdir().unwrap();
+    let awaited = root.path().join(&release.artifact);
+    fs::write(&awaited, BYTES).unwrap();
+    fixture::set_computer(Computer {
+        awaited: Some(vec![awaited.clone()]),
+        free_space: 0,
+    });
+    let stage = updater.stage(&request, &candidate, root.path(), &Signer(""), quietly);
+    assert_eq!(stage.unwrap().artifact_path(), awaited);
+    assert!(release.ranges(&release.asset()).is_empty());
+}
+
+#[test]
+fn installers_that_nobody_can_judge_do_not_fill_the_disk() {
+    let release = Release::new(WIN, LATER);
+    let running = tag(NATIVE);
+    let request = stable(&running);
+    let updater = release.updater(WIN, UNSIGNED);
+    let candidate = available(&updater, &request);
+    let root = tempfile::tempdir().unwrap();
+    let old = root.path().join("EVB-Viewer-0.1.0-x64-setup.exe");
+    fs::write(&old, "old").unwrap();
+    let stage = |awaited, free_space| {
+        fixture::set_computer(Computer {
+            awaited,
+            free_space,
+        });
+        let stage = updater.stage(&request, &candidate, root.path(), &Signer(""), quietly);
+        stage.map(drop)
+    };
+    let enough = 2 * 1024 * 1024 * 1024 + BYTES.len() as u64;
+    assert!(matches!(stage(None, enough - 1), Err(Refusal::Storage(_))));
+    assert!(old.exists() && release.ranges(&release.asset()).is_empty());
+    assert_eq!(stage(None, enough), Ok(()));
+    assert!(old.exists());
+    // Once somebody can say it, the old one goes and nothing has to be left free.
+    Updater::discard(root.path()).unwrap();
+    assert_eq!(stage(Some(Vec::new()), 0), Ok(()));
+    assert!(!old.exists());
 }

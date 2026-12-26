@@ -1735,7 +1735,10 @@ switch ($Part) {
         $held.Dispose()
         Assert ((Value $mine Folder) -eq $app) 'setup forgot a record that is not on the disk'
         Assert ((Value $mine Whole) -ceq (Value $mine Folder)) 'the record does not call a proven version whole'
-        Assert ((Value $mine Since) -and (Value $mine WholeAt) -ceq (Value $mine Since)) 'the proof does not name its record'
+        Assert ((Value $mine Id).StartsWith("$(Value $mine Since)-{")) 'the record has no Id of its own'
+        Assert ((Value $mine WholeId) -ceq (Value $mine Id)) 'the proof does not name its record'
+        Assert ([long](Value $mine WholeAt) -gt [long](Value $mine Since)) 'version 0.2.0 does not understand the proof'
+        Assert ((Value $mine Installer) -eq $Setup) 'the record does not name its setup'
         Assert ($null -eq (Value $mine Answer)) 'the proof answers a record that is not there'
         Assert ($null -eq (Value $mine NewApp)) 'the proven version is still called new'
         Write-Host 'ok: a proven version is called whole'
@@ -1770,6 +1773,7 @@ switch ($Part) {
         New-Item -Force $machine | Out-Null
         Set-ItemProperty -LiteralPath $machine -Name Folder -Value $shared
         Set-ItemProperty -LiteralPath $machine -Name Since -Value '5'
+        Set-ItemProperty -LiteralPath $machine -Name Id -Value '5-{a}'
         Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-all" -Value 'cmd.exe /c exit'
         Edit-Rights $record 'AddAccessRule' 'LocalMachine'
         # The answer comes while the own record is still there, and a cut leaves both proofs.
@@ -1782,13 +1786,13 @@ switch ($Part) {
         $process.Kill($true)
         $process.WaitForExit()
         Assert ($folder -eq $shared) 'the own record went before the answer was there'
-        Assert ($answer -ceq '5' -and (Value $mine Answer) -ceq $shared) 'a cut after the answer lost it'
+        Assert ($answer -ceq '5-{a}' -and (Value $mine Answer) -ceq $shared) 'a cut after the answer lost it'
         Assert ((Value $mine Whole) -ceq $shared) 'the answer took the own proof away'
-        Assert ((Value $mine WholeAt) -ceq (Value $mine Since)) 'the answer changed the own proof'
+        Assert ((Value $mine WholeId) -and (Value $mine WholeId) -ceq (Value $mine Id)) 'the answer changed the own proof'
         Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
         Edit-Rights $record 'RemoveAccessRule' 'LocalMachine'
         Assert ((Value $machine Folder) -eq $shared) 'the test did not protect the record for all users'
-        Assert ((Value $mine Answer) -ceq $shared -and (Value $mine AnswerAt) -ceq '5') 'nothing says that the folder is whole'
+        Assert ((Value $mine Answer) -ceq $shared -and (Value $mine AnswerAt) -ceq '5-{a}') 'nothing says that the folder is whole'
         Assert ($null -eq (Value $mine Folder) -and $null -eq (Value $mine Whole)) 'the setup for the user left its own record'
         Assert-NoEntry 'A setup without the right to change the other record'
         Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
@@ -1824,18 +1828,22 @@ switch ($Part) {
         # A setup for all users is cut beside a version that is older than its own. Later
         # the user gets a version there that this setup cannot judge, like a newer one. It
         # must not go back to the older one if the answer names this record. One that names
-        # another record says nothing, however late it is. A proof without an answer, as 0.2.0
-        # wrote it, only looks later: then neither of the two versions goes.
-        foreach ($proof in 'this record', 'another record', 'a later time') {
+        # another record says nothing. A proof without an answer, as 0.2.0 wrote it, has only
+        # a time: then neither of the two versions goes.
+        foreach ($proof in 'this record', 'another record', 'only a time') {
             Set-Unjudged '/allusers' $machine
             if (-not (Test-Path -LiteralPath $mine)) { New-Item $mine | Out-Null }
             $since = [long](Value $machine Since)
-            $names = $proof -eq 'a later time' ? ('Whole', 'WholeAt') : ('Answer', 'AnswerAt')
+            $names = $proof -eq 'only a time' ? ('Whole', 'WholeAt') : ('Answer', 'AnswerAt')
             Set-ItemProperty -LiteralPath $mine -Name $names[0] -Value $shared
-            Set-ItemProperty -LiteralPath $mine -Name $names[1] -Value "$($proof -eq 'this record' ? $since : $since + 1)"
+            Set-ItemProperty -LiteralPath $mine -Name $names[1] -Value (@{
+                'this record' = Value $machine Id
+                'another record' = "$($since + 1)-{b}"
+                'only a time' = "$($since - 1)"
+            }[$proof])
             # Written later, and no proof of anything.
             Set-ItemProperty -LiteralPath $machine -Name Tries -Value '1'
-            if ($proof -eq 'a later time') {
+            if ($proof -eq 'only a time') {
                 # This setup replaces the version and fails. That version returns, not the
                 # older one. It lacks a file, so a virus scanner can take only the new one.
                 $library = Join-Path $shared 'vcruntime140.dll'
@@ -1868,7 +1876,7 @@ switch ($Part) {
             if ($proof -eq 'this record') {
                 Assert ((Value $machine Aside) -ne $older) 'the older version is still the way back'
             }
-            if ($proof -eq 'a later time') {
+            if ($proof -eq 'only a time') {
                 Assert ((Value $machine Aside) -ne $older) 'the older version is the way back from an unclear one'
                 Assert (Test-Path -LiteralPath "$older\ffmpeg.dll") 'a proof that names no record cleared the older version'
             }
@@ -1892,15 +1900,25 @@ switch ($Part) {
         $entry = Value $runOnce "!$id-setup"
         Assert ($entry -match '^"(.+?)" (.+)$') 'the cut setup of the user left no repair'
         $repair, $arguments = $Matches[1], $Matches[2]
-        # A proof that only looks later: the repair changes nothing, and says so.
-        Set-ItemProperty -LiteralPath $machine -Name Whole -Value $short
-        Set-ItemProperty -LiteralPath $machine -Name WholeAt -Value "$([long](Value $mine Since) + 1)"
-        Invoke-LastRepair $repair $arguments 2
-        Assert ((Value $mine Aside) -eq $older -and (Value $mine Tries) -eq '1') 'a repair without a certain answer changed the record'
-        Assert (Test-Path -LiteralPath "$older\ffmpeg.dll") 'a repair without a certain answer cleared the older version'
-        Assert ([IO.File]::ReadAllBytes($engine)[0] -eq 0) 'a repair without a certain answer replaced the version there'
-        Set-ItemProperty -LiteralPath $machine -Name Answer -Value $short
-        Set-ItemProperty -LiteralPath $machine -Name AnswerAt -Value (Value $mine Since)
+        # Nobody can say that such a proof is older: the repair changes nothing, and says so.
+        $since = Value $mine Since
+        foreach ($proof in @(
+            @{ Whole = $short; WholeAt = "$([long]$since + 1)" },
+            # The clock went back, for both scopes.
+            @{ Whole = $short; WholeAt = "$([long]$since - 1)" },
+            # Cut between the two values, and a record of the same time.
+            @{ Answer = $short },
+            @{ Answer = $short; AnswerAt = $since }
+        )) {
+            New-Item -Force $machine | Out-Null
+            foreach ($name in $proof.Keys) { Set-ItemProperty -LiteralPath $machine -Name $name -Value $proof[$name] }
+            $what = "a repair beside $($proof.Keys -join ' and ')"
+            Invoke-LastRepair $repair $arguments 2
+            Assert ((Value $mine Aside) -eq $older -and (Value $mine Tries) -eq '1') "$what changed the record"
+            Assert (Test-Path -LiteralPath "$older\ffmpeg.dll") "$what cleared the older version"
+            Assert ([IO.File]::ReadAllBytes($engine)[0] -eq 0) "$what replaced the version there"
+        }
+        Set-ItemProperty -LiteralPath $machine -Name AnswerAt -Value (Value $mine Id)
         Invoke-Setup $repair $arguments
         Assert ((Get-Item -LiteralPath $engine).Length -gt 0 -and [IO.File]::ReadAllBytes($engine)[0] -eq 0) 'the repair replaced a version that is proven'
         Assert (-not (Test-Path -LiteralPath "$shared\ffmpeg.dll")) 'the repair brought the older version back'
@@ -1938,6 +1956,7 @@ switch ($Part) {
             Move-Item -LiteralPath $shared $moved[0].Replace('.old-', '.new-')
         }
         Assert ($null -eq (Value $runOnce "!$id-setup-again")) 'the repair of an earlier setup would run too'
+        $named = Value $mine Id
         # The repair fails too, and says nothing because another one follows.
         $entry = Value $runOnce "!$id-setup"
         Assert ($entry -match '^"(.+?)" (.+)$') 'the cut setup left no repair'
@@ -1950,6 +1969,7 @@ switch ($Part) {
         Assert ([IO.File]::ReadAllBytes($engine)[0] -eq 0) 'the version from before the cut did not return'
         Assert (-not (Test-Path -LiteralPath "$shared\ffmpeg.dll")) 'the older version returned after the cut'
         Assert (Test-Path -LiteralPath "$older\ffmpeg.dll") 'the older version went before a new one was proven'
+        Assert ($named -and (Value $mine Id) -ceq $named) 'a repair made another record of it'
         $entry = Value $runOnce "!$id-setup-again"
         Assert ($entry -match '^"(.+?)" (.+)$') 'the failed repair left no next one'
         $repair, $arguments = $Matches[1], $Matches[2]

@@ -145,7 +145,19 @@ fn repair_remains(scope: Scope) -> io::Result<bool> {
     // one removes. The others are proofs, if the record of the other scope was
     // not its to delete.
     let mut harmless = 0;
-    for left in ["User", "Other", "Whole", "WholeAt", "Answer", "AnswerAt"] {
+    for left in [
+        "User",
+        "Other",
+        "Whole",
+        "WholeAt",
+        "WholeId",
+        "Answer",
+        "AnswerAt",
+        // A setup of 0.2.0 does not know these.
+        "Id",
+        "Unsure",
+        "Installer",
+    ] {
         harmless += u32::from(registry_value(root, &record, left)?.is_some());
     }
     if registry_values(root, &record)? > harmless {
@@ -160,16 +172,31 @@ fn repair_remains(scope: Scope) -> io::Result<bool> {
     Ok(false)
 }
 
-/// The setups that Windows starts at the next sign-in to finish what a cut has left,
-/// of both apps, because each stages the setup of the other.
+/// The setups that Windows starts at the next sign-in to finish what a cut has left, and
+/// those that a person has to start, of both apps, because each stages the setup of the
+/// other. A setup of 0.2.0 does not say which one a person has to start, so a record of
+/// it is an error, like an entry that is not understood.
 pub(crate) fn awaited_setups() -> io::Result<Vec<PathBuf>> {
     let mut setups = Vec::new();
     for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         for key in [STABLE_KEY, NEXT_KEY] {
             for entry in ["setup", "setup-again"] {
-                let command = registry_value(root, RUN_ONCE, &format!("!{key}-{entry}"))?;
-                let program = command.as_deref().and_then(super::entry_program);
-                setups.extend(program.map(Path::to_owned));
+                let entry = format!("!{key}-{entry}");
+                if let Some(command) = registry_value(root, RUN_ONCE, &entry)? {
+                    let program = super::entry_program(&command)
+                        .ok_or_else(|| io::Error::other(format!("{entry} runs {command}")))?;
+                    setups.push(program.to_owned());
+                }
+            }
+            let record = format!(r"Software\{key}-setup");
+            let folder = registry_value(root, &record, "Folder")?;
+            if folder.is_some_and(|folder| !folder.is_empty()) {
+                let installer = registry_value(root, &record, "Installer")?
+                    .filter(|installer| !installer.is_empty());
+                let known = super::rights::record_id(root, &record)?.and(installer);
+                setups.push(PathBuf::from(known.ok_or_else(|| {
+                    io::Error::other(format!("{record} names no installer"))
+                })?));
             }
         }
     }
@@ -597,6 +624,7 @@ mod tests {
         set(HKEY_CURRENT_USER, &record, "WholeAt", "2");
         set(HKEY_CURRENT_USER, &record, "Answer", "proven");
         set(HKEY_CURRENT_USER, &record, "AnswerAt", "2");
+        set(HKEY_CURRENT_USER, &record, "Id", "left by 0.2.0");
         assert!(!setup_unfinished());
         set(HKEY_CURRENT_USER, &record, "Folder", "proven");
         assert!(setup_unfinished());
@@ -635,10 +663,47 @@ mod tests {
             let command = format!("\"{}\" --evb-repair --updated /S", staged[0].display());
             set(HKEY_CURRENT_USER, RUN_ONCE, &entry, &command);
             crate::Updater::discard(&stage).unwrap();
-            assert_eq!(staged.each_ref().map(|it| it.exists()), [true, false]);
+            let left = || staged.each_ref().map(|it| it.exists());
+            assert_eq!(left(), [true, false]);
+            // Windows also starts a path without quotes, but it can end anywhere.
+            for setup in &staged {
+                fs::write(setup, "setup").unwrap();
+            }
+            let command = command.replace('"', "");
+            set(HKEY_CURRENT_USER, RUN_ONCE, &entry, &command);
+            crate::Updater::discard(&stage).unwrap();
+            assert_eq!(left(), [true, true]);
             delete(HKEY_CURRENT_USER, RUN_ONCE);
             crate::Updater::discard(&stage).unwrap();
-            assert!(!staged[0].exists());
+            assert_eq!(left(), [false, false]);
+        }
+
+        // No repair is left, and a notice names the setup that a person has to start.
+        for root in ROOTS {
+            for key in [STABLE_KEY, NEXT_KEY] {
+                let record = format!("Software\\{key}-setup");
+                let left = || {
+                    for setup in &staged {
+                        fs::write(setup, "setup").unwrap();
+                    }
+                    crate::Updater::discard(&stage).unwrap();
+                    staged.each_ref().map(|it| it.exists())
+                };
+                set(root, &record, "Folder", "app");
+                // A record of 0.2.0 does not say it.
+                assert_eq!(left(), [true, true]);
+                set(root, &record, "Installer", staged[1].to_str().unwrap());
+                assert_eq!(left(), [true, true]);
+                set(root, &record, "Since", "2");
+                set(root, &record, "Id", "2-{a}");
+                assert_eq!(left(), [false, true]);
+                // A setup of 0.2.0 has begun since, and leaves both values.
+                set(root, &record, "Since", "22");
+                assert_eq!(left(), [true, true]);
+                set(root, &record, "Folder", "");
+                assert_eq!(left(), [false, false]);
+                delete(root, &record);
+            }
         }
 
         // The record for all users, and then one that is no text.
@@ -687,7 +752,7 @@ mod tests {
             set_number(second, &own, "Folder");
             assert_eq!(judged(), "incomplete");
             delete(second, &own);
-            // Without the time of its start nothing can come after it.
+            // A record of 0.2.0: without the time of its start nothing can come after it.
             whole(root, folder, "3");
             assert_eq!(judged(), "incomplete");
             set(root, &own, "Since", "2");
@@ -696,14 +761,22 @@ mod tests {
             // As numbers, not as text.
             whole(root, folder, "10");
             assert_eq!(judged(), "whole");
-            // The own Since is a proof of this record, and setups up to 0.2.0 wrote
-            // the time.
-            whole(root, folder, "2");
-            assert_eq!(judged(), "whole");
-            for (folder, at) in [(other, "2"), (folder, "1"), (folder, "")] {
+            for (folder, at) in [(other, "3"), (folder, "2"), (folder, "1"), (folder, "")] {
                 whole(root, folder, at);
                 assert_eq!(judged(), "incomplete", "{folder} {at}");
             }
+            // One with an Id: only that names it, whatever the times say.
+            set(root, &own, "Id", "2-{a}");
+            whole(root, folder, "3");
+            assert_eq!(judged(), "incomplete");
+            set(root, &own, "WholeId", "2-{b}");
+            assert_eq!(judged(), "incomplete");
+            set(root, &own, "WholeId", "2-{a}");
+            assert_eq!(judged(), "whole");
+            // A setup of 0.2.0 has begun again and left it.
+            set(root, &own, "Since", "22");
+            assert_eq!(judged(), "incomplete");
+            set(root, &own, "Since", "2");
             set_number(root, &own, "Whole");
             assert_eq!(judged(), "unknown");
             set(root, &own, "Folder", other);
@@ -714,37 +787,50 @@ mod tests {
             // Cut here once, and a setup for the other scope has installed here since.
             set(root, &own, "Folder", folder);
             whole(root, folder, "1");
-            answer(second, folder, "2");
+            set(root, &own, "WholeId", "2-{b}");
+            answer(second, folder, "2-{a}");
             assert_eq!(judged(), "whole");
             // What cannot be read beside a proof does not matter.
             set_number(root, &own, "Whole");
+            set_number(second, &own, "Whole");
             assert_eq!(judged(), "whole");
             whole(root, folder, "1");
-            // An answer to another record settles nothing, however late it is.
-            for (folder, at) in [(folder, "1"), (folder, "3"), (folder, ""), (other, "2")] {
+            set(second, &own, "Whole", "");
+            // An answer to another record settles nothing, nor one for another folder.
+            for (folder, at) in [(folder, "2-{b}"), (folder, "3"), (other, "2-{a}")] {
                 answer(second, folder, at);
                 assert_eq!(judged(), "incomplete", "{folder} {at}");
             }
-            // Nor does no answer to a record that has no Since.
-            answer(second, folder, "");
-            set(root, &own, "Since", "");
+            // Half an answer, or one that names only a time, which can come again.
+            for (folder, at) in [(folder, ""), ("", "2-{b}"), (folder, "2")] {
+                answer(second, folder, at);
+                assert_eq!(judged(), "unknown", "{folder} {at}");
+            }
+            set_number(second, &own, "Answer");
+            assert_eq!(judged(), "unknown");
+            answer(second, "", "");
             assert_eq!(judged(), "incomplete");
-            set(root, &own, "Since", "2");
-            // A setup up to 0.2.0 names no record, and a clock can be set back.
-            whole(second, folder, "3");
+            // A proof that names no record: no time says that it is older.
+            for at in ["3", "2", "1", ""] {
+                whole(second, folder, at);
+                assert_eq!(judged(), "unknown", "{at}");
+            }
+            whole(second, "", "3");
             assert_eq!(judged(), "unknown");
-            // Its proof is older, so nobody can say which of the two is there.
-            set(second, &registered, "InstallLocation", folder);
-            whole(second, folder, "2");
-            assert_eq!(judged(), "unknown");
-            // The other one was cut here too, and later.
+            whole(second, other, "3");
+            assert_eq!(judged(), "incomplete");
+            // The other one was cut here too, and this one says nothing of it.
+            whole(root, "", "");
             whole(second, folder, "3");
             set(second, &own, "Folder", folder);
             set(second, &own, "Since", "4");
+            set(second, &registered, "InstallLocation", folder);
             assert_eq!(judged(), "incomplete");
             set(second, &registered, "InstallLocation", "nowhere");
             delete(second, &own);
             assert_eq!(judged(), "incomplete");
+            // From here on the times of 0.2.0.
+            set(root, &own, "Id", "");
 
             // Setup holds this name as long as it runs, and its record can go.
             // SAFETY: a NUL-terminated name, and a handle that is closed once.

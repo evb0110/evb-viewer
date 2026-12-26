@@ -124,6 +124,14 @@ impl Asset {
             && sha256 == self.sha256
             && self.sha512.is_none_or(|expected| expected == sha512)
     }
+
+    /// Whether the file at `path` is a complete copy.
+    fn is_at(&self, path: &Path) -> Result<bool, Refusal> {
+        let Ok(file) = open_regular(path) else {
+            return Ok(false);
+        };
+        Ok(self.is(measure(&file).map_err(storage)?))
+    }
 }
 
 pub struct Updater {
@@ -493,7 +501,10 @@ impl Updater {
                 // An offer can be hours old. Do not fetch what was replaced.
                 self.still_selected(&request, &candidate.tag)?;
                 clear_stage(dir)?;
-                self.download(candidate, dir, &mut progress)?;
+                if let Some(target) = place(dir, &candidate.artifact)? {
+                    make_sure_of_room(dir, candidate.artifact.size)?;
+                    self.download(candidate, &target, &mut progress)?;
+                }
                 write_receipt(dir, candidate)?;
             }
             if progress(None).is_break() {
@@ -857,16 +868,13 @@ impl Updater {
         if !receipt.matches(candidate) {
             return Ok(false);
         }
-        let Ok(file) = open_regular(&dir.join(&candidate.artifact.name)) else {
-            return Ok(false);
-        };
-        Ok(candidate.artifact.is(measure(&file).map_err(storage)?))
+        candidate.artifact.is_at(&staged(dir, &candidate.artifact))
     }
 
     fn download(
         &self,
         candidate: &Candidate,
-        dir: &Path,
+        target: &Path,
         mut progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
     ) -> Result<(), Refusal> {
         let reported = Cell::new(0_u8);
@@ -886,26 +894,30 @@ impl Updater {
             unreachable!("sources always contains GitHub");
         };
         let mirror = rest.first();
-        let mut try_mirror = |primary_eta_us: Option<u128>,
-                              progress: &mut _|
-         -> Result<bool, TransportError> {
-            let Some(mirror) = mirror else {
-                return Ok(false);
+        let mut try_mirror =
+            |primary_eta_us: Option<u128>, progress: &mut _| -> Result<bool, TransportError> {
+                let Some(mirror) = mirror else {
+                    return Ok(false);
+                };
+                let before = reported.get();
+                let result = self.try_faster_source(
+                    mirror,
+                    &candidate.artifact,
+                    target,
+                    primary_eta_us,
+                    progress,
+                );
+                if !matches!(result, Ok(true)) {
+                    reported.set(before);
+                }
+                result
             };
-            let before = reported.get();
-            let result =
-                self.try_faster_source(mirror, &candidate.artifact, dir, primary_eta_us, progress);
-            if !matches!(result, Ok(true)) {
-                reported.set(before);
-            }
-            result
-        };
         let pace = if mirror.is_some() {
             Pace::primary(&mut try_mirror)
         } else {
             Pace::Unlimited
         };
-        let result = self.download_from(primary, &candidate.artifact, dir, pace, &mut progress);
+        let result = self.download_from(primary, &candidate.artifact, target, pace, &mut progress);
         match result {
             Err(Refusal::Unavailable(first)) => {
                 let Some(mirror) = mirror else {
@@ -914,7 +926,7 @@ impl Updater {
                 match self.download_from(
                     mirror,
                     &candidate.artifact,
-                    dir,
+                    target,
                     Pace::Unlimited,
                     &mut progress,
                 ) {
@@ -932,14 +944,14 @@ impl Updater {
         &self,
         source: &Source,
         asset: &Asset,
-        dir: &Path,
+        target: &Path,
         pace: Pace<'_, P>,
         progress: &mut P,
     ) -> Result<(), Refusal>
     where
         P: FnMut(Option<u8>) -> ControlFlow<()>,
     {
-        let partial = dir.join(format!("{}.partial", asset.name));
+        let partial = beside(target, "partial");
         let file = File::create_new(&partial).map_err(storage)?;
         let mut sink = HashingWriter::new(file);
         let result = self.transport.download(
@@ -960,8 +972,8 @@ impl Updater {
             Ok(DownloadOutcome::Completed) if asset.is((asset.size, sha256, sha512)) => {
                 crate::sync_file(&file).map_err(storage)?;
                 drop(file);
-                fs::rename(&partial, dir.join(&asset.name)).map_err(storage)?;
-                return sync_dir(dir);
+                fs::rename(&partial, target).map_err(storage)?;
+                return sync_dir(folder(target));
             }
             Ok(DownloadOutcome::Completed) => {
                 Refusal::Integrity("the installer differs from the authenticated digests".into())
@@ -981,14 +993,14 @@ impl Updater {
         &self,
         source: &Source,
         asset: &Asset,
-        dir: &Path,
+        target: &Path,
         primary_eta_us: Option<u128>,
         progress: &mut P,
     ) -> Result<bool, TransportError>
     where
         P: FnMut(Option<u8>) -> ControlFlow<()>,
     {
-        let partial = dir.join(format!("{}.mirror.partial", asset.name));
+        let partial = beside(target, "mirror.partial");
         let Ok(file) = File::create_new(&partial) else {
             return Ok(false);
         };
@@ -1006,9 +1018,9 @@ impl Updater {
             Ok(DownloadOutcome::Completed) if asset.is((asset.size, sha256, sha512)) => {
                 let synced = crate::sync_file(&file);
                 drop(file);
-                let staged = synced.and_then(|()| fs::rename(&partial, dir.join(&asset.name)));
+                let staged = synced.and_then(|()| fs::rename(&partial, target));
                 match staged {
-                    Ok(()) => sync_dir(dir)
+                    Ok(()) => sync_dir(folder(target))
                         .map(|()| true)
                         .map_err(|error| TransportError::Sink(error.to_string())),
                     Err(error) => {
@@ -1038,7 +1050,7 @@ impl Updater {
         verifier: &dyn PublisherVerifier,
     ) -> Result<Sealed, Refusal> {
         let asset = &candidate.artifact;
-        let artifact_path = dir.join(&asset.name);
+        let artifact_path = staged(dir, asset);
         let file = open_regular(&artifact_path)
             .map_err(|error| Refusal::Integrity(format!("staged installer: {error}")))?;
         // Windows: the read-only share mode already denies writers, renames and
@@ -1646,13 +1658,93 @@ fn read_receipt(dir: &Path) -> Result<Option<Receipt>, Refusal> {
     Ok(Some(receipt))
 }
 
+/// The name of a copy that may not take the usual one, because an installer that is still
+/// awaited has it: a release can be replaced under the same name.
+fn other_place(dir: &Path, asset: &Asset) -> PathBuf {
+    let digest = &hex(&asset.sha256)[..16];
+    let (stem, extension) = asset.name.rsplit_once('.').unwrap_or((&asset.name, "bin"));
+    dir.join(format!("{stem}.{digest}.{extension}"))
+}
+
+/// Where the copy of `asset` in `dir` is, if there is one.
+fn staged(dir: &Path, asset: &Asset) -> PathBuf {
+    let other = other_place(dir, asset);
+    if fs::symlink_metadata(&other).is_ok() {
+        other
+    } else {
+        dir.join(&asset.name)
+    }
+}
+
+/// Where to download `asset` to in a stage that was just cleared, or `None` if an
+/// awaited installer has the same bytes.
+fn place(dir: &Path, asset: &Asset) -> Result<Option<PathBuf>, Refusal> {
+    let usual = dir.join(&asset.name);
+    match fs::symlink_metadata(&usual) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(usual)),
+        _ if asset.is_at(&usual)? => return Ok(None),
+        _ => {}
+    }
+    let other = other_place(dir, asset);
+    Ok((!asset.is_at(&other)?).then_some(other))
+}
+
+fn beside(target: &Path, ending: &str) -> PathBuf {
+    let mut name = target.as_os_str().to_owned();
+    name.push(".");
+    name.push(ending);
+    name.into()
+}
+
+fn folder(target: &Path) -> &Path {
+    target.parent().expect("a file in the stage")
+}
+
+/// The installers that an unfinished setup still needs.
+fn awaited_setups() -> io::Result<Vec<PathBuf>> {
+    #[cfg(feature = "fixture")]
+    if let Some(awaited) = crate::fixture::awaited_setups() {
+        return awaited;
+    }
+    #[cfg(windows)]
+    return crate::windows::successor::awaited_setups();
+    #[cfg(not(windows))]
+    Ok(Vec::new())
+}
+
+/// As long as nobody can say which installers are awaited, every one stays, and each
+/// release adds another. The disk must not fill up with them.
+fn make_sure_of_room(dir: &Path, size: u64) -> Result<(), Refusal> {
+    const SPARE: u64 = 2 * 1024 * 1024 * 1024;
+    let Err(unknown) = awaited_setups() else {
+        return Ok(());
+    };
+    let free = free_space(dir).map_err(storage)?;
+    if free < size.saturating_add(SPARE) {
+        return Err(Refusal::Storage(format!(
+            "old installers have to stay ({unknown}), and the disk has only {free} bytes left"
+        )));
+    }
+    Ok(())
+}
+
+fn free_space(dir: &Path) -> io::Result<u64> {
+    #[cfg(feature = "fixture")]
+    if let Some(free) = crate::fixture::free_space() {
+        return Ok(free);
+    }
+    #[cfg(windows)]
+    return crate::windows::free_space(dir);
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// Removes only what the selector writes. The lock file stays with its holder.
 fn clear_stage(dir: &Path) -> Result<(), Refusal> {
-    #[cfg(windows)]
-    let awaited = crate::windows::successor::awaited_setups();
-    #[cfg(not(windows))]
-    let awaited = Ok(Vec::new());
-    clear_stage_except(dir, awaited)
+    clear_stage_except(dir, awaited_setups())
 }
 
 /// A setup that was cut off runs again from here at the next sign-in, so its file

@@ -398,6 +398,19 @@ pub enum Installation {
     Unknown(String),
 }
 
+#[cfg(windows)]
+pub(crate) fn free_space(dir: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let dir: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let (mut free, null) = (0, std::ptr::null_mut());
+    // SAFETY: a NUL-terminated name and a writable number. What is not asked for is null.
+    if unsafe { GetDiskFreeSpaceExW(dir.as_ptr(), &mut free, null, null) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(free)
+}
+
 /// The program that an entry for the next sign-in starts, as setup writes it.
 #[cfg(any(windows, test))]
 fn entry_program(command: &str) -> Option<&Path> {

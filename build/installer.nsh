@@ -155,13 +155,27 @@
 !define EVB_RUN_ONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
 
 ; Reads a value of the record of the other scope into $R1. For all users that is the
-; record of the person at the computer, if there is one.
+; record of the person at the computer, whose SID is in $R5, if there is one. $R2 is then
+; "text", "none", or "unreadable": ReadRegStr says the same of the last two.
+!define /math EVB_VALUE_BYTES ${NSIS_MAX_STRLEN} * 2
 !macro evbReadOther NAME
-  StrCpy $R1 ""
+  StrCpy $R2 2
+  ; 0x10002: only a text, and from the 64-bit side, where SetRegView leads too.
   ${if} $installMode != "all"
-    ReadRegStr $R1 HKLM "${EVB_REPAIR_KEY}" "${NAME}"
+    System::Call 'advapi32::RegGetValue(p 0x80000002, t "${EVB_REPAIR_KEY}", t "${NAME}", i 0x10002, p 0, t .R1, *i ${EVB_VALUE_BYTES}) i .R2'
   ${elseif} $R5 != ""
-    ReadRegStr $R1 HKU "$R5\${EVB_REPAIR_KEY}" "${NAME}"
+    System::Call 'advapi32::RegGetValue(p 0x80000003, t "$R5\${EVB_REPAIR_KEY}", t "${NAME}", i 0x10002, p 0, t .R1, *i ${EVB_VALUE_BYTES}) i .R2'
+  ${endIf}
+  ${if} $R2 == 0
+    StrCpy $R2 "text"
+  ${else}
+    StrCpy $R1 ""
+    ${if} $R2 == 2
+    ${orIf} $R2 == 3
+      StrCpy $R2 "none"
+    ${else}
+      StrCpy $R2 "unreadable"
+    ${endIf}
   ${endIf}
 !macroend
 
@@ -338,18 +352,27 @@
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Other
   ; Not before Folder: until that is gone, a proof of this record must count.
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Since
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Id
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Installer
 !macroend
 
-; A record is settled by its own Since, never by the clock, which can be set back.
-; WholeAt is the Since of the own record at the time when the version in the folder
-; Whole was proven. AnswerAt is the Since of the record of the other scope for the
-; folder Answer, in the spelling of that record. The two are apart: an answer must not
-; take the own proof away while the own record is still there.
+; A record is settled by its own Id, never by the clock, which can be set back. Id is the
+; Since of the record, "-" and a random part. A setup of 0.2.0 writes a new Since and
+; leaves the Id, which then counts no more. WholeId is the Id of the own record at the time
+; when the version in the folder Whole was proven. AnswerAt is the Id of the record of the
+; other scope for the folder Answer, in the spelling of that record, or its Since if it
+; has no Id. The two are apart: an answer must not take the own proof away while the own
+; record is still there. WholeAt is for 0.2.0, which reads a time after Since as a proof.
 !macro evbSayProof
-  ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Since
+  ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Id
+  ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Since
   ${if} $R4 != ""
+  ${andIf} $R3 != ""
+    System::Int64Op $R3 + 1
+    Pop $R2
     !insertmacro evbRecord "${EVB_REPAIR_KEY}" Whole "$INSTDIR"
-    !insertmacro evbRecord "${EVB_REPAIR_KEY}" WholeAt "$R4"
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" WholeAt "$R2"
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" WholeId "$R4"
   ${endIf}
 !macroend
 
@@ -360,6 +383,7 @@
 !macroend
 
 !macro evbForgetProof ROOT PREFIX
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" WholeId
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" WholeAt
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Whole
 !macroend
@@ -1752,12 +1776,71 @@
       Exch $R0
     FunctionEnd
 
+    ; Takes the Folder of a record that is there and the folder a proof names. Like
+    ; evbSameFolder, but "unclear" if nobody can say.
+    Function evbAboutFolder
+      Exch $R1
+      Exch
+      Exch $R0
+      Push $R2
+      StrCpy $R2 ""
+      Push $R0
+      Push $R1
+      Call evbSameFolder
+      Pop $R2
+      ${if} $R2 == "false"
+        Push $R0
+        Call evbRealPath
+        Pop $R0
+        Push $R1
+        Call evbRealPath
+        Pop $R2
+        ${if} $R2 == ""
+          !insertmacro evbFileType $R1
+          ${if} $R1 == "none"
+            StrCpy $R2 "false"
+          ${else}
+            StrCpy $R2 "unclear"
+          ${endIf}
+        ${elseif} $R0 == ""
+          StrCpy $R2 "unclear"
+        ${else}
+          StrCpy $R2 "false"
+        ${endIf}
+      ${endIf}
+      StrCpy $R0 $R2
+      Pop $R2
+      Exch
+      Pop $R1
+      Exch $R0
+    FunctionEnd
+
+    ; Takes the Id of a record and its Since. Returns the Id, or "" if it does not belong
+    ; to that Since.
+    Function evbValidId
+      Exch $R1
+      Exch
+      Exch $R0
+      Push $R2
+      StrLen $R2 "$R1-"
+      StrCpy $R2 $R0 $R2
+      ${if} $R1 == ""
+      ${orIf} $R2 S!= "$R1-"
+        StrCpy $R0 ""
+      ${endIf}
+      Pop $R2
+      Exch
+      Pop $R1
+      Exch $R0
+    FunctionEnd
+
     ; Sets $evbAnswered to "true" if a setup of the other scope has settled this very
     ; record: it has proven the folder since. What the record says of the app there is
-    ; then out of date: no older version may take the place of that one. "unclear" is a
-    ; proof that only looks later, by a clock that can have been set back, or by a setup
-    ; that did not say which record it settles. Then nothing is cleared, and nothing
-    ; takes the place of the version there before a new one is proven.
+    ; then out of date: no older version may take the place of that one. "unclear" is any
+    ; other proof for this folder, unless it names another record in full: that one was
+    ; there before this one. Neither a smaller time nor half a proof says so, nor a proof
+    ; that cannot be read. Then nothing is cleared, and nothing takes the place of the
+    ; version there before a new one is proven.
     Function evbAskOtherScope
       Push $R5
       StrCpy $evbAnswered "false"
@@ -1767,42 +1850,66 @@
         Pop $R5
       ${endIf}
       ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
-      ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Since
-      ${if} $R3 != ""
+      ${if} $R0 != ""
       ${andIf} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
-        !insertmacro evbReadOther AnswerAt
+        !insertmacro evbReadOther WholeAt
         StrCpy $R4 $R1
-        !insertmacro evbReadOther Answer
-        Push $R0
-        Push $R1
-        Call evbSameFolder
-        Pop $R1
-        ${if} $R1 == "true"
-        ${andIf} $R4 S== $R3
-          StrCpy $evbAnswered "true"
-        ${else}
-          !insertmacro evbReadOther WholeAt
-          StrCpy $R4 $R1
-          !insertmacro evbReadOther Whole
+        ${if} $R2 == "unreadable"
+          StrCpy $evbAnswered "unclear"
+        ${endIf}
+        !insertmacro evbReadOther Whole
+        ${if} $R1 != ""
           Push $R0
           Push $R1
-          Call evbSameFolder
+          Call evbAboutFolder
           Pop $R1
-          ${if} $R1 == "true"
-          ${andIf} $R4 != ""
-            System::Int64Op $R4 > $R3
-            Pop $R3
-            ${if} $R3 = 1
+          ${if} $R1 != "false"
+            StrCpy $evbAnswered "unclear"
+          ${endIf}
+        ${elseif} $R2 == "unreadable"
+        ${orIf} $R4 != ""
+          StrCpy $evbAnswered "unclear"
+        ${endIf}
+
+        !insertmacro evbReadOther AnswerAt
+        StrCpy $R4 $R1
+        ${if} $R2 == "unreadable"
+          StrCpy $evbAnswered "unclear"
+        ${endIf}
+        !insertmacro evbReadOther Answer
+        ${if} $R1 != ""
+          Push $R0
+          Push $R1
+          Call evbAboutFolder
+          Pop $R1
+          ${if} $R1 == "unclear"
+            StrCpy $evbAnswered "unclear"
+          ${elseif} $R1 == "true"
+            ReadRegStr $R2 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Id
+            ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Since
+            Push $R2
+            Push $R3
+            Call evbValidId
+            Pop $R2
+            ${if} $R4 == ""
+            ${orIf} $R4 S== $R3
+              ; Two records can have the same time.
               StrCpy $evbAnswered "unclear"
+            ${elseif} $R4 S== $R2
+              StrCpy $evbAnswered "true"
             ${endIf}
           ${endIf}
+        ${elseif} $R2 == "unreadable"
+        ${orIf} $R4 != ""
+          StrCpy $evbAnswered "unclear"
         ${endIf}
       ${endIf}
       Pop $R5
     FunctionEnd
 
     ; The version in $INSTDIR is proven. If the other scope has a record for this folder,
-    ; the own one names it from now on by its Since.
+    ; the own one names it from now on by its Id. A cut before the last value leaves half
+    ; an answer, never one that names an earlier record.
     Function evbSayAnswer
       Push $R0
       Push $R1
@@ -1814,18 +1921,33 @@
         Call evbPersonSid
         Pop $R5
       ${endIf}
-      !insertmacro evbReadOther Since
-      StrCpy $R4 $R1
       !insertmacro evbReadOther Folder
       StrCpy $R0 $R1
-      Push $R0
-      Push $INSTDIR
-      Call evbSameFolder
-      Pop $R2
-      ${if} $R2 == "true"
-      ${andIf} $R4 != ""
-        !insertmacro evbRecord "${EVB_REPAIR_KEY}" Answer "$R0"
-        !insertmacro evbRecord "${EVB_REPAIR_KEY}" AnswerAt "$R4"
+      ${if} $R0 != ""
+        Push $R0
+        Push $INSTDIR
+        Call evbSameFolder
+        Pop $R2
+        ${if} $R2 == "true"
+          !insertmacro evbForgetAnswer SHELL_CONTEXT ""
+          !insertmacro evbRecord "${EVB_REPAIR_KEY}" Answer "$R0"
+          !insertmacro evbReadOther Id
+          StrCpy $R4 $R1
+          !insertmacro evbReadOther Since
+          Push $R4
+          Push $R1
+          Call evbValidId
+          Pop $R4
+          ${if} $R4 == ""
+            StrCpy $R4 $R1
+          ${endIf}
+          ${if} $R4 != ""
+            !insertmacro evbRecord "${EVB_REPAIR_KEY}" AnswerAt "$R4"
+          ${endIf}
+        ${endIf}
+      ${elseif} $R2 == "unreadable"
+        !insertmacro evbForgetAnswer SHELL_CONTEXT ""
+        !insertmacro evbRecord "${EVB_REPAIR_KEY}" Answer "$INSTDIR"
       ${endIf}
       Pop $R5
       Pop $R4
@@ -2576,10 +2698,28 @@
     DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Other
   ${endIf}
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
-  ; Last: an answer to the record before counts until this one is complete. The time only
-  ; makes this record another one than every record before.
-  System::Call 'kernel32::GetSystemTimeAsFileTime(*l .R0)'
-  !insertmacro evbRecord "${EVB_REPAIR_KEY}" Since "$R0"
+  ; What a person has to start if no repair is left.
+  !insertmacro evbRecord "${EVB_REPAIR_KEY}" Installer "$evbSetup"
+  ; Last: an answer to the record before counts until this one is complete. A repair goes
+  ; on with its record.
+  ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Id
+  ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Since
+  Push $R0
+  Push $R1
+  Call evbValidId
+  Pop $R0
+  ${if} $evbRepair == "false"
+  ${orIf} $R0 == ""
+    System::Call 'kernel32::GetSystemTimeAsFileTime(*l .R0)'
+    StrCpy $R1 ""
+    System::Call 'ole32::CoCreateGuid(g .R1) i .R2'
+    ${if} $R2 != 0
+    ${orIf} $R1 == ""
+      StrCpy $evbFlushed "false"
+    ${endIf}
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Since "$R0"
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Id "$R0-$R1"
+  ${endIf}
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbStage" ""
   ${if} $evbUser != ""
     !insertmacro evbRecord "${EVB_REPAIR_KEY}" User "$evbUser"

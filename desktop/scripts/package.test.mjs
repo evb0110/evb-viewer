@@ -757,10 +757,13 @@ test('the record calls an app whole only after the proof, and until the next cha
         const forget = 'evbForgetWhole SHELL_CONTEXT ""';
         // The proof names the record that it settles, and is there before any answer.
         inOrder(macros.evbSayProof, [
-            'ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Since',
+            'EVB_REPAIR_KEY}" Id',
             '${if} $R4 != ""',
+            'System::Int64Op $R3 + 1',
             'EVB_REPAIR_KEY}" Whole "$INSTDIR"',
-            'WholeAt "$R4"',
+            'WholeAt "$R2"',
+            // Only this one names the record.
+            'WholeId "$R4"',
         ]);
         inOrder(macros.evbSayWhole, ['evbSayProof', 'Call evbSayAnswer', 'evbFlushRegistry']);
         for (const part of ['Proof', 'Answer']) {
@@ -794,8 +797,12 @@ test('the record calls an app whole only after the proof, and until the next cha
             'OldApp "$R1"',
             'NewApp\n',
             // An answer to the record before counts until the new one is complete.
+            'Call evbValidId',
+            '${if} $evbRepair == "false"\n  ${orIf} $R0 == ""',
             'GetSystemTimeAsFileTime',
+            'CoCreateGuid',
             'Since "$R0"',
+            'Id "$R0-$R1"',
             'evbFlushRegistry',
         ]);
         // A way back that nobody could judge returns, but proves nothing.
@@ -864,11 +871,13 @@ test('a proven folder settles the record of the other scope for it', () => {
         assert.doesNotMatch(macros.evbAnswerOtherScope, /evbForgetWhole|evbForgetProof/u);
         const answer = macros.customHeader.match(/Function evbSayAnswer\n[\s\S]*?FunctionEnd/u)[0];
         inOrder(answer, [
-            'evbReadOther Since',
             'evbReadOther Folder',
             'Call evbSameFolder',
-            '${if} $R2 == "true"\n      ${andIf} $R4 != ""',
+            // A cut must not leave the new folder beside the name of an earlier record.
+            '${if} $R2 == "true"\n          !insertmacro evbForgetAnswer',
             'Answer "$R0"',
+            'evbReadOther Id',
+            'Call evbValidId',
             'AnswerAt "$R4"',
         ]);
     }
@@ -879,17 +888,20 @@ test('no older version takes the place of one that the other scope has proven si
         const part = (name) => macros.customHeader.match(new RegExp(`Function ${name}\\n[\\s\\S]*?FunctionEnd`, 'u'))[0];
         inOrder(part('evbAskOtherScope'), [
             'StrCpy $evbAnswered "false"',
-            '" Since',
-            '${if} $R3 != ""',
+            'evbReadOther WholeAt',
+            'evbReadOther Whole\n',
+            'Call evbAboutFolder',
+            '${if} $R1 != "false"\n            StrCpy $evbAnswered "unclear"',
             'evbReadOther AnswerAt',
             'evbReadOther Answer\n',
-            'Call evbSameFolder',
+            'Call evbAboutFolder',
+            'Call evbValidId',
+            '${if} $R4 == ""\n            ${orIf} $R4 S== $R3\n',
             // This very record, and not only an earlier one.
-            '${andIf} $R4 S== $R3\n          StrCpy $evbAnswered "true"',
-            'evbReadOther WholeAt',
-            'Int64Op $R4 > $R3',
-            'StrCpy $evbAnswered "unclear"',
+            '${elseif} $R4 S== $R2\n              StrCpy $evbAnswered "true"',
         ]);
+        // No time says that a proof is the older one.
+        assert.doesNotMatch(part('evbAskOtherScope'), /Int64Op/u);
         // Two names that lead nowhere are not the same folder.
         inOrder(part('evbSameFolder'), [
             '${if} $R0 != ""\n      ${andIf} $R0 == $R1',
