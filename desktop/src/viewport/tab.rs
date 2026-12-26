@@ -2156,6 +2156,9 @@ impl Viewer {
         if self.cancel_search_run(cx) {
             return;
         }
+        if self.in_all_search() {
+            self.leave_all_search(cx);
+        }
         let closed = self.tab.sidebar.as_mut().map(|sidebar| {
             sidebar.open = false;
             (sidebar.panel, sidebar.text.clone(), sidebar.selected)

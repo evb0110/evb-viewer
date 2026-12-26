@@ -1719,6 +1719,121 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn escape_in_all_open_search_closes_only_invoking_pane_and_keeps_query_recall(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::search_all::{AllSearch, SearchScope};
+        let (linked, cx) = super::super::tab::tests::linked(cx, "search-esc-all-open");
+        let (a, b, dir) = cx.update(|window, cx| {
+            window.activate_window();
+            let pair = linked.read(cx);
+            let (a, b, dir) = (pair.a.clone(), pair.b.clone(), pair.dir.clone());
+            a.update(cx, |v, cx| {
+                v.focus_search(window, cx);
+                v.set_search_scope(SearchScope::All, window, cx);
+            });
+            (a, b, dir)
+        });
+        cx.run_until_parked();
+        cx.simulate_input("old");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            b.update(cx, |v, cx| {
+                v.sync_all_search_panel("old", false, window, cx)
+            });
+            a.update(cx, |v, cx| v.focus_search(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            AllSearch::try_entity(cx).unwrap().update(cx, |all, cx| {
+                let generation = all.generation;
+                all.on_event(
+                    generation,
+                    all.entries[0].key,
+                    super::Event::Results {
+                        generation,
+                        provisional: false,
+                        elapsed: Default::default(),
+                        window: super::search::Window {
+                            results: vec![hit(1, 0, 0, "old")],
+                            truncated: false,
+                            page_count: 4,
+                            coverage: None,
+                        },
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(!a.read(cx).search_is_running(cx));
+            assert_eq!(a.read(cx).with_search_marks(cx, |m| m.len()), 1);
+            assert_eq!(b.read(cx).with_search_marks(cx, |m| m.len()), 1);
+        });
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            let viewer_a = a.read(cx);
+            assert!(
+                !viewer_a.search_visible(),
+                "Escape in All open Search must close the invoking pane's sidebar"
+            );
+            assert!(
+                viewer_a.focus.is_focused(window),
+                "Escape in All open Search must return keyboard focus to the invoking pane"
+            );
+            assert!(
+                !viewer_a.has_active_search_marks(cx),
+                "Escape in All open Search must clear highlights in the invoking pane"
+            );
+            assert_eq!(viewer_a.with_search_marks(cx, |m| m.len()), 0);
+
+            let viewer_b = b.read(cx);
+            assert!(
+                viewer_b.search_visible() && viewer_b.in_all_search(),
+                "Escape in one pane must keep the other pane's All open search active"
+            );
+            assert_eq!(
+                viewer_b.with_search_marks(cx, |m| m.len()),
+                1,
+                "Escape in one pane must keep the other pane's highlights"
+            );
+            let sidebar_b = viewer_b.tab.sidebar.as_ref().expect("other sidebar open");
+            assert_eq!(sidebar_b.text, "old");
+            assert_eq!(sidebar_b.query.as_ref().unwrap().read(cx).text(), "old");
+
+            let all = AllSearch::try_entity(cx).unwrap();
+            let state = all.read(cx);
+            assert_eq!(state.raw_query, "old");
+            assert_eq!(state.entries[0].results[0].excerpt.matched, "old");
+        });
+
+        // Reopening Search with Cmd/Ctrl+F in the invoking pane recalls its previous query.
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let sidebar_a = a.read(cx).tab.sidebar.as_ref().expect("sidebar reopened");
+            assert!(sidebar_a.open && sidebar_a.panel == super::super::tab::Panel::Search);
+            assert_eq!(
+                sidebar_a.text, "old",
+                "Escape in All open must keep sidebar.text for Cmd/Ctrl+F recall"
+            );
+            assert_eq!(
+                sidebar_a.query.as_ref().unwrap().read(cx).text(),
+                "old",
+                "Escape in All open must keep the query field text for Cmd/Ctrl+F recall"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn escape_during_ime_composition_in_search_cancels_preedit_only(cx: &mut gpui::TestAppContext) {
         use gpui::EntityInputHandler;
         let (dir, view, cx) = super::super::tab::tests::editable_tab("search-esc-ime", cx);
