@@ -2755,6 +2755,8 @@ export default {
             originalKept: '{file} foi alterado durante a exportação, por isso foi mantido. A versão anterior está ao lado como {kept}.',
             restoredOnNextStart:
                 'Alguns arquivos substituídos pela exportação ainda não puderam ser restaurados. O EVB Viewer os restaura na próxima inicialização.',
+            unfinishedFile:
+                'Uma exportação interrompida deixou um arquivo oculto em {path}. Ele pode estar incompleto. Confira o arquivo antes de excluí-lo.',
             stillHidden:
                 'Uma exportação interrompida deixou versões anteriores dos seus arquivos com nomes ocultos em {folder}: {files}. O EVB Viewer tenta de novo a cada inicialização. Você também pode devolver o nome a elas.',
             settledOnStart: 'Uma exportação interrompida foi resolvida. Você não precisa fazer nada.',
