@@ -1466,6 +1466,27 @@ impl Updates {
         true
     }
 
+    /// Whether [`Self::finish`] would release an installer that can still be stopped.
+    pub fn releases(&self, completion: &Completion) -> bool {
+        completion.attempt.ptr_eq(&Arc::downgrade(&self.attempt))
+            && matches!(self.state, State::Rechecking(_))
+            && self.can_cancel()
+            && matches!(completion.result, Ok(Done::Prepared(Ok(_))))
+    }
+
+    /// Drops the prepared installer, which then never installs, and holds the restart instead.
+    pub fn postpone(&mut self, completion: Completion, reason: String) {
+        if self.releases(&completion)
+            && let State::Rechecking(tag) = &self.state
+        {
+            self.state = State::Held {
+                tag: tag.clone(),
+                reason,
+            };
+            self.new_attempt();
+        }
+    }
+
     pub fn preservation_finished(
         &mut self,
         ticket: PreservationTicket,

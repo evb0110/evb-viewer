@@ -997,6 +997,11 @@ impl SharedDocument {
         self.dirty() && !self.unasked(answers)
     }
 
+    /// Whether a restart loses nothing here but what the reader chose in `answers` not to keep.
+    pub(super) fn comes_back(&self, answers: &super::close::Confirmations) -> bool {
+        self.leaves_waiting() || !self.unasked(answers) || self.unsaved_work_proven()
+    }
+
     /// Unsaved work that is not on the disk, apart from what the reader chose in `answers` not to keep.
     pub(super) fn at_risk(&self, answers: &super::close::Confirmations) -> bool {
         // A write that runs can still replace `stored` on the disk. So can the change of the pages. A Save

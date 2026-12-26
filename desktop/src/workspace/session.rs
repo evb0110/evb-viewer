@@ -915,6 +915,7 @@ fn restart_state(cx: &App) -> crate::viewport::RestartState {
     if !(session.settled || session.inspected.is_some())
         || session.quitting.is_some()
         || !session.extracting.is_empty()
+        || crate::field::composing(cx)
         || windows.is_empty()
         || windows.len() != cx.windows().len()
     {
@@ -2332,6 +2333,20 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     if let Some(on_ready) = on_ready {
         on_ready(true, cx);
     }
+}
+
+/// Asked right before the installer is released, the last moment at which the update can be stopped:
+/// whether the next start still brings back all unsaved work that nobody chose to discard.
+pub(crate) fn restart_keeps_all(cx: &mut App) -> bool {
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.commit_inline_editors(window, cx);
+        });
+    }
+    restart_state(cx) == crate::viewport::RestartState::Ready
+        && (cx.global::<Session>().restarting.as_ref()).is_some_and(|restarting| {
+            documents(cx).all(|document| document.read(cx).comes_back(&restarting.answers))
+        })
 }
 
 /// Cancels an update restart (user chose Cancel, Save failed, or an external

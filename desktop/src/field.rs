@@ -231,6 +231,21 @@ struct ActiveField(Option<gpui::WeakEntity<Field>>);
 
 impl gpui::Global for ActiveField {}
 
+/// Every field in which an input method began to compose. Some may have ended it.
+#[derive(Default)]
+struct Composers(Vec<gpui::WeakEntity<Field>>);
+
+impl gpui::Global for Composers {}
+
+/// Whether an input method composes in any field of any window. Its text can change without a key that
+/// the app sees, and it is nobody's edit yet, also where it still equals the text it replaces.
+pub(crate) fn composing(cx: &App) -> bool {
+    cx.try_global::<Composers>().is_some_and(|composers| {
+        let mut fields = composers.0.iter().filter_map(gpui::WeakEntity::upgrade);
+        fields.any(|field| field.read(cx).is_composing())
+    })
+}
+
 /// Returns the Edit-menu state of the focused [`Field`], or `None` if focus is
 /// not inside a text field.
 pub fn focused_edit_state(window: &Window, cx: &App) -> Option<EditState> {
@@ -2144,6 +2159,10 @@ impl EntityInputHandler for Field {
                 before: self.snapshot(),
                 marked,
             });
+            let field = cx.entity().downgrade();
+            let composers = &mut cx.default_global::<Composers>().0;
+            composers.retain(|other| other.upgrade().is_some() && *other != field);
+            composers.push(field);
         }
         self.typing = false;
         self.drag = DragMode::None;

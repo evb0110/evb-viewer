@@ -465,6 +465,11 @@ impl Editor {
         Some(note)
     }
 
+    #[cfg(test)]
+    pub(super) fn note_field(&self) -> Option<Entity<Field>> {
+        self.draft.as_ref().map(|draft| draft.field.clone())
+    }
+
     pub(super) fn draft_focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
         self.draft
             .as_ref()

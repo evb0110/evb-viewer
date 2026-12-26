@@ -1062,3 +1062,170 @@ fn a_note_takes_no_text_after_the_last_check_of_a_restart(cx: &mut gpui::TestApp
 fn dont_save_does_not_cover_a_text_typed_after_it(cx: &mut gpui::TestAppContext) {
     type_after_dont_save(false, cx);
 }
+
+/// Two windows, each with one changed PDF. The second PDF has a note and a bookmark.
+fn two_windows(
+    profile: &Profile,
+    cx: &mut gpui::TestAppContext,
+) -> (
+    mpsc::Receiver<Job>,
+    Entity<SharedDocument>,
+    WorkspaceHandle,
+    Entity<Viewer>,
+) {
+    let (writes, shared) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        let one = profile.changed("one.pdf", cx).1;
+        let (shared, two) = profile.changed("two.pdf", cx);
+        shared.update(cx, |document, cx| {
+            let mut edits = document.edits.clone().unwrap();
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(0, PAGE, [40., 600.], "#1f2937").unwrap();
+            note.text = "Before".into();
+            edits.accept_sticky(note).unwrap();
+            let bookmark = serde_json::json!({"title": "Before", "pageIndex": 0, "items": []});
+            let next = Metadata {
+                bookmarks: Some(vec![bookmark]),
+                ..edits.metadata().clone()
+            };
+            assert!(edits.set_metadata(next).unwrap());
+            document.set_edits("", edits, cx);
+        });
+        window::open(options.clone(), vec![one], None, cx);
+        window::open(options, vec![two], None, cx);
+        (writes, shared)
+    });
+    settle(&writes, &profile.checkpoints, cx);
+    let handle = cx.read(|cx| workspaces(cx)[1]);
+    let viewer = handle
+        .update(cx, |window, _, _| window.agent_tabs().1[0].3.clone())
+        .unwrap();
+    (writes, shared, handle, viewer)
+}
+
+/// An input method composes in a field of the window that does not ask for the restart. Text that
+/// it takes up again equals the old one at first, and is no edit yet.
+#[gpui::test]
+fn the_restart_waits_for_text_that_is_still_composed(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    for (index, title) in [true, false].into_iter().enumerate() {
+        let profile = Profile::new(&format!("w45-composed-{index}"));
+        let mut app = cx.new_app();
+        let (writes, shared, handle, viewer) = two_windows(&profile, &mut app);
+        let field = handle
+            .update(&mut app, |_, window, cx| {
+                viewer.update(cx, |viewer, cx| {
+                    if title {
+                        viewer.type_bookmark_title("Before", window, cx);
+                        return viewer.bookmark_title_field().unwrap();
+                    }
+                    let id = viewer_note(&shared, cx);
+                    let input = serde_json::json!({ "id": id });
+                    let input = input.as_object().unwrap();
+                    let opened =
+                        viewer.agent_action("annotation.open_note", input, false, window, cx);
+                    assert!(opened.is_ok());
+                    viewer.note_field().unwrap()
+                })
+            })
+            .unwrap();
+        let compose = |text: Option<&str>, app: &mut gpui::TestAppContext| {
+            handle
+                .update(app, |_, window, cx| {
+                    field.update(cx, |field, cx| match text {
+                        Some(text) => {
+                            field.replace_and_mark_text_in_range(Some(0..6), text, None, window, cx)
+                        }
+                        None => field.unmark_text(window, cx),
+                    });
+                })
+                .unwrap();
+            app.run_until_parked();
+        };
+        compose(Some("Before"), &mut app);
+        assert!(!app.read(|cx| viewer.read(cx).has_unsaved_note(cx)));
+        let ready = ask_restart(&mut app);
+        settle(&writes, &profile.checkpoints, &mut app);
+        assert_eq!(ready.get(), Some(false), "title: {title}");
+        assert!(
+            app.read(|cx| field.read(cx).is_composing()),
+            "nothing is taken away from the input method"
+        );
+
+        // The text is as it was: nothing is left to wait for.
+        compose(None, &mut app);
+        let ready = ask_restart(&mut app);
+        settle(&writes, &profile.checkpoints, &mut app);
+        assert_eq!(ready.get(), Some(true), "title: {title}");
+        assert!(app.update(restart_keeps_all));
+
+        // It begins again after the proof.
+        if title {
+            handle
+                .update(&mut app, |_, window, cx| {
+                    viewer.update(cx, |viewer, cx| {
+                        viewer.type_bookmark_title("Before", window, cx)
+                    });
+                })
+                .unwrap();
+            let field = app.read(|cx| viewer.read(cx).bookmark_title_field().unwrap());
+            handle
+                .update(&mut app, |_, window, cx| {
+                    field.update(cx, |field, cx| {
+                        field.replace_and_mark_text_in_range(None, "ni", None, window, cx)
+                    });
+                })
+                .unwrap();
+            assert!(!app.update(restart_keeps_all), "the update can still stop");
+        }
+        std::fs::remove_dir_all(profile.root).unwrap();
+    }
+}
+
+fn viewer_note(shared: &Entity<SharedDocument>, cx: &App) -> String {
+    let edits = shared.read(cx).edits.as_ref().unwrap();
+    edits.live().next().unwrap().identity.id.clone()
+}
+
+/// The updater looks at the download once more after the work was read back from the disk. An edit
+/// of that time was not, so the installer must not be released.
+#[gpui::test]
+fn an_edit_between_the_proof_and_the_hand_over_stops_the_update(cx: &mut gpui::TestAppContext) {
+    let profile = Profile::new("w45-late-edit");
+    let (writes, shared, handle, viewer) = two_windows(&profile, cx);
+    let restart = |cx: &mut gpui::TestAppContext| {
+        let ready = ask_restart(cx);
+        settle(&writes, &profile.checkpoints, cx);
+        assert_eq!(ready.get(), Some(true));
+    };
+    assert!(
+        !cx.update(restart_keeps_all),
+        "no restart has proven anything"
+    );
+    restart(cx);
+    assert!(cx.update(restart_keeps_all));
+    edit(&shared, 3, cx);
+    assert!(!cx.update(restart_keeps_all));
+
+    // The next restart proves that too. Then a finished title waits in its field.
+    cx.update(clear_update_restart);
+    restart(cx);
+    assert!(cx.update(restart_keeps_all));
+    handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |viewer, cx| {
+                viewer.type_bookmark_title("After the proof", window, cx)
+            });
+        })
+        .unwrap();
+    assert!(!cx.update(restart_keeps_all));
+    cx.read(|cx| {
+        let edits = shared.read(cx).edits.as_ref().unwrap();
+        let bookmarks = edits.metadata().bookmarks.as_ref().unwrap();
+        assert_eq!(
+            bookmarks[0]["title"], "After the proof",
+            "it is an edit now"
+        );
+    });
+    std::fs::remove_dir_all(profile.root).unwrap();
+}

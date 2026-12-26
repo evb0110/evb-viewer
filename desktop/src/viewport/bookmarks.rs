@@ -2273,6 +2273,12 @@ impl Viewer {
     }
 
     #[cfg(test)]
+    pub(crate) fn bookmark_title_field(&self) -> Option<gpui::Entity<Field>> {
+        let sidebar = self.tab.sidebar.as_ref()?;
+        Some(sidebar.outline.rename.as_ref()?.field.clone())
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_typing_bookmark_title(&self) -> bool {
         let sidebar = self.tab.sidebar.as_ref();
         sidebar.is_some_and(|sidebar| sidebar.outline.rename.is_some())

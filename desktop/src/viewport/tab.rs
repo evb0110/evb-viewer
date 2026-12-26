@@ -903,6 +903,11 @@ impl Viewer {
     }
 
     #[cfg(test)]
+    pub(crate) fn note_field(&self) -> Option<gpui::Entity<crate::field::Field>> {
+        self.editor.note_field()
+    }
+
+    #[cfg(test)]
     pub(crate) fn restore_note_for_test(&mut self, note: NoteDraft, cx: &mut Context<Self>) {
         self.editor.restore_note(note, cx);
         self.sync_note(cx);
