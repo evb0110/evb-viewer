@@ -645,10 +645,7 @@ fn work_on_a_silent_drive_moves_and_opens_at_a_later_start() {
     let theirs = files(&from.join("documents"));
     let far = pair.base.join("far.pdf");
     let drive = Dead::new(&far);
-    assert_eq!(
-        pair.run_with(space::available).unwrap(),
-        Some(Notice::Moved(vec![]))
-    );
+    assert_eq!(pair.run_with(plenty).unwrap(), Some(Notice::Moved(vec![])));
     assert_eq!(files(&pair.root.join("documents")), theirs);
     let waits = |id: &str| inspection::waits_for_drive(&pair.root.join("documents").join(id));
     assert!(pair.refused().is_empty() && waits("far") && !waits("near"));
