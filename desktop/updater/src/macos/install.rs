@@ -1316,7 +1316,14 @@ pub mod fixture {
     pub const RUN_FLAG: &str = "--fixture-run";
 
     pub fn artifact_name(version: &str) -> String {
-        super::super::signature::archive_name(version).expect("a release version")
+        use super::super::signature::{Trust, archive_name};
+        archive_name(
+            version,
+            Trust::Fixture {
+                bundle_id: BUNDLE_ID,
+            },
+        )
+        .expect("a release version")
     }
 
     /// What the way through an administrator checks before it opens the image.

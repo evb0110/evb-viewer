@@ -25,11 +25,10 @@ fn recv_within<T: Send + 'static>(
 #[test]
 fn superseding_a_running_lookup_stops_the_process_before_the_next_answer() {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
     let engine = dir.path().join("search-engine");
-    fs::write(
+    crate::test_exec::write_script(
         &engine,
         r#"#!/usr/bin/env python3
 import json, os, pathlib, sys, time
@@ -57,9 +56,7 @@ else:
 report = {"op":"matches", "value":{"results":[], "truncated":False, "pageCount":1}}
 print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let mut pool = Pool::default();
     let source = Source::Pdf {
         path: dir.path().join("book.pdf"),
@@ -121,11 +118,10 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
 #[test]
 fn a_search_reads_the_file_again_after_its_temp_folder_was_cleaned() {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
     let engine = dir.path().join("search-engine");
-    fs::write(
+    crate::test_exec::write_script(
         &engine,
         r#"#!/usr/bin/env python3
 import json, pathlib, sys
@@ -136,9 +132,7 @@ if request["job"]["options"]["op"] == "index":
     output, report = "index", {"op":"coverage"}
 print(json.dumps({"type":"result","result":{"output":output,"report":report}}))
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let scratch = Scratch::create().unwrap();
     let folder = scratch.path().to_owned();
     let index = Index {
@@ -929,6 +923,28 @@ fn an_oversized_pdf_page_writes_a_missing_text_record_before_later_text() {
         records,
         b"\x01\0\0\0\x02\0\0\0\0\0\0\0\x02\0\0\0\0\0\0\0\x03\0\0\0hit"
     );
+}
+
+#[test]
+fn only_pages_read_and_empty_make_a_document_wordless() {
+    let wordless = |pages: Vec<PageText>| {
+        let mut records = super::Records {
+            file: std::io::BufWriter::new(tempfile::tempfile().unwrap()),
+            wordless: true,
+        };
+        for (page, text) in (1..).zip(&pages) {
+            records.write(page, text).unwrap();
+        }
+        records.wordless
+    };
+    let page = |text: &str, incomplete| PageText::Text {
+        text: text.into(),
+        incomplete,
+    };
+    assert!(wordless(vec![page("", false), page(" \n", false)]));
+    assert!(!wordless(vec![page("", false), page("word", false)]));
+    assert!(!wordless(vec![page("", true)]), "glyphs without letters");
+    assert!(!wordless(vec![page("", false), PageText::Unavailable]));
 }
 
 #[test]

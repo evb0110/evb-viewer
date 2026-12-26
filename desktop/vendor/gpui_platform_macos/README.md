@@ -78,6 +78,11 @@ window's screen, again when the window or the screens change.
 **Help search field (EVB Viewer).** `set_system_menus` names the Help menu to AppKit in every
 language, beside the Window menu.
 
+**Scroll log (EVB Viewer).** With `--log`, `src/frame_log.rs` gives the metal layer a subclass
+that times `nextDrawable` and asks each drawable when it was shown. `src/window.rs` stamps
+wheel events, display link ticks and the moment a finished drawing goes to the renderer. Without the option none of it happens.
+Next's `a_frame_log_holds_the_travel_and_the_position_and_no_name` covers the layer.
+
 Run the vendored tests from `desktop/` with
 `cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests save_panel_tests`.
 Remove each patch, and the local notice entry with the last one, when the
