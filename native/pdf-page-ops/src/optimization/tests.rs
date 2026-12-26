@@ -408,54 +408,56 @@ fn custom_color_respects_the_selected_scope() -> Result<()> {
 }
 
 #[cfg(not(target_family = "wasm"))]
+struct VirtualOversizeHost {
+    input: crate::padded_pdf::PaddedPdf,
+    root: PathBuf,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Host for VirtualOversizeHost {
+    fn input_len(&self, _: usize) -> io::Result<u64> {
+        Ok(self.input.total_len())
+    }
+
+    fn read_at(&self, _: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        self.input.read_at(offset, buffer)
+    }
+
+    fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
+        Ok(Box::new(File::create(self.root.join(name))?))
+    }
+
+    fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        let file = self.root.join(name);
+        file.exists().then(|| fs::read(file)).transpose()
+    }
+
+    fn read_scratch_at(&self, name: &str, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let mut file = File::open(self.root.join(name))?;
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(buffer)
+    }
+
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        fs::rename(self.root.join(from), self.root.join(to))
+    }
+
+    fn remove(&self, name: &str) -> io::Result<()> {
+        fs::remove_file(self.root.join(name))
+    }
+
+    fn progress(&self, _: u32, _: u32) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn workers(&self) -> usize {
+        1
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 #[test]
 fn raster_optimize_streams_scanned_pdf_larger_than_512_mib_without_full_read() -> Result<()> {
-    struct VirtualOversizeHost {
-        input: crate::padded_pdf::PaddedPdf,
-        root: PathBuf,
-    }
-
-    impl Host for VirtualOversizeHost {
-        fn input_len(&self, _: usize) -> io::Result<u64> {
-            Ok(self.input.total_len())
-        }
-
-        fn read_at(&self, _: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
-            self.input.read_at(offset, buffer)
-        }
-
-        fn create(&self, name: &str) -> io::Result<Box<dyn Write + '_>> {
-            Ok(Box::new(File::create(self.root.join(name))?))
-        }
-
-        fn scratch(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
-            let file = self.root.join(name);
-            file.exists().then(|| fs::read(file)).transpose()
-        }
-
-        fn read_scratch_at(&self, name: &str, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
-            let mut file = File::open(self.root.join(name))?;
-            file.seek(SeekFrom::Start(offset))?;
-            file.read_exact(buffer)
-        }
-
-        fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-            fs::rename(self.root.join(from), self.root.join(to))
-        }
-
-        fn remove(&self, name: &str) -> io::Result<()> {
-            fs::remove_file(self.root.join(name))
-        }
-
-        fn progress(&self, _: u32, _: u32) -> io::Result<()> {
-            Ok(())
-        }
-
-        fn workers(&self) -> usize {
-            1
-        }
-    }
-
     let mut doc = Document::with_version("1.7");
     let pages_id = doc.new_object_id();
     let mut rgb = vec![0u8; 400 * 500 * 3];
@@ -872,5 +874,73 @@ fn raster_optimize_streams_over_512_mib_multi_stream_payload_with_bounded_memory
     let scratches = host.scratches.borrow();
     let output_segs = scratches.get("output").expect("optimized output written");
     assert_eq!(segs_len(output_segs), report.optimized_bytes);
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn optimize_limits_retained_replacement_pictures_before_writing_a_revision() -> Result<()> {
+    // Resume after rasterization with real single-page picture PDFs. Each saved
+    // page replaces an 8 MiB image with a 4 MiB one, well below the page limit.
+    fn scans(count: u32, height: u32) -> Result<Vec<u8>> {
+        let mut doc = Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let mut image = Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 2048,
+                "Height" => i64::from(height), "BitsPerComponent" => 8, "ColorSpace" => "DeviceGray",
+            },
+            vec![120; 2048 * height as usize],
+        );
+        image.allows_compression = false;
+        let image = doc.add_object(image);
+        let content = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"q 512 0 0 512 0 0 cm /Scan Do Q\n".to_vec(),
+        ));
+        let kids: Vec<_> = (0..count)
+            .map(|_| {
+                Object::Reference(doc.add_object(dictionary! {
+                    "Type" => "Page", "Parent" => pages,
+                    "MediaBox" => vec![0.into(), 0.into(), 512.into(), 512.into()],
+                    "Resources" => dictionary! {"XObject" => dictionary! {"Scan" => image}},
+                    "Contents" => content,
+                }))
+            })
+            .collect();
+        doc.set_object(
+            pages,
+            dictionary! {"Type" => "Pages", "Count" => i64::from(count), "Kids" => kids},
+        );
+        let root = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages});
+        doc.trailer.set("Root", root);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes)?;
+        Ok(bytes)
+    }
+    let input = crate::padded_pdf::PaddedPdf::new(&scans(34, 4096)?, 513 * 1024 * 1024);
+    let root = std::env::temp_dir().join(format!("optimize-budget-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let host = VirtualOversizeHost { input, root };
+    let first = host.root.join("page-1.pdf");
+    fs::write(&first, scans(1, 2048)?)?;
+    for page in 2..=34 {
+        fs::hard_link(&first, host.root.join(format!("page-{page}.pdf")))?;
+    }
+    let options = serde_json::from_value(json!({"preset":"balancedScanned"}))?;
+    let result = optimize(&host, &options);
+    let published = host.root.join("output").exists() || host.root.join("opt-raster-tail").exists();
+    fs::remove_dir_all(&host.root)?;
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<NativeError>().unwrap().code,
+        NativeErrorCode::TooLarge,
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("Optimizing the pictures"),
+        "{error}"
+    );
+    assert!(!published);
     Ok(())
 }

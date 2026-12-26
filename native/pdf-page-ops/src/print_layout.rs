@@ -3,6 +3,9 @@ use crate::catalog::{merge_optional_content, OptionalContentMode, OptionalConten
 use crate::split_pages::PdfMatrix;
 use serde::Serialize;
 
+// Composed sheets retain each generated page form until the final write.
+// Bound that RAM separately from the temporary decode buffer for one page.
+const MAX_PRINT_FORM_BYTES: usize = 128 * 1024 * 1024;
 const MAX_OC_GRAPH_DEPTH: usize = 64;
 const MAX_OC_GRAPH_NODES: usize = 100_000;
 const RESOURCE_CATEGORY_KEYS: &[&[u8]] = &[
@@ -1161,6 +1164,7 @@ fn build_print_layout_with_spellings<S: ByteSource>(
     }
     let stream_map = source_streams.map(|(_, map)| map);
     let mut placed = Vec::with_capacity(page_numbers.len());
+    let mut form_bytes_left = MAX_PRINT_FORM_BYTES;
     let mut fonts = PrintFonts::default();
     let mut report = PrintLayoutReport::default();
     let mut omitted_in_pass1 = HashSet::new();
@@ -1186,6 +1190,7 @@ fn build_print_layout_with_spellings<S: ByteSource>(
             source_streams,
             page_id,
             page_number,
+            &mut form_bytes_left,
         )?);
     }
     fonts.embed(document)?;
@@ -1579,6 +1584,7 @@ fn embed_page_as_form<S: ByteSource>(
     source_streams: Option<PrintStreamSource<'_, S>>,
     page_id: ObjectId,
     page_number: u32,
+    form_bytes_left: &mut usize,
 ) -> Result<PlacedPage> {
     let (page, bounds, unit, rotation) = {
         let source_view = DocumentWithSpellings::new(document, source_reals);
@@ -1618,6 +1624,14 @@ fn embed_page_as_form<S: ByteSource>(
     }
     let mut form = Stream::new(form_dict, content);
     let _ = form.compress();
+    *form_bytes_left = form_bytes_left
+        .checked_sub(form.content.capacity())
+        .ok_or_else(|| {
+            domain_error(
+                NativeErrorCode::TooLarge,
+                "This print layout would use too much memory. Print fewer pages at a time.",
+            )
+        })?;
     let form_id = document.add_object(form);
     if !bbox_spellings.is_empty() || !matrix_spellings.is_empty() {
         let entry = output_reals.entry(form_id).or_default();
@@ -2733,5 +2747,48 @@ mod tests {
         );
         assert!(sink.head.starts_with(b"%PDF-"));
         assert!(sink.tail.windows(5).any(|w| w == b"%%EOF"));
+    }
+
+    #[test]
+    fn composed_print_limits_generated_forms_before_writing_any_sheet() {
+        // Each placement creates a distinct form from the same source stream.
+        // High-entropy PDF comments keep compression from hiding the cost.
+        let mut document = page_document(&[(letter(), 0); 100]);
+        let mut data = vec![b'%'; 2 * 1024 * 1024];
+        let mut state = 123456789_u32;
+        for byte in &mut data[1..] {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            *byte = 32 + (state % 95) as u8;
+        }
+        data.extend_from_slice(b"\n0 0 10 10 re f\n");
+        let content = document.add_object(Stream::new(Dictionary::new(), data));
+        for id in document.get_pages().into_values() {
+            document
+                .get_dictionary_mut(id)
+                .unwrap()
+                .set("Contents", content);
+        }
+        let mut raw = Vec::new();
+        document.save_to(&mut raw).unwrap();
+        let input = crate::padded_pdf::PaddedPdf::new(&raw, 769 * 1024 * 1024);
+        let mut sink = Vec::new();
+        let error = write_composed_print_layout_to_source(
+            &input,
+            input.total_len(),
+            &[],
+            PrintViewMode::Facing,
+            PrintOrientation::Landscape,
+            &mut sink,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<NativeError>().unwrap().code,
+            NativeErrorCode::TooLarge,
+            "{error}"
+        );
+        assert!(error.to_string().contains("Print fewer pages"), "{error}");
+        assert!(sink.is_empty());
     }
 }

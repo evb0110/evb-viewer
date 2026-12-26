@@ -988,12 +988,9 @@ impl Viewer {
         if let Some(inv) = inventory {
             let capped = inv.omissions.contains(&InventoryOmission::RecordCap);
             let detail = if capped {
-                format!(
-                    "{} ({}/{})",
-                    strings.text("annotations.inventoryIncompleteScanLimit"),
-                    crate::pilot_edit::MAX_ANNOTATION_RECORDS,
-                    inv.total_records
-                )
+                strings
+                    .text("annotations.inventoryIncompleteScanLimit")
+                    .to_owned()
             } else if inv.omissions.contains(&InventoryOmission::Cancelled) {
                 strings.text("annotations.replyStatus.cancelled").to_owned()
             } else {

@@ -306,6 +306,10 @@ pub(super) fn replace<S: ByteSource>(
             pages,
             max_byte_ratio: LOSSY_RATIO,
         },
+        #[cfg(not(target_family = "wasm"))]
+        MAX_REPLACEMENT_BYTES,
+        #[cfg(target_family = "wasm")]
+        u64::MAX,
         |name| {
             host.progress(count * 2, total)?;
             load_pdf_bytes(&host.scratch(name)?.ok_or("Missing optimized page")?)

@@ -8,6 +8,13 @@ use std::collections::BTreeSet;
 mod policy;
 mod raster;
 pub use policy::*;
+
+// A desktop pass retains the replacement streams and can also hold their
+// serialized revision. Leave RAM for that copy, page decoding and the reader
+// on an 8 GiB machine. Each pass drops its document before opening the next.
+#[cfg(not(target_family = "wasm"))]
+const MAX_REPLACEMENT_BYTES: u64 = 128 * 1024 * 1024;
+
 const LOSSY_RATIO: f64 = 0.90;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -98,6 +105,7 @@ fn recompress(
         Some(&pdf as StructuralSource),
         &instructions,
         MAX_PIN_TRAVERSAL_NODES,
+        u64::MAX,
         workers,
         check_cancel,
     )?;
@@ -408,6 +416,7 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
             Some(&pdf as StructuralSource),
             &instructions,
             MAX_PIN_TRAVERSAL_NODES,
+            MAX_REPLACEMENT_BYTES,
             host.workers(),
             || Ok(host.progress(total - 3, total)?),
         )?;
@@ -449,6 +458,7 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
                 Some(&pdf2 as StructuralSource),
                 &instructions,
                 MAX_PIN_TRAVERSAL_NODES,
+                MAX_REPLACEMENT_BYTES,
                 host.workers(),
                 || Ok(host.progress(total - 3, total)?),
             )?;
@@ -468,6 +478,7 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
             Some(&pdf as StructuralSource),
             &instructions,
             MAX_PIN_TRAVERSAL_NODES,
+            MAX_REPLACEMENT_BYTES,
             host.workers(),
             || Ok(host.progress(total - 3, total)?),
         )?;

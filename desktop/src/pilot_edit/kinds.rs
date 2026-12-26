@@ -47,10 +47,36 @@ fn rect_of(value: Option<&Value>) -> Option<Rect> {
     serde_json::from_value(value?.clone()).ok()
 }
 
-/// Maximum annotation entities imported during background annotation import on open (ED-36).
-/// Bounds desktop annotation store RAM (~200-300 MiB at 100k records) while matching
-/// `MAX_PAGE_ANNOTATIONS` and `collectionItems`.
+/// Bound the number of rows the annotation UI must index.
 pub const MAX_ANNOTATION_RECORDS: usize = 100_000;
+/// Bound the retained annotation payload in RAM before history and UI copies.
+/// Charge owned strings and collection slots, including nested replies and
+/// image metadata. Allocator overhead and temporary parse buffers are separate.
+const MAX_ANNOTATION_BYTES: usize = 128 * 1024 * 1024;
+
+fn retained_bytes(entity: &Entity) -> usize {
+    fn map_bytes(fields: &Map<String, Value>) -> usize {
+        fields
+            .iter()
+            .map(|(key, value)| size_of::<(String, Value)>() + key.capacity() + heap_bytes(value))
+            .sum()
+    }
+    fn heap_bytes(value: &Value) -> usize {
+        match value {
+            Value::String(text) => text.capacity(),
+            Value::Array(items) => {
+                items.capacity() * size_of::<Value>() + items.iter().map(heap_bytes).sum::<usize>()
+            }
+            Value::Object(fields) => map_bytes(fields),
+            _ => 0,
+        }
+    }
+    size_of::<Entity>()
+        + entity.identity.id.capacity()
+        + entity.identity.pdf_ref.as_ref().map_or(0, String::capacity)
+        + entity.author.as_ref().map_or(0, String::capacity)
+        + map_bytes(&entity.fields)
+}
 
 /// Why a background annotation import stopped short of the whole document (`TAnnotationInventoryOmission`, ED-36).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,13 +136,19 @@ pub(super) fn read(path: &Path) -> Result<Vec<Entity>, Error> {
     let output = result
         .output
         .ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
-    parse_bounded_stream(
+    let (entities, inventory) = parse_bounded_stream(
         BufReader::new(File::open(output)?),
         0,
         usize::MAX,
         &Stop::default(),
-    )
-    .map(|(entities, _)| entities)
+    )?;
+    if !inventory.complete {
+        return Err(Error::new(
+            "too-large",
+            "The annotations use too much memory to load them all.",
+        ));
+    }
+    Ok(entities)
 }
 
 fn annotation_job() -> Value {
@@ -222,6 +254,7 @@ fn parse_bounded_stream(
     }
     let mut entities = Vec::new();
     let mut total_records = 0;
+    let mut bytes_left = MAX_ANNOTATION_BYTES;
     for line in lines {
         if stop.stopped() {
             return Err(cancelled());
@@ -232,12 +265,18 @@ fn parse_bounded_stream(
         };
         for entity in entries.iter().filter_map(from_parse) {
             total_records += 1;
-            if entities.len() < max_records {
-                entities.push(entity);
+            // Keep a prefix, but scan the rest for an accurate omission count.
+            if entities.len() < max_records && bytes_left != 0 {
+                if let Some(left) = bytes_left.checked_sub(retained_bytes(&entity)) {
+                    bytes_left = left;
+                    entities.push(entity);
+                } else {
+                    bytes_left = 0;
+                }
             }
         }
     }
-    let complete = total_records <= max_records;
+    let complete = entities.len() == total_records;
     let inventory = AnnotationInventory {
         complete,
         omissions: if complete {
@@ -1754,34 +1793,75 @@ mod tests {
     #[test]
     fn annotation_inventory_imports_more_than_10_000_records_completely() {
         let header = json!({"format": "evb-pdf-annotation-parse", "schemaVersion": 1});
-        let count = 10_001usize;
-        let mut stream = String::with_capacity(count * 160);
-        stream.push_str(&header.to_string());
-        stream.push('\n');
-        let entries: Vec<Value> = (1..=count)
-            .map(|i| {
+        let count = 50_000usize;
+        let scratch = Scratch::create().unwrap();
+        let path = scratch.path().join("notes.jsonl");
+        let mut file = std::io::BufWriter::new(File::create(&path).unwrap());
+        writeln!(file, "{header}").unwrap();
+        let text = "Review this passage against the next section. ".repeat(6);
+        for page in 0..500 {
+            let entries: Vec<Value> = (1..=100).map(|index| {
+                let i = page * 100 + index;
                 json!({
-                    "kind": "note",
-                    "name": format!("note-{i}"),
-                    "pageIndex": (i - 1) % 500,
-                    "objectNumber": i as u64,
-                    "generationNumber": 0,
-                    "contents": "ok",
+                    "kind": "note", "name": format!("note-{i}"), "pageIndex": page,
+                    "objectNumber": i, "generationNumber": 0, "contents": text,
+                    "replies": [{"contents": "Checked the cross-reference.", "author": "Reader"}],
                     "position": {"left": 0.1, "top": 0.2, "width": 0.1, "height": 0.1},
-                    "color": "#ffdd00",
-                    "open": false
+                    "color": "#ffdd00", "open": false
                 })
-            })
-            .collect();
-        stream.push_str(&json!({"entries": entries}).to_string());
-        stream.push('\n');
-
-        let stop = Stop::default();
-        let (entities, inventory) =
-            parse_bounded_stream(stream.as_bytes(), 500, MAX_ANNOTATION_RECORDS, &stop).unwrap();
+            }).collect();
+            writeln!(file, "{}", json!({"entries": entries})).unwrap();
+        }
+        drop(file);
+        let (entities, inventory) = parse_bounded_stream(
+            BufReader::new(File::open(path).unwrap()),
+            500,
+            MAX_ANNOTATION_RECORDS,
+            &Stop::default(),
+        )
+        .unwrap();
+        eprintln!(
+            "retained annotation payload: {} bytes",
+            entities.iter().map(retained_bytes).sum::<usize>()
+        );
         assert_eq!(entities.len(), count);
+        assert_eq!(entities[count - 1].fields["contents"], text);
         assert!(inventory.complete);
         assert_eq!(inventory.total_records, count);
         assert!(inventory.omissions.is_empty());
+    }
+
+    #[test]
+    fn annotation_inventory_limits_nested_payload_before_record_count() {
+        use std::io::Read;
+        let header = b"{\"format\":\"evb-pdf-annotation-parse\",\"schemaVersion\":1}\n";
+        let chunk = format!(
+            "{}\n",
+            json!({"entries": [
+                {"kind":"note","name":"note","objectNumber":1,"generationNumber":0,"pageIndex":0,
+                 "replies":[{"contents":"a".repeat(512 * 1024)}]},
+                {"kind":"stamp","name":"stamp","objectNumber":2,"generationNumber":0,"pageIndex":0,
+                 "image":{"dataBase64":"b".repeat(512 * 1024)}}
+            ]})
+        );
+        let scratch = Scratch::create().unwrap();
+        let path = scratch.path().join("payload.jsonl");
+        let mut file = File::create(&path).unwrap();
+        for _ in 0..130 {
+            file.write_all(chunk.as_bytes()).unwrap();
+        }
+        drop(file);
+        let stream = header.as_slice().chain(File::open(path).unwrap());
+        let (entities, inventory) = parse_bounded_stream(
+            BufReader::new(stream),
+            1,
+            MAX_ANNOTATION_RECORDS,
+            &Stop::default(),
+        )
+        .unwrap();
+        assert_eq!(inventory.total_records, 260);
+        assert!(!inventory.complete);
+        assert_eq!(inventory.omissions, [InventoryOmission::RecordCap]);
+        assert!(!entities.is_empty() && entities.len() < 256);
     }
 }
