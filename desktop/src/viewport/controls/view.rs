@@ -330,6 +330,7 @@ impl ToolbarState {
             Reader(Save | SaveAs) => self.layout.save,
             Reader(Print) => self.layout.print,
             Reader(Undo | Redo) => self.layout.history,
+            FirstPage | LastPage => self.layout.page_edges,
             Reader(NavigateBack | NavigateForward) => self.layout.nav_history,
             Reader(Zoom) | ZoomOut => self.layout.zoom_steps,
             Reader(FitWidth | FitHeight) => self.layout.fit,
@@ -470,6 +471,9 @@ impl Viewer {
         let scale = active.scale();
         let (id, key, default_icon) = action.descriptor();
         let icon = icon_override.unwrap_or(default_icon);
+        // `Action::Menu` with `Origin::Platform` (`F10`) opens the `≡` application menu,
+        // whereas clicking the `…` toolbar button (`Origin::Toolbar`) opens the searchable
+        // More tools menu (`Action::SearchCommands`, `Cmd/Ctrl+Shift+P`).
         let (label, shortcut) = if action == Action::Menu {
             (text(cx, "toolbar.moreTools"), Action::SearchCommands.hint())
         } else {
@@ -673,50 +677,35 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let active = &cx.global::<Settings>().active;
-        let scale = active.scale();
-        let count = self.pages().len();
-        let enabled = Action::Reader(Command::PageNavigation).state(focus).enabled
-            && count > 0
-            && if last {
-                self.page < count
-            } else {
-                self.page > 1
-            };
-        let (id, key, icon) = if last {
-            (
-                "last-page",
-                "pageDropdown.lastPage",
-                "ph:caret-double-right",
-            )
+        let action = if last {
+            Action::LastPage
         } else {
-            (
-                "first-page",
-                "pageDropdown.firstPage",
-                "ph:caret-double-left",
-            )
+            Action::FirstPage
         };
+        let state = action.state(focus);
+        let (id, key, icon) = action.descriptor();
+        let scale = cx.global::<Settings>().active.scale();
         let label = text(cx, key);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
-        crate::ui::IconButton::new(id, icon, label)
-            .focus_handle(toolbar_button_focus(id, enabled, window, cx))
-            .disabled(!enabled)
-            .width(px((control_h * 0.85).round()))
-            .height(px(control_h))
-            .icon_size(px(15.0 * scale))
-            .radius(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
-            .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
-                if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
-                    window.focus(&viewer.focus, cx);
-                }
-                // Looking around leaves a picture being placed as it is.
-                if viewer.editor.composing() {
-                    viewer.after_note(window, cx, move |viewer, _, cx| viewer.jump_edge(last, cx));
-                } else {
-                    viewer.jump_edge(last, cx);
-                }
-            }))
-            .into_any_element()
+        track_button(
+            crate::ui::IconButton::new(id, icon, label)
+                .shortcut(action.hint())
+                .focus_handle(toolbar_button_focus(id, state.enabled, window, cx))
+                .disabled(!state.enabled)
+                .width(px((control_h * 0.85).round()))
+                .height(px(control_h))
+                .icon_size(px(15.0 * scale))
+                .radius(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
+                .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+                    if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                        window.focus(&viewer.focus, cx);
+                    }
+                    viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
+                })),
+            id,
+            cx,
+        )
+        .into_any_element()
     }
 
     fn page_control_minimum(
@@ -855,11 +844,6 @@ impl Viewer {
             });
             if widths.iter().sum::<f32>() <= available {
                 Some(TaskTriggers::Labels([px(f32::MAX); 2]))
-            } else if available >= 2. * 32. * scale {
-                Some(TaskTriggers::Labels([
-                    px((available - widths[1].min(available / 2.)).floor()),
-                    px((available - widths[0].min(available / 2.)).floor()),
-                ]))
             } else {
                 Some(TaskTriggers::Icons)
             }
@@ -1663,6 +1647,7 @@ impl Viewer {
         trigger: TaskTrigger,
         active_state: bool,
         enabled: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
@@ -1682,11 +1667,13 @@ impl Viewer {
             theme.text.opacity(0.86)
         };
         let has_label = trigger.label_width.is_some();
+        let focus_handle = toolbar_button_focus(trigger.id, enabled, window, cx);
         let mut btn = div()
             .id(trigger.id)
             .role(Role::Button)
             .aria_label(label.clone())
             .aria_expanded(open)
+            .track_focus(&focus_handle)
             .flex_none()
             .flex()
             .items_center()
@@ -2037,6 +2024,7 @@ impl Viewer {
                                     tool != Reader(QuickNote) || !layout.interaction
                                 }),
                                 focus.document.is_some(),
+                                window,
                                 cx,
                             ))
                             .child(self.task_menu_trigger(
@@ -2049,6 +2037,7 @@ impl Viewer {
                                 },
                                 focus.scan || focus.review,
                                 focus.document.is_some(),
+                                window,
                                 cx,
                             )),
                     )
@@ -7341,6 +7330,70 @@ mod tests {
         let (exec_after, visual_after, menu_after) = snapshot_states(cx);
         assert!(!exec_after.modal && !visual_after.modal && !menu_after.0.modal);
         assert_eq!(snapshot_bounds(cx), bounds_before);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn task_triggers_switch_to_icons_without_stub_truncation_and_keep_keyboard_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::{
+            catalog::language,
+            settings::{PreferenceEdit, Settings},
+        };
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("task-trigger-focus", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+
+        // In German at 1280 px, both localized task labels cannot fit untruncated beside the
+        // other wide clusters, so task triggers must switch cleanly to icons rather than stubs.
+        cx.update(|_, cx| {
+            Settings::set_preference(PreferenceEdit::Locale(language("de")), cx);
+        });
+        cx.simulate_window_resize(handle, gpui::size(px(1280.), px(820.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            let focus = viewer.visual_focus_state(window, cx);
+            let state = viewer.toolbar_state(px(1280.), focus, window, cx);
+            assert_eq!(
+                state.tasks,
+                Some(TaskTriggers::Icons),
+                "German task triggers at 1280 px must use clean icons instead of truncated stubs"
+            );
+        });
+
+        // Switch back to English and verify keyboard focus on `toolbar-annotate` survives
+        // resizing across the 28.5 em Labels <-> Icons transition.
+        cx.update(|_, cx| {
+            Settings::set_preference(PreferenceEdit::Locale(language("en")), cx);
+        });
+        cx.simulate_window_resize(handle, gpui::size(px(1440.), px(820.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            let focus_handle = toolbar_button_focus("toolbar-annotate", true, window, cx);
+            window.focus(&focus_handle, cx);
+            window.draw(cx).clear(cx);
+            assert!(
+                focus_handle.is_focused(window),
+                "toolbar-annotate must be focused at 1440 px (Labels)"
+            );
+        });
+
+        for width in [960.0f32, 1440.0] {
+            cx.simulate_window_resize(handle, gpui::size(px(width), px(820.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let focus_handle = toolbar_button_focus("toolbar-annotate", true, window, cx);
+                assert!(
+                    focus_handle.is_focused(window),
+                    "toolbar-annotate must keep keyboard focus after resize to {width} px"
+                );
+            });
+        }
 
         let _ = std::fs::remove_dir_all(dir);
     }

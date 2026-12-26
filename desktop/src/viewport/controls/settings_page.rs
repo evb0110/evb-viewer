@@ -61,7 +61,7 @@ fn start_shell_padding(viewport_width: f32, scale: f32) -> f32 {
 /// Minimum width of the Start/Settings side rail (`PdfEmptyState.vue:484`: `15rem`).
 const START_RAIL_WIDTH: f32 = 240.0;
 /// Maximum width the side rail may grow to fit long localized labels (e.g. German).
-const START_RAIL_MAX_WIDTH: f32 = 340.0;
+const START_RAIL_MAX_WIDTH: f32 = 360.0;
 /// Stable's `--app-content-width-2xl: 80rem` (`PdfEmptyState.vue:482`).
 const START_SHELL_MAX_WIDTH: f32 = 1280.0;
 /// Stable's `--app-start-rail-item-height: 2.4rem` (`PdfEmptyState.vue:489`).
@@ -71,6 +71,9 @@ const START_RAIL_COLLAPSE_WIDTH: f32 = 880.0;
 /// Stable's `@container (max-width: 34rem)` single-column settings-row threshold
 /// (`settings-panel-shared.css:98`).
 const SETTINGS_TWO_COL_MIN_WIDTH: f32 = 544.0;
+/// Minimum main-column width preserved when the Settings pane is already single-column
+/// beside a side rail (e.g. `1024 px @ 1.25x` or `1280 px @ 1.5x`).
+const SETTINGS_SINGLE_COL_MIN_WIDTH: f32 = 360.0;
 
 // The destinations of Stable's `about.vue`.
 const LICENSE_URL: &str = "https://github.com/evb0110/evb-viewer/blob/main/LICENSE";
@@ -156,10 +159,18 @@ pub(super) fn start_layout_with_rail(
     let max_rail = START_RAIL_MAX_WIDTH * scale;
     let rail_width = if side_rail {
         // Grow for long localized labels while keeping two-column Settings rows whenever
-        // the base rail would fit them.
+        // the base rail would fit them. Once the pane is already single-column at `min_rail`
+        // (for instance `1024 px @ 1.25x` or `1280 px @ 1.5x`), allow rail growth while
+        // preserving a comfortable single-column main area.
         let room_for_two_col =
             shell_width - padding - (tokens::SPACE_16XL + SETTINGS_TWO_COL_MIN_WIDTH) * scale;
-        let cap = max_rail.min(room_for_two_col.max(min_rail));
+        let room = if room_for_two_col >= min_rail {
+            room_for_two_col
+        } else {
+            (shell_width - padding - (tokens::SPACE_16XL + SETTINGS_SINGLE_COL_MIN_WIDTH) * scale)
+                .max(min_rail)
+        };
+        let cap = max_rail.min(room);
         desired_rail.clamp(min_rail, cap)
     } else {
         min_rail
@@ -1072,15 +1083,17 @@ impl Viewer {
                     .ceil(),
             )
         };
+        // Reserve a fixed two-digit badge slot regardless of whether recent files are
+        // currently empty or populated, so adding or clearing recents never shifts the rail.
         let recent_count = session::recent_entries(cx).len();
-        let badge_w = if recent_count > 0 {
-            let digits = recent_count.to_string();
-            tokens::SPACE_8XL * scale
-                + 2.0 * tokens::SPACE_MD * scale
-                + measure(&digits, tokens::TEXT_SIZE_BADGE * scale)
+        let badge_sample = if recent_count >= 100 {
+            recent_count.to_string()
         } else {
-            0.0
+            "99".to_owned()
         };
+        let badge_w = tokens::SPACE_8XL * scale
+            + 2.0 * tokens::SPACE_MD * scale
+            + measure(&badge_sample, tokens::TEXT_SIZE_BADGE * scale);
         let item_chrome = tokens::SPACE_12XL * scale
             + 1.0
             + 2.0 * tokens::SPACE_5XL * scale
@@ -2961,7 +2974,164 @@ mod tests {
         assert!(layout_1024.side_rail && layout_1024.two_column_rows);
         assert_eq!(layout_1024.rail_width, 320.0);
 
+        // Single-column high-DPI side-rail viewports must allow rail growth instead of
+        // freezing at `240 * scale`.
+        let hidpi_1024 = start_layout_with_rail(1024.0, 1.25, 420.0);
+        assert!(hidpi_1024.side_rail && !hidpi_1024.two_column_rows);
+        assert!(
+            hidpi_1024.rail_width > START_RAIL_WIDTH * 1.25,
+            "1024 @ 1.25x must allow rail growth: {hidpi_1024:?}"
+        );
+        assert!(hidpi_1024.main_width >= SETTINGS_SINGLE_COL_MIN_WIDTH * 1.25 - 0.5);
+
+        let hidpi_1280 = start_layout_with_rail(1280.0, 1.5, 500.0);
+        assert!(hidpi_1280.side_rail && !hidpi_1280.two_column_rows);
+        assert!(
+            hidpi_1280.rail_width > START_RAIL_WIDTH * 1.5,
+            "1280 @ 1.5x must allow rail growth: {hidpi_1280:?}"
+        );
+        assert!(hidpi_1280.main_width >= SETTINGS_SINGLE_COL_MIN_WIDTH * 1.5 - 0.5);
+
+        // Painted German labels at 1024 @ 1.25x and 1280 @ 1.5x must grow and not clip.
+        for (width, scale) in [(1024.0f32, 1.25f32), (1280.0f32, 1.5f32)] {
+            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            cx.update(|window, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(Some(scale));
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            let rail = cx.debug_bounds("start-rail").expect("hidpi start-rail");
+            assert!(
+                rail.size.width > px(START_RAIL_WIDTH * scale),
+                "German rail at {width} @ {scale}x must grow beyond base width: {rail:?}"
+            );
+            let box_w = cx
+                .debug_bounds("start-rail-recent-label")
+                .expect("start-rail-recent-label")
+                .size
+                .width;
+            cx.update(|window, cx| {
+                let style = gpui::TextStyle {
+                    font_family: crate::ui::FONT.into(),
+                    font_weight: FontWeight::SEMIBOLD,
+                    ..Default::default()
+                };
+                let label = text(cx, "emptyState.recentFiles");
+                let run = style.to_run(label.len());
+                let needed = window
+                    .text_system()
+                    .shape_line(
+                        SharedString::from(label.clone()),
+                        px(tokens::TEXT_SIZE_UI * scale),
+                        &[run],
+                        None,
+                    )
+                    .width;
+                assert!(
+                    box_w + px(0.5) >= needed,
+                    "German rail label clipped at {width} @ {scale}x: box={box_w:?} < needed={needed:?}"
+                );
+            });
+        }
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(None);
+        });
+
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn settings_side_rail_stays_stable_with_populated_recent_badge_in_german(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let options = crate::viewport::tab::tests::test_options();
+        let mut recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+        for i in 0..20 {
+            let file = dir.path().join(format!("doc-{i}.pdf"));
+            std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+            recent.opened(&file).unwrap();
+        }
+        assert_eq!(recent.entries().len(), 20);
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            let de = LANGUAGES
+                .iter()
+                .position(|(code, _)| *code == "de")
+                .expect("German locale");
+            Settings::set_preference(PreferenceEdit::Locale(de), cx);
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::workspace::session::install(
+                Some(dir.path().to_path_buf()),
+                None,
+                recent,
+                options.clone(),
+                (1200.0, 900.0),
+                cx,
+            );
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(options.clone(), "tab-rail-badge".into(), window, cx);
+            viewer.open_settings_page(window, cx);
+            viewer
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        let rail_with_20 = cx.debug_bounds("start-rail").expect("rail with 20 recents");
+        let label_box = cx
+            .debug_bounds("start-rail-recent-label")
+            .expect("recent label with 20 badge")
+            .size
+            .width;
+        cx.update(|window, cx| {
+            let scale = cx.global::<Settings>().active.scale();
+            let style = gpui::TextStyle {
+                font_family: crate::ui::FONT.into(),
+                font_weight: FontWeight::SEMIBOLD,
+                ..Default::default()
+            };
+            let label = text(cx, "emptyState.recentFiles");
+            let run = style.to_run(label.len());
+            let needed = window
+                .text_system()
+                .shape_line(
+                    SharedString::from(label.clone()),
+                    px(tokens::TEXT_SIZE_UI * scale),
+                    &[run],
+                    None,
+                )
+                .width;
+            assert!(
+                label_box + px(0.5) >= needed,
+                "German Recent Files label clipped beside 2-digit badge: box={label_box:?} < needed={needed:?}"
+            );
+        });
+
+        // Clearing recent files must keep the exact same rail width (no sideways shift).
+        cx.update(|window, cx| {
+            session::clear_recent(cx);
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let rail_with_0 = cx.debug_bounds("start-rail").expect("rail with 0 recents");
+        assert_eq!(
+            rail_with_0.size.width, rail_with_20.size.width,
+            "clearing recent files must not shift the side rail width"
+        );
+        let _ = view;
     }
 
     #[gpui::test]

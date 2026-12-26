@@ -53,6 +53,8 @@ actions!(
         CombineFiles,
         Find,
         PageNavigation,
+        FirstPage,
+        LastPage,
         PreviousPage,
         NextPage,
         ZoomIn,
@@ -134,6 +136,8 @@ actions!(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     Reader(Command),
+    FirstPage,
+    LastPage,
     PreviousPage,
     NextPage,
     ZoomOut,
@@ -328,6 +332,16 @@ impl Action {
     pub fn descriptor(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Reader(command) => command.descriptor(),
+            Self::FirstPage => (
+                "first-page",
+                "pageDropdown.firstPage",
+                "ph:caret-double-left",
+            ),
+            Self::LastPage => (
+                "last-page",
+                "pageDropdown.lastPage",
+                "ph:caret-double-right",
+            ),
             Self::PreviousPage => (
                 "previous-page",
                 "pageDropdown.previousPage",
@@ -553,6 +567,8 @@ impl Action {
             Reader(OpenFile) => mod_key(false, "O"),
             Reader(Print) => mod_key(false, "P"),
             Reader(PageNavigation) => mod_key(false, "G"),
+            Action::FirstPage => "Home".into(),
+            Action::LastPage => "End".into(),
             Action::PreviousPage => "PageUp".into(),
             Action::NextPage => "PageDown".into(),
             Reader(Settings) => mod_key(false, ","),
@@ -590,6 +606,8 @@ impl Action {
             }
             Action::Image => mod_key(true, "I"),
             Action::PasteImage => mod_key(true, "V"),
+            // `F10` opens the `≡` application menu (`Origin::Platform` / `Origin::Menu`);
+            // `SearchCommands` (`Cmd/Ctrl+Shift+P`) opens the searchable `…` More tools menu.
             Action::Menu => "F10".into(),
             Action::SearchCommands => mod_key(true, "P"),
             _ => String::new(),
@@ -652,7 +670,9 @@ impl Action {
                     | ToggleTextReview
                     | ScanCleanup
                     | CaptureRegion
-            ) | PreviousPage
+            ) | FirstPage
+                | LastPage
+                | PreviousPage
                 | NextPage
                 | ViewModeSingle
                 | ViewModeFacing
@@ -708,7 +728,9 @@ impl Action {
                     | ViewMode
                     | NavigateBack
                     | NavigateForward
-            ) | PreviousPage
+            ) | FirstPage
+                | LastPage
+                | PreviousPage
                 | NextPage
                 | ViewModeSingle
                 | ViewModeFacing
@@ -771,8 +793,8 @@ impl Action {
             // As in Stable, only a document enters it, and anything leaves it.
             Reader(Fullscreen) => (true, open || focus.fullscreen),
             Close | CloseWindow | ClearRecent => (true, true),
-            PreviousPage => (open, focus.has_previous_page && !composing),
-            NextPage => (open, focus.has_next_page && !composing),
+            FirstPage | PreviousPage => (open, focus.has_previous_page && !composing),
+            LastPage | NextPage => (open, focus.has_next_page && !composing),
             // Zoom changes the view without ending the note or editing its text.
             Reader(Zoom | ActualSize | FitWidth | FitHeight) | ZoomOut | EqualizePageWidths => {
                 (open, true)
@@ -908,6 +930,8 @@ impl Action {
             Self::Reader(Command::NavigateBack) => Box::new(NavigateBack),
             Self::Reader(Command::NavigateForward) => Box::new(NavigateForward),
             Self::Reader(Command::ToggleSidebar) => Box::new(ToggleSidebar),
+            Self::FirstPage => Box::new(FirstPage),
+            Self::LastPage => Box::new(LastPage),
             Self::PreviousPage => Box::new(PreviousPage),
             Self::NextPage => Box::new(NextPage),
             Self::ZoomOut => Box::new(ZoomOut),
@@ -1044,6 +1068,10 @@ impl Action {
             Some(Self::Reader(Command::NavigateForward))
         } else if any.is::<ToggleSidebar>() {
             Some(Self::Reader(Command::ToggleSidebar))
+        } else if any.is::<FirstPage>() {
+            Some(Self::FirstPage)
+        } else if any.is::<LastPage>() {
+            Some(Self::LastPage)
         } else if any.is::<PreviousPage>() {
             Some(Self::PreviousPage)
         } else if any.is::<NextPage>() {
@@ -1694,6 +1722,8 @@ mod tests {
 
         // Non-conflicting navigation, zoom, sidebar, search and fullscreen commands keep working.
         for non_conflicting in [
+            FirstPage,
+            LastPage,
             PreviousPage,
             NextPage,
             Reader(PageNavigation),
@@ -2039,6 +2069,8 @@ mod tests {
         use Action::*;
         let mut actions: Vec<Action> = Command::ALL.iter().copied().map(Reader).collect();
         let others = [
+            FirstPage,
+            LastPage,
             PreviousPage,
             NextPage,
             ZoomOut,
@@ -2112,6 +2144,8 @@ mod tests {
         for &action in &others {
             match action {
                 Reader(_)
+                | FirstPage
+                | LastPage
                 | PreviousPage
                 | NextPage
                 | ZoomOut
@@ -2390,7 +2424,7 @@ mod tests {
 
         // Every distinct command/trigger rendered in the reader toolbar (`viewport/controls/view.rs`)
         // paired with the exact icon that `controls/view.rs` draws (descriptor icon or override).
-        let toolbar_icons: [(&str, &str); 24] = [
+        let toolbar_icons: [(&str, &str); 26] = [
             ("toggle-sidebar", Reader(ToggleSidebar).descriptor().2),
             ("find", Action::Find.descriptor().2),
             ("save", Reader(Save).descriptor().2),
@@ -2399,8 +2433,10 @@ mod tests {
             ("redo", Reader(Redo).descriptor().2),
             ("navigate-back", Reader(NavigateBack).descriptor().2),
             ("navigate-forward", Reader(NavigateForward).descriptor().2),
+            ("first-page", Action::FirstPage.descriptor().2),
             ("previous-page", "ph:caret-left"),
             ("next-page", "ph:caret-right"),
+            ("last-page", Action::LastPage.descriptor().2),
             ("zoom-out", "ph:minus"),
             ("zoom-in", "ph:plus"),
             ("fit-width", Reader(FitWidth).descriptor().2),

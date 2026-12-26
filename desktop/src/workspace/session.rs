@@ -1043,6 +1043,24 @@ fn activate_if_inactive(window: &gpui::Window) {
     }
 }
 
+/// Whether `window` currently has an open popup menu or modal dialog that should
+/// consume `Escape` before fullscreen exits.
+pub fn has_open_menu_or_dialog(window: &gpui::Window, cx: &App) -> bool {
+    if !cx.has_global::<Session>() {
+        return false;
+    }
+    let id = window.window_handle().window_id();
+    workspaces(cx)
+        .into_iter()
+        .find(|handle| handle.window_id() == id)
+        .and_then(|handle| {
+            handle
+                .read_with(cx, |workspace, cx| workspace.has_open_menu_or_dialog(cx))
+                .ok()
+        })
+        .unwrap_or(false)
+}
+
 /// Runs a reader/workspace command in the front workspace window.
 pub fn run_in_window(action: crate::shell::commands::Action, cx: &mut App) {
     with_front_window(cx, move |cx| {

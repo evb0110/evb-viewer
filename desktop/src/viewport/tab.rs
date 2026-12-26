@@ -2082,10 +2082,13 @@ impl Viewer {
                 .child(
                     div()
                         .id("sidebar-number-pages-toggle")
+                        .debug_selector(|| "sidebar-number-pages-toggle".into())
                         .role(Role::Button)
                         .aria_label(strings.text("pageNumbering.numberPages").to_owned())
+                        .aria_expanded(open)
                         .keyboard_control(theme)
                         .flex()
+                        .flex_none()
                         .items_center()
                         .justify_between()
                         .gap_1p5()

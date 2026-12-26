@@ -310,7 +310,7 @@ impl Render for ChromeViewerHost {
             .flex_col()
             .bg(theme.chrome)
             .text_color(theme.text)
-            .children((!zen).then(|| self.chrome.toolbar().clone()))
+            .child(self.chrome.toolbar().clone())
             .child(div().flex_1().min_h_0().child(self.viewer.clone()))
             .children((!zen).then(|| self.chrome.status_bar().clone()))
     }

@@ -1329,6 +1329,21 @@ mod tests {
             apply_bounds.top() >= opening_bounds.bottom(),
             "Apply numbering must stand below Opening Page: apply={apply_bounds:?} opening={opening_bounds:?}"
         );
+        let toggle_tall = cx
+            .debug_bounds("sidebar-number-pages-toggle")
+            .expect("sidebar-number-pages-toggle");
+        cx.simulate_resize(gpui::size(px(1000.), px(420.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let toggle_short = cx
+            .debug_bounds("sidebar-number-pages-toggle")
+            .expect("sidebar-number-pages-toggle in short window");
+        assert!(
+            (f32::from(toggle_short.size.height) - f32::from(toggle_tall.size.height)).abs() < 0.5,
+            "Number Pages toggle header must not flex-shrink in a short window: tall={toggle_tall:?} short={toggle_short:?}"
+        );
+        cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+        cx.run_until_parked();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let state = viewer.tab.sidebar.as_ref().unwrap().numbering.as_ref();

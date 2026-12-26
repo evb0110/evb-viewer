@@ -1660,6 +1660,14 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(super) fn has_open_menu_or_dialog(&self, cx: &App) -> bool {
+        self.split_menu.is_some()
+            || self.active_viewer().is_some_and(|viewer| {
+                let viewer = viewer.read(cx);
+                viewer.menu_open(cx) || viewer.controls.dialog_kind().is_some()
+            })
+    }
+
     /// The panes on screen: the active one alone in fullscreen, the maximized
     /// one, else the whole layout.
     fn shown_layout(&self, window: &Window) -> Node {
@@ -5608,11 +5616,16 @@ impl Render for WorkspaceWindow {
         let panes = self.node_element(&layout, body, px(0.), window, cx);
         // The bars show the zoom, which follows the size of the active pane.
         let cache_chrome = !window.is_a11y_active() && shown_pane(cx) == old_pane;
-        let shared_toolbar = (!zen).then(|| {
+        let shared_toolbar = if zen {
+            // In fullscreen `SharedToolbar::render` yields only the active viewer's
+            // deferred menu overlay (or `Empty`) with zero layout height, keeping its
+            // viewer subscription live so command search paints immediately.
+            Some(self.chrome.toolbar().clone().into_any_element())
+        } else {
             let cacheable = self
                 .active_viewer()
                 .is_none_or(|viewer| viewer.read(cx).toolbar_cacheable(cx));
-            if cache_chrome && cacheable {
+            Some(if cache_chrome && cacheable {
                 self.chrome
                     .toolbar()
                     .clone()
@@ -5625,8 +5638,8 @@ impl Render for WorkspaceWindow {
                     .into_any_element()
             } else {
                 self.chrome.toolbar().clone().into_any_element()
-            }
-        });
+            })
+        };
         let shared_status_bar = (!zen).then(|| {
             let status_bar = self.chrome.status_bar().clone();
             if cache_chrome {
@@ -5728,6 +5741,8 @@ impl Render for WorkspaceWindow {
             commands::TaskManager => Action::TaskManager,
             commands::Find => Action::Find,
             commands::PageNavigation => Action::Reader(Command::PageNavigation),
+            commands::FirstPage => Action::FirstPage,
+            commands::LastPage => Action::LastPage,
             commands::PreviousPage => Action::PreviousPage,
             commands::NextPage => Action::NextPage,
             commands::ZoomIn => Action::Reader(Command::Zoom),
