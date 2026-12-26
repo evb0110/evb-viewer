@@ -1143,24 +1143,31 @@ impl Viewer {
         }
         let polygon = ZonePolygon::rectangle(area.x, area.y, area.w, area.h, rotation);
         let page = self.scan.page;
-        self.scan_edit(
-            |o| {
-                o.edit_page(page, |p| {
-                    let slot = match kind {
-                        ZoneKind::Picture => p
-                            .manual_zones
-                            .picture
-                            .get_mut(index)
-                            .map(|zone| &mut zone.polygon),
-                        ZoneKind::Fill => p.manual_zones.fill.get_mut(index),
-                    };
-                    if let Some(slot) = slot {
-                        *slot = polygon.clone();
-                    }
-                })
-            },
-            cx,
-        );
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        let pages = self.scan_page_count();
+        shared.update(cx, |document, cx| {
+            document.move_scan_zone(
+                pages,
+                |o| {
+                    o.edit_page(page, |p| {
+                        let slot = match kind {
+                            ZoneKind::Picture => p
+                                .manual_zones
+                                .picture
+                                .get_mut(index)
+                                .map(|zone| &mut zone.polygon),
+                            ZoneKind::Fill => p.manual_zones.fill.get_mut(index),
+                        };
+                        if let Some(slot) = slot {
+                            *slot = polygon.clone();
+                        }
+                    })
+                },
+                cx,
+            );
+        });
         self.scan_select_zone(kind, index, cx);
         self.record(json!({"event": "scan-zone-updated", "page": page, "kind": format!("{kind:?}"), "index": index}));
     }

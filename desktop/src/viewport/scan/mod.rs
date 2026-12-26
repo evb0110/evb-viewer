@@ -915,18 +915,14 @@ impl Viewer {
         if let Some(shared) = self.shared().cloned() {
             let pages = self.scan_page_count();
             let selected = self.scan_selected_zone(cx);
-            let counts = |viewer: &Self, cx: &App| {
-                let zones = viewer.scan_options(cx).page(viewer.scan.page).manual_zones;
-                (zones.picture.len(), zones.fill.len())
-            };
-            let before = selected.map(|_| counts(self, cx));
+            let moved = shared.read(cx).scan.next_step_moves_zone(redo);
             shared.update(cx, |document, cx| document.step_scan(pages, redo, cx));
-            // An undo of this view's resize keeps its keyboard handle. An insertion
-            // or deletion can change the meaning of every index.
-            if let Some((kind, index)) = selected
-                && before == Some(counts(self, cx))
-            {
-                self.scan_select_zone(kind, index, cx);
+            if let Some((kind, index)) = selected {
+                if moved {
+                    self.scan_select_zone(kind, index, cx);
+                } else if self.scan_selected_zone(cx).is_none() {
+                    self.scan.selected_zone = None;
+                }
             }
             self.record(json!({"event": "scan-history", "redo": redo}));
         }

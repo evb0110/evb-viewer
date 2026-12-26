@@ -160,6 +160,8 @@ pub struct QueuedRun {
 /// fields and exact page entries that edit changed, leaving later edits on other pages intact.
 #[derive(Clone, Debug, PartialEq)]
 struct EditDelta {
+    /// Only a move or resize preserves the identity of a changed rectangle.
+    moved_zone: bool,
     /// Non-`page_overrides` options snapshot before/after, present only if a document-level field changed.
     document: Option<(Options, Options)>,
     /// `(page, before, after)` for each page whose entry in `page_overrides` changed.
@@ -223,6 +225,7 @@ impl EditDelta {
             return None;
         }
         Some(Self {
+            moved_zone: false,
             document,
             pages,
             gone: Vec::new(),
@@ -695,6 +698,25 @@ impl Review {
         self.redo.clear();
         self.rebuild_size_warnings();
         true
+    }
+
+    /// A handle moved an existing zone. Bulk copies and resets can change the
+    /// very same fields but must never transfer selection to another rectangle.
+    pub fn move_zone(&mut self, edit: impl FnOnce(&mut Options)) -> bool {
+        if !self.edit(edit) {
+            return false;
+        }
+        self.undo.last_mut().expect("recorded edit").moved_zone = true;
+        true
+    }
+
+    pub fn next_step_moves_zone(&self, redo: bool) -> bool {
+        let history = if redo { &self.redo } else { &self.undo };
+        history
+            .iter()
+            .rev()
+            .find(|edit| edit.is_seen())
+            .is_some_and(|edit| edit.moved_zone)
     }
 
     pub fn can_undo(&self) -> bool {

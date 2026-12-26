@@ -1175,10 +1175,25 @@ impl SharedDocument {
             }
         });
         if edited {
-            self.open_scan(pages, cx);
-            self.save_scan(cx);
-            cx.notify();
+            self.scan_edited(pages, cx);
         }
+    }
+
+    pub fn move_scan_zone(
+        &mut self,
+        pages: u32,
+        edit: impl FnOnce(&mut crate::scan::settings::Options),
+        cx: &mut Context<Self>,
+    ) {
+        if !self.scan_geometry_held(cx) && self.scan.move_zone(edit) {
+            self.scan_edited(pages, cx);
+        }
+    }
+
+    fn scan_edited(&mut self, pages: u32, cx: &mut Context<Self>) {
+        self.open_scan(pages, cx);
+        self.save_scan(cx);
+        cx.notify();
     }
 
     pub fn step_scan(&mut self, pages: u32, redo: bool, cx: &mut Context<Self>) {
