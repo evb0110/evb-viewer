@@ -882,6 +882,64 @@ fn different_displaced_versions_get_distinct_names_without_file_ids() {
 }
 
 #[test]
+fn a_blocked_backup_retries_the_same_link_after_unlock() {
+    let fixture = Fixture::new("backup-unlocked");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let first = fixture.file("Book (original).pdf", ORIGINAL);
+    let kept = fixture.files.join("Book (original 2).pdf");
+    let hidden = publication::displaced_path(&book);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    fs::write(&hidden, EXTERNAL).unwrap();
+    hooks::on("move-write-through", || {
+        Err(io::ErrorKind::Unsupported.into())
+    });
+    hooks::on("before-link-unlink", || {
+        Err(io::ErrorKind::PermissionDenied.into())
+    });
+    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
+    assert_eq!(doc.take_kept_originals()[0].kept, hidden);
+    assert_eq!(fs::read(&kept).unwrap(), EXTERNAL);
+    hooks::clear();
+
+    // Searching again from the first name would make another copy.
+    fs::remove_file(&first).unwrap();
+    assert_saved(&save(&mut doc));
+    assert!(!hidden.exists());
+    assert!(!first.exists());
+    assert_eq!(fs::read(kept).unwrap(), EXTERNAL);
+    assert_eq!(fs::read(book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert!(doc.take_kept_originals().is_empty());
+}
+
+#[test]
+fn a_blocked_backup_is_kept_again_after_its_visible_copy_is_removed() {
+    let fixture = Fixture::new("backup-removed");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let kept = fixture.files.join("Book (original).pdf");
+    let hidden = publication::displaced_path(&book);
+    weak_link_volume();
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    fs::write(&hidden, EXTERNAL).unwrap();
+    hooks::on("before-link-unlink", || {
+        Err(io::ErrorKind::PermissionDenied.into())
+    });
+    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
+    assert_eq!(doc.take_kept_originals()[0].kept, hidden);
+    hooks::clear();
+
+    fs::remove_file(&kept).unwrap();
+    weak_link_volume();
+    assert_saved(&save(&mut doc));
+    hooks::clear();
+    assert!(!hidden.exists());
+    assert_eq!(doc.take_kept_originals()[0].kept, kept);
+    assert_eq!(fs::read(kept).unwrap(), EXTERNAL);
+    assert_eq!(fs::read(book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+#[test]
 fn a_new_version_at_a_blocked_backup_unblocks_save() {
     let fixture = Fixture::new("weak-unblocked");
     let book = fixture.file("Book.pdf", ORIGINAL);

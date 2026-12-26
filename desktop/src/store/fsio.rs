@@ -563,6 +563,22 @@ fn unlink_link_source(source: &Path, target: &Path, point: &str) -> io::Result<(
     unlink(source, still_linked, "before-link-unlink")
 }
 
+/// Finish a previous keep only while both names still prove they are one file.
+/// Unlike a fresh link, this needs the ordinary proof on every unlink attempt.
+pub(super) fn finish_keep(source: &Path, kept: &Path) -> io::Result<()> {
+    unlink(
+        source,
+        || {
+            if is_proved_same_file(kept, source)? {
+                Ok(())
+            } else {
+                Err(super::replace::changed())
+            }
+        },
+        "before-link-unlink",
+    )
+}
+
 /// A directory can take the name even after the check. Never descend into it.
 pub fn remove_file(path: &Path) -> io::Result<()> {
     unlink(path, || Ok(()), "before-file-unlink")

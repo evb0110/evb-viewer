@@ -252,8 +252,8 @@ pub struct DocumentDirectory {
     protected: Option<Protected>,
     /// Pairs of `(destination, kept_path)` produced when settling interrupted publishes (ED-24).
     kept_originals: Vec<KeptOriginal>,
-    /// Content of each retained backup that blocked Save, even after its notice was read.
-    blocked_backups: BTreeMap<PathBuf, String>,
+    /// Backups that blocked Save, even after their notices were read.
+    blocked_backups: BTreeMap<PathBuf, publication::BlockedBackup>,
     /// What the last Save left written of the work done meanwhile, until drafts replace it.
     meanwhile: Option<Meanwhile>,
     opening: Option<OpeningDrafts>,

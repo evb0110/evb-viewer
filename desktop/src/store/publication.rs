@@ -442,13 +442,14 @@ fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String
 /// another file. A taken name that already is this file (a move a crash cut short) is used. Where the volume
 /// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes.
 pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf> {
-    keep_beside(source, target, None)
+    keep_beside(source, target, None, &mut None)
 }
 
 fn keep_beside(
     source: &Path,
     target: &Path,
     retained_sources: Option<&mut Vec<PathBuf>>,
+    linked: &mut Option<PathBuf>,
 ) -> io::Result<PathBuf> {
     if !fsio::regular_file(source)? {
         return Err(replace::changed());
@@ -484,6 +485,7 @@ fn keep_beside(
         } else if let Some(retained) = retained_sources {
             retained.extend(fsio::create_from(source, &kept)?);
         } else if let Some(left) = fsio::move_for_keep(source, &kept)? {
+            *linked = Some(kept);
             return Ok(left);
         }
         return Ok(kept);
@@ -503,6 +505,7 @@ fn settle_displaced(
     original: Option<&Original>,
     kept: Option<&attributes::Attributes>,
     staging: Option<&Path>,
+    linked: &mut Option<PathBuf>,
 ) -> io::Result<Option<PathBuf>> {
     let displaced = displaced_path(destination);
     let destination_exists = fsio::regular_file(destination)?;
@@ -515,6 +518,9 @@ fn settle_displaced(
     if !destination_exists {
         match fsio::move_for_keep(&displaced, destination) {
             Ok(left) => {
+                if left.is_some() {
+                    *linked = Some(destination.to_owned());
+                }
                 fsio::sync_parent(destination);
                 return Ok(left);
             }
@@ -525,7 +531,7 @@ fn settle_displaced(
                 return Ok(None);
             }
             // Another file appeared at the destination meanwhile: never overwrite it.
-            Err(_) => return keep_original_beside(&displaced, destination).map(Some),
+            Err(_) => return keep_beside(&displaced, destination, None, linked).map(Some),
         }
     }
     // In doubt it is another file: its bytes decide below, or it is kept.
@@ -585,12 +591,12 @@ fn settle_displaced(
         fsio::sync_parent(destination);
         return Ok(None);
     }
-    keep_original_beside(&displaced, destination).map(Some)
+    keep_beside(&displaced, destination, None, linked).map(Some)
 }
 
 /// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
-fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
-    settle_displaced(destination, None, None, None, None, None)
+fn keep_displaced(destination: &Path, linked: &mut Option<PathBuf>) -> io::Result<Option<PathBuf>> {
+    settle_displaced(destination, None, None, None, None, None, linked)
 }
 
 pub(super) fn staging_may_remain(temp: &str) -> bool {
@@ -680,7 +686,8 @@ pub fn settle(
                     } else {
                         // Creating the visible copy completes the keep. A link can
                         // succeed without enough evidence to unlink its source.
-                        let kept = keep_beside(temp, destination, Some(&mut kept_originals))?;
+                        let kept =
+                            keep_beside(temp, destination, Some(&mut kept_originals), &mut None)?;
                         kept_originals.push(kept);
                     }
                 }
@@ -726,7 +733,7 @@ pub fn settle(
     {
         kept_originals.push(displaced);
     } else {
-        kept_originals.extend(keep_displaced(destination)?);
+        kept_originals.extend(keep_displaced(destination, &mut None)?);
     }
     let last = witness::path_fact(destination)?;
     verify()?;
@@ -780,6 +787,12 @@ fn check_staged(source: &Source<'_>, temp: &Path, fact: &str) -> io::Result<Stri
     Ok(sha256)
 }
 
+/// The visible link a keep created and the bytes left under the old name.
+pub struct BlockedBackup {
+    visible: PathBuf,
+    content: String,
+}
+
 /// Publishes `source` after checking the destination state approved by the caller. `original` is what the
 /// document knows of the bytes there; without it the content in `expected` counts. `kept_originals` gets the
 /// versions an interrupted or failed Save replaced, which stay beside the file whatever comes next.
@@ -790,37 +803,42 @@ pub fn publish(
     original: Option<&Original>,
     journal: Journal<'_>,
     kept_originals: &mut Vec<PathBuf>,
-    blocked: &mut BTreeMap<PathBuf, String>,
+    blocked: &mut BTreeMap<PathBuf, BlockedBackup>,
 ) -> Result<Outcome, StoreError> {
     let _lock = lease::lock_destination(destination);
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
     let displaced = displaced_path(destination);
-    // A previous keep installed a link but could not remove its source. Only
-    // that obstruction warrants another Save As without another copy or notice.
-    if let Some(content) = blocked.get(&displaced) {
-        if fsio::regular_file(&displaced)? && witness::holds(&displaced, content)? {
+    // A lock may have cleared. Retry only the recorded link, even if an
+    // earlier number is free now. A missing link needs a fresh exclusive keep.
+    if let Some(previous) = blocked.get(&displaced) {
+        if fsio::regular_file(&displaced)?
+            && witness::holds(&displaced, &previous.content)?
+            && !fsio::entry(&previous.visible).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            && fsio::finish_keep(&displaced, &previous.visible).is_err()
+        {
             return Err(StoreError::NameTaken);
         }
         blocked.remove(&displaced);
     }
+    let mut linked = None;
     if matches!(expected, Expected::Missing)
         && replace::inspect(destination) == PathState::Missing
         && replace::inspect(&displaced) == PathState::File
     {
         // The reader chose a free name: an old version put back there would refuse this Save.
-        kept_originals.push(keep_original_beside(&displaced, destination)?);
+        kept_originals.push(keep_beside(&displaced, destination, None, &mut linked)?);
     } else {
-        kept_originals.extend(keep_displaced(destination)?);
+        kept_originals.extend(keep_displaced(destination, &mut linked)?);
     }
     // A retained name is still occupied. Never reuse it as this Save's backup.
-    if kept_originals.contains(&displaced) {
+    if let Some(visible) = linked {
         if fsio::regular_file(&displaced).unwrap_or(false)
             && let Ok(Some((content, _))) =
                 witness::read_approved(&displaced, witness::content_of_file)
         {
-            blocked.insert(displaced, content);
+            blocked.insert(displaced, BlockedBackup { visible, content });
         }
         return Err(StoreError::NameTaken);
     }
@@ -954,7 +972,7 @@ pub fn publish(
         }
         let kept_original = if linked {
             // The same refusal can leave the displaced version under its old name too.
-            match keep_displaced(destination) {
+            match keep_displaced(destination, &mut None) {
                 Ok(kept) => kept,
                 Err(_) if fsio::regular_file(&displaced)? => Some(displaced.clone()),
                 Err(error) => return Err(error.into()),
@@ -967,6 +985,7 @@ pub fn publish(
                 original,
                 kept.as_ref(),
                 Some(&temp),
+                &mut None,
             )?
         };
         Ok(if installed.witness().is_some() {
@@ -989,7 +1008,7 @@ pub fn publish(
         return Err(io::Error::from(io::ErrorKind::NotConnected).into());
     }
     if result.is_err() {
-        match keep_displaced(destination) {
+        match keep_displaced(destination, &mut None) {
             Ok(kept) => kept_originals.extend(kept),
             Err(error) => {
                 stderr_line!(
