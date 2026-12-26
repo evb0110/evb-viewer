@@ -1142,20 +1142,28 @@ mod tests {
                 for (bounds, fill, outlined) in
                     [(active, active_fill, keyboard), (other, other_fill, false)]
                 {
-                    let widths = if outlined {
-                        Edges::all(width)
-                    } else {
-                        Edges::default()
-                    };
+                    let scaled = bounds.scale(scale);
                     assert!(
                         window.painted_quads().iter().any(|quad| {
-                            quad.bounds == bounds.scale(scale)
+                            quad.bounds == scaled
                                 && quad.background == fill
-                                && quad.border_widths == widths
-                                && (!outlined || quad.border_color == cx.theme().primary)
+                                && quad.border_widths == Edges::default()
                         }),
-                        "expected outlined={outlined} ({widths:?}) at {bounds:?}"
+                        "expected state fill {fill:?} at {bounds:?}"
                     );
+                    let border_quad = window.painted_quads().iter().find(|quad| {
+                        quad.bounds == scaled && quad.border_widths != Edges::default()
+                    });
+                    if outlined {
+                        let quad = border_quad.expect("missing keyboard outline quad");
+                        assert_eq!(quad.border_color, cx.theme().primary);
+                        assert_eq!(quad.border_widths, Edges::all(width));
+                    } else {
+                        assert!(
+                            border_quad.is_none(),
+                            "expected no border quad at {bounds:?}, got {border_quad:?}"
+                        );
+                    }
                 }
             });
         };
