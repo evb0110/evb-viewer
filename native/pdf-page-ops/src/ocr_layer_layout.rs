@@ -874,25 +874,36 @@ pub(crate) fn word_operations(
         };
         content.push(select(size))?;
         content.push(ContentOperation::new("Tz", vec![number_object(scale)]))?;
-        if !right_to_left_letters {
+        // A reader can reorder a whole show of Arabic-Indic digits as
+        // right-to-left text and turn "(١٠)" into ")١٠(". Keep the
+        // individual shows in text order while advancing to the right.
+        let arabic_number = word.text.chars().any(|c| matches!(c, '٠'..='٩'));
+        if !right_to_left_letters && !arabic_number {
             content.push(matrix(1.0, origin.0, origin.1))?;
             return content.push(show(&text.encode_utf16().collect::<Vec<_>>()));
         }
-        let end = (
-            origin.0 + frame.along.0 * frame.length,
-            origin.1 + frame.along.1 * frame.length,
-        );
+        let (direction, start) = if right_to_left_letters {
+            (
+                -1.0,
+                (
+                    origin.0 + frame.along.0 * frame.length,
+                    origin.1 + frame.along.1 * frame.length,
+                ),
+            )
+        } else {
+            (1.0, origin)
+        };
         let advance = size * OCR_FONT_ADVANCE / 1000.0 * scale / 100.0 * advance_scale;
         for (index, character) in text.chars().enumerate() {
             if unicode_bidi::bidi_class(character) != unicode_bidi::BidiClass::NSM {
                 content.push(select(size + (index as f64 + 1.0) * 0.001))?;
             }
             let slot = slots.get(index).copied().unwrap_or(index);
-            let offset = advance * slot as f64;
+            let offset = direction * advance * slot as f64;
             content.push(matrix(
-                -1.0,
-                end.0 - frame.along.0 * offset,
-                end.1 - frame.along.1 * offset,
+                direction,
+                start.0 + frame.along.0 * offset,
+                start.1 + frame.along.1 * offset,
             ))?;
             content.push(show(character.encode_utf16(&mut [0; 2])))?;
         }

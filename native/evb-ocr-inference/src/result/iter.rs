@@ -24,9 +24,10 @@
 //! the start of a short run and immediately overwrites it; `CalculateTextlineOrder` in an RTL
 //! paragraph pulls neutral words at the end of the line into the LTR run).
 //!
-//! EVB departs from Tesseract in one point: Arabic-Indic numbers joined to letters. Tesseract
+//! EVB departs from Tesseract for Arabic-Indic numbers. Beside letters, Tesseract
 //! reverses their digits, or leaves the whole word in page order; here the digits read left to
-//! right and the word right to left, as in the Unicode bidirectional algorithm.
+//! right and the word right to left, as in the Unicode bidirectional algorithm. Like European
+//! digits, a number on its own has no strong direction when choosing paragraph order.
 // The structure of the C/C++ source (indexed loops, do-while conditions) is deliberately preserved.
 #![allow(
     clippy::needless_range_loop,
@@ -263,19 +264,15 @@ fn sym_dir(s: &SymbolResult) -> u8 {
     })
 }
 
-/// `LTRResultIterator::WordDirection` (WERD_RES::AnyRtlCharsInWord / AnyLtrCharsInWord).
-pub fn word_direction(w: &WordResult) -> StrongDirection {
+/// Only strong characters count when choosing the paragraph direction.
+fn paragraph_vote(w: &WordResult) -> StrongDirection {
     let mut rtl = false;
     let mut ltr = false;
-    let mut arabic_number = false;
     for s in &w.symbols {
         let d = sym_dir(s);
         rtl |= d == U_RTL || d == U_RTL_ARABIC;
         ltr |= d == U_LTR;
-        arabic_number |= d == U_ARABIC_NUM;
     }
-    // Digits beside right-to-left letters do not make the word mixed.
-    ltr |= arabic_number && !rtl;
     match (ltr, rtl) {
         (false, true) => StrongDirection::RightToLeft,
         (true, false) => StrongDirection::LeftToRight,
@@ -284,43 +281,38 @@ pub fn word_direction(w: &WordResult) -> StrongDirection {
     }
 }
 
+/// A standalone Arabic-Indic number reads left to right, including its
+/// delimiters. A number attached to an RTL word follows the word's runs.
+pub fn word_direction(w: &WordResult) -> StrongDirection {
+    let vote = paragraph_vote(w);
+    if vote == StrongDirection::Neutral && w.symbols.iter().any(|s| sym_dir(s) == U_ARABIC_NUM) {
+        StrongDirection::LeftToRight
+    } else {
+        vote
+    }
+}
+
 /// `ResultIterator::CurrentParagraphIsLtr` (for a single paragraph).
 pub fn paragraph_is_ltr(p: &Paragraph) -> bool {
-    let mut words = p
-        .lines
-        .iter()
-        .flat_map(|l| l.words.iter().map(move |w| (l as *const TextLine, w)));
-    let Some((first_line, first)) = words.next() else {
+    let mut lines = p.lines.iter().filter(|l| !l.words.is_empty());
+    let Some(first) = lines.next() else {
         return true;
     };
-    let d0 = word_direction(first);
-    let leftmost_rtl = d0 == StrongDirection::RightToLeft;
-    let mut rightmost_ltr = d0 == StrongDirection::LeftToRight;
-    let mut num_rtl = leftmost_rtl as i32;
-    let mut num_ltr = (d0 == StrongDirection::LeftToRight) as i32;
-    let mut rest = Vec::new();
-    for (l, w) in words {
-        if l == first_line {
-            let d = word_direction(w);
-            rightmost_ltr = d == StrongDirection::LeftToRight;
-            num_rtl += (d == StrongDirection::RightToLeft) as i32;
-            num_ltr += rightmost_ltr as i32;
-        } else {
-            rest.push(w);
-        }
-    }
-    if leftmost_rtl {
+    if paragraph_vote(&first.words[0]) == StrongDirection::RightToLeft {
         return false;
     }
-    if rightmost_ltr {
+    if paragraph_vote(first.words.last().unwrap()) == StrongDirection::LeftToRight {
         return true;
     }
-    for w in rest {
-        let d = word_direction(w);
-        num_rtl += (d == StrongDirection::RightToLeft) as i32;
-        num_ltr += (d == StrongDirection::LeftToRight) as i32;
+    let mut balance = 0;
+    for word in first.words.iter().chain(lines.flat_map(|l| &l.words)) {
+        match paragraph_vote(word) {
+            StrongDirection::LeftToRight => balance += 1,
+            StrongDirection::RightToLeft => balance -= 1,
+            StrongDirection::Neutral | StrongDirection::Mix => {}
+        }
     }
-    num_ltr >= num_rtl
+    balance >= 0
 }
 
 /// `ResultIterator::CalculateTextlineOrder(paragraph_is_ltr, word_dirs, reading_order)`:
@@ -1125,38 +1117,7 @@ impl<'a> ResultIter<'a> {
     }
 
     fn current_paragraph_is_ltr(&self) -> bool {
-        let Some(para) = self.paragraph() else {
-            return true;
-        };
-        let mut lines = para.lines.iter().filter(|l| !l.words.is_empty());
-        let Some(first_line) = lines.next() else {
-            return true;
-        };
-        let d0 = word_direction(&first_line.words[0]);
-        let leftmost_rtl = d0 == StrongDirection::RightToLeft;
-        let mut rightmost_ltr = d0 == StrongDirection::LeftToRight;
-        let mut num_rtl = leftmost_rtl as i32;
-        let mut num_ltr = rightmost_ltr as i32;
-        for w in &first_line.words[1..] {
-            let d = word_direction(w);
-            rightmost_ltr = d == StrongDirection::LeftToRight;
-            num_rtl += (d == StrongDirection::RightToLeft) as i32;
-            num_ltr += rightmost_ltr as i32;
-        }
-        if leftmost_rtl {
-            return false;
-        }
-        if rightmost_ltr {
-            return true;
-        }
-        for line in lines {
-            for w in &line.words {
-                let d = word_direction(w);
-                num_rtl += (d == StrongDirection::RightToLeft) as i32;
-                num_ltr += (d == StrongDirection::LeftToRight) as i32;
-            }
-        }
-        num_ltr >= num_rtl
+        self.paragraph().is_none_or(paragraph_is_ltr)
     }
 
     fn calculate_blob_order(&self) -> Vec<usize> {
@@ -1562,6 +1523,53 @@ mod tests {
 
     fn seen(text: &str) -> String {
         text.chars().rev().collect()
+    }
+
+    #[test]
+    fn a_standalone_year_does_not_choose_the_paragraph_direction() {
+        let year_word = "عام";
+        for year in ["1011", "١٠١١", "١٩٤٨", "١٢/٣٤"] {
+            let geometric = [year, &seen(year_word)];
+            assert_eq!(read(&geometric), format!("{year_word} {year}"));
+            assert!(!paragraph_is_ltr(&page(&geometric).blocks[0].paragraphs[0]));
+            assert_eq!(read(&["Year", year]), format!("Year {year}"));
+            assert_eq!(read(&[year]), year);
+        }
+    }
+
+    #[test]
+    fn an_arabic_page_number_keeps_its_parentheses() {
+        let geometric = ["(١٠)", &seen("رقم"), &seen("صفحة")];
+        let p = page(&geometric);
+        assert!(!paragraph_is_ltr(&p.blocks[0].paragraphs[0]));
+        let mut it = p.iter();
+        assert!(!it.paragraph_is_ltr());
+        assert!(it.next(Level::Word) && it.next(Level::Word));
+        assert_eq!(
+            read(&geometric)
+                .split_whitespace()
+                .last()
+                .unwrap()
+                .chars()
+                .collect::<Vec<_>>(),
+            ['(', '١', '٠', ')'],
+        );
+        assert_eq!(it.word_direction(), StrongDirection::LeftToRight);
+    }
+
+    #[test]
+    fn an_arabic_date_split_into_words_keeps_its_groups_together() {
+        for separator in ["/", "."] {
+            let geometric = [
+                "١٠",
+                separator,
+                "١١",
+                &seen("في"),
+                &seen("كان"),
+                &seen("ذلك"),
+            ];
+            assert_eq!(read(&geometric), format!("ذلك كان في ١٠ {separator} ١١"));
+        }
     }
 
     #[test]
