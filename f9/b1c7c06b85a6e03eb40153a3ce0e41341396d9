@@ -1,0 +1,89 @@
+desktop/src/workspace/document.rs
+  ai_agent 49-78,100-108,133,140,1427,1475,1482-1486
+packages/i18n-app/messages/pt.ts
+  ai_agent 2594-2598,2646-2647
+desktop/src/pilot_edit/combine.rs
+  ai_agent 109-113,124,127-129,132,143-176,179,181-208,210,212,320,343,354,363-364,371-374,376-384,449-563
+desktop/src/pilot_edit/pages.rs
+  ai_agent 196-218,700,725,736,991-1041
+desktop/src/ocr/session.rs
+  ai_agent 343-345,348-353,397-464
+desktop/src/ocr/models_tests.rs
+  ai_agent 1084-1110
+desktop/src/shell/catalog.rs
+  ai_agent 36-50,145-146,763-767
+desktop/src/workspace/document_scan.rs
+  ai_agent 38-40,64-67,214,4064-4100
+desktop/src/viewport/controls/status_bar.rs
+  ai_agent 7,89-97,102,112,118-123,180-190,334-343,345-346,371-375,379-393,615-634,714,719,724
+desktop/src/viewport/editor/save_tests.rs
+  ai_agent 5,444,490-608,639-644,683-689,700-714,789-790,829-848,3215-3333,3508,3512-3518,3520-3522,3524-3528,3534,3559-3560
+desktop/src/viewport/controls/combine.rs
+  ai_agent 772-773,1654-1702,2801-2869
+packages/i18n-app/messages/es.ts
+  ai_agent 2588-2592,2641-2642
+desktop/src/application/ahead.rs
+  ai_agent 139-153,171,179-206
+packages/i18n-app/messages/nl.ts
+  ai_agent 2598-2602,2652-2653
+desktop/src/output/tests.rs
+  ai_agent 320-349
+desktop/src/output/docx.rs
+  ai_agent 73
+desktop/src/output/pdf_copy.rs
+  ai_agent 46-51
+desktop/src/viewport/controls/optimize.rs
+  ai_agent 1256-1267,1447-1455,1459,5149-5224
+packages/i18n-app/messages/ptBr.ts
+  ai_agent 2588-2592,2640-2641
+packages/i18n-app/messages/ru.ts
+  ai_agent 2664-2668,2717-2718
+desktop/src/output.rs
+  ai_agent 243-251,411,423-429,573,582-678
+desktop/src/output/annotations.rs
+  ai_agent 65
+desktop/Cargo.toml
+  ai_agent 115-116
+desktop/src/viewport/editor.rs
+  ai_agent 20-23,277-278,427,1800-1802,1819,1822,1829-1832,1839,1888-1893,1912-1923,1960-1962,1985,1995,2058,2141,2261,2276,2286-2297
+desktop/src/pilot_edit.rs
+  s_90bbe477b3f723::t_c35d0dbbc2ba00 4226-4240,4243,4487-4488,4490-4492,4527-4549,4554,4556-4561,4566-4568,5077-5153
+packages/i18n-app/messages/de.ts
+  ai_agent 2615-2620,2673-2676
+desktop/src/ocr/models.rs
+  ai_agent 796-807,961,1062,1076,1098,1135,1145-1152
+packages/i18n-app/messages/en.ts
+  ai_agent 2560-2564,2611-2612
+desktop/src/application/grant.rs
+  ai_agent 46-49,52,138-151,154,167-168,171-216
+desktop/src/ocr/run.rs
+  ai_agent 341-343,439-441
+packages/i18n-app/messages/it.ts
+  ai_agent 2593-2597,2646-2647
+desktop/src/application.rs
+  ai_agent 12,615,620-636,642-645,1604-1667
+desktop/src/viewport/pages.rs
+  ai_agent 544-552,555,564,1861-1944
+desktop/src/application/online.rs
+  ai_agent 1-322
+desktop/src/viewport/controls/view.rs
+  ai_agent 7,570,2608-2609,2611-2615
+packages/i18n-app/messages/fr.ts
+  ai_agent 2610-2614,2663-2664
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "f9b1c7c06b85a6e03eb40153a3ce0e41341396d9",
+  "prompts": {},
+  "sessions": {
+    "s_90bbe477b3f723": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc573630-bd02-4374-ab23-f2c1275d5af4",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
