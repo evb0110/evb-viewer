@@ -48,7 +48,7 @@ impl SharedDocument {
             return Err("errors.ocr.disabled");
         }
         let edits = self.edits.as_ref().ok_or("errors.ocr.noDocument")?;
-        let (chosen, pages, settings, basis, retry) = match (start, &self.ocr.retry) {
+        let (chosen, pages, settings, basis, mode) = match (start, &self.ocr.retry) {
             (Start::Retry, Some(held)) => {
                 if edits.file_revision() != held.basis.revision() {
                     return Err("errors.ocr.changedReload");
@@ -58,19 +58,23 @@ impl SharedDocument {
                     held.run.pages.clone(),
                     held.run.settings.clone(),
                     held.basis.clone(),
-                    Some(held.run.handle.work.clone()),
+                    run::Mode::Retry(held.run.handle.clone()),
                 )
             }
             (_, Some(_)) => return Err("errors.ocr.disabled"),
             (start, None) => {
-                let (chosen, pages) = match start {
-                    Start::Read(pages) => (pages.clone(), pages),
+                let (chosen, pages, mode) = match start {
+                    Start::Read(pages) => (pages.clone(), pages, run::Mode::Read),
                     Start::Continue => {
                         let rest = self
                             .ocr_rest()
                             .filter(|r| r.settings == self.ocr.settings)
                             .ok_or("errors.ocr.noValidPages")?;
-                        (rest.chosen.clone(), rest.unread.clone())
+                        (
+                            rest.chosen.clone(),
+                            rest.unread.clone(),
+                            run::Mode::Continue(rest.models.clone()),
+                        )
                     }
                     Start::Retry => return Err("errors.ocr.disabled"),
                 };
@@ -83,7 +87,7 @@ impl SharedDocument {
                     pages,
                     self.ocr.settings.clone(),
                     Arc::new(basis),
-                    None,
+                    mode,
                 )
             }
         };
@@ -96,7 +100,7 @@ impl SharedDocument {
             input: basis.input.clone(),
             pages: pages.clone(),
             settings: settings.clone(),
-            retry,
+            mode,
             owner: self.key,
         };
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
@@ -141,7 +145,7 @@ impl SharedDocument {
                                 {
                                     ocr_session::models_changed(cx);
                                 }
-                                if let run::Phase::Processing { done, total } = phase {
+                                if let run::Phase::Processing { done, total, .. } = phase {
                                     document.ocr.estimate.observe(done, total);
                                 }
                                 document.ocr.status = Status::Running(phase);
@@ -351,6 +355,7 @@ impl SharedDocument {
                 settings: run.settings.clone(),
                 chosen: chosen.clone(),
                 unread: Pages::of(&outline.unread),
+                models: run.handle.models.get().cloned().unwrap_or_default(),
             });
         }
         let _ = run.commit.set(Committed {

@@ -447,7 +447,12 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                 accepted_pages.push(page.page_number);
             }
             completed = completed.saturating_add(1);
-            host.progress(completed, requested_pages)?;
+            host.progress_detail(
+                completed,
+                requested_pages,
+                (!accepted_pages.is_empty()).then_some("ocr-words"),
+                None,
+            )?;
         } else {
             pages_to_recognize.push(page);
         }
@@ -597,7 +602,14 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                 }
             }
             *completed = completed.saturating_add(1);
-            host.progress(*completed, requested_pages)?;
+            // Only a saved layer can be kept. Skips, blank pages and
+            // failures advance progress without making a write possible.
+            host.progress_detail(
+                *completed,
+                requested_pages,
+                (!accepted_pages.is_empty()).then_some("ocr-words"),
+                None,
+            )?;
             Ok(())
         };
 
@@ -881,7 +893,9 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             ..build_empty_report(
                 page_count,
                 requested_pages,
-                had_target_pages,
+                // The writer has no work when no saved layer contains words.
+                // Reading and writing errors still propagate separately.
+                had_target_pages && options.finished_only != Some(true),
                 warnings,
                 errors,
                 diagnostics,

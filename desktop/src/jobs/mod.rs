@@ -702,12 +702,10 @@ impl Supervisor {
         spec: Spec,
         work: &OcrWork,
         stop: &Stop,
-        progress: &mut dyn FnMut(u32, u32),
+        progress: &mut dyn FnMut(Progress),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
         let short = spec.job["options"]["finishedOnly"] == true;
-        self.run_with_progress_named(spec, None, short, Some(work.clone()), stop, &mut |p| {
-            progress(p.completed, p.total)
-        })
+        self.run_with_progress_named(spec, None, short, Some(work.clone()), stop, progress)
     }
 
     fn run_with_progress_named(

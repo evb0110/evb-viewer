@@ -365,7 +365,7 @@ impl SharedDocument {
         };
         let ocr = (self.ocr.active() && !self.ocr.stopping).then(|| {
             let pages = match self.ocr.status {
-                Status::Running(Phase::Processing { done, total }) => Some((done, total)),
+                Status::Running(Phase::Processing { done, total, .. }) => Some((done, total)),
                 _ => None,
             };
             (job(JobKind::Ocr, self.ocr.generation), pages)

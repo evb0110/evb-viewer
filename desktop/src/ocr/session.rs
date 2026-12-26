@@ -47,6 +47,7 @@ pub struct Rest {
     pub settings: Settings,
     pub chosen: Pages,
     pub unread: Pages,
+    pub models: Vec<&'static str>,
 }
 
 pub enum Start {
@@ -144,7 +145,13 @@ impl Session {
     /// Whether a stop now can leave finished pages behind.
     pub fn can_keep(&self) -> bool {
         !self.stopping
-            && matches!(self.status, Status::Running(Phase::Processing { done, .. }) if done > 0)
+            && matches!(
+                self.status,
+                Status::Running(Phase::Processing {
+                    has_words: true,
+                    ..
+                })
+            )
     }
 
     /// Stops reading and goes on to add the finished pages to the document.
@@ -278,7 +285,7 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
             };
             (text, Some(percent as f32))
         }
-        Phase::Processing { done, total } => (
+        Phase::Processing { done, total, .. } => (
             fill(
                 strings.text("ocr.processingPages"),
                 &[
@@ -407,6 +414,19 @@ pub fn outcome(outcome: &Outcome, unsaved: bool, strings: &Strings) -> (String, 
         Outcome::Failed { code, outline } => {
             let mut lines: Vec<String> = outline.errors.clone();
             lines.extend(outline.warnings(false).filter_map(diagnostic));
+            if let Some(model) = code
+                .strip_prefix("missing-model:")
+                .and_then(registry::model)
+            {
+                return (
+                    fill(
+                        strings.text("ocr.continueMissingModel"),
+                        &[("model", strings.text(model.name_key).to_owned())],
+                    ),
+                    true,
+                    lines,
+                );
+            }
             let title = if code.starts_with("model:") {
                 lines.push(strings.text("ocr.languagePicker.retryDownload").to_owned());
                 "errors.ocr.errorCode.modelDownloadFailed"
@@ -432,8 +452,12 @@ pub fn models(cx: &mut App) -> Models {
     }
     let profile: Option<PathBuf> = crate::workspace::session::profile(cx);
     let models = Models::new(super::models::default_dir(profile.as_deref()));
-    cx.set_global(Shared(models.clone(), 0));
+    install_models(models.clone(), cx);
     models
+}
+
+pub(crate) fn install_models(models: Models, cx: &mut App) {
+    cx.set_global(Shared(models, 0));
 }
 
 /// Revision of the process-wide model inventory.

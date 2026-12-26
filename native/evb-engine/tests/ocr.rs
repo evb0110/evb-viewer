@@ -23,6 +23,7 @@ struct MemoryHost {
     inputs: Vec<Vec<u8>>,
     scratch: RefCell<HashMap<String, Vec<u8>>>,
     progress_log: RefCell<Vec<(u32, u32)>>,
+    words_ready: Cell<bool>,
     workers: Cell<usize>,
     workers_after_first_page: Option<usize>,
     cancelled: AtomicBool,
@@ -34,6 +35,7 @@ impl MemoryHost {
             inputs,
             scratch: RefCell::new(HashMap::new()),
             progress_log: RefCell::new(Vec::new()),
+            words_ready: Cell::new(false),
             workers: Cell::new(workers),
             workers_after_first_page: None,
             cancelled: AtomicBool::new(false),
@@ -139,6 +141,19 @@ impl Host for MemoryHost {
             }
         }
         Ok(())
+    }
+
+    fn progress_detail(
+        &self,
+        done: u32,
+        total: u32,
+        phase: Option<&'static str>,
+        _page: Option<u32>,
+    ) -> io::Result<()> {
+        if phase == Some("ocr-words") {
+            self.words_ready.set(true);
+        }
+        self.progress(done, total)
     }
 
     fn workers(&self) -> usize {
@@ -578,6 +593,7 @@ fn ocr_empty_replacement_guard_and_page_failure_isolation() {
     assert_eq!(empty_report.outcome, OcrOutcome::NoTextRecognized);
     assert!(empty_report.errors.is_empty());
     assert!(empty_host.output().is_none());
+    assert!(!empty_host.words_ready.get());
 
     // Page failure isolation: page 1 succeeds via checkpoint while page 2 fails (missing model).
     let scan_2 = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf");
@@ -672,10 +688,17 @@ fn stopped_reader_and_finished_writer_use_the_same_engine_checkpoint() {
     // after it restores that page, before recognition needs a trained model.
     let control = Control::default();
     let seeded = Cell::new(false);
-    let reader = evb_engine::run(
-        &serde_json::to_vec(&request).unwrap(),
-        &control,
-        &|done, total| {
+    let reader =
+        evb_engine::run_with_progress(&serde_json::to_vec(&request).unwrap(), &control, &|event| {
+            let evb_engine::Event::Progress {
+                completed,
+                total,
+                phase,
+                ..
+            } = event
+            else {
+                unreachable!()
+            };
             assert_eq!(total, 2);
             if !seeded.replace(true) {
                 let dir = fs::read_dir(&scratch)
@@ -686,11 +709,11 @@ fn stopped_reader_and_finished_writer_use_the_same_engine_checkpoint() {
                     .path();
                 fs::write(dir.join("page-2.json"), finished_page_two()).unwrap();
             }
-            if done == 1 {
+            if completed == 1 {
+                assert_eq!(phase, Some("ocr-words"));
                 control.cancel();
             }
-        },
-    );
+        });
     let reader = serde_json::to_value(reader).unwrap();
     assert_eq!(reader["code"], "cancelled", "{reader}");
 
@@ -748,6 +771,9 @@ fn a_finished_only_job_writes_what_is_there_and_names_the_rest() {
     let report = run(&nothing, &options).unwrap();
     assert_eq!(report.recognized_pages, 0);
     assert_eq!(report.unread_pages, [1, 2]);
+    assert_eq!(report.outcome, OcrOutcome::NoPagesToProcess);
+    assert!(report.errors.is_empty());
+    assert!(!nothing.words_ready.get());
     assert!(nothing.output().is_none());
 
     let host = MemoryHost::new(vec![scan], 1);
@@ -760,10 +786,41 @@ fn a_finished_only_job_writes_what_is_there_and_names_the_rest() {
     let written = MemoryHost::new(vec![host.output().unwrap()], 1);
     let mut session = OcrPdfSession::open(&written).unwrap();
     let texts = session.probe_page_texts(&[1, 2]).unwrap();
+    assert!(host.words_ready.get());
     assert!(texts[&2].text.contains("FinishedPageTwo"));
     assert!(!texts
         .get(&1)
         .is_some_and(|page| page.text.contains("Finished")));
+
+    // Page 2 is now searchable. Skipping it advances to 1/2 while the
+    // remaining scan has no checkpoint. A stop must not offer a futile retry.
+    drop(session);
+    let mixed = OcrOptions {
+        supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+        ..options
+    };
+    let stopped = run(&written, &mixed).unwrap();
+    assert!(written.progress_log.borrow().contains(&(1, 2)));
+    assert!(!written.words_ready.get());
+    assert_eq!(stopped.skipped_pages, 1);
+    assert_eq!(stopped.unread_pages, [1]);
+    assert_eq!(stopped.outcome, OcrOutcome::NoPagesToProcess);
+    assert!(stopped.errors.is_empty());
+    assert!(written.output().is_none());
+
+    // An actual recognition attempt without a model fails on the first
+    // scan. It still has no words and its error must remain visible.
+    let failed = run(
+        &written,
+        &OcrOptions {
+            finished_only: None,
+            ..mixed
+        },
+    )
+    .unwrap();
+    assert_eq!(failed.outcome, OcrOutcome::Failed);
+    assert!(!failed.errors.is_empty());
+    assert!(!written.words_ready.get());
 }
 
 #[test]

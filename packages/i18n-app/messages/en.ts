@@ -773,6 +773,7 @@ export default {
         start: 'Start OCR',
         keepReading: 'You can close this and keep reading or adding notes.',
         cancel: 'Cancel OCR',
+        continueMissingModel: 'The {model} model used earlier is unavailable. Restore it to continue, or start over.',
         stopKeep: 'Stop and keep pages',
         stopDiscard: 'Stop and discard',
         pagesLeft: plural({

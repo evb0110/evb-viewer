@@ -235,7 +235,7 @@ fn ocr_snapshot(
     let active = matches!(status, Status::Running(_) | Status::Applying);
     let (label, _) = ocr_session::progress(status, strings);
     let (phase, done, total) = match status {
-        Status::Running(crate::ocr::run::Phase::Processing { done, total }) => {
+        Status::Running(crate::ocr::run::Phase::Processing { done, total, .. }) => {
             ("processing", *done, *total)
         }
         Status::Running(crate::ocr::run::Phase::Preparing) => ("preparing", 0, 0),

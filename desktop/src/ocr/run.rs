@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -47,6 +47,7 @@ pub enum Phase {
     Processing {
         done: u32,
         total: u32,
+        has_words: bool,
     },
     /// The run was stopped, and a copy with the pages it finished is written.
     Keeping,
@@ -198,13 +199,19 @@ pub enum Event {
     Finished(Finish),
 }
 
+pub enum Mode {
+    Read,
+    Continue(Vec<&'static str>),
+    Retry(Handle),
+}
+
 pub struct Request {
     /// The bytes to read: the working revision, or the file as opened.
     pub input: PathBuf,
     pub pages: Pages,
     pub settings: Settings,
     pub owner: jobs::OwnerId,
-    pub retry: Option<jobs::OcrWork>,
+    pub mode: Mode,
 }
 
 /// A running OCR. Dropping it does not stop the run; `cancel` and `keep` do.
@@ -216,6 +223,8 @@ pub struct Handle {
     /// The job that writes the finished pages after `keep` has stopped the reading.
     writer: jobs::Stop,
     pub(crate) work: jobs::OcrWork,
+    /// Models actually admitted, including only available optional models.
+    pub(crate) models: Arc<OnceLock<Vec<&'static str>>>,
 }
 
 impl Handle {
@@ -313,10 +322,14 @@ pub fn start(
     supervisor: Supervisor,
     events: impl Fn(Event) + Send + 'static,
 ) -> std::io::Result<Handle> {
-    let handle = Handle {
-        work: request.retry.clone().unwrap_or_default(),
-        keep: Arc::new(AtomicBool::new(request.retry.is_some())),
-        ..Default::default()
+    let handle = match &request.mode {
+        Mode::Retry(reader) => Handle {
+            work: reader.work.clone(),
+            models: reader.models.clone(),
+            keep: Arc::new(AtomicBool::new(true)),
+            ..Default::default()
+        },
+        _ => Handle::default(),
     };
     let run = handle.clone();
     #[cfg(test)]
@@ -392,9 +405,9 @@ fn recognize(
         pages,
         settings,
         owner,
-        retry,
+        mode,
     } = request;
-    if retry.is_some() {
+    if matches!(mode, Mode::Retry(_)) {
         return write_finished(request, supervisor, handle, events);
     }
     events(Event::Phase(Phase::Preparing));
@@ -429,66 +442,84 @@ fn recognize(
     if requested == 0 {
         requested = pages.count();
     }
-    // `filterValidOcrModelCodes` then the sub-languages each loads.
-    let listed = |key: &str| -> Vec<&'static str> {
-        let mut codes = Vec::new();
-        for code in report[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            if let Some(model) = registry::model(code)
-                && !codes.contains(&model.code)
-            {
-                codes.push(model.code);
+    let all = if let Mode::Continue(saved) = mode {
+        // A newly available optional model must not change the rest of a book.
+        // Check the same pinned files without downloading or substituting any.
+        events(Event::Phase(Phase::Models(None)));
+        for &code in saved {
+            if handle.cancelled() {
+                return Finish::Cancelled;
+            }
+            if models.state(code) != models::State::Installed {
+                return failed(&format!("missing-model:{code}"), outline);
             }
         }
-        codes
+        saved.clone()
+    } else {
+        // `filterValidOcrModelCodes` then the sub-languages each loads.
+        let listed = |key: &str| -> Vec<&'static str> {
+            let mut codes = Vec::new();
+            for code in report[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if let Some(model) = registry::model(code)
+                    && !codes.contains(&model.code)
+                {
+                    codes.push(model.code);
+                }
+            }
+            codes
+        };
+        let required = registry::with_sublanguages(listed("neededModels"));
+        let optional: Vec<_> = listed("optionalModels")
+            .into_iter()
+            .filter(|code| !required.contains(code))
+            .collect();
+        drill::delay_at("ocr-model-load");
+        if handle.cancelled() {
+            return Finish::Cancelled;
+        }
+        if !required.is_empty() {
+            events(Event::Phase(Phase::Models(None)));
+            if let Err(error) = models.ensure(&required, &handle.cancel, &mut |progress| {
+                events(Event::Phase(Phase::Models(Some(progress.clone()))))
+            }) {
+                return if error.cancelled() || handle.cancelled() {
+                    Finish::Cancelled
+                } else {
+                    failed(&format!("model:{}:{}", error.model, error.code), outline)
+                };
+            }
+        }
+        // Early-print models are best effort: a run continues without one that cannot be had.
+        let mut ready = Vec::new();
+        for code in optional {
+            match models.ensure(&[code], &handle.cancel, &mut |progress| {
+                events(Event::Phase(Phase::Models(Some(progress.clone()))))
+            }) {
+                Ok(()) => ready.push(code),
+                Err(_) if handle.cancelled() => return Finish::Cancelled,
+                Err(_) => {}
+            }
+        }
+        required.into_iter().chain(ready).collect()
     };
-    let required = registry::with_sublanguages(listed("neededModels"));
-    let optional: Vec<_> = listed("optionalModels")
-        .into_iter()
-        .filter(|code| !required.contains(code))
-        .collect();
-    drill::delay_at("ocr-model-load");
     if handle.cancelled() {
         return Finish::Cancelled;
     }
-    if !required.is_empty() {
-        events(Event::Phase(Phase::Models(None)));
-        if let Err(error) = models.ensure(&required, &handle.cancel, &mut |progress| {
-            events(Event::Phase(Phase::Models(Some(progress.clone()))))
-        }) {
-            return if error.cancelled() || handle.cancelled() {
-                Finish::Cancelled
-            } else {
-                failed(&format!("model:{}:{}", error.model, error.code), outline)
-            };
-        }
-    }
-    // Early-print models are best effort: a run continues without one that cannot be had.
-    let mut ready = Vec::new();
-    for code in optional {
-        match models.ensure(&[code], &handle.cancel, &mut |progress| {
-            events(Event::Phase(Phase::Models(Some(progress.clone()))))
-        }) {
-            Ok(()) => ready.push(code),
-            Err(_) if handle.cancelled() => return Finish::Cancelled,
-            Err(_) => {}
-        }
-    }
-    if handle.cancelled() {
-        return Finish::Cancelled;
-    }
-    let all: Vec<&str> = required.iter().chain(&ready).copied().collect();
     let mut inputs = vec![input.clone()];
     inputs.extend(all.iter().map(|code| models.path(code)));
     events(Event::Phase(Phase::Processing {
         done: 0,
         total: requested,
+        has_words: false,
     }));
     let job = engine_options(pages, settings, &all, false);
+    let _ = handle.models.set(all);
+    let mut has_words = false;
     let run = supervisor.run_ocr(
         Spec {
             owner: *owner,
@@ -498,11 +529,17 @@ fn recognize(
         },
         &handle.work,
         &handle.job,
-        &mut |completed, total| {
-            let total = if total > 0 { total } else { requested };
+        &mut |progress| {
+            has_words |= progress.phase.as_deref() == Some("ocr-words");
+            let total = if progress.total > 0 {
+                progress.total
+            } else {
+                requested
+            };
             events(Event::Phase(Phase::Processing {
-                done: completed.min(total),
+                done: progress.completed.min(total),
                 total,
+                has_words,
             }))
         },
     );
@@ -524,7 +561,7 @@ fn write_finished(
     let Some(spec) = handle.work.writer_spec() else {
         return failed("engine", Outline::default());
     };
-    let run = supervisor.run_ocr(spec, &handle.work, &handle.writer, &mut |_, _| {});
+    let run = supervisor.run_ocr(spec, &handle.work, &handle.writer, &mut |_| {});
     checked(&request.input, run, handle, events)
 }
 

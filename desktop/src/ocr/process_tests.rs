@@ -76,7 +76,7 @@ fn recognize_with(
     let tx = Mutex::new(tx);
     let started = run::start(
         Request {
-            retry: None,
+            mode: run::Mode::Read,
             input: basis.input.clone(),
             pages: Pages::All { count: pages },
             settings,
@@ -243,16 +243,22 @@ fn a_kept_stop_adds_the_finished_pages_and_the_rest_follows() {
     let revision = crate::engine::file_revision(&check.source).unwrap();
     let count = crate::engine::read_page_sizes_cancellable(&check.source, &|| false)
         .unwrap()
-        .page_count as u32;
+        .page_count;
     let mut edits = PilotEdit::new(check.source.clone(), Some(check.store.clone()));
     let mut basis = edits.ocr_basis().unwrap();
-    let (finish, _) = recognize_with(
+    let (finish, stopped) = recognize_with(
         &check,
         &edits,
         Settings::default(),
         count,
         |phase, handle| {
-            if matches!(phase, Phase::Processing { done, .. } if *done > 0) {
+            if matches!(
+                phase,
+                Phase::Processing {
+                    has_words: true,
+                    ..
+                }
+            ) {
                 handle.keep();
             }
         },
@@ -289,7 +295,7 @@ fn a_kept_stop_adds_the_finished_pages_and_the_rest_follows() {
     let (tx, rx) = mpsc::channel();
     run::start(
         Request {
-            retry: None,
+            mode: run::Mode::Continue(stopped.models.get().unwrap().clone()),
             input: basis.input.clone(),
             pages: Pages::of(&outline.unread),
             settings: Settings::default(),

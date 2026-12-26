@@ -1296,7 +1296,7 @@ impl Viewer {
                 show_document_subtitle = true;
                 let (line, percent) = session::progress(&session.status, &strings);
                 let progress_caption: AnyElement = match &session.status {
-                    Status::Running(Phase::Processing { done, total }) => {
+                    Status::Running(Phase::Processing { done, total, .. }) => {
                         let template = strings.text("ocr.processingPages");
                         let processed_str = strings.format_uint(u64::from(*done));
                         let total_str = strings.format_uint(u64::from(*total));
@@ -2283,7 +2283,7 @@ impl Viewer {
         match &session.status {
             Status::Running(_) | Status::Applying => {
                 let line = match &session.status {
-                    Status::Running(Phase::Processing { done, total }) => {
+                    Status::Running(Phase::Processing { done, total, .. }) => {
                         let count = session::fill(
                             strings.text("activity.count"),
                             &[
@@ -2462,7 +2462,11 @@ mod tests {
         cx.update(|_, cx| {
             let document = view.read(cx).ocr_document().unwrap();
             document.update(cx, |document, cx| {
-                document.ocr.status = Status::Running(Phase::Processing { done: 2, total: 9 });
+                document.ocr.status = Status::Running(Phase::Processing {
+                    has_words: false,
+                    done: 2,
+                    total: 9,
+                });
                 cx.notify();
             });
         });
@@ -2562,13 +2566,22 @@ mod tests {
             doc.update(cx, |doc, _| {
                 doc.admit_ocr_for_test(chooser::Pages::All { count: 500 });
                 doc.ocr.status = Status::Running(Phase::Processing {
-                    done: 0,
+                    // Existing text or a failed scan advances the count, but
+                    // neither leaves words for the writer.
+                    has_words: false,
+                    done: 1,
                     total: 500,
                 });
             });
             assert_eq!(toast(cx).actions[1].label.as_ref(), "Cancel");
+            doc.update(cx, |doc, cx| {
+                doc.keep_ocr(cx);
+                assert!(!doc.ocr.run.as_ref().unwrap().handle.keeping());
+                assert!(doc.ocr.retry.is_none());
+            });
             doc.update(cx, |doc, _| {
                 doc.ocr.status = Status::Running(Phase::Processing {
+                    has_words: true,
                     done: 400,
                     total: 500,
                 });
@@ -2635,6 +2648,7 @@ mod tests {
                     settings: doc.ocr.settings.clone(),
                     chosen: chooser::Pages::All { count },
                     unread: chooser::Pages::of(&[1]),
+                    models: vec!["eng"],
                 });
                 cx.notify();
             });

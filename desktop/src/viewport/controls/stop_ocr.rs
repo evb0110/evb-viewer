@@ -189,6 +189,7 @@ mod tests {
                     Default::default(),
                 ));
                 shared.ocr.status = Status::Running(Phase::Processing {
+                    has_words: false,
                     done: 120,
                     total: 500,
                 });

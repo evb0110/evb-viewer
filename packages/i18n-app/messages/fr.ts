@@ -1390,6 +1390,7 @@ export default {
         start: 'Lancer l’OCR',
         keepReading: 'Vous pouvez fermer cette fenêtre et continuer à lire ou à ajouter des notes.',
         cancel: 'Annuler l’OCR',
+        continueMissingModel: 'Le modèle {model} utilisé auparavant est indisponible. Rétablissez-le pour continuer ou recommencez.',
         stopKeep: 'Arrêter et garder les pages',
         stopDiscard: 'Arrêter et abandonner',
         pagesLeft: plural({

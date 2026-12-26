@@ -1385,6 +1385,7 @@ export default {
         start: 'OCR starten',
         keepReading: 'U kunt dit venster sluiten en verder lezen of notities toevoegen.',
         cancel: 'OCR annuleren',
+        continueMissingModel: 'Het eerder gebruikte model {model} is niet beschikbaar. Herstel het om door te gaan of begin opnieuw.',
         stopKeep: 'Stoppen en pagina’s behouden',
         stopDiscard: 'Stoppen en verwijderen',
         pagesLeft: plural({

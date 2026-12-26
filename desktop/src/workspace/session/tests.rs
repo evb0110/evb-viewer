@@ -5744,7 +5744,11 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
         });
         cx.run_until_parked();
     };
-    let reading = Phase::Processing { done: 1, total: 5 };
+    let reading = Phase::Processing {
+        has_words: false,
+        done: 1,
+        total: 5,
+    };
     read_text(Status::Running(reading), &mut view);
     view.update(|_, cx| quit(cx));
     view.run_until_parked();
