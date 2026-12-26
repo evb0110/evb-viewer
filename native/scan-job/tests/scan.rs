@@ -1922,6 +1922,24 @@ fn open_detection_preview_does_not_size_canvas_from_unclassified_spreads(
     for output in outputs {
         assert_eq!(output["metadata"]["canvasPolicy"], "intrinsic");
     }
+    // Page two can supply its own spread before any other page has been
+    // checked. Neither this preview nor the canvas completes detection.
+    let measured = preview(serde_json::json!({
+        "layoutDetectionComplete": false,
+        "previewPageMinConfidence": 0.60
+    }))?;
+    let picture = measured.preview.unwrap();
+    assert_eq!(picture["pageNumber"], 2);
+    assert_eq!(picture["outputs"].as_array().unwrap().len(), 2);
+    let provisional = measured
+        .matched_size_review
+        .expect("the visible spread sizes the canvas");
+    assert_eq!(provisional["settled"], false);
+    assert!(
+        provisional["targetWidthPoints"].as_f64().unwrap()
+            < provisional["targetHeightPoints"].as_f64().unwrap()
+    );
+    assert!(!dir.join("record-1").exists());
     // Sheets detection has not reached yet abstain; the classified spread
     // sets a portrait half-sheet canvas, not the landscape scanned sheet.
     let review = preview(serde_json::json!({

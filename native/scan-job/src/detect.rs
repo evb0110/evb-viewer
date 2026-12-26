@@ -101,6 +101,51 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
     record
 }
 
+/// Measure just the visible sheet while the document check is still open.
+/// Its original was sampled from the primary box. Only the document check
+/// can switch both the original and the cleaned picture to the media box.
+pub(super) fn preview_record(
+    host: &impl Host,
+    source: &mut ScanSource<'_>,
+    sheet: &Sheet,
+    number: u32,
+    settings: &V,
+    minimum_confidence: f64,
+) -> Result<V> {
+    let mut page = sheet.page(number as usize - 1, settings, &V::Null, true)?;
+    page.alternate = None;
+    let metadata = job::analyze(
+        host,
+        &[page],
+        None,
+        |p, _| {
+            raster(
+                source,
+                sheet,
+                number,
+                p.options.dpi as u32,
+                false,
+                crate::policy::ANALYSIS,
+            )
+        },
+        |_| Ok(()),
+    )?;
+    let measured = metadata.first().ok_or("Missing preview measurement")?;
+    if measured["layoutConfidence"]
+        .as_f64()
+        .is_some_and(|score| score >= minimum_confidence)
+    {
+        Ok(project(
+            measured,
+            sheet,
+            number as usize,
+            settings["autoDewarp"] != true,
+        ))
+    } else {
+        Ok(V::Null)
+    }
+}
+
 fn preserved_record_len(host: &impl Host, index: usize) -> Result<Option<u64>> {
     let Some(bytes) = host.scratch(&format!("record-{index}"))? else {
         return Ok(None);

@@ -765,6 +765,23 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         let s = &mut sheets[index];
         let mut record = load_record(host, options, review, count, n)?;
         if keep {
+            if options.preview == Some(n)
+                && options.preview_stage == Some(PreviewStage::Cleaned)
+                && detection_open
+                && options.detection != Some(true)
+                && record.is_null()
+            {
+                if let Some(minimum) = review["previewPageMinConfidence"].as_f64() {
+                    record = detect::preview_record(
+                        host,
+                        &mut source,
+                        s,
+                        n,
+                        &options.settings,
+                        minimum,
+                    )?;
+                }
+            }
             if let Some(summary) = &anchor_summary {
                 let fallback = s.view(record["alternateView"] == true);
                 crate::anchors::apply_sheet(
