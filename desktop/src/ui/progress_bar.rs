@@ -19,6 +19,8 @@ pub enum ProgressBarVariant {
     /// Rounded 4 px bar inside a dialog, card, or panel.
     #[default]
     Inline,
+    /// Rounded 8 px bar that stands alone where a button was.
+    Wide,
     /// Flat 2 px hairline along the top edge of a toolbar or preview surface.
     Edge,
 }
@@ -69,13 +71,17 @@ impl RenderOnce for ProgressBar {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
         let (height, radius, track_bg, indicator_bg): (Pixels, Pixels, Hsla, Hsla) =
             match self.variant {
-                ProgressBarVariant::Inline => (
-                    s(RANGE_TRACK_HEIGHT),
+                ProgressBarVariant::Inline | ProgressBarVariant::Wide => (
+                    s(if self.variant == ProgressBarVariant::Wide {
+                        2.0 * RANGE_TRACK_HEIGHT
+                    } else {
+                        RANGE_TRACK_HEIGHT
+                    }),
                     s(RADIUS_FULL),
                     rgba(palette.progress_track).into(),
                     rgba(palette.progress_indicator).into(),
@@ -88,7 +94,11 @@ impl RenderOnce for ProgressBar {
                 ),
             };
 
-        let percent = self.value.map(|v| f64::from((v * 100.0).round()));
+        // 100 is said only of a full bar.
+        let percent = self.value.map(|v| {
+            let percent = f64::from((v * 100.0).round());
+            if v < 1.0 { percent.min(99.0) } else { percent }
+        });
 
         let indicator = match self.value {
             Some(fraction) => super::motion::glide(

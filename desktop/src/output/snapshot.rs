@@ -70,7 +70,7 @@ impl Source {
         self.grant.recheck()?;
         check(stop)?;
         let (edited, input) = match &self.edits {
-            Some(edits) => edits.apply(&main)?,
+            Some(edits) => edits.apply(&main, stop)?,
             None => (None, main),
         };
         let mut snapshot = Snapshot {

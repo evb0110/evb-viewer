@@ -7,5 +7,6 @@ export const NIGHTLY_DRILL_TAG_PATTERN: RegExp;
 export function parseReleaseChannel(channel: unknown): TReleaseChannel;
 export function parseNightlyTag(tag: unknown): { readonly baseVersion: string; readonly date: string; readonly sequence: number } | null;
 export function isNightlyVersion(version: unknown): boolean;
+export function isPrivateDrillVersion(version: unknown): boolean;
 export function isReleaseTagForChannel(tag: unknown, channel: unknown, drill?: boolean): boolean;
 export function compareSemverTags(left: string, right: string): number;

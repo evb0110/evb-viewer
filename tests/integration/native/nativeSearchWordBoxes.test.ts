@@ -1,10 +1,7 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { extractPdfDocumentText, readNativeTextPages } from '@tests/helpers/enginePdf';
 import { collectSearchMatchWords, findPdfSearchMatches } from '@pdf-core';
 import { extractBrowserSearchPageData } from '@app/platform/browser-api/extractBrowserSearchPageText';
-import { shutdownDesktopEngine } from '@electron/engine';
-import { extractPdfDocumentText, readNativeTextPages } from '@electron/features/search/pdfTextExtraction';
-
-afterAll(shutdownDesktopEngine);
 
 // Real Rust native text items checked on public fixtures
 // and synthetic PDFs, with independent test-only PDF.js differential comparisons.
@@ -18,7 +15,7 @@ describe('word boxes from Rust native text items', () => {
 
     async function readRustFixturePath(path: string, pageNumber = 1, includeWordBoxes = true) {
         const desktop = await extractPdfDocumentText(path);
-        const [page] = await Array.fromAsync(readNativeTextPages(path, 'visible-search', [pageNumber]));
+        const [page] = await readNativeTextPages(path, 'visible-search', [pageNumber]);
         return { data: await extractBrowserSearchPageData(page!, { includeWordBoxes }), desktop: desktop[pageNumber - 1]!.text };
     }
 
@@ -122,7 +119,7 @@ describe('word boxes from Rust native text items', () => {
         const pdfPath = join(dir, 'synthetic.pdf');
         writeFileSync(pdfPath, bytes);
         try {
-            const [page] = await Array.fromAsync(readNativeTextPages(pdfPath, 'visible-search', [1]));
+            const [page] = await readNativeTextPages(pdfPath, 'visible-search', [1]);
             return { bytes, data: await extractBrowserSearchPageData(page!, { includeWordBoxes: true }) };
         } finally {
             rmSync(dir, { recursive: true, force: true });

@@ -1,7 +1,7 @@
 //! Single-row panel header, dismissible `AssistantProviderBanner`, new-chat
 //! action, and secret fields matching Stable's `AgentAssistantPanel.vue` and
 //! `AssistantProviderBanner.vue`.
-use super::{Target, key_of, secret_control, selected_instance, set_open, text};
+use super::{Target, key_of, secret_control, selected_instance, set_open, sign_in_needed, text};
 use crate::{
     assistant::{
         chat::DocumentTab,
@@ -115,13 +115,18 @@ pub(super) fn secret_row(
             paste_label,
             theme,
             move |_, cx| {
-                let value = cx
-                    .read_from_clipboard()
+                let value = evb_pointer::clipboard::Wanted::Text
+                    .read(|| cx.read_from_clipboard())
                     .and_then(|c| c.text())
                     .map(|t| t.trim().to_owned())
                     .unwrap_or_default();
                 if !value.is_empty() {
-                    let _ = runtime::store_secret(&paste_instance, &paste_name, &value, cx);
+                    drop(runtime::store_secret(
+                        &paste_instance,
+                        &paste_name,
+                        &value,
+                        cx,
+                    ));
                 }
                 cx.refresh_windows();
             },
@@ -132,7 +137,7 @@ pub(super) fn secret_row(
             remove_label,
             theme,
             move |_, cx| {
-                let _ = runtime::revoke_secret(&remove_instance, &remove_name, cx);
+                drop(runtime::revoke_secret(&remove_instance, &remove_name, cx));
                 cx.refresh_windows();
             },
             "✕".into(),
@@ -256,6 +261,17 @@ pub(super) fn render_provider_banner(
         Some(ref inst) if !inst.enabled => {
             let body = text(cx, "assistant.instanceDisabled");
             let status_key = format!("{}:disabled", inst.id);
+            if dismissed == Some(status_key.as_str()) {
+                return None;
+            }
+            BannerKind::Alert {
+                title: inst.label(),
+                body,
+                status_key,
+            }
+        }
+        Some(ref inst) if let Some(body) = sign_in_needed(inst, cx) => {
+            let status_key = format!("{}:signed-out", inst.id);
             if dismissed == Some(status_key.as_str()) {
                 return None;
             }

@@ -6,6 +6,19 @@ interface IRewrittenFile {
     readonly replacements: readonly { readonly key: string }[];
 }
 
+interface IReplacement {
+    readonly key: string;
+    readonly production: string;
+    readonly replacement: string;
+}
+
+export function predecessorReplacements(origin: string): readonly IReplacement[];
+
+export function rewriteBundleText(text: string, replacements: readonly IReplacement[]): { readonly text: string };
+
+/** The real update addresses that a bundle still contains. */
+export function productionMarkersIn(text: string): string[];
+
 export function rewriteDistElectron(options: { dist: string; origin: string }): { readonly files: readonly IRewrittenFile[] };
 
 export function verifyPackagedAsar(options: {

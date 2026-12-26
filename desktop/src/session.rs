@@ -57,6 +57,9 @@ pub struct Session {
     appearances: Vec<(String, Intern)>,
     sender: mpsc::Sender<(u64, Result<Reply, Error>)>,
     replies: mpsc::Receiver<(u64, Result<Reply, Error>)>,
+    /// How many of the next starts the system refuses.
+    #[cfg(test)]
+    refused_starts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -87,6 +90,8 @@ impl Session {
             appearances: Vec::new(),
             sender,
             replies,
+            #[cfg(test)]
+            refused_starts: Default::default(),
         };
         session.start()?;
         Ok(session)
@@ -108,7 +113,13 @@ impl Session {
             appearances: Vec::new(),
             sender,
             replies,
+            refused_starts: Default::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refuse_starts(&mut self, left: std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        self.refused_starts = left;
     }
 
     #[cfg(test)]
@@ -118,9 +129,28 @@ impl Session {
 
     fn start(&mut self) -> Result<(), Error> {
         self.epoch += 1;
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering::{AcqRel, Acquire};
+            let refused = self
+                .refused_starts
+                .try_update(AcqRel, Acquire, |left| left.checked_sub(1));
+            if refused.is_ok() {
+                return Err(Error::new("refused-in-test", "no memory for a process"));
+            }
+        }
         let process = ViewProcess::spawn(self.sender.clone(), self.epoch)?;
         self.process = Some(process);
-        self.send_open()
+        // A process that never got its document would only hold memory.
+        self.send_open().inspect_err(|_| self.end())
+    }
+
+    /// Kills the process and returns once it is gone. `restart` starts another.
+    pub fn end(&mut self) {
+        // One that cannot be killed here is killed again when it is dropped.
+        if let Some(process) = self.process.take() {
+            let _ = process.kill();
+        }
     }
 
     fn send_open(&mut self) -> Result<(), Error> {
@@ -337,7 +367,8 @@ impl Session {
     }
 
     /// Filters one raw reply: `None` when the session no longer wants it.
-    /// An error means the process ended or broke the protocol, and it is gone.
+    /// An error means the process ended or broke the protocol. The session is
+    /// then without one, and the next use starts another.
     pub fn accept(
         &mut self,
         epoch: u64,
@@ -379,10 +410,16 @@ impl Session {
                 }
             }
         }
-        if reply.is_err()
-            && let Some(process) = self.process.take()
-        {
-            let _ = process.kill();
+        match &reply {
+            Ok(Reply::Failed { error, .. }) => {
+                crate::crash_report::record_engine("view", error, None)
+            }
+            Err(error) => {
+                if let Some(process) = self.process.take() {
+                    process.fail(error);
+                }
+            }
+            Ok(_) => {}
         }
         Some(reply)
     }
@@ -402,7 +439,7 @@ impl Session {
 fn wanted(epoch: u64, generation: u64, from: u64, reply: &Result<Reply, Error>) -> bool {
     from == epoch
         && match reply {
-            Ok(Reply::Tile(tile)) => tile.generation >= generation,
+            Ok(Reply::Tile(tile) | Reply::PartialTile(tile)) => tile.generation >= generation,
             Ok(Reply::DjvuTile(tile)) => tile.generation >= generation,
             Ok(
                 Reply::Data { generation: of, .. }
@@ -460,6 +497,7 @@ mod tests {
             appearances: vec![("note".into(), Intern::Pending)],
             sender,
             replies,
+            refused_starts: Default::default(),
         }
     }
 

@@ -1,14 +1,12 @@
-import type { TPdfViewerData } from '@contracts/pdfViewerData';
 import { open, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { range } from 'es-toolkit/math';
-import { assertNever } from '@contracts/assertNever';
 import type { TextPurpose } from '@contracts/engine.generated';
 import { runDesktopEngine } from '@electron/engine';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 import { createManagedScratchTempDir, removeManagedScratchTempDir } from '@electron/utils/managedScratchTemp';
-import { readPdfPageText, UnsupportedPdfPageTextError } from '@pdf-core/pdfPageText';
-import type { IPageText } from '@electron/features/search/pageText';
+import { nativeTextPage, readNativePageText } from '@pdf-core/nativeTextPage';
+import type { IPageText } from '@pdf-core/pageText';
 
 export interface IPdfPageRange {
     firstPage?: number;
@@ -20,63 +18,8 @@ export interface IPdfOcrProbeBatch {
 }
 export type TExtractPdfPageTextPurpose = Extract<TextPurpose, 'catalog' | 'visible-search'>;
 
-type TGeometry = Extract<TPdfViewerData, { kind: 'page' }>;
-
-interface IRustPdfPageViewport {
-    readonly width: number;
-    readonly height: number;
-    readonly transform: readonly [number, number, number, number, number, number];
-}
-
-function normalizeZero(value: number): number {
-    return value === 0 ? 0 : value;
-}
-
-function computeLinearMatrix(quarterRotation: 0 | 90 | 180 | 270, totalScale: number): readonly [number, number, number, number] {
-    switch (quarterRotation) {
-        case 0:
-            return [totalScale, 0, 0, -totalScale];
-        case 90:
-            return [0, totalScale, totalScale, 0];
-        case 180:
-            return [-totalScale, 0, 0, totalScale];
-        case 270:
-            return [0, -totalScale, -totalScale, 0];
-        default:
-            return assertNever(quarterRotation);
-    }
-}
-
-function computeRustPdfPageViewport(
-    view: readonly [number, number, number, number],
-    rotation: 0 | 90 | 180 | 270,
-    userUnit: number,
-    scale: number,
-): IRustPdfPageViewport {
-    const [x0, y0, x1, y1] = view;
-    const quarterRotation = rotation;
-    const totalScale = scale * userUnit;
-    const pageWidth = x1 - x0;
-    const pageHeight = y1 - y0;
-    const swapsAxes = quarterRotation === 90 || quarterRotation === 270;
-    const width = normalizeZero((swapsAxes ? pageHeight : pageWidth) * totalScale);
-    const height = normalizeZero((swapsAxes ? pageWidth : pageHeight) * totalScale);
-    const [a, b, c, d] = computeLinearMatrix(quarterRotation, totalScale);
-    const corner0X = a * x0 + c * y0;
-    const corner0Y = b * x0 + d * y0;
-    const corner1X = a * x1 + c * y1;
-    const corner1Y = b * x1 + d * y1;
-    const e = normalizeZero(-Math.min(corner0X, corner1X));
-    const f = normalizeZero(-Math.min(corner0Y, corner1Y));
-    return {
-        width,
-        height,
-        transform: [normalizeZero(a), normalizeZero(b), normalizeZero(c), normalizeZero(d), e, f],
-    };
-}
-
-// Native reader output stays in private scratch. Reuse the same projection
-// that produces renderer highlight offsets, RTL order and tagged-table vetoes.
+// Native reader output stays in private scratch. The shared projection
+// (`nativeTextPage`) produces renderer highlight offsets, RTL order and tagged-table vetoes.
 export async function* readNativeTextPages(
     pdfPath: string,
     purpose: TextPurpose,
@@ -113,29 +56,8 @@ export async function* readNativeTextPages(
             try {
                 for await (const line of handle.readLines({ signal })) {
                     signal?.throwIfAborted();
-                    const [geometry, text, structure]: [
-                        TGeometry,
-                        { content?: Extract<TPdfViewerData, { kind: 'text' }>['content']; error?: string },
-                        { tree?: unknown } | null,
-                    ] = JSON.parse(line);
                     next++;
-                    yield {
-                        ...geometry,
-                        getViewport: ({ scale }: { scale: number }) =>
-                            computeRustPdfPageViewport(geometry.view, geometry.rotation, geometry.userUnit, scale),
-                        async getTextContent() {
-                            if (text.error) {
-                                throw new Error(text.error);
-                            }
-                            if (!text.content) {
-                                throw new UnsupportedPdfPageTextError(geometry.pageNumber);
-                            }
-                            return text.content;
-                        },
-                        async getStructTree() {
-                            return structure?.tree ?? null;
-                        },
-                    };
+                    yield nativeTextPage(line);
                 }
             } finally {
                 await handle.close();
@@ -158,17 +80,10 @@ export async function* extractPages(
     onProgress?: (pageNumber: number) => void,
 ): AsyncGenerator<IPageText> {
     for await (const page of readNativeTextPages(pdfPath, purpose, pages, signal, undefined, onProgress)) {
-        const result = await readPdfPageText(page, { purpose, maxOutputBytes: maxPageBytes, ...(signal ? { signal } : {}) });
-        const { pageNumber } = page;
-        if (result.status === 'available') {
-            yield { pageNumber, text: result.text, ...(result.incompleteText ? { incompleteText: true } : {}) };
-        } else if (result.reason === 'output-budget-exceeded') {
-            yield { pageNumber, text: '', overBudget: true };
+        const text = await readNativePageText(page, purpose, { maxPageBytes, signal });
+        yield text;
+        if (text.overBudget) {
             return;
-        } else if (result.reason === 'extraction-failed') {
-            throw new Error(result.message);
-        } else {
-            yield { pageNumber, text: '', textUnavailable: true };
         }
     }
 }

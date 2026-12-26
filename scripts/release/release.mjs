@@ -15,10 +15,15 @@ import {
     selectOverlappableCandidate,
 } from './cut-release.mjs';
 import { assertNightlyAncestry } from './nightly-releases.mjs';
+import { resumeCommand, TARGET_IDS } from './publish-web-and-extension.mjs';
+import { isReleaseTagForChannel } from './releaseTag.mjs';
+
+/** @typedef {import('./publish-web-and-extension.mjs').TPublishTargetId} TPublishTargetId */
 
 /** @type {Set<'patch'|'minor'|'major'>} */
 const LEVELS = new Set(['patch', 'minor', 'major']);
-const USAGE = 'Usage: pnpm release -- [patch|minor|major] [--level patch|minor|major] [--skip-web] [--from-nightly] [--native] [--dry-run]';
+const USAGE =
+    'Usage: pnpm release -- [patch|minor|major] [--level patch|minor|major] [--skip-web] [--from-nightly] [--native] [--dry-run]\n       pnpm release -- --resume-web vX.Y.Z [--skip-vercel] [--skip-yandex] [--skip-extension] [--dry-run]';
 const RELEASE_WORKTREE_KEEP_CONTENT = [
     'owner: pnpm release',
     'reason: persistent release worktree with warm caches and secret symlinks (.env.yandex.local, .vercel)',
@@ -57,6 +62,16 @@ export function runInherited(command, args, options = {}) {
     });
 }
 
+/** @param {string[]} args What follows `--resume-web`. */
+function parseResumeArgs([tag = '', ...flags]) {
+    const skippedTargets = TARGET_IDS.filter((id) => flags.includes(`--skip-${id}`));
+    const known = new Set(['--dry-run', ...TARGET_IDS.map((id) => `--skip-${id}`)]);
+    if (!isReleaseTagForChannel(tag, 'stable') || flags.some((flag) => !known.has(flag)) || skippedTargets.length === TARGET_IDS.length) {
+        throw new Error(USAGE);
+    }
+    return { dryRun: flags.includes('--dry-run'), resume: { tag, skippedTargets } };
+}
+
 /**
  * @param {string[]} argv
  * @returns {{
@@ -65,10 +80,14 @@ export function runInherited(command, args, options = {}) {
  *   fromNightly: boolean,
  *   dryRun: boolean,
  *   native?: true,
+ *   resume?: {tag: string, skippedTargets: TPublishTargetId[]},
  * }}
  */
 export function parseReleaseArgs(argv) {
     const args = argv[0] === '--' ? argv.slice(1) : argv;
+    if (args[0] === '--resume-web') {
+        return { level: 'patch', skipWeb: false, fromNightly: false, ...parseResumeArgs(args.slice(1)) };
+    }
     /** @type {'patch' | 'minor' | 'major' | null} */
     let level = null;
     let skipWeb = false;
@@ -268,6 +287,92 @@ export function copyExtensionZipToPrimary(
 }
 
 /**
+ * The steps after the desktop release: check that it is complete, then publish
+ * the web apps and the Chrome extension from the release worktree. Every
+ * failure says how to continue with this tag, because another
+ * `pnpm release -- minor` would make a new release.
+ * @param {{
+ *   primaryCheckout: string,
+ *   releaseWorktreePath: string,
+ *   tag: string,
+ *   skippedTargets: TPublishTargetId[],
+ *   skipWeb: boolean,
+ * }} params
+ * @param {{
+ *   runCommand: TCommandRunner,
+ *   runStreamed: typeof runInherited,
+ *   ensureReleaseWorktreeFn: typeof ensureReleaseWorktree,
+ *   copyExtensionZipToPrimaryFn: typeof copyExtensionZipToPrimary,
+ *   stdout: {write: (chunk: string) => unknown},
+ *   nodeExecPath: string,
+ * }} deps
+ */
+function finishRelease(
+    { primaryCheckout, releaseWorktreePath, tag, skippedTargets, skipWeb },
+    { runCommand, runStreamed, ensureReleaseWorktreeFn, copyExtensionZipToPrimaryFn, stdout, nodeExecPath },
+) {
+    let next = skipWeb
+        ? `check it again with: node scripts/release/release-status.mjs ${tag}`
+        : `continue with: ${resumeCommand(
+              TARGET_IDS.filter((id) => !skippedTargets.includes(id)),
+              tag,
+          )}`;
+    try {
+        const releaseStatusOutput = runCommand(nodeExecPath, ['scripts/release/release-status.mjs', tag]);
+        stdout.write(`${releaseStatusOutput}\n`);
+        if (skipWeb) {
+            return { releaseStatusOutput, webStatus: 'skipped (--skip-web)', copiedExtensionZip: null };
+        }
+        runCommand('git', ['fetch', '--tags', 'origin', 'main']);
+        ensureReleaseWorktreeFn({ primaryCheckout, releaseWorktreePath, tag }, { runCommand });
+        runCommand('git', ['fetch', '--tags', 'origin', 'main'], { cwd: releaseWorktreePath });
+        runCommand('git', ['checkout', '--detach', tag], { cwd: releaseWorktreePath });
+        runStreamed('pnpm', ['install', '--frozen-lockfile', '--prefer-offline'], { cwd: releaseWorktreePath });
+        const resume = next;
+        next = `continue with the resume command above, or for all of it ${resume}`;
+        runStreamed(nodeExecPath, ['scripts/release/publish-web-and-extension.mjs', ...skippedTargets.map((id) => `--skip-${id}`)], {
+            cwd: releaseWorktreePath,
+            env: { ...process.env, EVB_RELEASE_TAG: tag },
+        });
+        next = `the web apps and the extension are published; copy the extension zip from ${releaseWorktreePath}/dist-chrome-extension`;
+        const copiedExtensionZip = skippedTargets.includes('extension')
+            ? null
+            : copyExtensionZipToPrimaryFn({ primaryCheckout, releaseWorktreePath, version: tag.slice(1) });
+        return {
+            releaseStatusOutput,
+            webStatus: copiedExtensionZip ? `published (extension zip copied to ${copiedExtensionZip})` : 'published',
+            copiedExtensionZip,
+        };
+    } catch (error) {
+        throw new Error(`${getCliErrorMessage(error)}\n${tag} can be public already, so do not start another release: ${next}`, {
+            cause: error,
+        });
+    }
+}
+
+/**
+ * Publishes the web apps and the extension of a release that is already public.
+ * @param {{tag: string, skippedTargets: TPublishTargetId[]}} resume
+ * @param {boolean} dryRun
+ * @param {Parameters<typeof finishRelease>[1] & {resolvePrimaryCheckoutFn: typeof resolvePrimaryCheckout}} deps
+ */
+function resumeWeb({ tag, skippedTargets }, dryRun, { resolvePrimaryCheckoutFn, ...deps }) {
+    const { runCommand, stdout } = deps;
+    runCommand('git', ['fetch', '--tags', 'origin', 'main']);
+    const commit = runCommand('git', ['rev-parse', '--verify', `refs/tags/${tag}^{commit}`]);
+    const primaryCheckout = resolvePrimaryCheckoutFn(runCommand);
+    const releaseWorktreePath = getReleaseWorktreePath(primaryCheckout);
+    const plan = { tag, commit, targets: TARGET_IDS.filter((id) => !skippedTargets.includes(id)), releaseWorktreePath };
+    if (dryRun) {
+        stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+        return { dryRun, plan };
+    }
+    const finished = finishRelease({ primaryCheckout, releaseWorktreePath, tag, skippedTargets, skipWeb: false }, deps);
+    stdout.write(`\nRelease ${tag}: ${plan.targets.join(', ')} ${finished.webStatus}\n`);
+    return { dryRun, plan, ...finished };
+}
+
+/**
  * Orchestrates a full overlapping release:
  * 1. Checks no release is in flight and fetches tags + main.
  * 2. Selects an overlappable candidate (green or in_progress ci.yml push run).
@@ -313,6 +418,17 @@ export async function runRelease(
     } = {},
 ) {
     const options = parseReleaseArgs(argv);
+    if (options.resume) {
+        return resumeWeb(options.resume, options.dryRun, {
+            runCommand,
+            runStreamed,
+            resolvePrimaryCheckoutFn,
+            ensureReleaseWorktreeFn,
+            copyExtensionZipToPrimaryFn,
+            stdout,
+            nodeExecPath,
+        });
+    }
 
     // Step 1: Preflight in-flight check and fetch tags + main.
     assertNoReleaseInFlightFn({ runCommand });
@@ -403,35 +519,11 @@ export async function runRelease(
     // Step 4: Wait for the exact workflow run ID (never by candidate SHA).
     runStreamed('ci-wait', ['-r', String(workflowRunId), '-T', '7200']);
 
-    // Step 5: Verify release status (complete, public, all assets, mirror match).
-    const releaseStatusOutput = runCommand(nodeExecPath, ['scripts/release/release-status.mjs', plan.tag]);
-    stdout.write(`${releaseStatusOutput}\n`);
-
-    // Step 6: Publish web (Vercel + Yandex) and Chrome extension from persistent release worktree.
-    let webStatus = 'skipped (--skip-web)';
-    /** @type {string | null} */
-    let copiedExtensionZip = null;
-    if (!options.skipWeb) {
-        runCommand('git', ['fetch', '--tags', 'origin', 'main']);
-        ensureReleaseWorktreeFn(
-            {
-                primaryCheckout,
-                releaseWorktreePath,
-                tag: plan.tag,
-            },
-            { runCommand },
-        );
-        runCommand('git', ['fetch', '--tags', 'origin', 'main'], { cwd: releaseWorktreePath });
-        runCommand('git', ['checkout', '--detach', plan.tag], { cwd: releaseWorktreePath });
-        runStreamed('pnpm', ['install', '--frozen-lockfile', '--prefer-offline'], { cwd: releaseWorktreePath });
-        runStreamed(nodeExecPath, ['scripts/release/publish-web-and-extension.mjs'], { cwd: releaseWorktreePath });
-        copiedExtensionZip = copyExtensionZipToPrimaryFn({
-            primaryCheckout,
-            releaseWorktreePath,
-            version: plan.nextVersion,
-        });
-        webStatus = copiedExtensionZip ? `published (extension zip copied to ${copiedExtensionZip})` : 'published';
-    }
+    // Steps 5 and 6: The desktop release can be public from here on.
+    const { releaseStatusOutput, webStatus, copiedExtensionZip } = finishRelease(
+        { primaryCheckout, releaseWorktreePath, tag: plan.tag, skippedTargets: [], skipWeb: options.skipWeb },
+        { runCommand, runStreamed, ensureReleaseWorktreeFn, copyExtensionZipToPrimaryFn, stdout, nodeExecPath },
+    );
 
     // Step 7: Print clean summary report.
     const releaseUrl = `https://github.com/${repo}/releases/tag/${plan.tag}`;

@@ -58,9 +58,17 @@ impl ReleaseTag {
         option_env!("EVB_APP_VERSION").and_then(Self::parse_version)
     }
 
+    /// The series reserved for the private feed: Next `0.0.1-nightly.*` and
+    /// EVB Viewer `999.0.1` to `999.0.65535` (`isPrivateDrillVersion`).
     #[cfg(feature = "rehearsal-feed")]
     pub fn is_rehearsal(&self) -> bool {
-        self.nightly.is_some() && self.version().starts_with("0.0.1-")
+        if self.nightly.is_some() {
+            return self.version().starts_with("0.0.1-");
+        }
+        self.version()
+            .strip_prefix("999.0.")
+            .and_then(|patch| patch.parse::<u16>().ok())
+            .is_some_and(|patch| patch > 0)
     }
 
     fn base_parts(&self) -> impl Iterator<Item = &str> {
@@ -72,6 +80,15 @@ impl ReleaseTag {
             Channel::Nightly
         } else {
             Channel::Stable
+        }
+    }
+
+    /// Both products use dated versions. Only Next has its own app identity.
+    pub fn github_tag(&self, product: Channel) -> String {
+        match (product, self.channel()) {
+            (_, Channel::Stable) => self.to_string(),
+            (Channel::Stable, Channel::Nightly) => format!("native-{self}"),
+            (Channel::Nightly, Channel::Nightly) => format!("next-{self}"),
         }
     }
 
@@ -217,9 +234,13 @@ mod tests {
             "v0.1.630",
             "v0.1.631-nightly.20261219.1",
             "v0.1.631",
+            "v0.1.638-nightly.20261225.1",
             "v0.2.0",
+            "v0.2.1-nightly.20261226.1",
+            "v0.2.1",
             "v0.10.0",
             "v1.0.0",
+            "v999.0.1",
         ];
         for pair in ascending.windows(2) {
             assert!(tag(pair[0]) < tag(pair[1]), "{} < {}", pair[0], pair[1]);
