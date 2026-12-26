@@ -535,6 +535,27 @@ impl Inventory {
         self.hit(geometry::inverse(matrix, point))
     }
 
+    /// The quads that mark a search match. Unlike a selection, a match may begin or end inside a
+    /// glyph that stands for several letters ("fi" in "office"): the mark covers the whole glyph.
+    pub fn mark_quads(&self, start: usize, end: usize) -> Option<Vec<[f64; 8]>> {
+        let byte = |offset| {
+            let stop = self.stops.binary_search_by_key(&offset, |s| s.utf16).ok()?;
+            Some(self.stops[stop].byte)
+        };
+        let bytes = byte(start)?..byte(end)?;
+        let first = self
+            .runs
+            .partition_point(|run| run.bytes.end <= bytes.start);
+        let mut quads = Vec::new();
+        for run in &self.runs[first..] {
+            if run.bytes.start >= bytes.end {
+                break;
+            }
+            run.append_quads(&run.whole(&bytes), &mut quads).ok()?;
+        }
+        Some(quads)
+    }
+
     /// Exact half-open UTF-16 boundaries only, in either drag direction.
     pub fn select(&self, anchor: usize, focus: usize) -> Result<Selection<'_>, String> {
         #[cfg(test)]
