@@ -9,7 +9,7 @@
 //! revision in the same commit.
 use super::{
     Error, NoteDrafts, PilotEdit, Slot, changed, ensure_directory, holds_content, recovery,
-    store_error,
+    scratch_error, store_error,
 };
 use crate::{
     engine,
@@ -92,7 +92,15 @@ impl OcrBasis {
         let opened = match self.document.directory.lock().unwrap().as_mut() {
             Some(directory) => {
                 let (path, _) = self.document.destination(directory)?.ok_or_else(changed)?;
-                if path != self.input || directory.snapshot().current.is_some() {
+                // The first stored note can create revision 1 while models
+                // load. It preserves the opened bytes, unlike a page edit.
+                let manifest = directory.snapshot();
+                if (path != self.input && path != fsio::resolve_destination(&self.input)?)
+                    || manifest
+                        .current
+                        .as_ref()
+                        .is_some_and(|revision| !manifest.is_unchanged_baseline_copy(revision))
+                {
                     return Err(changed());
                 }
                 self.document.opened_content(directory)
@@ -202,15 +210,6 @@ impl OcrBasis {
 }
 
 const SNAPSHOT: &str = "opened.pdf";
-
-fn scratch_error(error: io::Error) -> Error {
-    match error.kind() {
-        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
-            Error::new("insufficient-scratch", error)
-        }
-        _ => error.into(),
-    }
-}
 
 fn check_stop(stopped: &dyn Fn() -> bool) -> Result<(), Error> {
     if stopped() {

@@ -3654,7 +3654,7 @@ fn ocr_can_select_on_a_full_disk_and_stop_before_copying() {
     NO_CLONE.set(false);
     assert_eq!(no_pages.unwrap(), "no-pages-to-process");
     assert_eq!(stopped.unwrap_err().code, "cancelled");
-    assert_eq!(full.unwrap_err().code, "insufficient-scratch");
+    assert_eq!(full.unwrap_err().code, "temporary-disk-full");
     assert!(edits.ocr_holds(&basis));
     assert!(edits.working().is_none());
 }

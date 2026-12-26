@@ -847,6 +847,10 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
             move |event| match event {
                 run::Event::Phase(run::Phase::Processing { done: 1, .. }) => {
                     let active = jobs.active_jobs();
+                    // Task Manager gets the tab name from the owner, even
+                    // when the engine is reading a private opened.pdf.
+                    assert_eq!(active[0].owner, 1);
+                    assert_eq!(active[0].user_job, Some(UserJobKind::Ocr));
                     assert!(jobs.cancel(active[0].id));
                 }
                 run::Event::Finished(finish) => tx.send(finish).unwrap(),

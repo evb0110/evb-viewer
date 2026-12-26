@@ -294,17 +294,6 @@ fn engine_outline(error: Option<engine::Error>) -> Outline {
 }
 
 fn failed(code: &str, outline: Outline) -> Finish {
-    // The supervisor can run out of room for its own scratch or output
-    // even if the private input fit, or no input copy was needed.
-    let code = if outline
-        .errors
-        .iter()
-        .any(|message| crate::pilot_edit::is_full_disk(message))
-    {
-        "insufficient-scratch"
-    } else {
-        code
-    };
     Finish::Failed {
         code: code.to_owned(),
         outline,
@@ -343,7 +332,7 @@ fn recognize(
     let preparation_error = |error: engine::Error| match error.code.as_str() {
         _ if stopped() => Finish::Cancelled,
         "revision" => Finish::Changed,
-        "insufficient-scratch" => failed(&error.code, Outline::default()),
+        "temporary-disk-full" => failed(&error.code, Outline::default()),
         _ => failed("start", engine_outline(Some(error))),
     };
     let preflight = match basis.preflight(&stopped, |input| {

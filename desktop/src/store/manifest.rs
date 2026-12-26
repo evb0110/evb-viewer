@@ -290,7 +290,7 @@ impl Manifest {
         self.current.as_ref().map_or(1, |current| current.id).into()
     }
 
-    fn is_unchanged_baseline_copy(&self, revision: &Revision) -> bool {
+    pub(crate) fn is_unchanged_baseline_copy(&self, revision: &Revision) -> bool {
         revision.id == 1
             && revision.foreign.is_none()
             && revision.witness.is_some()
