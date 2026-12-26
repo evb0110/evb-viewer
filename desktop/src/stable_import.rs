@@ -298,9 +298,9 @@ enum ReadNextJson {
 }
 
 fn read_next_json(path: &Path) -> ReadNextJson {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(error) if fsio::is_missing(&error) => return ReadNextJson::Missing,
+    let meta = match crate::store::replace::read_recovered(path, || fs::symlink_metadata(path)) {
+        Ok(Some(meta)) => meta,
+        Ok(None) => return ReadNextJson::Missing,
         Err(_) => return ReadNextJson::IoError,
     };
     if !meta.is_file() || meta.len() > MAX_JSON_BYTES {

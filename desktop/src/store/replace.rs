@@ -411,6 +411,30 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Runs `read`, and if `path` is missing settles a present replacement journal before reading once
+/// more. A journal that cannot be settled returns an `ErrorKind::Other` error so callers treat the
+/// file as unreadable, never as missing or damaged content. Files that are not missing are
+/// untouched.
+pub fn read_recovered<T>(
+    path: &Path,
+    mut read: impl FnMut() -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    match read() {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if fsio::is_missing(&error) => {
+            if !recover(path).map_err(io::Error::other)? {
+                return Ok(None);
+            }
+            match read() {
+                Ok(value) => Ok(Some(value)),
+                Err(error) if fsio::is_missing(&error) => Ok(None),
+                Err(error) => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
 // ---- Replacement.
 
 /// Gives the staged copy the replaced file's permissions and makes its bytes durable.

@@ -353,10 +353,8 @@ fn read_to_change(file: &Path) -> io::Result<Notices> {
 
 /// Reads the notice map. Only a missing file is empty, and a damaged one is `InvalidData`.
 fn read_map(file: &Path) -> io::Result<Notices> {
-    let bytes = match fs::read(file) {
-        Ok(bytes) => bytes,
-        Err(error) if fsio::is_missing(&error) => return Ok(BTreeMap::new()),
-        Err(error) => return Err(error),
+    let Some(bytes) = super::replace::read_recovered(file, || fs::read(file))? else {
+        return Ok(BTreeMap::new());
     };
     let parsed: Value = crate::bounded_json::places_from_slice(&bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;

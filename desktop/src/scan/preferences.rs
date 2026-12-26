@@ -213,10 +213,8 @@ pub fn path(profile: &Path) -> PathBuf {
 /// unreadable file as empty and overwrite saved preferences.
 pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     let file = path(profile);
-    let bytes = match std::fs::read(&file) {
-        Ok(bytes) => bytes,
-        Err(error) if fsio::is_missing(&error) => return Ok(Saved::default()),
-        Err(error) => return Err(error),
+    let Some(bytes) = crate::store::replace::read_recovered(&file, || std::fs::read(&file))? else {
+        return Ok(Saved::default());
     };
     match decode(&bytes) {
         Some(saved) => Ok(saved),
@@ -1632,7 +1630,10 @@ mod tests {
         let now = 1_798_300_000_000.0;
         // 1. No journal -> defaults.
         let empty = tempfile::tempdir().unwrap();
-        assert_eq!(load(empty.path(), now).unwrap().preferences, Options::default());
+        assert_eq!(
+            load(empty.path(), now).unwrap().preferences,
+            Options::default()
+        );
 
         // 2. Cut 0.1.637 replace -> saved preferences restored and journal gone.
         let recovered = tempfile::tempdir().unwrap();

@@ -923,22 +923,20 @@ impl Global for Settings {}
 
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     use io::Read;
-    let meta = match path.symlink_metadata() {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if !meta.is_file() || meta.len() > MAX_SETTINGS {
-        return Err(io::Error::other("invalid settings file"));
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(MAX_SETTINGS + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_SETTINGS {
-        return Err(io::Error::other("settings file grew"));
-    }
-    Ok(Some(bytes))
+    crate::store::replace::read_recovered(path, || {
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() || meta.len() > MAX_SETTINGS {
+            return Err(io::Error::other("invalid settings file"));
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(MAX_SETTINGS + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_SETTINGS {
+            return Err(io::Error::other("settings file grew"));
+        }
+        Ok(bytes)
+    })
 }
 
 fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {

@@ -398,11 +398,11 @@ impl Takeover<'_> {
     fn take_journal(&mut self) -> io::Result<()> {
         let root = self.roots[0].clone();
         let journal = root.join(JOURNAL);
-        let mut entries: Vec<Value> = match fs::read(&journal) {
-            Ok(bytes) => crate::bounded_json::from_slice(&bytes)?,
-            Err(error) if fsio::is_missing(&error) => return Ok(()),
-            Err(error) => return Err(error),
+        let Some(bytes) = crate::store::replace::read_recovered(&journal, || fs::read(&journal))?
+        else {
+            return Ok(());
         };
+        let mut entries: Vec<Value> = crate::bounded_json::from_slice(&bytes)?;
         let mut index = 0;
         while index < entries.len() {
             let Some(path) = output(&entries[index], &root) else {

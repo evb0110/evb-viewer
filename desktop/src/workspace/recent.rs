@@ -249,9 +249,8 @@ fn decode_entries(data: &Value) -> Vec<Entry> {
 /// one counts as missing once it is moved aside, which only `set_aside` allows; any other one that cannot be
 /// read stays, and nothing is saved over it (W09/W10).
 fn read_list(path: &Path, set_aside: bool) -> (Option<Value>, bool) {
-    let error = match read(path) {
-        Ok(list) => return (Some(list), true),
-        Err(error) if fsio::is_missing(&error) => return (None, true),
+    let error = match crate::store::replace::read_recovered(path, || read(path)) {
+        Ok(list) => return (list, true),
         Err(error) => error,
     };
     stderr_line!("evb-viewer-next: cannot read recent files list: {error}");
