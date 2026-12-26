@@ -10575,11 +10575,8 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
     );
     assert_eq!(std::fs::read(&copy_b).unwrap(), [ORIG, EDIT].concat());
     assert_eq!(cx.read(|cx| doc_a.read(cx).destination()), source_a);
-    // Let the Recent worker drain any queued opens.
-    for _ in 0..20 {
-        cx.run_until_parked();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    // Wait until the Recent worker processes and publishes any queued opens.
+    history::drain_recent_for_test(cx);
     assert!(
         !cx.read(recent_files).iter().any(|(_, p)| p == &copy_b),
         "unadopted Save As target must not enter Recent as opened"
@@ -10687,13 +10684,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
     );
     assert_eq!(std::fs::read(&copy_b2).unwrap(), [ORIG, EDIT].concat());
     assert_eq!(cx.read(|cx| doc_c.read(cx).destination()), copy_b2);
-    for _ in 0..30 {
-        cx.run_until_parked();
-        if cx.read(recent_files).iter().any(|(_, p)| p == &copy_b2) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    history::drain_recent_for_test(cx);
     assert!(
         cx.read(recent_files).iter().any(|(_, p)| p == &copy_b2),
         "adopted Save As with post-commit warning must still enter Recent"
@@ -10725,13 +10716,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
     assert_eq!(message3, crate::pilot_edit::Saved::Done);
     assert_eq!(std::fs::read(&copy_b3).unwrap(), [ORIG, EDIT].concat());
     assert_eq!(cx.read(|cx| doc_d.read(cx).destination()), copy_b3);
-    for _ in 0..30 {
-        cx.run_until_parked();
-        if cx.read(recent_files).iter().any(|(_, p)| p == &copy_b3) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    history::drain_recent_for_test(cx);
     assert!(
         cx.read(recent_files).iter().any(|(_, p)| p == &copy_b3),
         "ordinary successful Save As must enter Recent"
