@@ -10,6 +10,13 @@ pub(in crate::viewport) struct Settling {
     stale: bool,
     /// Each saved annotation with the generation whose bytes hold it.
     kept: Vec<(Entity, u64)>,
+    version: u64,
+}
+
+impl Settling {
+    pub(super) fn version(&self) -> u64 {
+        self.version
+    }
 }
 
 impl Document {
@@ -22,6 +29,7 @@ impl Document {
                 .filter(|entity| entity.kind != Kind::Note && unchanged(edits, entity))
                 .map(|entity| (entity.clone(), generation)),
         );
+        self.settling.version += 1;
     }
 
     pub(in crate::viewport) fn stale(&self) -> bool {
@@ -31,13 +39,18 @@ impl Document {
     /// Carries the kept annotations from `previous`, the same pages before the Save, to the saved bytes.
     pub(in crate::viewport) fn keep_settling(&mut self, previous: Settling) {
         self.settling.kept = previous.kept;
+        self.settling.version = previous.version.wrapping_add(1);
     }
 
     /// One-based `page` shows the bytes of `generation`: its picture holds what they hold.
     pub(in crate::viewport) fn page_settled(&mut self, page: u32, generation: u64) {
+        let before = self.settling.kept.len();
         self.settling
             .kept
             .retain(|(entity, saved)| entity.page_index + 1 != page || *saved > generation);
+        if self.settling.kept.len() != before {
+            self.settling.version += 1;
+        }
     }
 
     /// The annotations of zero-based `page_index` the view draws itself, each once: the live history's,

@@ -873,6 +873,144 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn split_and_moved_tabs_keep_pending_selected_search_anchor(cx: &mut gpui::TestAppContext) {
+        use super::{Event, Phrase};
+        use crate::{
+            search,
+            viewport::{
+                Viewer,
+                tab::tests::{editable_tab, test_options},
+            },
+        };
+        use gpui::AppContext;
+
+        let (dir, view, cx) = editable_tab("search-split-selected", cx);
+        let _requests = cx.update(|window, cx| {
+            let shared = view.read(cx).shared().unwrap().clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests("rev-1"));
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.reader = cx
+                    .global::<crate::workspace::session::Session>()
+                    .readers
+                    .inert_pdf_pages(doc.path.clone(), doc.pages.clone())
+                    .reader;
+                doc.session = doc.reader.subscribe().0;
+                viewer.jump(3);
+                viewer.search_phrase(
+                    Phrase {
+                        text: "Row".into(),
+                        page: 3,
+                        at: 42,
+                    },
+                    window,
+                    cx,
+                );
+            });
+            requests
+        });
+        // Split and move BEFORE any search answer arrives.
+        let copies = cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            [
+                viewer.linked_seed(cx).unwrap(),
+                viewer.snapshot(cx).unwrap(),
+            ]
+            .map(|seed| cx.new(|cx| Viewer::tab(test_options(), seed, window, cx)))
+        });
+        let deliver_selected = |target: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                target.update(cx, |viewer, cx| {
+                    let found = viewer.found().unwrap();
+                    let results = [(1, 5, 0), (2, 12, 1), (3, 42, 2)]
+                        .into_iter()
+                        .map(|(page, at, ordinal)| Hit {
+                            page_number: page,
+                            page_match_index: 0,
+                            start_offset: at,
+                            end_offset: at + 3,
+                            match_index: ordinal,
+                            excerpt: search::Excerpt {
+                                matched: "Row".into(),
+                                before: String::new(),
+                                after: String::new(),
+                                prefix: false,
+                                suffix: false,
+                            },
+                        })
+                        .collect();
+                    viewer.search_event(
+                        found.document,
+                        Event::Results {
+                            generation: found.generation,
+                            window: search::Window {
+                                results,
+                                truncated: false,
+                                page_count: 4,
+                                coverage: None,
+                            },
+                            elapsed: Default::default(),
+                            provisional: false,
+                        },
+                        cx,
+                    );
+                });
+            });
+            cx.run_until_parked();
+        };
+        for copy in copies {
+            deliver_selected(&copy, cx);
+            assert_eq!(state(&copy, cx), ("Row".into(), Some(2), 3));
+            assert_eq!(
+                copy.read_with(cx, |viewer, _| viewer.page),
+                3,
+                "copied search must stay on the selected page instead of jumping to match 0"
+            );
+        }
+
+        // Once the answer has arrived and the reader stepped to another match,
+        // splitting must follow that current match instead of reverting to the old selection.
+        deliver_selected(&view, cx);
+        assert_eq!(state(&view, cx), ("Row".into(), Some(2), 3));
+        view.update(cx, |viewer, cx| viewer.select_match(0, cx));
+        cx.run_until_parked();
+        let after_step = cx.update(|window, cx| {
+            let seed = view.read(cx).linked_seed(cx).unwrap();
+            cx.new(|cx| Viewer::tab(test_options(), seed, window, cx))
+        });
+        deliver_selected(&after_step, cx);
+        assert_eq!(state(&after_step, cx), ("Row".into(), Some(0), 3));
+        assert_eq!(after_step.read_with(cx, |viewer, _| viewer.page), 1);
+
+        // Reopen across page moves remaps the pending selected page, and drops it when removed or forgotten.
+        let repeat = super::Repeat {
+            query: super::Query {
+                text: "Row".into(),
+                ..Default::default()
+            },
+            want: super::Want::Selected { page: 3, at: 42 },
+            quiet: false,
+        };
+        let inserted = crate::history::pages::PageMap::insert(4, 0, 1).unwrap();
+        assert_eq!(
+            repeat.clone().follow_pages(&Ok(Some(inserted))).want,
+            super::Want::Selected { page: 4, at: 42 }
+        );
+        let deleted = crate::history::pages::PageMap::delete(4, &[2]).unwrap();
+        assert_eq!(
+            repeat.clone().follow_pages(&Ok(Some(deleted))).want,
+            super::Want::First
+        );
+        assert_eq!(
+            repeat
+                .follow_pages(&Err(crate::workspace::document::Forgotten))
+                .want,
+            super::Want::First
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn enter_steps_an_unchanged_query_and_runs_a_changed_one(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = super::super::tab::tests::editable_tab("search-enter", cx);
         // Stand in for the index thread: the fixture is no real PDF.
@@ -2261,21 +2399,47 @@ pub(super) struct Found {
 #[derive(Clone)]
 pub(super) struct Repeat {
     query: Query,
-    ordinal: Option<usize>,
+    want: Want,
     quiet: bool,
 }
 
+impl Repeat {
+    pub(super) fn follow_pages(
+        mut self,
+        moved: &Result<
+            Option<crate::history::pages::PageMap>,
+            crate::workspace::document::Forgotten,
+        >,
+    ) -> Self {
+        if let Want::Selected { page, at } = self.want {
+            self.want = match moved {
+                Ok(None) => Want::Selected { page, at },
+                Ok(Some(map)) => page.checked_sub(1).and_then(|index| map.map(index)).map_or(
+                    Want::First,
+                    |new_index| Want::Selected {
+                        page: new_index + 1,
+                        at,
+                    },
+                ),
+                Err(_) => Want::First,
+            };
+        }
+        self
+    }
+}
+
 impl Found {
-    fn rerun(&self) -> (Query, Option<usize>) {
-        let ordinal = match self.want {
+    fn rerun(&self) -> (Query, Want) {
+        let want = match self.want {
             // A repeat without its answer still goes to the match it was asked for.
-            Want::Ordinal(ordinal) if self.searching => Some(ordinal),
+            Want::Ordinal(ordinal) if self.searching => Want::Ordinal(ordinal),
+            Want::Selected { page, at } if self.searching => Want::Selected { page, at },
             _ => self
                 .current
                 .and_then(|i| self.results.get(i))
-                .map(|hit| hit.match_index),
+                .map_or(Want::First, |hit| Want::Ordinal(hit.match_index)),
         };
-        (self.query.clone(), ordinal)
+        (self.query.clone(), want)
     }
 
     /// The reader asked for this search and has not seen an answer yet.
@@ -2988,18 +3152,23 @@ impl Viewer {
         let found = self.found().filter(|found| {
             !found.cancelled && found.error.is_none() && !found.query.text.is_empty()
         })?;
-        let (query, ordinal) = found.rerun();
+        let (query, want) = found.rerun();
         Some(Repeat {
             query,
-            ordinal,
+            want,
             quiet: !found.awaited(),
         })
     }
 
     /// Its answer leaves the page on screen alone, unless the reader still waits for the first one.
     pub(super) fn repeat_search(&mut self, repeat: Repeat, cx: &mut Context<Self>) {
-        self.search_from(repeat.query, repeat.ordinal, cx);
+        let ordinal = match repeat.want {
+            Want::Ordinal(ordinal) => Some(ordinal),
+            _ => None,
+        };
+        self.search_from(repeat.query, ordinal, cx);
         if let Some(found) = self.found_mut() {
+            found.want = repeat.want;
             found.quiet = repeat.quiet;
         }
     }

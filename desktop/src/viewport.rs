@@ -636,6 +636,8 @@ struct Frame {
     images: Vec<(Bounds<Pixels>, Arc<RenderImage>, Option<TileKey>)>,
     /// Unsaved highlights, already multiplied into `images`: only bare paper still needs them.
     highlights: Vec<annotations::PageMark>,
+    /// Unsaved highlight lines that touch a separately painted picture or vector overlay.
+    overlaid_highlights: annotations::OverlaidHighlights,
     /// `images` show the page before a turn. Everything placed by the new
     /// page's geometry (marks, annotations, notices) waits for its picture.
     /// A held zoom leaves this unset: its marks are placed on the shown picture.
@@ -923,6 +925,8 @@ pub struct Viewer {
     /// One-based pages whose GPUI-painted annotations were drawn on the last paint.
     #[cfg(test)]
     painted_annotation_pages: Vec<usize>,
+    #[cfg(test)]
+    painted_order: Vec<annotations::PaintedItem>,
 }
 
 /// How long a turn may keep the previous page. A heavy scan can take seconds,
@@ -1108,6 +1112,8 @@ impl Viewer {
             painted_marks: 0,
             #[cfg(test)]
             painted_annotation_pages: Vec::new(),
+            #[cfg(test)]
+            painted_order: Vec::new(),
         };
         viewer.tab.id = tab_id;
         viewer.scan_init_focus(window, cx);
@@ -5516,12 +5522,21 @@ impl Render for Viewer {
                         for highlight in &frame.highlights {
                             highlight.paint_on_paper(window);
                         }
+                        #[cfg(test)]
+                        let mut painted_order = Vec::new();
                         let mut keys = Vec::with_capacity(frame.images.len());
                         // G08: a tile that cannot be painted is reported, not left white.
                         let mut failures = Vec::new();
                         for (bounds, image, key) in frame.images {
+                            #[cfg(test)]
+                            let multiplied = entity.read(cx).multiplied.contains(&image);
                             match paint_page_picture(window, bounds, Corners::default(), image) {
-                                Ok(()) => keys.extend(key),
+                                Ok(()) => {
+                                    #[cfg(test)]
+                                    painted_order
+                                        .push(annotations::PaintedItem::PageTile { multiplied });
+                                    keys.extend(key);
+                                }
                                 Err(_) if entity.read(cx).pilot.is_some() => std::process::exit(74),
                                 Err(error) => failures.push(error),
                             }
@@ -5569,6 +5584,9 @@ impl Render for Viewer {
                                         let painted = viewer.paint_held_annotations(
                                             window,
                                             &hold.frame.places,
+                                            &frame.overlaid_highlights,
+                                            #[cfg(test)]
+                                            &mut painted_order,
                                             cx,
                                         );
                                         // A search closed meanwhile takes its marks along.
@@ -5582,7 +5600,13 @@ impl Render for Viewer {
                                         Vec::new()
                                     }
                                 } else {
-                                    let painted = viewer.paint_annotations(window, cx);
+                                    let painted = viewer.paint_annotations(
+                                        window,
+                                        &frame.overlaid_highlights,
+                                        #[cfg(test)]
+                                        &mut painted_order,
+                                        cx,
+                                    );
                                     viewer.paint_review_highlight(window, theme, cx);
                                     viewer.with_search_marks(cx, |marks| {
                                         document.text.paint(window, marks);
@@ -5597,6 +5621,7 @@ impl Render for Viewer {
                         #[cfg(test)]
                         entity.update(cx, |viewer, _| {
                             viewer.painted_annotation_pages = painted_annotations;
+                            viewer.painted_order = painted_order;
                         });
                         #[cfg(not(test))]
                         let _ = painted_annotations;

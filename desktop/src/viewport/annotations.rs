@@ -34,7 +34,16 @@ mod settling;
 mod strokes;
 pub(super) use eraser::Eraser;
 pub(super) use label_pictures::LabelPictures;
-pub(super) use multiply::{Multiplied, PageMark};
+pub(super) use multiply::{Multiplied, OverlaidHighlights, PageMark};
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::viewport) enum PaintedItem {
+    PageTile { multiplied: bool },
+    Picture(String),
+    LabelPicture(String),
+    Shape(String),
+    HighlightOverlay { id: String, line: usize, alpha: u8 },
+}
 pub(super) use settling::Settling;
 
 /// A press that moves less is a click.
@@ -1107,6 +1116,8 @@ impl Viewer {
         &self,
         window: &mut Window,
         places: &[Placement],
+        overlaid: &OverlaidHighlights,
+        #[cfg(test)] order: &mut Vec<PaintedItem>,
         cx: &gpui::App,
     ) -> Vec<usize> {
         let Some(doc) = &self.document else {
@@ -1129,10 +1140,26 @@ impl Viewer {
             {
                 continue;
             }
-            if self.label_pictures.paint(window, doc, entity, Some(places))
-                || paint_raster(window, doc, entity, Some(places), self.rotation)
-                || paint_entity(window, doc, entity, Some(places), 1.0, dark, cx)
-            {
+            if self.label_pictures.paint(window, doc, entity, Some(places)) {
+                #[cfg(test)]
+                order.push(PaintedItem::LabelPicture(entity.identity.id.clone()));
+                painted.push(entity.page_index as usize + 1);
+            } else if paint_raster(window, doc, entity, Some(places), self.rotation) {
+                #[cfg(test)]
+                order.push(PaintedItem::Picture(entity.identity.id.clone()));
+                painted.push(entity.page_index as usize + 1);
+            } else if paint_entity(
+                window,
+                doc,
+                entity,
+                Some(places),
+                1.0,
+                dark,
+                overlaid,
+                #[cfg(test)]
+                Some(order),
+                cx,
+            ) {
                 painted.push(entity.page_index as usize + 1);
             }
         }
@@ -1141,7 +1168,13 @@ impl Viewer {
 
     /// Paints the pending annotations the engine does not draw, the carried one where the pointer holds
     /// it, and the selection's outline.
-    pub(super) fn paint_annotations(&self, window: &mut Window, cx: &gpui::App) -> Vec<usize> {
+    pub(super) fn paint_annotations(
+        &self,
+        window: &mut Window,
+        overlaid: &OverlaidHighlights,
+        #[cfg(test)] order: &mut Vec<PaintedItem>,
+        cx: &gpui::App,
+    ) -> Vec<usize> {
         let Some(doc) = &self.document else {
             return Vec::new();
         };
@@ -1168,16 +1201,43 @@ impl Viewer {
             {
                 continue;
             }
-            if self.label_pictures.paint(window, doc, entity, None)
-                || paint_raster(window, doc, entity, None, self.rotation)
-                || paint_entity(window, doc, entity, None, 1.0, dark, cx)
-            {
+            if self.label_pictures.paint(window, doc, entity, None) {
+                #[cfg(test)]
+                order.push(PaintedItem::LabelPicture(entity.identity.id.clone()));
+                painted.push(entity.page_index as usize + 1);
+            } else if paint_raster(window, doc, entity, None, self.rotation) {
+                #[cfg(test)]
+                order.push(PaintedItem::Picture(entity.identity.id.clone()));
+                painted.push(entity.page_index as usize + 1);
+            } else if paint_entity(
+                window,
+                doc,
+                entity,
+                None,
+                1.0,
+                dark,
+                overlaid,
+                #[cfg(test)]
+                Some(order),
+                cx,
+            ) {
                 painted.push(entity.page_index as usize + 1);
             }
         }
         for id in erasing {
             if let Some(entity) = edits.get(id) {
-                paint_entity(window, doc, entity, None, 0.25, dark, cx);
+                paint_entity(
+                    window,
+                    doc,
+                    entity,
+                    None,
+                    0.25,
+                    dark,
+                    overlaid,
+                    #[cfg(test)]
+                    Some(order),
+                    cx,
+                );
             }
         }
         for entity in self
@@ -1198,8 +1258,11 @@ impl Viewer {
             let keyboard_focused =
                 self.editor.note_tooltip.keyboard_focused_id() == Some(entity.identity.id.as_str());
             let Some(carry) = carry else {
-                if self.editor.image.is_some() {
-                    paint_raster(window, doc, entity, None, self.rotation);
+                if self.editor.image.is_some()
+                    && paint_raster(window, doc, entity, None, self.rotation)
+                {
+                    #[cfg(test)]
+                    order.push(PaintedItem::Picture(entity.identity.id.clone()));
                 }
                 outline(
                     window,
@@ -1217,10 +1280,25 @@ impl Viewer {
             if let Some(patch) = carry.selection_patch(entity, doc, window) {
                 moved.fields.extend(patch);
             }
-            if !self.label_pictures.paint(window, doc, &moved, None)
-                && !paint_raster(window, doc, &moved, None, self.rotation)
-            {
-                paint_entity(window, doc, &moved, None, 0.7, dark, cx);
+            if self.label_pictures.paint(window, doc, &moved, None) {
+                #[cfg(test)]
+                order.push(PaintedItem::LabelPicture(moved.identity.id.clone()));
+            } else if paint_raster(window, doc, &moved, None, self.rotation) {
+                #[cfg(test)]
+                order.push(PaintedItem::Picture(moved.identity.id.clone()));
+            } else {
+                paint_entity(
+                    window,
+                    doc,
+                    &moved,
+                    None,
+                    0.7,
+                    dark,
+                    overlaid,
+                    #[cfg(test)]
+                    Some(order),
+                    cx,
+                );
             }
             outline(
                 window,
@@ -1267,7 +1345,18 @@ impl Viewer {
                 image_data: None,
                 fields,
             };
-            paint_entity(window, doc, &preview, None, 0.8, dark, cx);
+            paint_entity(
+                window,
+                doc,
+                &preview,
+                None,
+                0.8,
+                dark,
+                overlaid,
+                #[cfg(test)]
+                None,
+                cx,
+            );
         }
         // The stroke being drawn, in the draw tool's style.
         if let Some(stroke) = &self.editor.stroke
@@ -1585,6 +1674,7 @@ fn line_arrowheads(
 }
 
 /// One pending annotation in the style its writer will give it, clipped to its page.
+#[expect(clippy::too_many_arguments)]
 fn paint_entity(
     window: &mut Window,
     doc: &Document,
@@ -1592,6 +1682,8 @@ fn paint_entity(
     held: Option<&[Placement]>,
     alpha: f32,
     dark: bool,
+    overlaid: &OverlaidHighlights,
+    #[cfg(test)] mut order: Option<&mut Vec<PaintedItem>>,
     cx: &gpui::App,
 ) -> bool {
     let Some(placed) = Placed::on(doc, entity, held) else {
@@ -1604,15 +1696,35 @@ fn paint_entity(
         .and_then(Value::as_f64)
         .unwrap_or(1.0) as f32;
     window.with_content_mask(Some(ContentMask { bounds }), |window| match entity.kind {
-        // `multiply_highlights` put it into the page picture.
-        Kind::TextMarkup if multiply::is_highlight(entity) => {}
         Kind::TextMarkup => {
+            let highlight = multiply::is_highlight(entity);
+            // `multiply_highlights` puts plain-page highlight lines into the page picture;
+            // only lines touching an earlier overlay stay here.
+            if highlight && !overlaid.contains_any(&entity.identity.id) {
+                return;
+            }
             let lines: Vec<Rect> =
                 serde_json::from_value(entity.fields["quadPoints"].clone()).unwrap_or_default();
             let subtype = entity.fields["subtype"].as_str().unwrap_or("Highlight");
             let Some(ink) = color(entity.fields.get("color"), opacity * alpha) else {
                 return;
             };
+            if highlight {
+                for (index, line) in lines.into_iter().enumerate() {
+                    if overlaid.contains(&entity.identity.id, index) {
+                        fill(window, &placed.corners(line), ink);
+                        #[cfg(test)]
+                        if let Some(order) = order.as_deref_mut() {
+                            order.push(PaintedItem::HighlightOverlay {
+                                id: entity.identity.id.clone(),
+                                line: index,
+                                alpha: (ink.a * 255.0).round() as u8,
+                            });
+                        }
+                    }
+                }
+                return;
+            }
             let quads = lines.into_iter().map(|r| {
                 let (l, t, right, bottom) = (r.left, r.top, r.left + r.width, r.top + r.height);
                 [[l, t], [right, t], [l, bottom], [right, bottom]].map(|p| {
@@ -1729,6 +1841,10 @@ fn paint_entity(
                         }
                     }
                 }
+            }
+            #[cfg(test)]
+            if let Some(order) = order {
+                order.push(PaintedItem::Shape(entity.identity.id.clone()));
             }
         }
     });

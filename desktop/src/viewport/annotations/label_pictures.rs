@@ -68,6 +68,8 @@ pub(in crate::viewport) struct LabelPictures {
     labels: HashMap<String, Label>,
     /// One engine process at a time.
     reading: bool,
+    /// Bumped whenever the set of shown label pictures changes.
+    version: u64,
 }
 
 /// The device pixels a label needs, and where they go.
@@ -161,9 +163,49 @@ fn label_pixels(
 }
 
 impl LabelPictures {
+    pub(super) fn version(&self) -> u64 {
+        self.version
+    }
+
     fn find(&self, label: &Entity, placed: &Placed) -> Option<(&Picture, f64)> {
         let shown = self.labels.get(&label.identity.id)?.shown.as_ref()?;
         Some((shown, shown.look.enlarged(&Look::of(label, placed))?))
+    }
+
+    fn placed(
+        &self,
+        doc: &Document,
+        label: &Entity,
+        held: Option<&[Placement]>,
+        scale_factor: f32,
+    ) -> Option<(Bounds<Pixels>, Bounds<Pixels>, Arc<RenderImage>)> {
+        if label.kind != Kind::TextBox {
+            return None;
+        }
+        let placed = Placed::on(doc, label, held)?;
+        let (frame, (picture, scale)) =
+            (Frame::of(label, placed.page)?, self.find(label, &placed)?);
+        let place = placement::enclosing(frame_corners(&placed, frame));
+        let scale = scale as f32;
+        // On whole device pixels the text stays as sharp as on the page.
+        let snap = |at: Pixels| px((f32::from(at) * scale_factor).round() / scale_factor);
+        let origin = point(
+            snap(place.origin.x + picture.offset.x * scale),
+            snap(place.origin.y + picture.offset.y * scale),
+        );
+        let bounds = Bounds::new(origin, picture.size.map(|edge| edge * scale));
+        Some((bounds, placed.placement.bounds, picture.pixels.clone()))
+    }
+
+    pub(super) fn bounds(
+        &self,
+        doc: &Document,
+        label: &Entity,
+        held: Option<&[Placement]>,
+        scale_factor: f32,
+    ) -> Option<Bounds<Pixels>> {
+        self.placed(doc, label, held, scale_factor)
+            .map(|(bounds, _, _)| bounds)
     }
 
     /// Paints `label` where it stands now; false without a picture of it.
@@ -174,33 +216,13 @@ impl LabelPictures {
         label: &Entity,
         held: Option<&[Placement]>,
     ) -> bool {
-        if label.kind != Kind::TextBox {
-            return false;
-        }
-        let Some(placed) = Placed::on(doc, label, held) else {
-            return false;
-        };
-        let (Some(frame), Some((picture, scale))) =
-            (Frame::of(label, placed.page), self.find(label, &placed))
+        let Some((bounds, clip, pixels)) = self.placed(doc, label, held, window.scale_factor())
         else {
             return false;
         };
-        let place = placement::enclosing(frame_corners(&placed, frame));
-        let scale = scale as f32;
-        let sf = window.scale_factor();
-        // On whole device pixels the text stays as sharp as on the page.
-        let snap = |at: Pixels| px((f32::from(at) * sf).round() / sf);
-        let origin = point(
-            snap(place.origin.x + picture.offset.x * scale),
-            snap(place.origin.y + picture.offset.y * scale),
-        );
-        let bounds = Bounds::new(origin, picture.size.map(|edge| edge * scale));
-        let clip = ContentMask {
-            bounds: placed.placement.bounds,
-        };
+        let clip = ContentMask { bounds: clip };
         window
             .with_content_mask(Some(clip), |window| {
-                let pixels = picture.pixels.clone();
                 window.paint_image(bounds, bounds, gpui::Corners::default(), pixels, 0, false)
             })
             .is_ok()
@@ -208,13 +230,34 @@ impl LabelPictures {
 
     /// Release every picture of the closing reader, even if the next file uses the same IDs.
     pub(in crate::viewport) fn retire(&mut self) -> impl Iterator<Item = Arc<RenderImage>> + '_ {
+        self.version += 1;
         self.labels
             .drain()
             .filter_map(|(_, label)| label.shown.map(|picture| picture.pixels))
     }
 
     pub(in crate::viewport) fn clear(&mut self) {
+        self.version += 1;
         self.labels.clear();
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_for_test(&mut self, doc: &Document, label: &Entity) {
+        let pixels = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
+        let placed = Placed::of(doc, label).expect("label placed");
+        self.version += 1;
+        self.labels.insert(
+            label.identity.id.clone(),
+            Label {
+                shown: Some(Picture {
+                    look: Look::of(label, &placed),
+                    offset: Point::default(),
+                    size: gpui::size(px(20.), px(20.)),
+                    pixels: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
+                }),
+                asked: None,
+            },
+        );
     }
 }
 
@@ -238,9 +281,16 @@ impl Viewer {
             });
             !(visible && selected.contains(id) || painted())
         });
-        let gone = gone.filter_map(|(_, label)| label.shown);
-        self.retired_stand_ins
-            .extend(gone.map(|shown| shown.pixels));
+        let mut removed_shown = false;
+        for (_, label) in gone {
+            if let Some(shown) = label.shown {
+                removed_shown = true;
+                self.retired_stand_ins.push(shown.pixels);
+            }
+        }
+        if removed_shown {
+            self.label_pictures.version += 1;
+        }
         let (Some(doc), Some(edits)) = (doc, edits) else {
             return;
         };
@@ -332,6 +382,7 @@ impl Viewer {
             return;
         };
         let before = label.shown.replace(picture);
+        self.label_pictures.version += 1;
         self.retired_stand_ins
             .extend(before.map(|before| before.pixels));
         self.hide_carried();

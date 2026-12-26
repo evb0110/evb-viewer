@@ -1815,7 +1815,7 @@ impl Viewer {
                     viewer.record(json!({"event": "reopened", "page": viewer.page,
                         "pageSelection": viewer.rail.selection.pages.iter().collect::<Vec<_>>()}));
                     if let Some(repeat) = repeat {
-                        viewer.repeat_search(repeat, cx);
+                        viewer.repeat_search(repeat.follow_pages(&moved), cx);
                     }
                     // A change made while this one was read: read it too.
                     if viewer
