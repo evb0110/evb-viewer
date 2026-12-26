@@ -332,7 +332,11 @@ mod tests {
     fn a_fling_over_late_pages_turns_quiet_once_and_shows_text_once(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("quiet-fling", cx);
         let mut generation = 1000;
-        view.update(cx, |viewer, cx| book(viewer, 600, &mut generation, cx));
+        view.update(cx, |viewer, cx| {
+            // A pause between wheel input and drawing must not end a simulated gesture.
+            viewer.wheel.clock = Some(cx.background_executor().clone());
+            book(viewer, 600, &mut generation, cx);
+        });
         let mut before = tick(&view, 0.0, cx);
         let (mut levels, mut numbers) = (Vec::new(), Vec::new());
         for (n, dy) in fling().into_iter().enumerate() {

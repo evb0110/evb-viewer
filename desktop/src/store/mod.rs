@@ -145,6 +145,7 @@ struct Ownership {
     _store: Option<installed::lock::StoreLock>,
     _instance: crate::application::Instance,
     activation: Option<installed::Activation>,
+    unrecorded: installed::left_out::Untold,
 }
 
 impl Store {
@@ -191,7 +192,7 @@ impl Store {
         let Some(owner) = owner else {
             return Self::diagnostic(named()).map(Some);
         };
-        let (mut store, activation, lock) =
+        let (mut store, activation, lock, unrecorded) =
             if let Some((profile, chosen)) = owner.installed_profile().zip(chosen) {
                 let prepared = installed::prepare(profile, chosen)?;
                 let store = Self {
@@ -199,13 +200,19 @@ impl Store {
                     refused: prepared.refused.into(),
                     owner: None,
                 };
-                (store, prepared.activation, prepared.lock)
+                (
+                    store,
+                    prepared.activation,
+                    prepared.lock,
+                    prepared.unrecorded,
+                )
             } else if crate::version::product_name() == crate::version::NEXT_NAME {
                 let root = match named() {
                     Some(root) => root,
                     None => crate::application::profile_root()?.join("document-store"),
                 };
-                (Self::open(&root).map_err(io::Error::other)?, None, None)
+                let store = Self::open(&root).map_err(io::Error::other)?;
+                (store, None, None, Default::default())
             } else {
                 return Ok(None);
             };
@@ -213,8 +220,17 @@ impl Store {
             _store: lock,
             _instance: owner,
             activation,
+            unrecorded,
         }));
         Ok(Some(store))
+    }
+
+    /// What this start left out and could not record on disk.
+    pub(crate) fn unrecorded(&self) -> installed::left_out::Untold {
+        self.owner
+            .as_ref()
+            .map(|owner| owner.unrecorded.clone())
+            .unwrap_or_default()
     }
 
     pub fn needs_activation_inspection(&self) -> bool {

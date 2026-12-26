@@ -71,7 +71,7 @@ pub(super) struct Motion {
 
 impl super::Viewer {
     pub(super) fn motion(&self) -> Motion {
-        self.wheel.motion(Instant::now())
+        self.wheel.motion(self.wheel.now())
     }
 }
 
@@ -79,6 +79,8 @@ impl super::Viewer {
 /// gesture, even if AppKit delivers momentum long after the last contact.
 #[derive(Default)]
 pub(super) struct Stream {
+    #[cfg(test)]
+    pub(super) clock: Option<gpui::BackgroundExecutor>,
     last: Option<Instant>,
     delta: (f64, f64),
     contact: Option<TouchPhase>,
@@ -98,6 +100,14 @@ pub(super) struct Stream {
 }
 
 impl Stream {
+    pub(super) fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(clock) = &self.clock {
+            return clock.now();
+        }
+        Instant::now()
+    }
+
     pub(super) fn fence(&mut self) {
         self.fenced = true;
         self.notch = 0.;
