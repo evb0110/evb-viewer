@@ -525,7 +525,13 @@ fn build_ownership(
                 0,
             );
         }
-        for entry in crate::split_navigation::source_annotation_entries(src.document, page_id) {
+        let Ok(entries) = crate::split_navigation::source_annotation_entries(src.document, page_id)
+        else {
+            // No reliable tag ownership can be inferred from this page.
+            budget = 0;
+            break;
+        };
+        for entry in entries {
             let Some((Some(annot_id), Object::Dictionary(annot_dict))) =
                 resolve_chain(src.document, &entry)
             else {

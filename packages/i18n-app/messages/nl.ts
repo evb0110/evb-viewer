@@ -15,10 +15,10 @@ export default {
             items: {
                 preserveOriginalQuality: 'Kwaliteit: {value}',
                 layoutMode: 'Indeling: {value}',
-                binarization: 'Binarisatie: {value}',
+                binarization: 'Zwart-witmethode: {value}',
                 normalizeIllumination: 'Belichting: {value}',
                 readingOrder: 'Leesvolgorde: {value}',
-                thickness: 'Z/W-drempel: {value}',
+                thickness: 'Z/W-inkt: {value}',
                 crop: 'Bijsnijden: {value}',
                 matchPageSize: 'Paginagrootte: {value}',
                 pageAlignment: 'Uitlijning: {value}',
@@ -33,6 +33,10 @@ export default {
         settings: {
             title: 'Instellingen',
             changedFromDefaults: 'Gewijzigd ten opzichte van de standaard: {settings}',
+            changed: 'Gewijzigd: {settings}',
+            changedValue: '{name}: {value}',
+            changedOn: '‘{name}’ staat aan',
+            changedOff: '‘{name}’ staat uit',
             tabs: {
                 document: 'Document',
                 page: 'Pagina {page}',
@@ -57,7 +61,7 @@ export default {
             contentPlacement: 'Plaatsing van inhoud',
             contentPlacementFixedHint: 'Of kies een vaste positie',
             inkNeedsContentBoxes:
-                'Automatisch rechttrekken vervangt de gedetecteerde inhoud, dus de inktplaatsing valt terug op ‘Boven midden’.',
+                'Correctie van paginakromming vervangt de gedetecteerde inhoud, dus de inktplaatsing valt terug op ‘Boven midden’.',
             resetDocument: {
                 confirm: 'Alles terugzetten naar de standaardwaarden?',
                 body: 'Alle instellingen en de eigen instellingen van elke pagina worden teruggezet naar de standaardwaarden. Dit kan niet ongedaan worden gemaakt.',
@@ -89,7 +93,7 @@ export default {
             label: 'Uitvoer',
             preserveOriginalQuality: 'Originele afbeeldingen',
             losslessDisabledOptions:
-                'De gescande afbeeldingen van de pagina’s blijven ongewijzigd. Splitsen van spreads, draaien, bijsnijden en paginaformaat worden nog steeds toegepast.',
+                'De gescande afbeeldingen van de pagina’s blijven ongewijzigd. Splitsen van dubbele pagina’s, draaien, bijsnijden en paginaformaat worden nog steeds toegepast.',
             autoShort: 'Auto',
             autoDescription: 'Automatisch per pagina',
             pageLabel: 'Uitvoermodus',
@@ -122,7 +126,7 @@ export default {
             mixedNote: 'Afbeeldingszones worden toegepast in de uitvoermodus ‘Tekst + afbeeldingen’.',
             useMixedOutput: 'Gemengde uitvoer gebruiken',
             delete: 'Geselecteerde zone verwijderen',
-            resizeHandle: 'Zone vanaf {direction} groter of kleiner maken',
+            resizeHandle: 'Zone vanaf de {direction} groter of kleiner maken',
             zoneLabel: 'Zone {number}: {kind}',
             corners: {
                 nw: 'linkerbovenhoek',
@@ -142,11 +146,18 @@ export default {
         advanced: {
             title: 'Geavanceerd',
             binarization: {
-                label: 'Binarisatiemethode',
+                label: 'Zwart-witmethode',
                 auto: 'Automatisch',
-                otsu: 'Otsu',
-                sauvola: 'Sauvola',
-                wolf: 'Wolf',
+                otsu: 'Gebalanceerd (Otsu)',
+                sauvola: 'Schaduwen en vlekken (Sauvola)',
+                wolf: 'Verbleekte tekst (Wolf)',
+                description: {
+                    auto: 'Aanbevolen: gebruikt de gebalanceerde standaardmethode voor scherpe tekst en schoon papier.',
+                    otsu: 'Gebruikt de algemene inkt- en papiertinten van de pagina als uitgangspunt, met lokale aanpassingen. Het best voor gelijkmatig belichte scans.',
+                    sauvola:
+                        'Past zich aan het papier en de inkt in de buurt aan. Helpt bij scans met schaduwen, vlekken of ongelijkmatig papier.',
+                    wolf: 'Gebruikt de donkerste tinten van de pagina als referentie. Helpt vage tekst op ongelijkmatig papier terug te halen.',
+                },
             },
             despeckle: {
                 label: 'Vlekjes verwijderen',
@@ -155,15 +166,15 @@ export default {
                 normal: 'Normaal',
                 aggressive: 'Grondig',
             },
-            normalizeIllumination: 'Ongelijkmatige belichting normaliseren',
+            normalizeIllumination: 'Ongelijkmatige belichting egaliseren',
             autoDewarp: 'Paginakromming automatisch corrigeren (experimenteel)',
             autoDewarpDepth: 'Diepte van paginakromming',
             autoDewarpDepthAutomatic: 'Automatisch',
             bwThreshold: {
-                label: 'Z/W-drempel',
+                label: 'Z/W-inkt',
                 lessInk: 'Minder inkt',
                 moreInk: 'Meer inkt',
-                previewUnaffected: 'Deze pagina gebruikt de modus ‘{mode}’. De Z/W-drempel heeft geen effect op deze pagina.',
+                previewUnaffected: 'Deze pagina gebruikt de modus ‘{mode}’. Z/W-inkt heeft geen effect op deze pagina.',
                 previewUnresolved: 'De uitvoermodus van deze pagina is nog niet bepaald.',
             },
         },
@@ -195,7 +206,7 @@ export default {
                 other: '{count} bronpagina’s',
             }),
             technicalDetails: 'Technische details',
-            detecting: 'Detecteren…',
+            detecting: 'Controleren…',
             includeInOutput: 'Opnemen in de uitvoer',
             excludedFromOutput: 'Uitgesloten van uitvoer',
             includeSelectedInOutput: '{count} geselecteerde pagina’s opnemen in de uitvoer',
@@ -213,7 +224,7 @@ export default {
             keepThisSize: 'Dit formaat behouden',
             detectedSingle: 'Herkend als enkele pagina.',
             detectedSpread: 'Herkend als dubbele pagina.',
-            detectedOffcut: 'Herkend als pagina met randstrook.',
+            detectedOffcut: 'Herkend als pagina met een extra randstrook.',
             cohortConflictSpreadHint: 'Als één pagina behouden, terwijl de meeste vellen van dit formaat dubbele pagina’s zijn.',
             cohortConflictSingleHint: 'In twee pagina’s gesplitst, terwijl de meeste vellen van dit formaat enkele pagina’s zijn.',
             layoutFallbackHint: 'Er is geen veilige plek gevonden om dit vel te snijden, dus het is heel gelaten.',
@@ -242,7 +253,7 @@ export default {
             sourceUnavailable: 'Bronpagina’s zijn niet beschikbaar',
             sourceUnavailableHint:
                 'Ga terug naar de lezer en open Scanopschoning opnieuw. Als het probleem aanhoudt, opent u het document opnieuw.',
-            detectionPending: 'Pagina {page} detecteren',
+            detectionPending: 'Pagina {page} controleren…',
             diagnostics: {
                 modeDecision: 'Modusbeslissing',
                 contentTrim: 'Inhoud bijsnijden',
@@ -254,17 +265,17 @@ export default {
                     blank: 'Pagina lijkt leeg',
                     'color-chroma': 'Zichtbare kleurinhoud',
                     'text-with-pictures': 'Tekst met afbeeldingsgebieden',
-                    'continuous-tone': 'Inhoud met continue tonen',
+                    'continuous-tone': 'Foto’s of vloeiende tinten',
                     'bimodal-text': 'Duidelijke scheiding tussen tekst en achtergrond',
-                    'uncertain-tonal': 'Onzekere aanwijzingen; toonwaarden blijven behouden',
+                    'uncertain-tonal': 'Paginatype onzeker; tinten blijven behouden',
                 },
                 layout: 'Pagina-indeling',
                 layoutValue: '{layout} · {confidence}',
-                reconciled: 'Bijgesteld met informatie uit het hele document',
-                splitAbstained: 'De splitsingsdetector heeft geen beslissing genomen',
+                reconciled: 'Aangepast aan de rest van het document',
+                splitAbstained: 'Kon niet veilig bepalen waar te splitsen',
                 deskew: 'Scheefstand corrigeren',
                 deskewManualValue: '{angle}° · handmatig',
-                binarization: 'Binarisatie',
+                binarization: 'Zwart-witmethode',
                 contrastIllumination: 'Contrast / licht',
                 contrastIlluminationValue: '{contrast} / {illumination}',
                 edgeStroke: 'Randen / streek',
@@ -274,7 +285,7 @@ export default {
                 despeckleFallback: 'Terugvalmethode voor vlekjes',
                 fallbackUsed: 'Gebruikt',
                 fallbackNotUsed: 'Niet gebruikt',
-                dewarp: 'Automatische krommingscorrectie',
+                dewarp: 'Correctie van paginakromming',
                 dewarpApplied: 'Toegepast · {confidence}',
                 dewarpGated: 'Niet toegepast na kwaliteitscontrole · {confidence}',
                 acceptedTrim: 'Geaccepteerde bijsnijding',
@@ -358,8 +369,8 @@ export default {
             originalAlt: 'Voorbeeld van de oorspronkelijke scan, pagina {page}',
             cleanedAlt: 'Voorbeeld van de opgeschoonde scan, pagina {page}, {half}',
             outputHalf: {
-                left: 'linker helft',
-                right: 'rechter helft',
+                left: 'linkerhelft',
+                right: 'rechterhelft',
                 full: 'volledige pagina',
             },
             excluded: 'Deze pagina is uitgesloten van de uitvoer.',
@@ -390,8 +401,8 @@ export default {
             cutterHint:
                 'Sleep om de lijn te verplaatsen; dubbelklik om deze te herstellen. Gebruik de pijltoetsen voor kleine aanpassingen.',
             contentBoxFor: 'Bewerkbare inhoudsbox voor {half}',
-            placement: 'Plaatsing van {half}; sleep of gebruik de pijltoetsen om op een anker uit te lijnen',
-            resizeContent: 'Wijzig het formaat van het inhoudsvak voor {half} vanaf {direction}',
+            placement: 'Plaatsing van de {half}; sleep of gebruik de pijltoetsen om op een anker uit te lijnen',
+            resizeContent: 'Wijzig het formaat van het inhoudsvak voor de {half} vanaf de {direction}',
             resizeDirections: {
                 n: 'bovenrand',
                 ne: 'rechterbovenhoek',
@@ -399,12 +410,12 @@ export default {
                 se: 'rechterbenedenhoek',
                 s: 'onderste rand',
                 sw: 'linkerbenedenhoek',
-                w: 'linker rand',
+                w: 'linkerrand',
                 nw: 'linkerbovenhoek',
             },
         },
         rasterNotice:
-            'Kleur behoudt de kleuren van de scan; grijstinten zet ze om naar grijs. Pagina’s worden gerasterd met de gedetecteerde bronresolutie (150–600 DPI).',
+            'Kleur behoudt de kleuren van de scan; grijstinten zet ze om naar grijs. Pagina’s worden opgeslagen als afbeeldingen met de gedetecteerde bronresolutie (150–600 DPI).',
         lossNotice:
             'Brontekst en annotaties blijven behouden op de opgeschoonde pagina’s. Een pagina waarvan de kromming wordt gecorrigeerd of die anders wordt vervormd behoudt alleen haar afbeelding, dus een verwerking die een pagina met annotaties zou vervormen, stopt. Zet de correctie van paginakromming uit of ‘Originele afbeeldingen’ aan om ze te behouden. Formulieren, bijlagen en vectortekeningen worden niet overgedragen.',
         imageOnly: 'Pagina’s worden opnieuw opgebouwd als afbeeldingen.',
@@ -412,14 +423,32 @@ export default {
         cleanUp: 'Opschonen',
         cleanUpPage: 'Pagina {page} opschonen',
         cleanUpPages: '{count} pagina’s opschonen',
+        cleanUpAll: plural({
+            one: '{count} pagina opschonen',
+            other: '{count} pagina’s opschonen',
+        }),
+        cleanUpSelected: plural({
+            one: '{count} geselecteerde pagina opschonen',
+            other: '{count} geselecteerde pagina’s opschonen',
+        }),
+        start: {
+            copy: 'Maakt een opgeschoonde kopie. Het origineel blijft ongewijzigd.',
+            checking: 'Pagina’s controleren: {done} van {total}. U kunt nu al beginnen.',
+            step: 'Pagina’s controleren',
+            ready: 'Klaar. Start het opschonen of pas eerst een pagina aan.',
+            worthALook: plural({
+                one: '{count} pagina is het bekijken waard',
+                other: '{count} pagina’s zijn het bekijken waard',
+            }),
+        },
         estimateExact: 'Bronpagina’s: {input} → uitvoerpagina’s: {output}',
         estimateAbout: 'Bronpagina’s: {input} → uitvoerpagina’s: ongeveer {output}',
         detectAll: {
-            action: 'Indeling van alle pagina’s detecteren',
-            cancelDetection: 'Paginadetectie stoppen — al gedetecteerde pagina’s behouden hun resultaat',
+            action: 'Alle pagina’s controleren',
+            cancelDetection: 'Stoppen met pagina’s controleren — al gecontroleerde pagina’s behouden hun resultaat',
             canceling: 'Annuleren…',
-            failed: 'Paginadetectie mislukt.',
-            evidenceMissing: 'Voor het opschonen moeten eerst alle pagina’s zijn geanalyseerd. Voer de detectie opnieuw uit.',
+            failed: 'Controle van de pagina’s mislukt.',
+            evidenceMissing: 'Voor het opschonen moeten eerst alle pagina’s zijn geanalyseerd. Controleer de pagina’s opnieuw.',
         },
         errors: {
             encrypted: 'Deze PDF is versleuteld. Voer het wachtwoord in en probeer het opnieuw.',
@@ -439,19 +468,19 @@ export default {
             toolsUnavailable: 'De benodigde hulpprogramma’s voor het opschonen van scans zijn niet beschikbaar op dit systeem.',
             sourceMissing: 'De bron-PDF is niet meer beschikbaar. Mogelijk is deze verplaatst of verwijderd.',
             canceled: 'Het opschonen van de scan is geannuleerd.',
-            detectionResultsUnavailable: 'De resultaten van de paginadetectie zijn niet meer beschikbaar. Voer de detectie opnieuw uit.',
+            detectionResultsUnavailable: 'De resultaten van de paginacontrole zijn niet meer beschikbaar. Controleer de pagina’s opnieuw.',
             internal: 'Het opschonen van de scan is onverwacht mislukt.',
             inkPlacementMissing:
-                'Er is geen bewijs voor inktplaatsing voor een geselecteerde pagina. Voer de detectie opnieuw uit of kies een andere uitlijning.',
+                'Er is geen bewijs voor inktplaatsing voor een geselecteerde pagina. Controleer de pagina’s opnieuw of kies een andere uitlijning.',
             alreadyRunning: 'Scanopschoning wordt al uitgevoerd.',
-            detectionSubscriptionFailed: 'Paginadetectie kon niet worden gevolgd nadat het abonnement was mislukt.',
+            detectionSubscriptionFailed: 'De paginacontrole kon niet worden gevolgd nadat het abonnement was mislukt.',
             runSubscriptionFailed: 'Scanopschoning kon niet worden gevolgd nadat het abonnement was mislukt.',
             runRecoveryFailed: 'Scanopschoning kon niet worden hersteld nadat de renderersessie was hersteld.',
             insufficientScratch: 'Er is niet genoeg vrije ruimte op de tijdelijke schijf om dit document te analyseren.',
             insufficientScratchSpace: 'Maak schijfruimte vrij en probeer het opnieuw: {required} is nodig, {available} is vrij.',
         },
         documentChangedBeforeRun:
-            'Het document is gewijzigd terwijl de detectie werd gestopt. Controleer het en start de opschoning opnieuw.',
+            'Het document is gewijzigd terwijl de pagina’s werden gecontroleerd. Bekijk het en start de opschoning opnieuw.',
         runDisabled: {
             noSource: 'Open een bron-PDF voordat u de opschoning start.',
             allBlank: 'Er blijven geen pagina’s over. Schakel ‘Lege pagina’s overslaan’ uit.',
@@ -469,8 +498,9 @@ export default {
             cancelLabel: 'Opschoning van {document} annuleren',
         },
         completedTitle: 'Scanopschoning voltooid',
-        completedPartialTitle: "Geselecteerde pagina's opgeschoond",
+        completedPartialTitle: 'Geselecteerde pagina’s opgeschoond',
         choicesNotStored: {
+            close: 'Als u ‘{name}’ sluit, gaan de niet-opgeslagen instellingen voor opschonen verloren.',
             title: 'Deze opschooninstellingen worden niet opgeslagen',
             fileChanged: 'Het bestand is na het openen gewijzigd. Uw instellingen gelden totdat u het sluit.',
             tooManyPages: 'Instellingen voor meer dan {max} pagina’s kunnen niet worden opgeslagen. Ze gelden totdat u het bestand sluit.',
@@ -493,7 +523,7 @@ export default {
             showDetails: 'Voortgangsdetails tonen. {status}',
             step: {
                 read: 'Paginabeelden lezen',
-                detect: 'Pagina-indeling herkennen',
+                detect: 'Pagina-indeling controleren',
                 compare: 'Onzekere pagina’s opnieuw controleren',
                 prepare: 'Document voorbereiden',
                 clean: 'Pagina’s opschonen',
@@ -502,7 +532,7 @@ export default {
             },
             stepHint: {
                 read: 'Zet elke pagina om in een afbeelding voor analyse.',
-                detect: 'Vindt spreads, scheefstand, marges en de beste uitvoermodus per pagina.',
+                detect: 'Vindt dubbele pagina’s, scheefstand, marges en de beste uitvoermodus per pagina.',
                 compare: 'Vergelijkt pagina’s met de rest van het document en leest onzekere opnieuw.',
                 prepare: 'Meet de paginaresolutie en hergebruikt waar mogelijk de beeldlagen van de bron.',
                 clean: 'Recht elke pagina uit, snijdt bij en schoont op.',
@@ -517,7 +547,7 @@ export default {
             detail: {
                 queued: 'Wachten op start',
                 read: 'Paginabeelden lezen',
-                detect: 'Pagina-indeling herkennen',
+                detect: 'Pagina-indeling controleren',
                 compare: 'Onzekere pagina’s controleren',
                 calibrate: 'Plaatsing van pagina’s uitlijnen',
                 starting: 'Opschonen starten',
@@ -533,7 +563,7 @@ export default {
             },
             subPageStage: {
                 decode: 'Pagina decoderen',
-                background: 'Achtergrond normaliseren',
+                background: 'Achtergrond egaliseren',
                 analyze: 'Paginalay-out analyseren',
                 deskew: 'Pagina rechtzetten',
                 render: 'Opgeschoonde pagina renderen',
@@ -556,8 +586,8 @@ export default {
                 other: '{count} dubbele pagina’s zijn gesplitst.',
             }),
             offcuts: plural({
-                one: '{count} randstrook is verwijderd.',
-                other: '{count} randstroken zijn verwijderd.',
+                one: '{count} extra randstrook is verwijderd.',
+                other: '{count} extra randstroken zijn verwijderd.',
             }),
             blank: plural({
                 one: '{count} lege pagina is overgeslagen.',
@@ -1128,6 +1158,9 @@ export default {
         inventoryIncompleteTitle: 'Onvolledige annotatielijst',
         inventoryIncompleteDocumentParseFailure: 'Bestaande annotaties konden niet uit deze PDF worden gelezen.',
         inventoryIncompleteUnreadablePages: 'Sommige pagina’s konden niet worden gelezen, waardoor hun annotaties in deze lijst ontbreken.',
+        incompleteThread: 'Deze opmerking kan niet worden verwijderd omdat er mogelijk antwoorden ontbreken.',
+        inventoryIncompleteUnreadablePageAt: 'Sommige annotaties op pagina {pages} konden niet worden gelezen.',
+        inventoryIncompleteUnreadablePagesAt: 'Sommige annotaties op de pagina’s {pages} konden niet worden gelezen.',
         inventoryIncompleteScanLimit:
             'Dit document is te groot om volledig te analyseren, waardoor sommige annotaties in deze lijst ontbreken.',
         noAnnotationsFound: 'Geen annotaties gevonden.',
@@ -1216,7 +1249,7 @@ export default {
             },
         },
         preprocessing: {
-            label: 'Voorbewerking',
+            label: 'Afbeelding opschonen',
             options: {
                 off: 'Uit',
                 clean: 'Scan opschonen',
@@ -1315,8 +1348,8 @@ export default {
             earlyPrintUnavailable:
                 'Pagina {page} lijkt een oude druk, maar de modellen voor oude drukken waren niet beschikbaar, dus de lange s (ſ), de æ en ligaturen kunnen verkeerd gelezen worden.',
             preprocessingGeometryChanged:
-                'Pagina {page}: scan opschonen heeft de paginageometrie gewijzigd; de oorspronkelijke afbeelding is gebruikt.',
-            sourceDpiLimited: 'Pagina {page}: de bronresolutie beperkte de effectieve OCR-DPI.',
+                'Pagina {page}: scan opschonen heeft het paginaformaat gewijzigd; de oorspronkelijke afbeelding is gebruikt.',
+            sourceDpiLimited: 'Pagina {page}: OCR is uitgevoerd op een lagere resolutie, wat het tekstdetail kan beperken.',
             existingTextSkipped: 'Pagina {page}: bestaande tekst is behouden.',
             noTextRecognized: 'Pagina {page}: er is geen tekst herkend; de pagina is niet gewijzigd.',
         },
@@ -1328,7 +1361,7 @@ export default {
         progressStage: {
             modelPrep: 'Taalmodellen downloaden...',
             pdfPrep: 'PDF voorbereiden...',
-            dpiInspection: 'Bron-DPI controleren...',
+            dpiInspection: 'Scanresolutie controleren...',
             pageSizeProbing: 'Paginaformaten controleren...',
             merging: 'Doorzoekbare PDF samenvoegen...',
             indexing: 'OCR-tekst indexeren...',
@@ -1427,7 +1460,7 @@ export default {
         scopeLabel: 'Pagina’s',
         scopeAll: 'Alle pagina’s ({count})',
         scopeCurrent: 'Huidige pagina ({page})',
-        scopeSelected: "Geselecteerde pagina's ({count})",
+        scopeSelected: 'Geselecteerde pagina’s ({count})',
         scopeRange: 'Paginabereik',
         rangePlaceholder: 'bijv. 1-3, 7, 10-12',
         invalidRange: 'Voer een geldig paginabereik in.',
@@ -1443,8 +1476,8 @@ export default {
         orientationPortrait: 'Staand',
         orientationLandscape: 'Liggend',
         summary: plural({
-            one: '{count} pagina afdrukken met {layout} en {orientation} oriëntatie.',
-            other: '{count} pagina’s afdrukken met {layout} en {orientation} oriëntatie.',
+            one: '{count} pagina afdrukken met {layout} en oriëntatie {orientation}.',
+            other: '{count} pagina’s afdrukken met {layout} en oriëntatie {orientation}.',
         }),
         systemDialogHint: 'Printer, papierformaat, aantal exemplaren, dubbelzijdig, marges en bestemming volgen in het systeemvenster.',
         preparing: 'Afdruk voorbereiden...',
@@ -1682,8 +1715,8 @@ export default {
             argsUnreadable:
                 '{label}: de startargumenten konden op deze computer niet worden ontsleuteld. Voer ze opnieuw in bij Instellingen.',
             unmatchedQuote: 'De startargumenten bevatten een aanhalingsteken zonder tegenhanger.',
-            shadowSameAsBase: 'Een Codex-schaduwmap moet verschillen van de basismap.',
-            shadowCodexOnly: '{label}: een schaduwmap geldt alleen voor Codex-instanties.',
+            shadowSameAsBase: 'Een alternatieve homemap van Codex moet verschillen van de basismap.',
+            shadowCodexOnly: '{label}: een alternatieve homemap geldt alleen voor Codex-instanties.',
             instanceNotConfigured: 'Assistentprovider-instantie ‘{id}’ is niet ingesteld.',
             storeUnsupported: 'Het bestand met assistentprovider-instanties heeft geen ondersteunde indeling.',
             launchArgUnsupported:
@@ -1881,7 +1914,7 @@ export default {
         pageEyebrow: 'PDF-hulpmiddelen',
         dropTitle: 'Sleep bestanden hierheen om ze samen te voegen',
         dropDescription:
-            "Gebruik PDF's, DjVu, PNG, JPG, TIFF, WebP, GIF of BMP. Elk bestand wordt onderdeel van de uitvoer-PDF in de getoonde volgorde.",
+            'Gebruik PDF’s, DjVu, PNG, JPG, TIFF, WebP, GIF of BMP. Elk bestand wordt onderdeel van de uitvoer-PDF in de getoonde volgorde.',
         chooseFiles: 'Bestanden kiezen',
         addMore: 'Meer toevoegen',
         listTitle: 'Volgorde in de PDF',
@@ -1997,6 +2030,7 @@ export default {
             'Slechts {processed} van de {total} pagina’s zijn doorzocht omdat de tekstindex de maximale grootte heeft bereikt.',
         incompleteCoverageHint: 'Extraheer pagina’s {nextPage}–{total} naar een nieuwe PDF en doorzoek die om verder te zoeken.',
         noResultsHint: 'Probeer een andere zoekterm of voer OCR uit als zichtbare tekst op gescande pagina’s niet wordt gevonden.',
+        noTextHint: 'Deze pagina’s bevatten geen doorzoekbare tekst. Tekstherkenning (OCR) kan die toevoegen.',
         error: 'Zoekfout',
         invalidRegex: 'Controleer de reguliere expressie en probeer opnieuw.',
         regexTooComplex: 'Deze reguliere expressie is te complex. Vereenvoudig deze en probeer opnieuw.',
@@ -2111,9 +2145,9 @@ export default {
         prefixOnly: 'Alleen voorvoegsel',
         rangeError: 'Voer één pagina (7) of een bereik (7-14) in.',
         targetUnavailableRange: 'Voer één pagina (7) of een bereik (7-14) in.',
-        targetPages: "Doel: pagina's {range}.",
-        targetSelectedPages: "Doel: geselecteerde pagina's {range}.",
-        targetAllPages: "Doel: alle pagina's ({count}).",
+        targetPages: 'Doel: pagina’s {range}.',
+        targetSelectedPages: 'Doel: geselecteerde pagina’s {range}.',
+        targetAllPages: 'Doel: alle pagina’s ({count}).',
         targetUnavailableNonContiguous: 'Selecteer pagina’s die op elkaar volgen, zonder gaten.',
         targetNone: 'Doel: geen. Voer een bereik in of selecteer aaneengesloten miniaturen.',
         pageWord: plural({
@@ -2133,10 +2167,18 @@ export default {
         exitEditMode: 'Bewerken van bladwijzers beëindigen',
         controls: 'Bladwijzerbediening',
         addTopLevel: 'Bladwijzer op hoofdniveau toevoegen',
+        addBookmark: 'Bladwijzer toevoegen',
         addFirst: 'Eerste bladwijzer toevoegen',
         editBookmark: 'Bladwijzer bewerken',
+        rename: 'Hernoemen',
+        moveUp: 'Omhoog verplaatsen',
+        moveDown: 'Omlaag verplaatsen',
+        nest: 'Inspringen',
+        moveOut: 'Uitspringen',
         addSiblingAbove: 'Bladwijzer erboven toevoegen',
         addSiblingBelow: 'Bladwijzer eronder toevoegen',
+        chooseParent: 'Kies een andere bovenliggende bladwijzer.',
+        chooseTarget: 'Kies een bladwijzer om de naam te wijzigen.',
         addChild: 'Subbladwijzer toevoegen',
         collapse: 'Bladwijzer inklappen',
         expand: 'Bladwijzer uitklappen',
@@ -2162,6 +2204,17 @@ export default {
             one: '{count} geselecteerde bladwijzer verwijderen',
             other: '{count} geselecteerde bladwijzers verwijderen',
         }),
+        delete: 'Verwijderen',
+        deleteSelectedBookmarks: plural({
+            one: '{count} geselecteerde bladwijzer verwijderen',
+            other: '{count} geselecteerde bladwijzers verwijderen',
+        }),
+        defaultPageTitle: 'Pagina {page}',
+        removed: 'Bladwijzer verwijderd',
+        removedMany: plural({
+            one: '{count} bladwijzer verwijderd',
+            other: '{count} bladwijzers verwijderd',
+        }),
         newBookmark: 'Nieuwe bladwijzer',
     },
     status: {
@@ -2171,7 +2224,7 @@ export default {
         allSaved: 'Alle wijzigingen opgeslagen',
         saveFailed: 'Laatste keer opslaan mislukt',
         saveChanges: 'Wijzigingen opslaan',
-        savingChanges: 'Wijzigingen opslaan',
+        savingChanges: 'Bezig met opslaan',
         fileSizeUnknown: 'Grootte: -',
         fileSizeValue: 'Grootte: {size}',
         zoomValue: 'Zoom: {zoom}%',
@@ -2219,6 +2272,7 @@ export default {
         deselectPageTooltip: 'Pagina deselecteren',
         deselect: 'Alles deselecteren',
         operationInProgress: 'Pagina’s verwerken...',
+        notInserted: 'Niet ingevoegd, bestandstype niet ondersteund: {names}',
         movePages: 'Pagina’s verplaatsen',
         movePagesUp: 'Pagina’s omhoog verplaatsen',
         movePagesDown: 'Pagina’s omlaag verplaatsen',
@@ -2227,6 +2281,16 @@ export default {
         canceled: 'Paginabewerking geannuleerd. Het document is niet gewijzigd.',
         elapsed: '{time} verstreken',
         exportPages: 'Pagina’s exporteren',
+        extractUnknown: 'Bijlagen en metagegevens konden niet worden gecontroleerd. Kies wat u wilt weglaten.',
+        extractPageItems: 'Items die alleen bij een pagina horen, blijven behouden.',
+        extractShared: 'Een pagina of ander item gebruikt de weg te laten gegevens. Er is geen PDF gemaakt.',
+        extractIncludesBoth: 'Bijlagen van het hele document en documentmetagegevens blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
+        extractIncludesAttachments: 'Bijlagen van het hele document blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
+        extractIncludesMetadata:
+            'Documentmetagegevens (zoals titel, auteur en datums) blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
+        extractOmitAttachments: 'Bijlagen van het hele document weglaten',
+        extractOmitMetadata: 'Documentmetagegevens weglaten',
+        extractAction: 'Extraheren…',
     },
     activity: {
         regionLabel: 'Lopende taken',
@@ -2259,6 +2323,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Kennisgevingen van derden',
         privacyPolicyLinkLabel: 'Privacybeleid',
         backToViewer: 'Terug naar de viewer',
+        backTo: 'Terug naar {name}',
     },
     settings: {
         search: 'Instellingen doorzoeken',
@@ -2444,7 +2509,7 @@ export default {
         stillInstalling:
             'De laatste update is niet voltooid: uw systeem is deze nog aan het installeren. Wacht een paar minuten en open de app dan opnieuw. Als dit niet eindigt, start u de computer opnieuw op.',
         installIncomplete:
-            'De update is halverwege gestopt, dus de app gaat misschien niet meer open. Maak ruimte vrij als de schijf vol is. Open daarna een terminal en voer “sudo dpkg --configure -a” uit. Gaat de app nog steeds niet open, installeer deze dan opnieuw vanaf de website.',
+            'De update is halverwege gestopt, dus de app gaat misschien niet meer open. Maak ruimte vrij als de schijf vol is. Open daarna een terminal en voer ‘sudo dpkg --configure -a’ uit. Gaat de app nog steeds niet open, installeer deze dan opnieuw vanaf de website.',
         setupIncomplete:
             'De laatste update is niet voltooid. Uw documenten zijn veilig. Download het installatieprogramma van de website en voer het uit om de update te voltooien.',
         packagesBusy:
@@ -2480,6 +2545,8 @@ export default {
             'De app kan zichzelf niet bijwerken vanaf de plek waar deze nu staat, maar uw huidige versie blijft werken: sluit de app, verplaats deze naar de map Apps en open de app daar.',
         installUpdateFolder:
             'EVB Viewer mag niet schrijven in de map waarin updates worden bewaard, maar uw huidige versie blijft werken: vraag een beheerder om toegang tot die map, of download de nieuwe versie en installeer deze zelf.',
+        installSignInWindows:
+            'Windows kon het account waarmee u bent aangemeld niet herkennen of openen. Meld u af en meld u opnieuw aan. Neem contact op met uw beheerder als het probleem aanhoudt.',
         installStillRunning:
             'Een ander programma gebruikte de bestanden van de app nog, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: sluit programma’s die met EVB Viewer werken, zoals een AI-assistent, en probeer het opnieuw.',
         installUnverified:
@@ -2571,7 +2638,7 @@ export default {
             renderEngineSilent: 'Het duurt erg lang voordat deze pagina verschijnt. Wacht even en probeer het opnieuw.',
             renderIncomplete: 'Deze pagina is niet volledig weergegeven. Probeer het opnieuw.',
             open: 'Kan bestand niet openen',
-            openDescription: 'Het bestand kon niet worden geopend. „Details kopiëren” bevat de technische oorzaak.',
+            openDescription: 'Het bestand kon niet worden geopend. ‘Details kopiëren’ bevat de technische oorzaak.',
             unsupportedFileType: 'Niet-ondersteund bestandstype. EVB Viewer opent PDF-, DjVu- en afbeeldingsbestanden.',
 
             // DjVu content validation.
@@ -2605,6 +2672,8 @@ export default {
             djvuComponentsRequired:
                 'Deze DjVu-index bewaart zijn pagina’s in aparte bestanden. Open hem opnieuw en selecteer de index samen met de bestanden ernaast.',
             changedWhileOpening: 'Het bestand is gewijzigd terwijl het werd geopend. Open het opnieuw.',
+            replacedAfterExtract: 'Een ander bestand heeft nu de naam van de geëxtraheerde PDF. Het is niet geopend.',
+            extractedUnchecked: 'De geëxtraheerde PDF is geschreven, maar kon niet worden gecontroleerd. Het bestand is niet geopend.',
             invalid: 'Het bestand is beschadigd of geen ondersteund document.',
             emptyPdf: 'Het PDF-bestand is leeg (0 bytes)',
             noPages: 'Deze PDF bevat geen pagina’s.',
@@ -2686,7 +2755,7 @@ export default {
                 'De identificatie van een geïmporteerde annotatie overschrijdt de UTF-8-limiet van {limit} bytes. Verwijder de annotatie of maak deze opnieuw in een andere PDF-editor en open de PDF daarna opnieuw. Uw wijzigingen blijven hier geopend.',
             nativeFailure: 'Uw wijzigingen konden niet in de PDF worden geschreven. Ze blijven hier geopend.',
             tooLargeForEdit:
-                "Deze pdf is te groot om er deze bewerking aan toe te voegen. Uw wijzigingen blijven hier geopend, maar 'Opslaan als' en 'PDF repareren en opslaan' lopen tegen dezelfde limiet aan, dus geen enkele manier van opslaan kan ze naar dit bestand schrijven.",
+                'Deze PDF is te groot om er deze bewerking aan toe te voegen. Uw wijzigingen blijven hier geopend, maar ‘Opslaan als’ en ‘PDF repareren en opslaan’ lopen tegen dezelfde limiet aan, dus geen enkele manier van opslaan kan ze naar dit bestand schrijven.',
             unencryptedTitle: 'Opslaan zonder het wachtwoord?',
             unencryptedDescription:
                 'Deze PDF is beveiligd. De app kan die beveiliging niet behouden. Iedereen kan het opgeslagen bestand openen, afdrukken en kopiëren.',
@@ -2777,8 +2846,8 @@ export default {
             uncertain:
                 'EVB Viewer kan niet vaststellen of de laatste wijziging van de pagina’s is opgeslagen. Selecteer alle pagina’s en kies ‘Naar nieuwe PDF extraheren’ om te bewaren wat u ziet. Sluit daarna EVB Viewer af, start het opnieuw en controleer de pagina’s: als de wijziging er is, komt die terug als niet-opgeslagen werk.',
             prepare: 'Het document kon niet veilig worden voorbereid voor deze bewerking. Uw wijzigingen blijven hier geopend.',
-            deleteAll: "Kan niet alle pagina's uit het document verwijderen",
-            changed: "De pagina's zijn gewijzigd sinds ze zijn gekozen. Er is niets gedaan; kies de pagina's opnieuw.",
+            deleteAll: 'Kan niet alle pagina’s uit het document verwijderen',
+            changed: 'De pagina’s zijn gewijzigd sinds ze zijn gekozen. Er is niets gedaan; kies de pagina’s opnieuw.',
             delete: 'Kan pagina’s niet verwijderen',
             extract: 'Kan pagina’s niet extraheren',
             rotate: 'Kan pagina’s niet draaien',
@@ -2950,7 +3019,7 @@ export default {
         scopeAll: 'Alle pagina’s ({count})',
         scopeCurrent: 'Huidige pagina ({page})',
         scopeRange: 'Paginabereik',
-        scopeSelected: "Geselecteerde pagina's ({count})",
+        scopeSelected: 'Geselecteerde pagina’s ({count})',
         rangePlaceholder: 'bijv. 1-3, 7, 10-12',
         invalidRange: 'Voer een geldig paginabereik in.',
         selectionTooLarge: 'Deze gedeeltelijke selectie is te groot. Verklein het paginabereik en probeer opnieuw.',
@@ -3000,7 +3069,7 @@ export default {
         scopeOdd: 'Alleen oneven pagina’s',
         scopeRange: 'Paginabereik',
         rangePlaceholder: 'bijv. 3-12',
-        scopeSelected: "Geselecteerde pagina's ({count})",
+        scopeSelected: 'Geselecteerde pagina’s ({count})',
         apply: 'Bijsnijden toepassen',
         removeCrop: 'Bijsnijden verwijderen',
     },
