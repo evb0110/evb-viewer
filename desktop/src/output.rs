@@ -33,13 +33,13 @@ pub enum Format {
 /// The folder a dialog proposes for something made from `document`: its own one, or the reader's documents while
 /// it has none. The current folder of an app the system started is the top of the disk on macOS.
 pub fn folder(document: &Path) -> PathBuf {
-    folder_or(document, dirs::document_dir().or_else(dirs::home_dir))
+    folder_or(document, || dirs::document_dir().or_else(dirs::home_dir))
 }
 
-fn folder_or(document: &Path, reader: Option<PathBuf>) -> PathBuf {
+fn folder_or(document: &Path, reader: impl FnOnce() -> Option<PathBuf>) -> PathBuf {
     let own = document.parent().filter(|own| !own.as_os_str().is_empty());
     own.map(Path::to_owned)
-        .or(reader)
+        .or_else(reader)
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
