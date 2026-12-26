@@ -1904,23 +1904,22 @@ impl DocumentDirectory {
                 owed.push(PendingPublish::owed(destination, &kept.kept, kept.cause));
             }
         }
-        if let Ok(publication::Outcome::Published {
-            kept_original: Some(kept),
-            ..
-        }) = &published
-            && kept_notices::is_owed(kept)
-        {
-            let destination = destination_text.clone();
-            owed.push(PendingPublish::owed(
-                destination,
-                kept,
-                KeptCause::OtherProgram,
-            ));
+        if let Ok(publication::Outcome::Published { kept_original, .. }) = &published {
+            // The file is saved, so these wait for the record that says so.
+            if let Some(kept) = kept_original
+                .as_ref()
+                .filter(|it| kept_notices::is_owed(it))
+            {
+                let (destination, cause) = (destination_text.clone(), KeptCause::OtherProgram);
+                owed.push(PendingPublish::owed(destination, kept, cause));
+            }
         } else if !owed.is_empty() {
-            // Whatever becomes of this Save, the version before it has moved.
             let mut next = self.manifest.clone();
-            next.unsettled.get_or_insert_default().append(&mut owed);
-            self.commit(next)?;
+            next.owe(std::mem::take(&mut owed));
+            // The reader hears of the Save itself, not of this.
+            if let Err(error) = self.commit(next) {
+                log::warn!("a kept version is written down nowhere: {error}");
+            }
         }
         let Progress {
             own,
@@ -1979,11 +1978,12 @@ impl DocumentDirectory {
             None => {
                 // The staged witness named a file the destination did not end up holding.
                 if staged {
-                    let next = Manifest {
+                    let mut next = Manifest {
                         current: Some(current),
                         pending_publish: left_staged.clone(),
                         ..self.manifest.clone()
                     };
+                    next.owe(owed);
                     if let Err(error) = self.commit(next) {
                         return Ok(SaveResult::Conflict {
                             kept_original,
@@ -2017,9 +2017,7 @@ impl DocumentDirectory {
                     let unsettled = next.unsettled.get_or_insert_default();
                     unsettled.push(left.installed());
                 }
-                if !owed.is_empty() {
-                    next.unsettled.get_or_insert_default().append(&mut owed);
-                }
+                next.owe(owed);
                 // The file is saved and the version before it may be gone, so a failure from here on only
                 // leaves the record for the next start: the Save still counts as done.
                 let acknowledged = acknowledged

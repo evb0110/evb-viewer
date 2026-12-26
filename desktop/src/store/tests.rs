@@ -3886,6 +3886,52 @@ fn a_version_that_never_got_on_the_list_is_told_at_the_next_start() {
     assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
 }
 
+/// The Save is done although neither the list nor the document's own record takes the version an earlier one left.
+#[test]
+fn a_finished_save_is_not_unsaved_because_an_earlier_version_is_owed() {
+    let (fixture, profile) = listing("listed-owed");
+    let list = kept_notices::path(&profile);
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    fs::create_dir(&list).unwrap();
+    fs::write(publication::displaced_path(&book), EXTERNAL).unwrap();
+    append(&mut doc, EDIT_A);
+    let is_staged = std::rc::Rc::new(std::cell::Cell::new(false));
+    let staged = is_staged.clone();
+    hooks::on("s4-checked", move || {
+        staged.set(true);
+        Ok(())
+    });
+    hooks::on("commit", move || match is_staged.get() {
+        true => Err(io::Error::other(drill::Forced)),
+        false => Ok(()),
+    });
+    let saved = save(&mut doc);
+    hooks::clear();
+    assert!(matches!(saved, SaveResult::Saved { .. }), "{saved:?}");
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+
+    // The next Saves write it down once, and go on without the list too.
+    for _ in 0..2 {
+        append(&mut doc, EDIT_B);
+        let saved = save(&mut doc);
+        assert!(matches!(saved, SaveResult::Saved { .. }), "{saved:?}");
+        assert!(!doc.state().dirty);
+        let owed = doc.snapshot().unsettled.clone().unwrap();
+        assert_eq!(owed.len(), 1, "{owed:?}");
+    }
+    drop(doc);
+    fs::remove_dir(&list).unwrap();
+    kept_notices::begin(&profile);
+    drop(fixture.reopen());
+    let kept = book.with_file_name("Book (original).pdf");
+    assert_eq!(
+        told(&profile, &book),
+        [(kept.clone(), KeptCause::FailedSave)]
+    );
+    assert_eq!(fs::read(&kept).unwrap(), EXTERNAL);
+}
+
 /// 0.1.637 reads only the plain key.
 #[test]
 fn the_old_app_finds_a_version_that_no_window_has_written_down() {

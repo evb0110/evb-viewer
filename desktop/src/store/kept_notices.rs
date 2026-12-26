@@ -48,7 +48,8 @@ pub enum KeptCause {
 }
 
 /// The earlier version of `original` that a Save kept beside it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq)]
+#[cfg_attr(not(test), derive(PartialEq))]
 pub struct KeptOriginal {
     pub original: PathBuf,
     pub kept: PathBuf,
@@ -501,7 +502,7 @@ fn expire(notices: &mut Notices) {
 
 /// Every copy the list tells of, each once.
 fn copies(notices: &Notices) -> Vec<Copy> {
-    let find = |names: &[(&str, KeptCause)], name| {
+    let find = |names: &[(&str, KeptCause)], name: &str| {
         let found = names.iter().find(|(known, _)| *known == name);
         found.map(|(_, cause)| *cause)
     };

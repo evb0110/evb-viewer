@@ -286,6 +286,16 @@ impl Manifest {
         self.pending_publish.is_none() && self.unsettled.is_none()
     }
 
+    /// Adds the records of kept versions that the list still has to take, each once.
+    pub(super) fn owe(&mut self, owed: Vec<PendingPublish>) {
+        for owed in owed {
+            let unsettled = self.unsettled.get_or_insert_default();
+            if !unsettled.contains(&owed) {
+                unsettled.push(owed);
+            }
+        }
+    }
+
     /// Recovery may have consumed the drafts into working bytes before
     /// publication. Those bytes still need Save even with an empty history.
     pub fn needs_publication(&self) -> bool {
