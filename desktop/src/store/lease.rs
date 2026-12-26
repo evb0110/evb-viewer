@@ -243,10 +243,22 @@ fn hold(files: &[&Path], slots: Option<Slots>, limit: Duration) -> io::Result<De
         app: app(files),
     };
     let since = Instant::now();
+    let left = |other: &Held| {
+        if other.holder.is_left() {
+            return Duration::ZERO;
+        }
+        // One that waits for every name can meet new writers for ever, so it waits only for its own limit then. In
+        // another app it cannot tell them apart either (`name_locks::Held::beat`).
+        let is_one = ours.slots.is_some() || other.slots.is_none();
+        let since = if is_one { since.max(other.beat) } else { since };
+        limit.saturating_sub(since.elapsed())
+    };
     let mut held = held();
-    while let Some(other) = held.iter().find(|other| other.meets(&ours)) {
-        let left = limit.saturating_sub(since.max(other.beat).elapsed());
-        if other.holder.is_left() || left.is_zero() {
+    while let Some(left) = (held.iter().filter(|other| other.meets(&ours)))
+        .map(left)
+        .min()
+    {
+        if left.is_zero() {
             return Err(name_locks::still_waits());
         }
         // Nothing tells when a holder is left behind.
@@ -391,5 +403,44 @@ impl Drop for ReadLease {
             // S6: the last holder released a file nothing names. A failure leaves it to recovery.
             let _ = super::fsio::remove(&self.path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As between two apps: `name_locks`.
+    #[test]
+    fn one_that_wants_every_name_is_refused_beside_a_writer_that_hangs() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().to_owned();
+        name_locks::begin(&state);
+        let [hangs, healthy, new] =
+            ["Hangs.pdf", "Healthy.pdf", "New.pdf"].map(|name| dir.path().join(name));
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let (holds, held) = std::sync::mpsc::channel();
+        let writer = thread::spawn(move || {
+            name_locks::begin(&state);
+            let _own = hold(&[&healthy], place::slots(&[&healthy]), Duration::ZERO).unwrap();
+            holds.send(()).unwrap();
+            let until = Instant::now() + Duration::from_secs(20);
+            while stopped.recv_timeout(Duration::from_millis(50)).is_err() {
+                beat();
+                if Instant::now() > until {
+                    return false;
+                }
+            }
+            true
+        });
+        held.recv().unwrap();
+        // The healthy one is the first that is found.
+        let hangs = hold(&[&hangs], place::slots(&[&hangs]), Duration::ZERO).unwrap();
+        assert!(hold(&[&new], None, Duration::from_secs(1)).is_err());
+        drop(hangs);
+        // Writers that get on can follow each other for ever.
+        assert!(hold(&[&new], None, Duration::from_secs(1)).is_err());
+        let _ = stop.send(());
+        assert!(writer.join().unwrap(), "it waited for the healthy one");
     }
 }

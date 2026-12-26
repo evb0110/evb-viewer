@@ -35,8 +35,8 @@ pub(super) const PATIENCE: Duration = reach::BRIEF;
 #[cfg(test)]
 pub(super) const PATIENCE: Duration = Duration::from_millis(500);
 
-/// How often a writer that gets on shows it (`Held::beat`).
-pub(super) const BEAT: Duration = Duration::from_millis(100);
+/// How often at most a writer that gets on shows it (`Held::beat`).
+pub(super) const BEAT: Duration = Duration::from_millis(250);
 
 #[cfg(not(test))]
 static STATE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
@@ -73,12 +73,17 @@ pub(super) fn state() -> Option<PathBuf> {
 
 /// The locks of one writer, until this is dropped or the process is gone. None before `begin`.
 #[derive(Default)]
-pub(super) struct Held(Vec<File>);
+pub(super) struct Held {
+    /// Taken by this writer alone.
+    own: Vec<File>,
+    /// The common one, while writers of other names hold it too.
+    shared: Option<File>,
+}
 
 impl Drop for Held {
     fn drop(&mut self) {
         // A fork in another thread can keep a file open until its exec, so closing it is not enough.
-        for file in &self.0 {
+        for file in self.own.iter().chain(&self.shared) {
             let _ = file.unlock();
         }
     }
@@ -86,9 +91,10 @@ impl Drop for Held {
 
 impl Held {
     /// Shows the other processes that this writer gets on: a large file can take longer than they wait. The time
-    /// of a lock says nothing else, and never that it is free.
+    /// of a lock says nothing else, and never that it is free. Nor is it changed on the shared one: another of its
+    /// holders can hang.
     pub(super) fn beat(&self) {
-        for file in &self.0 {
+        for file in &self.own {
             let _ = file.set_modified(SystemTime::now());
         }
     }
@@ -165,13 +171,17 @@ fn attempt(state: &Path, slots: Option<&Slots>) -> io::Result<Try> {
         Err(TryLockError::WouldBlock) => return Ok(busy(usize::MAX, &common)),
         Err(TryLockError::Error(error)) => return Err(error),
     }
-    let mut held = Held(vec![common]);
+    let mut held = Held::default();
+    match slots {
+        Some(_) => held.shared = Some(common),
+        None => held.own.push(common),
+    }
     for slot in slots.into_iter().flatten() {
         let Ok(file) = open(&state.join(FOLDER).join(format!("{slot:03x}"))) else {
             return Ok(Try::NoTable);
         };
         match file.try_lock() {
-            Ok(()) => held.0.push(file),
+            Ok(()) => held.own.push(file),
             Err(TryLockError::WouldBlock) => return Ok(busy(usize::from(*slot), &file)),
             Err(TryLockError::Error(_)) => return Ok(Try::NoTable),
         }
@@ -290,6 +300,33 @@ mod tests {
         let taken = take(slots.as_ref(), PATIENCE).unwrap();
         assert!(taken.is_some());
         writer.join().unwrap();
+    }
+
+    /// Many writers share the common lock. One that gets on says nothing of another one that hangs.
+    #[test]
+    fn one_that_wants_every_name_is_refused_beside_a_writer_that_hangs() {
+        let dir = tempfile::tempdir().unwrap();
+        begin(dir.path());
+        let slots = |name: &str| super::super::place::slots(&[Path::new(name)]);
+        let _hangs = testing::left(dir.path(), Path::new("Hangs.pdf"));
+        let Ok(Try::Held(healthy)) = attempt(dir.path(), slots("Healthy.pdf").as_ref()) else {
+            panic!("the name is not free");
+        };
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let writer = std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(20);
+            while stopped.recv_timeout(Duration::from_millis(50)).is_err() {
+                healthy.beat();
+                if Instant::now() > until {
+                    return false;
+                }
+            }
+            true
+        });
+        let refused = take(None, PATIENCE).err().unwrap();
+        assert_eq!(refused.kind(), io::ErrorKind::TimedOut);
+        let _ = stop.send(());
+        assert!(writer.join().unwrap(), "it waited for the healthy one");
     }
 
     /// A step that hangs has its own slots only, and nobody gets from them to the lock of all names.
