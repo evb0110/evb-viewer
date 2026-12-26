@@ -1030,6 +1030,8 @@ pub fn color_picker(
             div()
                 .id("color-picker-swatches")
                 .debug_selector(|| "color-picker-swatches".into())
+                .role(Role::RadioGroup)
+                .aria_label(labels.title.clone())
                 .track_focus(&grid_focus)
                 .flex()
                 .flex_col()
