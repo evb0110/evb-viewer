@@ -508,7 +508,14 @@ pub fn settle(
             && temp
                 .file_name()
                 .is_some_and(|name| replace::is_sibling_temp_name(&name.to_string_lossy()));
-        if ours {
+        if ours && record.is_installed() {
+            // The only name of these bytes, if another file took the destination's place since.
+            if fsio::is_proved_same_file(temp, destination)? {
+                staging_removed = fsio::remove(temp);
+            } else if fsio::entry(temp).is_ok() {
+                kept_originals.push(keep_original_beside(temp, destination)?);
+            }
+        } else if ours {
             // Its content decides where that is known: it can have changed with its size and time as they were.
             let is_staged = |found: &str| match &mut expected {
                 _ if published.is_none() => true,

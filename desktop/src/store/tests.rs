@@ -1011,6 +1011,129 @@ fn a_suggested_name_taken_before_a_crash_is_the_documents_own_file() {
     assert_eq!(fs::read(&suggested).unwrap(), concat(&[ORIGINAL, EDIT_A]));
 }
 
+/// Windows can keep the record for a moment after the Save. The file the user has just created must not be
+/// refused for it at the next start, while a protection written later counts.
+#[test]
+fn a_record_that_outlives_the_save_protects_nothing() {
+    let fixture = Fixture::new("record-stays");
+    let suggested = fixture.files.join("Scan.pdf");
+    let record = || signed::read(fixture.store.root(), "doc");
+    let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+    hooks::on("record-removal", || Err(io::Error::other(drill::Forced)));
+    assert_saved(&save_as(&mut doc, &suggested).unwrap());
+    drop(doc);
+    assert!(record().is_some());
+    // The second start cannot remove it either.
+    let mut doc = fixture.reopen();
+    hooks::clear();
+    append(&mut doc, EDIT_A);
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&suggested).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    drop(doc);
+    let mut doc = fixture.reopen();
+    assert!(record().is_none());
+    doc.protect_signed_original(&suggested).unwrap();
+    drop(doc);
+    let mut doc = fixture.reopen();
+    append(&mut doc, EDIT_B);
+    assert_eq!(save(&mut doc), SaveResult::NeedsSaveAs);
+    assert!(matches!(
+        save_as(&mut doc, &suggested),
+        Err(StoreError::SignedOriginal)
+    ));
+}
+
+/// The new file is there by a hard link, and another program holds the staging name.
+#[test]
+fn a_staging_name_that_stays_after_the_save_is_removed_later() {
+    for replaced in [false, true] {
+        let fixture = Fixture::new("staging-stays");
+        let suggested = fixture.files.join("Scan.pdf");
+        let mut doc = new_document_of_the_old_app(&fixture, &suggested);
+        for point in ["create-linked", "staged-removal"] {
+            hooks::on(point, || Err(io::Error::other(drill::Forced)));
+        }
+        assert_saved(&save_as(&mut doc, &suggested).unwrap());
+        hooks::clear();
+        assert_eq!(fixture.beside().len(), 2);
+        drop(doc);
+        if replaced {
+            let other = fixture.file("Other.pdf", EXTERNAL);
+            fs::rename(other, &suggested).unwrap();
+        }
+        let doc = fixture.reopen();
+        assert!(!doc.state().dirty);
+        if replaced {
+            // The staging name was the last one of the saved bytes.
+            assert_eq!(fixture.beside(), ["Scan (original).pdf", "Scan.pdf"]);
+            let kept = fixture.files.join("Scan (original).pdf");
+            assert_eq!(fs::read(kept).unwrap(), ORIGINAL);
+            assert_eq!(fs::read(&suggested).unwrap(), EXTERNAL);
+        } else {
+            assert_eq!(fixture.beside(), ["Scan.pdf"]);
+            assert_eq!(fs::read(&suggested).unwrap(), ORIGINAL);
+        }
+    }
+}
+
+/// 0.1.637 writes `rawPath` as the tab has it, and in `lookupPath` the folder as the disk spells it, without
+/// `\\?\`. It folds the file name only where another file showed that the folder ignores case.
+#[cfg(windows)]
+#[test]
+fn a_record_of_the_old_app_is_known_under_every_windows_spelling() {
+    let swap = |text: &str| -> String {
+        let swapped = text.chars().map(|c| {
+            if c.is_ascii_lowercase() {
+                c.to_ascii_uppercase()
+            } else {
+                c.to_ascii_lowercase()
+            }
+        });
+        swapped.collect()
+    };
+    for leaf in ["Neues Dokument.pdf", "neues dokument.pdf"] {
+        let fixture = Fixture::new("windows-record");
+        let folder = (fixture.files.join("Long Folder ".repeat(10).trim_end()))
+            .join("Second Folder ".repeat(10).trim_end());
+        fs::create_dir_all(&folder).unwrap();
+        let verbatim = fs::canonicalize(&folder).unwrap();
+        let folder = verbatim.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+        assert!(folder.len() > 260, "{folder}");
+        let raw = format!(r"{}\Neues Dokument.pdf", swap(folder));
+        let mut doc = new_document_of_the_old_app(&fixture, Path::new(&raw));
+        drop(doc);
+        let record = json!({
+            "version": 1, "rawPath": raw, "lookupPath": format!(r"{folder}\{leaf}"),
+            "realPath": null, "dev": null, "ino": null,
+        });
+        let path = fixture.store.root().join(signed::DIR).join("doc.json");
+        fs::write(path, record.to_string()).unwrap();
+        doc = fixture.reopen();
+        let target = PathBuf::from(format!(r"{folder}\Neues Dokument.pdf"));
+        let spellings = [
+            target.clone(),
+            PathBuf::from(&raw),
+            PathBuf::from(raw.replace('\\', "/")),
+            verbatim.join("NEUES DOKUMENT.PDF"),
+        ];
+        fs::write(&target, EXTERNAL).unwrap();
+        for spelling in &spellings {
+            let refused = save_as(&mut doc, spelling);
+            assert!(
+                matches!(refused, Err(StoreError::NameTaken)),
+                "{}: {refused:?}",
+                spelling.display()
+            );
+        }
+        assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
+        fs::remove_file(&target).unwrap();
+        assert_saved(&save_as(&mut doc, &spellings[1]).unwrap());
+        append(&mut doc, EDIT_A);
+        assert_saved(&save(&mut doc));
+        assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    }
+}
+
 /// A document that was opened from its file has that file in its manifest. So its original stays protected
 /// although the record was written while the drive was away.
 #[test]

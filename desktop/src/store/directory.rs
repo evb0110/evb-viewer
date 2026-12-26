@@ -276,8 +276,10 @@ fn open_rw(path: &Path) -> io::Result<File> {
 impl DocumentDirectory {
     fn blank(store: &Store, id: String, manifest: Manifest) -> Self {
         let dir = store.root.join(DOCUMENTS_DIR).join(&id);
+        let protected = signed::read(&store.root, &id)
+            .filter(|protected| !manifest.has_ended_protection(protected));
         Self {
-            protected: signed::read(&store.root, &id),
+            protected,
             id,
             root: store.root.clone(),
             dir,
@@ -487,6 +489,11 @@ impl DocumentDirectory {
         }
         let mut doc = Self::blank(store, id.into(), manifest);
         doc.recover(&names)?;
+        if signed::read(&doc.root, id)
+            .is_some_and(|record| doc.manifest.has_ended_protection(&record))
+        {
+            signed::clear(&doc.root, id);
+        }
         doc.resolve_linked_destination();
         // A draft of a version that did not check its repair has no record of the original to protect.
         if doc.protected.is_none()
@@ -1350,6 +1357,12 @@ impl DocumentDirectory {
     pub fn protect_signed_original(&mut self, path: &Path) -> Result<(), StoreError> {
         self.admit()?;
         let protected = signed::capture(path);
+        // On a volume without file ids it can equal a record that ended.
+        if self.manifest.has_ended_protection(&protected) {
+            let mut next = self.manifest.clone();
+            next.forget_ended_protection();
+            self.commit(next)?;
+        }
         signed::write(&self.root, &self.id, &protected)?;
         self.protected = Some(protected);
         Ok(())
@@ -1891,6 +1904,13 @@ impl DocumentDirectory {
                     ..self.manifest.clone()
                 };
                 next.acknowledge_publication(destination_text.clone(), published);
+                if save_as && let Some(protected) = &self.protected {
+                    next.end_protection(protected);
+                }
+                if let Some(left) = left_staged {
+                    let unsettled = next.unsettled.get_or_insert_default();
+                    unsettled.push(left.installed());
+                }
                 // The file is saved and the version before it may be gone, so a failure from here on only
                 // leaves the record for the next start: the Save still counts as done.
                 let acknowledged = acknowledged
@@ -2365,6 +2385,9 @@ impl DocumentDirectory {
             .destination
             .as_deref()
             .is_some_and(|destination| self.names_unproved_original(Path::new(destination)));
+        if created && let Some(protected) = &self.protected {
+            next.end_protection(protected);
+        }
         if next != manifest {
             self.commit(next)?;
         }

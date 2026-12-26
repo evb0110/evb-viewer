@@ -267,6 +267,17 @@ fn own(target: &Path) -> io::Result<()> {
     owned
 }
 
+/// As `same_file`, where the volume tells file ids. An error while either cannot be read.
+pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
+    let stat = super::witness::path_stat;
+    Ok(match (stat(left)?, stat(right)?) {
+        (Some(left), Some(right)) => {
+            left.ino != 0 && (left.dev, left.ino) == (right.dev, right.ino)
+        }
+        _ => false,
+    })
+}
+
 /// Whether two paths name one file (`isSameFile`), as a hard link or a move a crash cut short leaves them.
 pub fn same_file(left: &Path, right: &Path) -> bool {
     match (
@@ -384,9 +395,10 @@ pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
-        // The new file is whole. The caller settles what is left at the staging name.
+        // The new file is whole. The caller keeps a record of a staging name that stays.
         Ok(()) => {
-            let _ = retry_windows(|| fs::remove_file(source));
+            let _ = super::drill::point("create-linked")
+                .and_then(|()| retry_windows(|| fs::remove_file(source)));
             Ok(())
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),

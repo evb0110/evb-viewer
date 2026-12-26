@@ -7,8 +7,9 @@
 //! A damaged original whose repaired copy may lack pages is kept by the same record; the manifest tells
 //! which of the two it is.
 
-use super::{fsio, lease, witness};
+use super::{drill, fsio, lease, witness};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub const DIR: &str = "signed-originals";
@@ -135,19 +136,30 @@ pub fn write(root: &Path, id: &str, protected: &Protected) -> std::io::Result<()
     let Some(path) = record_path(root, id) else {
         return Ok(());
     };
-    let record = json!({
+    fsio::write_atomic(&path, &serde_json::to_vec(&encode(protected))?)
+}
+
+fn encode(protected: &Protected) -> Value {
+    json!({
         "version": 1,
         "rawPath": protected.raw_path,
         "lookupPath": protected.lookup_path,
         "realPath": protected.real_path,
         "dev": protected.dev.map(|dev| dev.to_string()),
         "ino": protected.ino.map(|ino| ino.to_string()),
-    });
-    fsio::write_atomic(&path, &serde_json::to_vec(&record)?)
+    })
+}
+
+/// Tells this record from any other one the document gets.
+pub fn mark(protected: &Protected) -> String {
+    witness::hex(&Sha256::digest(encode(protected).to_string()))
 }
 
 pub fn clear(root: &Path, id: &str) {
     if let Some(path) = record_path(root, id) {
-        let _ = fsio::remove(&path);
+        let removed = drill::point("record-removal").and_then(|()| fsio::remove(&path));
+        if let Err(error) = removed {
+            log::warn!("An obsolete protection record stays until the next open: {error}");
+        }
     }
 }
