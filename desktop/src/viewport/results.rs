@@ -28,10 +28,10 @@ use unicode_bidi::{BidiClass, bidi_class};
 /// `--app-search-virtual-group-row-height` and `--app-search-virtual-row-height`.
 const PAGE_ROW: f32 = 36.;
 const HIT_ROW: f32 = 100.;
-/// The list's inset on each side (`app-scroll-region--balanced`).
-const GUTTER: f32 = 15.;
 /// The icon beside the text of an empty panel.
 const EMPTY_ICON: f32 = 18.;
+/// The list's inset on each side (`app-scroll-region--balanced`).
+const GUTTER: f32 = 15.;
 /// Rows built beyond each edge of the list.
 const OVERSCAN: f32 = 400.;
 
@@ -353,7 +353,12 @@ fn recognize_text_button(
 impl Viewer {
     /// Everything below the query bar. The keyboard's row shows a ring while
     /// the list has the focus.
-    pub(super) fn search_results(&self, ring: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn search_results(
+        &self,
+        ring: bool,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let found = self.found().filter(|found| !found.query.text.is_empty());
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
@@ -402,14 +407,11 @@ impl Viewer {
             .filter(|_| !found.searching)
             .and_then(|coverage| incomplete_text(coverage, &strings));
         if !found.searching && !found.cancelled && found.results.is_empty() {
-            // Only OCR can find words in pages without any. DjVu and a PDF that takes no changes have none.
             let wordless = found.coverage.is_some_and(|coverage| coverage.wordless)
                 && incomplete.is_none()
-                && self.editable()
-                && self
-                    .document
-                    .as_ref()
-                    .is_some_and(|doc| matches!(doc.source, super::Source::Pdf(_)));
+                && Action::Reader(Command::Ocr)
+                    .state(self.focus_state(window, cx))
+                    .enabled;
             let hint = if wordless {
                 "searchResults.noTextHint"
             } else {
@@ -1179,6 +1181,12 @@ mod tests {
             button(cx, true, false, true).is_none(),
             "the search was stopped"
         );
+        view.update(cx, |viewer, _| viewer.set_editor_busy_for_test(true));
+        assert!(
+            button(cx, true, false, false).is_none(),
+            "a disabled OCR command cannot open the dialog"
+        );
+        view.update(cx, |viewer, _| viewer.set_editor_busy_for_test(false));
         let shown = button(cx, true, false, false).expect("the way to OCR");
         assert!(shown.top() >= cx.debug_bounds("search-status").unwrap().bottom());
         cx.simulate_click(shown.center(), gpui::Modifiers::none());

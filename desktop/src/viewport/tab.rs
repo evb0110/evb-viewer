@@ -2362,7 +2362,7 @@ impl Viewer {
             (
                 query,
                 self.search_step_buttons(cx),
-                self.results_element(ring, cx),
+                self.results_element(ring, window, cx),
             )
         });
         let notes = (panel == Panel::Annotations).then(|| {
