@@ -58,13 +58,13 @@ pub(crate) struct PdfAnnotationParseReply {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct PdfAnnotationParseNote {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recovery_data: Option<String>,
     pub(crate) page_index: u64,
-    pub(crate) object_number: u64,
-    pub(crate) generation_number: u64,
+    #[serde(flatten)]
+    pub(crate) location: PdfAnnotationParseLocation,
     pub(crate) name: String,
     pub(crate) author: Option<String>,
     pub(crate) created_at: Option<i64>,
@@ -73,7 +73,7 @@ pub(crate) struct PdfAnnotationParseNote {
     pub(crate) contents: String,
     pub(crate) color: Option<String>,
     pub(crate) open: bool,
-    /// Locked, read-only or grouped in the file: shown, never changed.
+    /// Locked, read-only, grouped or inline in the file: shown, never changed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) read_only: bool,
     pub(crate) replies: Vec<PdfAnnotationParseReply>,
@@ -81,7 +81,7 @@ pub(crate) struct PdfAnnotationParseNote {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
-pub(crate) enum PdfAnnotationParseForeignLocation {
+pub(crate) enum PdfAnnotationParseLocation {
     #[serde(rename_all = "camelCase")]
     Indirect {
         object_number: u64,
@@ -96,7 +96,7 @@ pub(crate) enum PdfAnnotationParseForeignLocation {
 pub(crate) struct PdfAnnotationParseForeign {
     pub(crate) page_index: u64,
     #[serde(flatten)]
-    pub(crate) location: PdfAnnotationParseForeignLocation,
+    pub(crate) location: PdfAnnotationParseLocation,
     pub(crate) name: String,
     pub(crate) subtype: String,
     pub(crate) reason: String,
@@ -106,17 +106,15 @@ pub(crate) struct PdfAnnotationParseForeign {
 impl PdfAnnotationParseForeign {
     pub(crate) fn object_number(&self) -> Option<u64> {
         match &self.location {
-            PdfAnnotationParseForeignLocation::Indirect { object_number, .. } => {
-                Some(*object_number)
-            }
-            PdfAnnotationParseForeignLocation::Inline { .. } => None,
+            PdfAnnotationParseLocation::Indirect { object_number, .. } => Some(*object_number),
+            PdfAnnotationParseLocation::Inline { .. } => None,
         }
     }
 
     pub(crate) fn inline_key(&self) -> Option<&str> {
         match &self.location {
-            PdfAnnotationParseForeignLocation::Inline { inline_key } => Some(inline_key.as_str()),
-            PdfAnnotationParseForeignLocation::Indirect { .. } => None,
+            PdfAnnotationParseLocation::Inline { inline_key } => Some(inline_key.as_str()),
+            PdfAnnotationParseLocation::Indirect { .. } => None,
         }
     }
 }
@@ -851,6 +849,44 @@ pub(crate) fn collect_parsed_annotations(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn parse_note_entry(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+    page_index: u64,
+    location: PdfAnnotationParseLocation,
+    name: String,
+    page_view: PdfRect,
+    page_rotation: i64,
+    force_read_only: bool,
+) -> std::result::Result<PdfAnnotationParseNote, String> {
+    if annotation_is_hidden(document, dict)? {
+        return Err("Note is hidden".to_string());
+    }
+    let read_only = force_read_only || annotation_is_restricted(document, dict)?;
+    let rect = read_annotation_rect(document, dict)?;
+    let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
+        .map_err(|error| error.to_string())?;
+    let contents = read_optional_annotation_text(document, dict, b"Contents")?.unwrap_or_default();
+    let color = read_annotation_color(document, dict);
+    let open = read_optional(document, dict, b"Open", Object::as_bool)?.unwrap_or(false);
+    Ok(PdfAnnotationParseNote {
+        recovery_data: None,
+        page_index,
+        location,
+        name,
+        author: read_optional_annotation_author(document, dict)?,
+        created_at: read_annotation_date(document, dict, b"CreationDate"),
+        modified_at: read_annotation_date(document, dict, b"M"),
+        position,
+        contents,
+        color,
+        open,
+        read_only,
+        replies: Vec::new(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn scan_page_annotations<F>(
     document: &impl PdfObjectSource,
     page: &ReadablePage,
@@ -876,8 +912,9 @@ where
         return Ok(());
     };
     for (slot_index, object) in annots.iter().enumerate() {
-        // Inline /Annots dictionaries have display identity only (never 0R0)
-        // and go straight to the foreign path before subtype/relationship dispatch.
+        // Inline /Annots dictionaries have display identity only (never 0R0).
+        // Comments (/Text and FreeText note markers) are shown read-only;
+        // every other inline subtype stays on the foreign path.
         if let Object::Dictionary(dict) = object {
             let subtype = annotation_subtype_name(document, dict);
             if subtype.eq_ignore_ascii_case("Popup") {
@@ -892,13 +929,39 @@ where
                 .filter(|candidate| !existing_names.contains(candidate))
                 .unwrap_or_else(|| inline_key.clone());
             existing_names.insert(name.clone());
-            on_entry(inline_foreign_entry(
-                page_index,
-                inline_key,
-                name,
-                subtype,
-                "Inline annotation dictionary is read-only",
-            ))?;
+            let kind = parsed_annotation_subtype(&subtype);
+            let is_note = (kind == "Text"
+                || kind == "FreeText"
+                    && is_free_text_note_marker(document, dict, page_view, page_rotation))
+                && matches!(classify_annotation_relationship(document, dict), Ok(None));
+            let entry = if is_note {
+                match parse_note_entry(
+                    document,
+                    dict,
+                    page_index,
+                    PdfAnnotationParseLocation::Inline {
+                        inline_key: inline_key.clone(),
+                    },
+                    name.clone(),
+                    page_view,
+                    page_rotation,
+                    true,
+                ) {
+                    Ok(note) => PdfAnnotationParseEntry::Note(note),
+                    Err(reason) => {
+                        inline_foreign_entry(page_index, inline_key, name, subtype, &reason)
+                    }
+                }
+            } else {
+                inline_foreign_entry(
+                    page_index,
+                    inline_key,
+                    name,
+                    subtype,
+                    "Inline annotation dictionary is read-only",
+                )
+            };
+            on_entry(entry)?;
             *entry_count = entry_count
                 .checked_add(1)
                 .ok_or("PDF annotation parse entry count overflow")?;
@@ -945,36 +1008,20 @@ where
             Err("Annotation is the primary of an annotation group".to_string())
         } else {
             match kind {
-                _ if is_note => (|| {
-                    if annotation_is_hidden(document, dict)? {
-                        return Err("Note is hidden".to_string());
-                    }
-                    let read_only = grouped || annotation_is_restricted(document, dict)?;
-                    let rect = read_annotation_rect(document, dict)?;
-                    let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
-                        .map_err(|error| error.to_string())?;
-                    let contents = read_optional_annotation_text(document, dict, b"Contents")?
-                        .unwrap_or_default();
-                    let color = read_annotation_color(document, dict);
-                    let open =
-                        read_optional(document, dict, b"Open", Object::as_bool)?.unwrap_or(false);
-                    Ok(PdfAnnotationParseEntry::Note(PdfAnnotationParseNote {
-                        recovery_data: None,
-                        page_index,
+                _ if is_note => parse_note_entry(
+                    document,
+                    dict,
+                    page_index,
+                    PdfAnnotationParseLocation::Indirect {
                         object_number: u64::from(object_id.0),
                         generation_number: u64::from(object_id.1),
-                        name: name.clone(),
-                        author: read_optional_annotation_author(document, dict)?,
-                        created_at: read_annotation_date(document, dict, b"CreationDate"),
-                        modified_at: read_annotation_date(document, dict, b"M"),
-                        position,
-                        contents,
-                        color,
-                        open,
-                        read_only,
-                        replies: Vec::new(),
-                    }))
-                })(),
+                    },
+                    name.clone(),
+                    page_view,
+                    page_rotation,
+                    grouped,
+                )
+                .map(PdfAnnotationParseEntry::Note),
                 "FreeText" => (|| {
                     if annotation_is_restricted(document, dict)? {
                         return Err("FreeText has visibility or edit restrictions".to_string());
@@ -1269,7 +1316,7 @@ fn foreign_entry(
 ) -> PdfAnnotationParseEntry {
     PdfAnnotationParseEntry::Foreign(PdfAnnotationParseForeign {
         page_index,
-        location: PdfAnnotationParseForeignLocation::Indirect {
+        location: PdfAnnotationParseLocation::Indirect {
             object_number: u64::from(object_id.0),
             generation_number: u64::from(object_id.1),
         },
@@ -1292,7 +1339,7 @@ fn inline_foreign_entry(
 ) -> PdfAnnotationParseEntry {
     PdfAnnotationParseEntry::Foreign(PdfAnnotationParseForeign {
         page_index,
-        location: PdfAnnotationParseForeignLocation::Inline { inline_key },
+        location: PdfAnnotationParseLocation::Inline { inline_key },
         name,
         subtype: if subtype.is_empty() {
             "Unknown".to_string()
