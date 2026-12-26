@@ -3316,6 +3316,115 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn linked_review_edits_keep_both_corrections_and_share_undo(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        let (pair, cx) = tab::tests::linked(cx, "review-linked-corrections");
+        let page = seeded_paragraphs_page(&["Helo Wold"]);
+        let (left, right, dir) = pair.read_with(cx, |pair, _| {
+            (pair.a.clone(), pair.b.clone(), pair.dir.clone())
+        });
+        for view in [&left, &right] {
+            view.update(cx, |viewer, cx| {
+                open_seeded_review(viewer, page.clone(), cx)
+            });
+        }
+        // Correct a different word of the same paragraph in each pane.
+        for (view, range, word) in [(&left, 0..4, "Help"), (&right, 5..9, "Word")] {
+            cx.update(|window, cx| {
+                assert_eq!(
+                    view.read(cx).review.active,
+                    None,
+                    "a peer edit does not select a paragraph"
+                );
+                let field = paragraph_fields(view.read(cx))[0].clone();
+                field.update(cx, |field, cx| {
+                    field.replace_text_in_range(Some(range), word, window, cx)
+                });
+            });
+            cx.run_until_parked();
+        }
+        let check = |cx: &App, text: &str, words: usize| {
+            for view in [&left, &right] {
+                let viewer = view.read(cx);
+                assert_eq!(paragraph_fields(viewer)[0].read(cx).text(), text);
+                let document = viewer.shared().unwrap().read(cx);
+                let correction = document.review.correction(&page).unwrap();
+                assert_eq!(correction["words"].as_array().unwrap().len(), words);
+            }
+        };
+        cx.read(|cx| check(cx, "Help Word", 2));
+        for (tool, expected, count) in [(Tool::Undo, "Help Wold", 1), (Tool::Redo, "Help Word", 2)]
+        {
+            left.update_in(cx, |viewer, window, cx| {
+                viewer.review_activate(tool, window, cx)
+            });
+            cx.run_until_parked();
+            cx.read(|cx| check(cx, expected, count));
+        }
+        left.update(cx, |viewer, cx| {
+            viewer.apply_review_direction(Choice::Rtl, cx)
+        });
+        cx.run_until_parked();
+        right.read_with(cx, |viewer, cx| {
+            assert_eq!(
+                paragraph_fields(viewer)[0].read(cx).direction,
+                BaseDirection::Rtl
+            );
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn applying_a_correction_locks_the_other_review_until_the_answer(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        let (pair, cx) = tab::tests::linked(cx, "review-linked-apply");
+        let page = seeded_paragraphs_page(&["Helo Wold"]);
+        let (left, right, dir) = pair.read_with(cx, |pair, _| {
+            (pair.a.clone(), pair.b.clone(), pair.dir.clone())
+        });
+        left.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx);
+            viewer.review_edit(&page, cx, |draft| {
+                draft.edit(0, "Help Wold".into(), Choice::Auto)
+            });
+        });
+        right.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx)
+        });
+        cx.run_until_parked();
+
+        // Admit Apply, then deliver input to the other view before the worker's answer.
+        left.update(cx, |viewer, cx| {
+            viewer.review_apply(Rc::new(page.clone()), cx)
+        });
+        cx.update(|window, cx| {
+            let viewer = right.read(cx);
+            let document = viewer.shared().unwrap().read(cx);
+            assert!(document.correcting);
+            assert!(viewer.review_tools(cx).contains(&(Tool::Undo, false)));
+            let field = paragraph_fields(viewer)[0].clone();
+            field.update(cx, |field, cx| {
+                assert!(field.is_read_only());
+                field.replace_text_in_range(Some(5..9), "Word", window, cx);
+                assert_eq!(field.text(), "Help Wold");
+            });
+        });
+        // The test document has no OCR layer. A refused correction releases both views.
+        cx.run_until_parked();
+        right.read_with(cx, |viewer, cx| {
+            let field = paragraph_fields(viewer)[0].clone();
+            assert!(!field.read(cx).is_read_only());
+            assert_eq!(
+                viewer.review_draft(&page, cx).paragraphs[0].text,
+                "Help Wold"
+            );
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn text_review_blocks_paragraph_edits_while_apply_is_in_flight(cx: &mut gpui::TestAppContext) {
         use gpui::EntityInputHandler;
 
