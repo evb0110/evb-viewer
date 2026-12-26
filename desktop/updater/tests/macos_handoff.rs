@@ -4,7 +4,6 @@
 use evb_updater::macos::{
     HANDOFF_SCHEMA, HELPER_EXECUTABLE, HELPER_IDENTIFIER, HandoffChannel, HandoffManifest, Journal,
     MOVE_FLAG, MacVerifier, Outcome, Phase, Recovery, fixture, obstacle, prepare_helper, recover,
-    report_launch,
 };
 use evb_updater::{Problem, PublisherPolicy, PublisherVerifier, Refusal, Updater};
 use fixture::acknowledge_launch;
@@ -308,19 +307,6 @@ impl Running {
     }
 }
 
-/// A client holds a proxy of the installed app open.
-fn proxy(target: &Path, argument: &str) -> Running {
-    let image = target.join("Contents/MacOS").join(HELPER_EXECUTABLE);
-    let image = if image.exists() {
-        image
-    } else {
-        target.join("Contents/MacOS/fixture")
-    };
-    let mut command = Command::new(image);
-    command.arg(argument).stdin(Stdio::piped());
-    Running(command.spawn().unwrap())
-}
-
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -425,103 +411,6 @@ fn a_version_that_ends_without_a_page_after_the_grace_period_is_replaced() {
     // The previous version ends itself if it finds the lock held.
     let launches = fs::read_to_string(case.stage.join("launches")).unwrap();
     assert_eq!(launches, "held\nfree\n");
-}
-
-const ELECTRON_PROXY: &str =
-    "/Applications/EVB Viewer.app/Contents/Resources/app.asar/scripts/evb-mcp-proxy.mjs";
-
-/// Both kinds of proxy are held open by another program before, during and after
-/// the update. A new one from the new version keeps nothing busy either.
-#[test]
-fn an_update_goes_on_beside_mcp_proxies_and_does_not_end_them() {
-    let case = runnable();
-    let mut before = [
-        proxy(&case.target, "--mcp-proxy"),
-        proxy(&case.target, ELECTRON_PROXY),
-    ];
-    let mut child = case.start("");
-    decide(&mut child, "commit");
-    case.wait_phase(Phase::Launched);
-    let _after = proxy(&case.target, "--mcp-proxy");
-    assert!(matches!(
-        acknowledge_launch(&case.stage, &case.target, NEW).unwrap(),
-        Recovery::Resolved(_)
-    ));
-    assert!(child.wait().unwrap().success());
-    assert_eq!(case.phase(), Phase::Installed);
-    case.version(&case.target, NEW);
-    for proxy in &mut before {
-        assert!(proxy.0.try_wait().unwrap().is_none());
-        // It still works, although its bundle is gone: it ends with its input.
-        drop(proxy.0.stdin.take());
-        assert!(proxy.0.wait().unwrap().success());
-    }
-}
-
-/// A proxy of the new version shows nothing about the app.
-#[test]
-fn a_proxy_of_a_version_that_ended_does_not_keep_it() {
-    let case = runnable();
-    let mut child = case.start("");
-    decide(&mut child, "commit");
-    case.wait_phase(Phase::Launched);
-    let _proxy = proxy(&case.target, "--mcp-proxy");
-    assert_eq!(child.wait().unwrap().code(), Some(11));
-    assert_eq!(case.phase(), Phase::RolledBack);
-    case.version(&case.target, OLD);
-}
-
-/// The proxy of the Electron edition that Next replaces.
-#[test]
-fn a_move_goes_on_beside_a_proxy_of_the_electron_app() {
-    let case = Case::moving();
-    let mut held = proxy(&case.target, ELECTRON_PROXY);
-    let mut child = case.start("");
-    decide(&mut child, "commit");
-    case.wait_phase(Phase::Launched);
-    assert!(matches!(
-        acknowledge_launch(&case.stage, &case.target, NEW).unwrap(),
-        Recovery::Resolved(_)
-    ));
-    assert!(child.wait().unwrap().success());
-    case.version(&case.target, NEW);
-    assert!(held.0.try_wait().unwrap().is_none());
-}
-
-#[test]
-fn an_app_with_a_worker_that_never_ends_opens_again_and_says_why() {
-    let case = runnable();
-    let _worker = Running::from(&case.target);
-    let mut child = case.start("");
-    decide(&mut child, "commit");
-    assert_eq!(child.wait().unwrap().code(), Some(10));
-    let journal = Journal::load(&case.stage).unwrap().unwrap();
-    assert_eq!(journal.phase, Phase::NotApplied);
-    case.version(&case.target, OLD);
-    let launches = fs::read_to_string(case.stage.join("launches")).unwrap();
-    assert_eq!(launches, "free\n");
-    let Recovery::Resolved(outcome) = fixture::recover(&case.stage).unwrap() else {
-        panic!("not settled")
-    };
-    assert_eq!(outcome.problem(), Some(Problem::StillRunning));
-}
-
-/// It has no page yet, or none to show, and the user quits it normally.
-#[test]
-fn a_version_that_reports_its_start_right_before_it_ends_stays() {
-    let case = runnable();
-    let mut child = case.start("");
-    decide(&mut child, "commit");
-    case.wait_phase(Phase::Launched);
-    let app = Running::from(&case.target);
-    assert!(report_launch(&case.stage, &case.target, NEW).unwrap());
-    drop(app);
-    assert!(child.wait().unwrap().success());
-    assert_eq!(case.phase(), Phase::Installed);
-    case.version(&case.target, NEW);
-    assert!(!case.stage.join("swap.app").exists());
-    // Nobody waits for it any more.
-    assert!(!report_launch(&case.stage, &case.target, NEW).unwrap());
 }
 
 /// The helper can be stopped between its last journal entry and the removal of

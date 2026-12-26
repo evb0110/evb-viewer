@@ -19,11 +19,10 @@ use std::{
 
 use super::limits::{MAX_MESSAGE_BYTES as MAX_MESSAGE, TOOL_CALL_TIMEOUT as TIMEOUT};
 
-/// Starts the stdio-to-loopback MCP proxy without Electron's
-/// `ELECTRON_RUN_AS_NODE=1` or `app.asar` path. The updater knows both forms.
-pub use evb_updater::mcp_proxy::NATIVE_ARG;
-use evb_updater::mcp_proxy::is_legacy_script;
-
+const SUFFIX: &str = "app.asar/scripts/evb-mcp-proxy.mjs";
+/// Native CLI argument that starts the stdio-to-loopback MCP proxy without
+/// Electron's `ELECTRON_RUN_AS_NODE=1` or `app.asar` path.
+pub const NATIVE_ARG: &str = "--mcp-proxy";
 const DEFAULT_PORT: &str = "38672";
 const MAX_BATCH: usize = 32;
 
@@ -39,7 +38,12 @@ pub fn recognized(args: &[OsString], run_as_node: Option<&OsStr>) -> bool {
     if run_as_node != Some(OsStr::new("1")) {
         return false;
     }
-    matches!(args, [script] if is_legacy_script(script))
+    let [script] = args else { return false };
+    let Some(script) = script.to_str() else {
+        return false;
+    };
+    let script = script.replace('\\', "/");
+    script == SUFFIX || script.ends_with(&format!("/{SUFFIX}"))
 }
 
 fn target(env: &dyn Fn(&str) -> Option<String>) -> Result<SocketAddr, String> {

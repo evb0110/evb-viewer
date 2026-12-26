@@ -423,6 +423,13 @@
       !endif
       ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $1
       ${if} $1 != 0
+        ; 603: there is no such process. Every other answer (604 to 608) is a failed look.
+        ${if} $1 != 603
+          StrCpy $7 "true"
+          !if "${UN}" == ""
+            StrCpy $evbHere "true"
+          !endif
+        ${endIf}
         ${ExitDo}
       ${endIf}
       IntOp $0 $0 + 1
@@ -436,6 +443,9 @@
       System::Call 'kernel32::Process32FirstW(p r1, p r2) i .r9'
       ${if} $9 = 0
         StrCpy $7 "true"
+        !if "${UN}" == ""
+          StrCpy $evbHere "true"
+        !endif
       ${endIf}
       ${DoWhile} $9 <> 0
         System::Call '*$2(i, i, i .r3, i, i, i, i, i, i, &w260 .r4)'
@@ -2353,7 +2363,15 @@
     ClearErrors
     Rename "$evbStage" "$INSTDIR"
     IfErrors 0 evbMoved
-    Rename "$evbGone" "$INSTDIR"
+    ; A shortcut can have opened the old version where it is now. Then it stays there:
+    ; the next try goes on from here, and else the record names it for the next setup.
+    Push "$evbGone"
+    Push "$evbGone"
+    Call evbRunsIn
+    Pop $R0
+    ${if} $R0 != "true"
+      Rename "$evbGone" "$INSTDIR"
+    ${endIf}
   ${endIf}
   evbHeld:
   ; A virus scanner can hold a file for a while.
@@ -2626,9 +2644,30 @@
   ${endIf}
 !macroend
 
+; The launcher starts setup as \\?\C:\... or \\?\UNC\server\... At sign-in Windows
+; uses up an entry with such a path and starts nothing. From here on the path is the
+; plain one, which holds fewer than 260 characters.
+!macro evbPlainPath
+  StrCpy $R0 $EXEPATH 4
+  ${if} $R0 == "\\?\"
+    StrLen $R0 $EXEPATH
+    ${if} $R0 >= 264
+      GetFullPathName /SHORT $EXEPATH $EXEPATH
+    ${endIf}
+    StrCpy $R0 $EXEPATH 8
+    ${if} $R0 == "\\?\UNC\"
+      StrCpy $EXEPATH $EXEPATH "" 8
+      StrCpy $EXEPATH "\\$EXEPATH"
+    ${else}
+      StrCpy $EXEPATH $EXEPATH "" 4
+    ${endIf}
+  ${endIf}
+!macroend
+
 ; Runs before setup decides on a scope or waits for another setup.
 !macro preInit
   !ifndef BUILD_UNINSTALLER
+    !insertmacro evbPlainPath
     ${GetParameters} $R0
     ClearErrors
     ${GetOptions} $R0 "--evb-unfinished" $R1

@@ -217,6 +217,42 @@ fn mutation_committed_before_directory_sync_failed_keeps_old_files() {
     assert_eq!(fixture.reopen().state().current, Some(current));
 }
 
+/// The new manifest got its name, and then neither the folder nor the file answers: nobody can say whether
+/// the change is there. A commit refused before that is proven to have changed nothing.
+#[test]
+fn a_change_the_disk_no_longer_shows_is_uncertain_and_a_refused_one_is_not() {
+    let fixture = Fixture::new("manifest-lost");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    // The first edit also takes in the original, a commit of its own.
+    append(&mut doc, EDIT_B);
+    let expected = doc.state().current.map(|current| current.id);
+    let change = || Mutation::new(Change::Append(EDIT_A));
+
+    hooks::on("commit", || Err(io::Error::other(drill::Forced)));
+    let refused = doc.mutate(expected, change());
+    hooks::clear();
+    assert!(matches!(refused, Err(StoreError::Io(_))), "{refused:?}");
+
+    let path = fixture.doc_dir().join(manifest::MANIFEST_NAME);
+    let (shown, away) = (path.clone(), path.with_extension("away"));
+    let hidden = away.clone();
+    hooks::on("atomic-directory-sync", move || {
+        fs::rename(&shown, &hidden)?;
+        Err(io::Error::other(drill::Forced))
+    });
+    let lost = doc.mutate(expected, change());
+    hooks::clear();
+    assert!(matches!(lost, Err(StoreError::Uncertain(_))), "{lost:?}");
+    let next = doc.mutate(expected, change());
+    assert!(matches!(next, Err(StoreError::Uncertain(_))), "{next:?}");
+    drop(doc);
+
+    fs::rename(away, path).unwrap();
+    let landed = fixture.reopen().state().current.map(|current| current.id);
+    assert_ne!(landed, expected, "the change had landed");
+}
+
 #[test]
 fn save_as_requires_the_document_format_before_committing_edits() {
     let fixture = Fixture::new("save-as-format");
@@ -2145,6 +2181,44 @@ fn long_names_are_saved_and_an_interrupted_save_finds_its_backup() {
             .join(format!("{}.pdf", "b".repeat(length - 4)));
         assert_saved(&save_as(&mut doc, &target).unwrap());
         assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    }
+}
+
+/// A volume that takes names of 143 bytes, as an encrypted home folder: what a Save has to keep gets a
+/// name that fits, and the next Save works.
+#[test]
+fn a_kept_original_gets_a_name_a_volume_with_short_names_takes() {
+    for name in [
+        format!("{}.pdf", "a".repeat(139)),
+        format!("{}.pdf", "я".repeat(69)),
+    ] {
+        let fixture = Fixture::new("short-names");
+        let pdf = fixture.file(&name, ORIGINAL);
+        let mut doc = fixture.open_from(&pdf);
+        append(&mut doc, EDIT_A);
+        hooks::names_up_to(143);
+        for (copy, end) in [" (original).pdf", " (original 2).pdf"]
+            .into_iter()
+            .enumerate()
+        {
+            // An interrupted Save left another program's version aside.
+            let displaced = super::publication::displaced_path(&pdf);
+            fs::write(&displaced, EXTERNAL).unwrap();
+            let saved = save(&mut doc);
+            assert!(matches!(saved, SaveResult::Saved { .. }), "{saved:?}");
+            assert!(!displaced.exists());
+            let kept: Vec<String> = fixture
+                .beside()
+                .into_iter()
+                .filter(|beside| beside.ends_with(end))
+                .collect();
+            assert_eq!(kept.len(), 1, "{:?}", fixture.beside());
+            assert!(kept[0].len() <= 143);
+            assert_eq!(fs::read(fixture.files.join(&kept[0])).unwrap(), EXTERNAL);
+            assert_eq!(fixture.beside().len(), copy + 2);
+            append(&mut doc, EDIT_B);
+        }
+        hooks::clear();
     }
 }
 

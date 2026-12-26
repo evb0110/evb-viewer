@@ -437,14 +437,16 @@ impl Viewer {
             return;
         };
         let session = &document.read(cx).ocr;
-        let Status::Finished(outcome) = &session.status else {
+        let Some((run, outcome)) = session
+            .run
+            .as_ref()
+            .and_then(|run| Some((run, run.outcome()?)))
+        else {
             return;
         };
         let report = format!(
-            "EVB Viewer OCR diagnostics\ncurrentPage={}\ntotalPages={}\nsettings={:?}\noutcome={outcome:?}",
-            self.page,
-            self.pages().len(),
-            session.settings,
+            "EVB Viewer OCR diagnostics\npages={:?}\nsettings={:?}\noutcome={outcome:?}",
+            run.pages, run.settings,
         );
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(report));
         if let Some(dialog) = self.ocr_dialog_mut() {
@@ -483,10 +485,11 @@ impl Viewer {
         let mut targets = Vec::new();
         match (&session.status, dialog.page) {
             (Status::Running(_), _) => {
+                // The first one is what Enter does in a window that was only opened to look.
+                targets.push(Act::Hide);
                 if !session.stopping {
                     targets.push(Act::Stop);
                 }
-                targets.push(Act::Hide);
             }
             (Status::Applying, _) => {
                 targets.push(Act::Hide);
@@ -1301,6 +1304,11 @@ impl Viewer {
                     )
                     .child(progress_caption),
                 );
+                footer_buttons.push(FooterAction::new(
+                    Act::Hide,
+                    ButtonKind::Ghost,
+                    t("common.hide"),
+                ));
                 if matches!(session.status, Status::Running(_)) {
                     body = body.child(
                         div()
@@ -1318,11 +1326,6 @@ impl Viewer {
                             .enabled(!session.stopping),
                     );
                 }
-                footer_buttons.push(FooterAction::new(
-                    Act::Hide,
-                    ButtonKind::Ghost,
-                    t("common.hide"),
-                ));
             }
             (
                 Status::Finished(outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. })),
@@ -2273,6 +2276,13 @@ mod tests {
         cx.refresh().unwrap();
         cx.run_until_parked();
         assert!(cx.debug_bounds("ocr-keep-reading").is_some());
+        // Enter in a window that was only opened to look must not throw the finished pages away.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(!view.read(cx).ocr_dialog_open());
+            assert!(!view.read(cx).ocr_document().unwrap().read(cx).ocr.stopping);
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2677,6 +2687,39 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("ocr-results-panel").is_some());
         assert!(cx.debug_bounds("ocr-results-warning").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A11.03: the report describes the run that failed, not what the dialog says since.
+    #[gpui::test]
+    fn copied_logs_name_the_settings_and_pages_of_the_run(cx: &mut gpui::TestAppContext) {
+        use crate::ocr::{chooser::Pages, run::Handle, session::Run};
+        let (dir, view, cx) = editable_tab("ocr-logs-of-the-run", cx);
+        cx.update(|_, cx| {
+            let doc = view.read(cx).ocr_document().unwrap();
+            doc.update(cx, |doc, _| {
+                doc.ocr.settings.languages = vec!["deu"];
+                let pages = Pages::Ranges(vec![(2, 3)]);
+                let run = Run::new(doc.ocr.settings.clone(), pages, Handle::default());
+                doc.ocr.begin(run.clone());
+                let outcome = Outcome::Failed {
+                    code: "engine".into(),
+                    outline: Outline::default(),
+                };
+                doc.ocr.end(&run, outcome);
+                doc.ocr.settings.languages = vec!["fra"];
+            });
+            view.update(cx, |viewer, cx| viewer.copy_ocr_logs(cx));
+        });
+        let report = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap();
+        assert!(
+            report.contains("deu") && !report.contains("fra"),
+            "{report}"
+        );
+        assert!(report.contains("[(2, 3)]"), "{report}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

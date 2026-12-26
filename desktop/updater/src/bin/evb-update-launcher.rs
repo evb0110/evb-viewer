@@ -42,6 +42,9 @@ fn run() -> ExitCode {
         return ExitCode::from(USAGE);
     };
     let outcome = run_handoff(staging, &WindowsPlatform, &updater, Timeouts::default());
+    if let evb_updater::windows::Outcome::RecoveryRequired { installer, .. } = &outcome {
+        evb_updater::windows::sys::show_recovery_notice(installer.as_deref());
+    }
     ExitCode::from(outcome.exit_code())
 }
 

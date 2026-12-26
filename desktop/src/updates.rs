@@ -3,6 +3,7 @@
 //! and mutation admission through the same owner. A worker can prepare a
 //! cancellable handoff. Only the owner can charge it and release it.
 
+use std::fs::{File, TryLockError};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -66,6 +67,16 @@ pub struct Settings {
     pub profile_dir: PathBuf,
     pub channel: Channel,
     pub cohort: Option<String>,
+    pub notices: Notices,
+}
+
+/// Shown on Linux while no app runs, in the language of the user.
+#[derive(Clone, Default)]
+pub struct Notices {
+    /// The system does not finish an installation.
+    pub still_installing: String,
+    /// It left a package that is not complete, or an app that does not start.
+    pub incomplete: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -117,6 +128,9 @@ pub enum Launch {
     Run(Box<Updates>),
     /// Exit before showing UI or counting an old-version startup.
     YieldToInstaller,
+    /// The same, but say so: Linux still replaces the package, perhaps long after
+    /// the app closed for it.
+    StillInstalling,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -258,6 +272,10 @@ trait Installer: Send + Sync {
         None
     }
     fn running(&self) -> bool;
+    /// Whether this app may not start yet, however long that takes.
+    fn still_installing(&self) -> bool {
+        false
+    }
     /// An app that an earlier installation took out of its place and could not
     /// put back. The next installation waits until the user has taken it.
     fn kept(&self) -> Result<Option<PathBuf>, String> {
@@ -268,11 +286,6 @@ trait Installer: Send + Sync {
     /// Reports that this version is usable, which can take seconds.
     fn confirm(&self, _running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
         Ok(None)
-    }
-    /// The part of [`Self::confirm`] that an app can still do while it quits:
-    /// it leaves the word, and an installer that waits or the next start acts on it.
-    fn report(&self, _running: &ReleaseTag) -> Result<(), String> {
-        Ok(())
     }
     fn prepare(
         &self,
@@ -466,11 +479,12 @@ impl Updates {
     /// and trust policy are all build inputs. Call once before the first window.
     pub fn start(settings: Settings) -> Launch {
         let profile = settings.profile_dir.clone();
+        let notices = settings.notices.clone();
         let mut launch = Self::assemble(
             compiled_admission(),
             settings,
             Updater::for_this_build,
-            || platform_installer(profile.clone()),
+            || platform_installer(profile.clone(), notices),
         );
         // On Linux the package manager replaces Next.
         if let Launch::Run(updates) = &mut launch
@@ -492,7 +506,13 @@ impl Updates {
                     .as_ref()
                     .is_some_and(|legacy| legacy.installation_applied)
             });
-            std::thread::spawn(move || remove_electron_updater(&caches, &profile, settled));
+            std::thread::spawn(move || {
+                #[cfg(windows)]
+                let keeps_setup = evb_updater::windows::setup_unfinished();
+                #[cfg(not(windows))]
+                let keeps_setup = false;
+                remove_electron_updater(&caches, &profile, settled, keeps_setup);
+            });
         }
         launch
     }
@@ -583,6 +603,9 @@ impl Updates {
         };
         let store = Arc::new(HealthStore::new(settings.profile_dir));
         let installer = installer();
+        if installer.as_ref().is_ok_and(|i| i.still_installing()) {
+            return Launch::StillInstalling;
+        }
         if store
             .pending_install_handoff(running.version(), INSTALL_HANDOFF_GRACE_MS, || {
                 installer.as_ref().is_ok_and(|i| i.running())
@@ -1302,14 +1325,6 @@ impl Updates {
         Some(Box::new(move || installer.confirm(&running)))
     }
 
-    /// Instead of [`Self::confirm_start`] in an app that quits before a usable page.
-    pub fn report_start(&self) -> Result<(), String> {
-        match &self.unconfirmed {
-            Some((installer, running)) => installer.report(running),
-            None => Ok(()),
-        }
-    }
-
     pub fn record_launch(&self) -> Option<Result<LaunchReport, HealthError>> {
         self.health
             .as_ref()
@@ -1355,9 +1370,12 @@ pub fn user_caches() -> Option<PathBuf> {
 /// Removes what the updater of the Electron app left behind, some hundred
 /// megabytes. The Windows setup also keeps a copy of itself there each time it
 /// runs. A file that is still in use goes at a later start, and an Electron
-/// version creates all of it again.
-fn remove_electron_updater(caches: &Path, profile: &Path, settled: bool) {
-    let _ = std::fs::remove_dir_all(caches.join("evb-viewer-updater"));
+/// version creates all of it again. `keeps_setup` leaves the setup that a cut
+/// update still runs from there, also for a later start.
+fn remove_electron_updater(caches: &Path, profile: &Path, settled: bool, keeps_setup: bool) {
+    if !keeps_setup {
+        let _ = std::fs::remove_dir_all(caches.join("evb-viewer-updater"));
+    }
     // The macOS installer can still be finishing the update that just started us.
     if settled {
         let _ = std::fs::remove_dir_all(caches.join("com.evb.viewer.ShipIt"));
@@ -1365,20 +1383,22 @@ fn remove_electron_updater(caches: &Path, profile: &Path, settled: bool) {
     let _ = std::fs::remove_file(profile.join(".updaterId"));
 }
 
-fn platform_installer(profile: PathBuf) -> Result<Arc<dyn Installer>, String> {
+fn platform_installer(profile: PathBuf, notices: Notices) -> Result<Arc<dyn Installer>, String> {
+    #[cfg(not(windows))]
+    let _ = profile;
+    #[cfg(not(target_os = "linux"))]
+    let _ = notices;
     #[cfg(windows)]
     {
         windows::for_this_process(profile)
     }
-    #[cfg(not(windows))]
-    let _ = profile;
     #[cfg(target_os = "macos")]
     {
         macos::for_this_process()
     }
     #[cfg(target_os = "linux")]
     {
-        linux::for_this_process()
+        linux::for_this_process(notices)
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
@@ -1419,25 +1439,40 @@ fn staging_name() -> &'static str {
 }
 
 /// Holds the staging lock and the handoff lock, which has one name on every
-/// system. `None` while a handoff has either. A lock file that does not exist
-/// was never taken.
+/// system. `None` while a handoff has either.
 fn handoff_locks(dir: &Path) -> Option<Vec<StageLock>> {
     let mut locks = Vec::new();
     for name in [STAGE_LOCK_FILE, evb_updater::windows::LOCK_FILE] {
-        match std::fs::File::open(dir.join(name)) {
-            Ok(file) => locks.push(StageLock::try_lock(file).ok()?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return None,
+        match lock(&dir.join(name)) {
+            Ok(lock) => locks.push(lock),
+            Err(error) if is_held(&error) => return None,
+            Err(_) => {}
         }
     }
     Some(locks)
 }
 
 fn lock_held(path: &Path) -> bool {
-    match std::fs::File::open(path) {
-        Ok(file) => StageLock::try_lock(file).is_err(),
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-    }
+    lock(path).is_err_and(|error| is_held(&error))
+}
+
+/// NFS gives an exclusive lock only to a file opened for writing. On a local
+/// disk a lock that somebody else holds is also seen without the right to write.
+fn lock(path: &Path) -> Result<StageLock, TryLockError> {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .open(path)
+        .or_else(|_| File::open(path))
+        .map_err(TryLockError::Error)?;
+    StageLock::try_lock(file)
+}
+
+/// Only an answer that somebody has the lock counts. A file that is missing or
+/// may not be opened, or a file system without locks, never gives that answer,
+/// and whoever waited for another one would wait for ever.
+fn is_held(error: &TryLockError) -> bool {
+    matches!(error, TryLockError::WouldBlock)
 }
 
 #[cfg(test)]

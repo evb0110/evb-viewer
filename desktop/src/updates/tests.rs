@@ -143,7 +143,6 @@ struct Probe {
     dir: PathBuf,
     releases: Arc<AtomicUsize>,
     confirmed: AtomicUsize,
-    reported: AtomicUsize,
     disk_full: AtomicBool,
     refuse: AtomicBool,
     previous: Mutex<Option<PreviousHandoff>>,
@@ -166,7 +165,6 @@ impl Probe {
             dir,
             releases: Arc::default(),
             confirmed: AtomicUsize::new(0),
-            reported: AtomicUsize::new(0),
             disk_full: AtomicBool::new(false),
             refuse: AtomicBool::new(false),
             previous: Mutex::default(),
@@ -182,6 +180,7 @@ impl Probe {
             profile_dir: self.root.path().to_owned(),
             channel: Channel::Nightly,
             cohort: None,
+            notices: Notices::default(),
         }
     }
 
@@ -241,12 +240,6 @@ impl Installer for Probe {
             return Err("no space left".into());
         }
         Ok(None)
-    }
-
-    fn report(&self, running: &ReleaseTag) -> Result<(), String> {
-        assert_eq!(running.version(), VERSION);
-        self.reported.fetch_add(1, Ordering::SeqCst);
-        Ok(())
     }
 
     fn prepare(
@@ -1027,28 +1020,6 @@ fn an_update_is_confirmed_only_when_asked_even_if_updates_are_unavailable() {
     }
 }
 
-/// What the app does when it quits before a usable page, such as minimised.
-#[test]
-fn normal_quits_without_a_page_are_no_failed_starts() {
-    let (probe, server) = (Probe::new(), feed());
-    let _commit = probe.store().commit_install(VERSION).unwrap();
-    for start in 0..5 {
-        *probe.previous.lock().unwrap() = Some(PreviousHandoff::Finalizing);
-        let app = probe.start(&server, VERSION);
-        assert!(
-            !matches!(
-                app.startup_report().unwrap().candidate,
-                CandidateStatus::Tracked(CandidateHealth::Failing { .. })
-            ),
-            "{start}"
-        );
-        app.report_start().unwrap();
-        assert_eq!(probe.reported.load(Ordering::SeqCst), start + 1);
-        app.record_launch().unwrap().unwrap();
-        app.record_clean_shutdown().unwrap().unwrap();
-    }
-}
-
 #[test]
 fn a_failed_confirmation_is_tried_again_without_a_restart() {
     let (probe, server) = (Probe::new(), feed());
@@ -1570,10 +1541,13 @@ fn only_the_files_of_the_electron_updater_are_removed() {
         fs::write(dir.join("file"), BYTES).unwrap();
     }
     fs::write(profile.join(".updaterId"), "id").unwrap();
-    remove_electron_updater(&caches, &profile, false);
+    // A setup that was cut runs from there again.
+    remove_electron_updater(&caches, &profile, false, true);
+    assert!(electron.join("pending").join("file").exists());
+    remove_electron_updater(&caches, &profile, false, false);
     assert!(!electron.exists() && !profile.join(".updaterId").exists());
     assert!(shipit.exists());
-    remove_electron_updater(&caches, &profile, true);
+    remove_electron_updater(&caches, &profile, true, false);
     assert!(!shipit.exists());
     assert!(native.join("file").exists() && profile.join("file").exists());
 }

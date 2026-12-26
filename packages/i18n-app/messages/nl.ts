@@ -17,13 +17,13 @@ export default {
                 layoutMode: 'Indeling: {value}',
                 binarization: 'Binarisatie: {value}',
                 normalizeIllumination: 'Belichting: {value}',
-                readingOrder: 'Leesrichting: {value}',
+                readingOrder: 'Leesvolgorde: {value}',
                 thickness: 'Z/W-drempel: {value}',
                 crop: 'Bijsnijden: {value}',
                 matchPageSize: 'Paginagrootte: {value}',
                 pageAlignment: 'Uitlijning: {value}',
                 marginsMm: 'Marges: L {left} / B {top} / R {right} / O {bottom} mm',
-                despeckleLevel: 'Vlekken verwijderen: {value}',
+                despeckleLevel: 'Vlekjes verwijderen: {value}',
                 autoDewarp: 'Kromming: {value}',
                 skipBlankPages: 'Lege pagina’s: {value}',
                 outputMode: 'Uitvoer: {value}',
@@ -57,7 +57,7 @@ export default {
             contentPlacement: 'Plaatsing van inhoud',
             contentPlacementFixedHint: 'Of kies een vaste positie',
             inkNeedsContentBoxes:
-                'Automatisch rechttrekken vervangt de gedetecteerde inhoud, dus de inktplaatsing valt terug op ‘boven, gecentreerd’.',
+                'Automatisch rechttrekken vervangt de gedetecteerde inhoud, dus de inktplaatsing valt terug op ‘Boven midden’.',
             resetDocument: {
                 confirm: 'Alles terugzetten naar de standaardwaarden?',
                 body: 'Alle instellingen en de eigen instellingen van elke pagina worden teruggezet naar de standaardwaarden. Dit kan niet ongedaan worden gemaakt.',
@@ -750,7 +750,7 @@ export default {
         resetProviderTitle: 'Provider herstellen',
         resetProviderConfirm: '{name} herstellen naar de standaardinstellingen?',
         deleteProviderTitle: 'Provider verwijderen',
-        deleteProviderConfirm: 'Providerinstantie {name} verwijderen?',
+        deleteProviderConfirm: 'Providerinstantie {name} verwijderen? De gesprekken ervan in deze app worden ook verwijderd.',
         accentColor: 'Accentkleur',
         clearAccentColor: 'Kleur wissen',
         runtime: 'Runtime',
@@ -1523,6 +1523,8 @@ export default {
         redo: 'Opnieuw',
         selectAll: 'Alles selecteren',
         find: 'Zoeken...',
+        findNext: 'Volgende zoeken',
+        findPrevious: 'Vorige zoeken',
         copy: 'Kopiëren',
         cut: 'Knippen',
         paste: 'Plakken',
@@ -1561,6 +1563,14 @@ export default {
         showLog: 'Logboek tonen',
         saveLog: 'Logboek opslaan…',
         logFileName: 'EVB Viewer Next-logboek',
+        guide: 'Handleiding voor EVB Viewer',
+        reportProblem: 'Probleem melden…',
+        troubleshooting: 'Probleemoplossing',
+        services: 'Voorzieningen',
+        hideApp: 'Verberg EVB Viewer Next',
+        hideOthers: 'Verberg andere',
+        showAll: 'Toon alles',
+        zoomWindow: 'Zoom',
         export: 'Exporteren',
     },
     dialogs: {
@@ -1656,7 +1666,7 @@ export default {
                 'Codex is niet binnen {seconds} seconden gestart. Het wacht misschien op het netwerk of op het vernieuwen van de aanmelding.',
             providerReported: '{provider} meldde: {detail}',
             statusTimeout: '{provider} heeft de statuscontrole niet binnen {seconds} seconden afgerond.',
-            providerFailureFallback: 'De aanbieder kon dit verzoek niet voltooien.',
+            providerFailureFallback: 'De provider kon dit verzoek niet voltooien.',
             modelListEmpty:
                 'De aanbieder heeft geen beschikbare modellen gemeld. Vernieuw de configuratie of controleer deze in Instellingen.',
             modelListUnavailable: 'Codex is gestart, maar de lijst met modellen is niet beschikbaar: {reason}',
@@ -2100,11 +2110,11 @@ export default {
         lettersUpper: 'Letters (A, B)',
         prefixOnly: 'Alleen voorvoegsel',
         rangeError: 'Voer één pagina (7) of een bereik (7-14) in.',
-        targetUnavailableRange: 'Doel niet beschikbaar: voer één pagina (7) of een bereik (7-14) in.',
+        targetUnavailableRange: 'Voer één pagina (7) of een bereik (7-14) in.',
         targetPages: "Doel: pagina's {range}.",
         targetSelectedPages: "Doel: geselecteerde pagina's {range}.",
         targetAllPages: "Doel: alle pagina's ({count}).",
-        targetUnavailableNonContiguous: 'Doel niet beschikbaar: selectie is niet aaneengesloten.',
+        targetUnavailableNonContiguous: 'Selecteer pagina’s die op elkaar volgen, zonder gaten.',
         targetNone: 'Doel: geen. Voer een bereik in of selecteer aaneengesloten miniaturen.',
         pageWord: plural({
             one: 'pagina',
@@ -2271,6 +2281,8 @@ export default {
         authorDescription: 'Wordt weergegeven als auteur bij plaknotities en opmerkingen.',
         suppressUnencryptedSaveNotice: 'Niet waarschuwen voordat de pdf-wachtwoordbeveiliging wordt verwijderd',
         suppressUnencryptedSaveNoticeDescription: 'Voor de opgeslagen pdf is het oorspronkelijke wachtwoord niet nodig.',
+        warnBeforeUnprotectedSave: 'Waarschuwen voordat een PDF zonder wachtwoord wordt opgeslagen',
+        warnBeforeUnprotectedSaveDescription: 'De app kan de wachtwoordbeveiliging bij het opslaan niet behouden.',
         penTablet: 'Tekentablet',
         penPressure: 'Pendruk',
         penPressureOff: 'Uit',
@@ -2295,17 +2307,17 @@ export default {
         viewerDefaults: 'Standaard viewerinstellingen',
         rememberDocumentView: 'Documenten opnieuw openen waar ik was gebleven',
         defaultZoom: 'Standaard zoom',
-        defaultViewMode: 'Standaard weergavemodus',
+        defaultViewMode: 'Standaard pagina-indeling',
         defaultScrollMode: 'Standaard scrollmodus',
         scrollContinuous: 'Doorlopend scrollen',
         scrollPageByPage: 'Pagina voor pagina',
-        tabMemoryPolicy: 'Geheugenbesparing voor tabbladen',
-        tabMemoryConservative: 'Behoudend',
-        tabMemoryAggressive: 'Agressief',
-        pdfSaveAs: 'PDF opslaan als',
-        optimizePdfOnSaveAs: 'Opgeslagen PDF’s optimaliseren',
-        optimizePdfOnSaveAsDescription:
-            'Voert bij Opslaan als een verliesloze herschrijving uit en behoudt deze alleen als de PDF geldig blijft en kleiner wordt.',
+        tabMemoryPolicy: 'Tabbladen op de achtergrond',
+        tabMemoryPolicyDescription: 'Vrijgegeven tabbladen hebben even nodig om weer te verschijnen.',
+        tabMemoryConservative: 'Gereedhouden (aanbevolen)',
+        tabMemoryAggressive: 'Hun geheugen direct vrijgeven',
+        pdfSaveAs: 'Opslaan',
+        optimizePdfOnSaveAs: 'Bestanden kleiner maken bij Opslaan als',
+        optimizePdfOnSaveAsDescription: 'Afbeeldingen behouden hun kwaliteit. Opslaan duurt langer.',
         defaultAnnotationColor: 'Standaard annotatiekleur',
         annotationColorLabel: 'Standaard annotatiekleur instellen op {color}',
         shortcuts: 'Sneltoetsen',
@@ -2315,11 +2327,12 @@ export default {
         updates: 'Updates',
         checkForUpdates: 'Controleren op updates',
         assistantPanel: 'EVB Assistant',
-        assistantPanelDescription: 'Schakel de assistent-zijbalk in de app in voor vragen over documenten.',
-        assistantPanelToggle: 'Assistent inschakelen',
+        assistantPanelDescription:
+            'Stel vragen over het geopende document. Vereist Codex, Claude of Pi op deze computer en uw eigen account, dat voor het gebruik betaalt. Pagina’s die nodig zijn voor een antwoord worden naar die provider gestuurd. Al het andere in EVB Viewer werkt zonder.',
+        assistantPanelToggle: 'Assistent tonen',
         assistantPanelStatusEnabled: 'Assistentpaneel is beschikbaar',
         assistantPanelStatusDisabled: 'Assistentpaneel is verborgen',
-        agentMcp: 'Externe MCP-server',
+        agentMcp: 'Andere AI-apps EVB Viewer laten gebruiken (MCP)',
         agentMcpDescription: 'Stel EVB Viewer-tools beschikbaar aan externe agents zoals Codex, Claude Code of Cursor op deze computer.',
         agentMcpEnable: 'Inschakelen',
         agentMcpDisable: 'Uitschakelen',
@@ -2398,13 +2411,13 @@ export default {
             'Download EVB Viewer. Uw geopende documenten, niet-opgeslagen wijzigingen, whiteboards en instellingen gaan mee.',
         successorReadyDescription: 'EVB Viewer opent met al uw werk en vervangt EVB Viewer Next.',
         successorOccupied: 'EVB Viewer is geopend. Sluit het en probeer het opnieuw.',
-        upToDateTitle: 'Je bent up-to-date',
-        upToDateDescription: 'Je hebt al de nieuwste versie ({version}).',
+        upToDateTitle: 'U bent up-to-date',
+        upToDateDescription: 'U hebt al de nieuwste versie ({version}).',
         noNewerVersionTitle: 'Geen nieuwere versie beschikbaar',
         noNewerVersionDescription: 'Er is geen nieuwere versie beschikbaar.',
         noNewerVersionWithLatestDescription: 'Er is geen nieuwere versie beschikbaar. Nieuwste gepubliceerde versie: {version}.',
         errorTitle: 'Update mislukt',
-        errorDescription: 'Kan updates niet controleren: {message}',
+        errorDescription: 'Kan de update niet voltooien: {message}',
         checkFailed: 'Het zoeken naar updates is mislukt, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         checkTimedOut: 'Het zoeken naar updates duurde te lang. Probeer het later opnieuw.',
         networkUnavailable:
@@ -2414,7 +2427,8 @@ export default {
             'De update kon niet worden gedownload, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         downloadStorageFailed:
             'De update kon niet worden opgeslagen, maar uw huidige versie blijft werken: maak schijfruimte vrij en probeer het opnieuw.',
-        installFailed: 'De update kon niet worden geïnstalleerd. Download de versie handmatig.',
+        installFailed:
+            'De update kon niet worden geïnstalleerd, maar uw huidige versie blijft werken. Zoek naar updates en probeer het opnieuw. Lukt het weer niet, installeer de versie dan zelf vanaf de website.',
         installNotConfirmed:
             'Na het aanvragen van de update is een andere versie gestart. De installatie is niet bevestigd. Probeer opnieuw bij te werken of download de versie handmatig.',
         installPermissionDenied:
@@ -2424,6 +2438,10 @@ export default {
             'De update is niet geïnstalleerd omdat het wachtwoord niet is geaccepteerd of het venster ervan is gesloten. Uw huidige versie blijft werken: probeer het opnieuw, of download de versie en installeer deze zelf.',
         noPasswordDialog:
             'Dit systeem heeft geen venster dat om het beheerderswachtwoord kan vragen, maar uw huidige versie blijft werken: download de nieuwe versie en installeer deze zelf.',
+        stillInstalling:
+            'De laatste update is niet voltooid: uw systeem is deze nog aan het installeren. Wacht een paar minuten en open de app dan opnieuw. Als dit niet eindigt, start u de computer opnieuw op.',
+        installIncomplete:
+            'De update is halverwege gestopt, dus de app gaat misschien niet meer open. Maak ruimte vrij als de schijf vol is. Open daarna een terminal en voer “sudo dpkg --configure -a” uit. Gaat de app nog steeds niet open, installeer deze dan opnieuw vanaf de website.',
         packagesBusy:
             'Een ander programma is op dit moment software aan het installeren, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw, of download de versie en installeer deze zelf.',
         dependenciesMissing:
@@ -2437,7 +2455,7 @@ export default {
         installUpdateFolder:
             'EVB Viewer mag niet schrijven in de map waarin updates worden bewaard, maar uw huidige versie blijft werken: vraag een beheerder om toegang tot die map, of download de nieuwe versie en installeer deze zelf.',
         installStillRunning:
-            'Een ander programma gebruikte de bestanden van de app nog, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: sluit programma’s die met EVB Viewer werken, zoals een AI-assistent, en probeer het opnieuw.',
+            'De app was nog niet helemaal afgesloten, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: probeer het opnieuw en start uw computer opnieuw op als het nog een keer gebeurt.',
         installUnverified:
             'De update kon niet worden gecontroleerd en is daarom niet geïnstalleerd, maar uw huidige versie blijft werken: zoek opnieuw naar updates.',
         installChanged:
@@ -2514,7 +2532,7 @@ export default {
         },
         recent: {
             load: 'Kan recente bestanden niet laden',
-            remove: 'Kan bestand niet verwijderen',
+            remove: 'Kan bestand niet uit de lijst verwijderen',
             clear: 'Kan recente bestanden niet wissen',
             notFoundTitle: 'Recent bestand is niet meer beschikbaar',
             notFoundDescription: '‘{name}’ is niet gevonden en is verwijderd uit recente bestanden',
@@ -2522,10 +2540,10 @@ export default {
         },
         file: {
             renderFailedDescription: 'De pagina kon niet worden weergegeven. Probeer het opnieuw.',
-            renderMemoryTiles: 'Door de geheugenlimiet konden beeldtegels niet worden geladen ({count}).',
-            renderUndrawnTiles: 'Sommige beeldtegels konden niet worden weergegeven ({count}).',
-            renderEngineSilent: 'De documentengine heeft niet geantwoord.',
-            renderIncomplete: 'De pagina is niet volledig weergegeven.',
+            renderMemoryTiles: 'Er is te weinig geheugen om deze pagina te tonen. Sluit andere tabbladen en probeer het opnieuw.',
+            renderUndrawnTiles: 'Delen van deze pagina konden niet worden weergegeven. Probeer het opnieuw.',
+            renderEngineSilent: 'Het duurt erg lang voordat deze pagina verschijnt. Wacht even en probeer het opnieuw.',
+            renderIncomplete: 'Deze pagina is niet volledig weergegeven. Probeer het opnieuw.',
             open: 'Kan bestand niet openen',
             openDescription: 'Het bestand kon niet worden geopend. „Details kopiëren” bevat de technische oorzaak.',
             unsupportedFileType: 'Niet-ondersteund bestandstype. EVB Viewer opent PDF-, DjVu- en afbeeldingsbestanden.',
@@ -2572,6 +2590,10 @@ export default {
                 'Een ander programma heeft deze PDF gewijzigd nadat EVB Viewer hem begon op te slaan, tijdens het opslaan of later, daarom is de versie van vlak voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze PDF juist, verwijder dan {path}. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
             failedSaveKeptOriginal:
                 'Het opslaan van deze PDF is mislukt nadat het bestand al was vervangen, daarom is de versie van voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze PDF juist, verwijder dan {path}. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
+            earlierVersionKept:
+                'Een eerdere versie van deze PDF is ernaast bewaard als {path}. Is deze PDF juist, dan kunt u {path} verwijderen. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
+            unclearVersionKept:
+                'Een eerdere versie van deze PDF, of van een PDF waarvan de naam alleen in hoofdletters verschilt, is bewaard als {path}. Vergelijk de bestanden voordat u {path} verwijdert. Deze melding komt bij elke opening van een van beide PDF’s terug totdat u die sluit.',
             browserStorageTitle: 'Browseropslag is niet beschikbaar',
             browserStorageDescription: '‘{name}’ is in het geheugen geopend, maar verschijnt niet opnieuw na herladen.',
             xfaFormUnsupportedTitle: 'XFA-formulier niet ondersteund',
@@ -2581,18 +2603,17 @@ export default {
                 'Deze PDF bevat dynamische XFA-formulierfuncties die EVB Viewer niet kan weergeven. Standaardformuliervelden blijven zichtbaar, maar dynamisch XFA-gedrag is niet beschikbaar.',
         },
         save: {
-            publicationUncertain:
-                'Het opslaan is mogelijk niet voltooid. Uw wijzigingen staan nog open. Controleer het bestand voordat u het opnieuw probeert.',
-            publicationNotWritten: 'Er is niets weggeschreven. Uw wijzigingen staan nog open.',
+            editsOpen: 'Uw wijzigingen staan nog open.',
+            publicationUncertain: 'Het opslaan is mogelijk niet voltooid. Controleer het bestand voordat u het opnieuw probeert.',
+            publicationNotWritten: 'Er is niets weggeschreven.',
             readingAnnotations: 'Wacht tot alle annotaties zijn ingelezen voordat u het bestand opslaat.',
             applyingOperation: 'Er worden nog wijzigingen toegepast. Probeer over een ogenblik opnieuw op te slaan.',
-            signedOriginal: 'Dit bestand is een ondertekend origineel. Kies een andere naam. Je wijzigingen staan nog open.',
-            incompleteOriginal:
-                'Dit bestand is beschadigd en bevat misschien nog pagina’s die hier ontbreken. Kies een andere naam. Je wijzigingen staan nog open.',
-            reservedTarget: 'Het bestand kan daar niet worden opgeslagen. Kies een andere map. Je wijzigingen staan nog open.',
+            signedOriginal: 'Dit bestand is een ondertekend origineel. Kies een andere naam.',
+            incompleteOriginal: 'Dit bestand is beschadigd en bevat misschien nog pagina’s die hier ontbreken. Kies een andere naam.',
+            reservedTarget: 'Het bestand kan daar niet worden opgeslagen. Kies een andere map.',
             chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
             noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',
-            reopenFailed: 'Het bestand is opgeslagen, maar kon niet opnieuw worden geopend. Uw wijzigingen staan nog open.',
+            reopenFailed: 'Het bestand is opgeslagen, maar kon niet opnieuw worden geopend.',
             savedWithoutRecovered:
                 'Opgeslagen, behalve herstelde wijzigingen in bladwijzers, paginalabels of de openingspagina. Deze PDF kon niet volledig worden gelezen. Deze wijzigingen blijven bewaard en bij de volgende start wordt het opnieuw geprobeerd.',
             savedWithoutLeftOut:
@@ -2625,22 +2646,33 @@ export default {
             diskFull: 'De schijf is vol. Maak ruimte vrij of gebruik ‘Opslaan als’ op een andere schijf.',
             writeFailed:
                 'Het bestand kon niet worden geschreven. Controleer de schrijfrechten en vrije schijfruimte, of sla het elders op.',
+            tooLarge: 'Deze PDF is te groot om door EVB Viewer te worden weggeschreven.',
+            fileChanged: 'Het bestand op schijf is gewijzigd sinds u het opende. Gebruik ‘Opslaan als’ om beide versies te bewaren.',
+            workingCopyGone:
+                'De tijdelijke kopie van het document is verwijderd, dus het kan niet worden opgeslagen. Open het bestand opnieuw.',
+            otherFailure: 'Opslaan is niet gelukt. Probeer Opslaan als in een andere map.',
             annotationIdentityTooLong:
                 'De identificatie van een geïmporteerde annotatie overschrijdt de UTF-8-limiet van {limit} bytes. Verwijder de annotatie of maak deze opnieuw in een andere PDF-editor en open de PDF daarna opnieuw. Uw wijzigingen blijven hier geopend.',
             nativeFailure: 'Uw wijzigingen konden niet in de PDF worden geschreven. Ze blijven hier geopend.',
             tooLargeForEdit:
                 "Deze pdf is te groot om er deze bewerking aan toe te voegen. Uw wijzigingen blijven hier geopend, maar 'Opslaan als' en 'PDF repareren en opslaan' lopen tegen dezelfde limiet aan, dus geen enkele manier van opslaan kan ze naar dit bestand schrijven.",
-            unencryptedTitle: 'Opslaan zonder wachtwoordbeveiliging?',
+            unencryptedTitle: 'Opslaan zonder het wachtwoord?',
             unencryptedDescription:
-                'Deze pdf is geopend met een wachtwoord of documentbeperkingen. Bij het opslaan wordt een onversleutelde kopie zonder wachtwoordbeveiliging gemaakt, en de afdruk-, kopieer- en wijzigingsbeperkingen van het document blijven niet behouden.',
-            unencryptedDontShowAgain: 'Deze waarschuwing niet meer tonen',
-            unencryptedContinue: 'Doorgaan',
+                'Deze PDF is beveiligd. De app kan die beveiliging niet behouden. Iedereen kan het opgeslagen bestand openen, afdrukken en kopiëren.',
+            unencryptedDontShowAgain: 'Niet meer vragen',
+            unencryptedContinue: 'Opslaan zonder wachtwoord',
+            unencryptedSaveCopy: 'Kopie opslaan…',
+            assistantRemovedTitle: 'Opslaan zonder de verwijderde pagina’s?',
+            assistantRemovedDescription: plural({
+                one: 'De assistent heeft sinds de laatste keer opslaan {count} pagina uit dit document verwijderd. Als u nu opslaat, verdwijnt die pagina ook uit het bestand. Als u annuleert, blijven het bestand en uw niet-opgeslagen wijzigingen zoals ze zijn.',
+                other: 'De assistent heeft sinds de laatste keer opslaan {count} pagina’s uit dit document verwijderd. Als u nu opslaat, verdwijnen die pagina’s ook uit het bestand. Als u annuleert, blijven het bestand en uw niet-opgeslagen wijzigingen zoals ze zijn.',
+            }),
         },
         export: {
             documentChanged:
                 'Het document is vóór het exporteren gewijzigd. Er is niets weggeschreven. Open het opnieuw en probeer het nog eens.',
-            images: 'Afbeeldingsexport mislukt',
-            multiPageTiff: 'TIFF-export mislukt',
+            images: 'Kan afbeeldingen niet exporteren',
+            multiPageTiff: 'Kan TIFF niet exporteren',
             alreadyRunning: 'Er wordt al geëxporteerd',
             permissionDenied: 'EVB Viewer mocht niet in die map schrijven. Kies een andere map of controleer de rechten van de map.',
             fileBusy: 'Een bestand in die map wordt gebruikt door een ander programma. Sluit dat programma en exporteer opnieuw.',
@@ -2682,14 +2714,14 @@ export default {
             noLanguages: 'Selecteer één OCR-taal',
             noValidPages: 'Geen geldige pagina’s geselecteerd',
             timeout: 'OCR-bewerking verlopen na 30 minuten',
-            start: 'Kan OCR-taak niet starten',
+            start: 'Kan OCR niet starten',
             noPdfData: 'Geen PDF-gegevens of -pad in antwoord',
             createSearchablePdf: 'Kan doorzoekbare PDF niet maken',
             changedReload:
                 'OCR-resultaten zijn niet toegepast omdat het document is gewijzigd. Laad het bestand opnieuw en voer OCR opnieuw uit.',
             noText: 'Geen OCR-tekst gevonden. Voer eerst OCR uit.',
             exportDocx: 'Kan DOCX niet exporteren',
-            cancel: 'OCR annuleren is mislukt',
+            cancel: 'Kan OCR niet annuleren',
             alreadyRunning: 'OCR wordt al uitgevoerd',
             disabled: 'OCR is momenteel niet beschikbaar',
             noDocument: 'Geen PDF geopend die geschikt is voor OCR',
@@ -2697,7 +2729,7 @@ export default {
             errorCode: {
                 invalidPayload: 'Het OCR-verzoek is ongeldig',
                 internal: 'OCR is onverwacht mislukt',
-                queueBackpressure: 'De OCR-wachtrij is vol',
+                queueBackpressure: 'Er wacht al een andere tekstherkenning. Start deze wanneer die klaar is.',
                 workerUnavailable: 'De OCR-worker is niet beschikbaar',
                 workerMessageError: 'De OCR-worker kon geen resultaat leveren',
                 toolsValidationFailed: 'OCR-tools zijn niet gereed',
@@ -2709,19 +2741,22 @@ export default {
             },
         },
         pageOps: {
+            unchanged: 'Het document is ongewijzigd.',
+            uncertain:
+                'EVB Viewer kan niet vaststellen of de laatste wijziging van de pagina’s is opgeslagen. Selecteer alle pagina’s en kies ‘Naar nieuwe PDF extraheren’ om te bewaren wat u ziet. Sluit daarna EVB Viewer af, start het opnieuw en controleer de pagina’s: als de wijziging er is, komt die terug als niet-opgeslagen werk.',
             prepare: 'Het document kon niet veilig worden voorbereid voor deze bewerking. Uw wijzigingen blijven hier geopend.',
             deleteAll: "Kan niet alle pagina's uit het document verwijderen",
             changed: "De pagina's zijn gewijzigd sinds ze zijn gekozen. Er is niets gedaan; kies de pagina's opnieuw.",
-            delete: "Kan pagina's niet verwijderen",
-            extract: "Kan pagina's niet extraheren",
-            rotate: "Kan pagina's niet draaien",
-            insert: "Kan pagina's niet invoegen",
-            insertFile: "Kan pagina's uit bestand niet invoegen",
+            delete: 'Kan pagina’s niet verwijderen',
+            extract: 'Kan pagina’s niet extraheren',
+            rotate: 'Kan pagina’s niet draaien',
+            insert: 'Kan pagina’s niet invoegen',
+            insertFile: 'Kan pagina’s uit bestand niet invoegen',
             dropCancelled: 'Het neerzetten is geannuleerd omdat de pagina’s zijn gewijzigd. Je kunt de bestanden opnieuw neerzetten.',
-            reorder: "Kan pagina's niet herordenen",
-            crop: "Pagina's bijsnijden mislukt",
-            removeCrop: 'Bijsnijden kon niet worden verwijderd',
-            equalizeSizes: "Formaat van pagina's kon niet worden aangepast",
+            reorder: 'Kan pagina’s niet verplaatsen',
+            crop: 'Kan pagina’s niet bijsnijden',
+            removeCrop: 'Kan bijsnijden niet verwijderen',
+            equalizeSizes: 'Kan formaat van pagina’s niet aanpassen',
         },
         annotation: {
             gone: 'Deze annotatie is niet meer aanwezig.',
@@ -2739,10 +2774,10 @@ export default {
             imageDamaged: 'Dit afbeeldingsbestand is beschadigd en kan niet worden geplaatst.',
             pictureUnwritable:
                 'De afbeelding op pagina {page} ({width} × {height} pixels) kan niet worden opgeslagen. Verwijder de afbeelding en sla opnieuw op. Uw andere wijzigingen blijven behouden.',
-            finishNote: 'Voltooi of annuleer eerst de notitie die je aan het schrijven bent.',
+            finishNote: 'Voltooi of annuleer eerst de notitie die u aan het schrijven bent.',
             finishPicture: 'Voltooi of annuleer eerst het plaatsen van de afbeelding.',
-            finishPageOperation: 'Rond de paginabewerking af voordat je een afbeelding plaatst.',
-            pictureKept: 'Het document is gewijzigd. Je afbeelding is bewaard.',
+            finishPageOperation: 'Rond de paginabewerking af voordat u een afbeelding plaatst.',
+            pictureKept: 'Het document is gewijzigd. Uw afbeelding is bewaard.',
             pictureLost:
                 'De herstelde afbeelding op pagina {page} staat niet meer in het bestand en er is geen kopie van over. Verwijder de afbeelding om de andere wijzigingen op te slaan.',
             documentNotEditable: 'Het document kan momenteel niet worden bewerkt.',
@@ -2785,6 +2820,7 @@ export default {
             }),
             sessionRestoreDescription:
                 'De tabbladen van uw vorige sessie konden niet opnieuw worden geopend. De herstelgegevens zijn bewaard.',
+            hearNoMore: 'Niet meer melden',
             documentLeftOut: 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan nog in {path}.',
             changesLeftOut:
                 'Sommige niet-opgeslagen wijzigingen konden niet worden gelezen. De andere zijn geopend en een volledige kopie is bewaard in {path}.',
@@ -2792,6 +2828,10 @@ export default {
             storeLeftOut:
                 'Een deel van het werk uit een eerdere sessie staat in een andere map. De app heeft het niet geopend. Het is bewaard in {path}.',
             folderLeftOut: 'Sommige herstelgegevens uit eerdere sessies konden niet worden gelezen. Ze zijn bewaard in {path}.',
+            keptOriginalsLeftOut:
+                'De lijst met eerdere PDF-versies die naast uw bestanden zijn bewaard, was beschadigd. De versies in die lijst kunnen er nog zijn. De beschadigde lijst is bewaard in {path}.',
+            versionLeftBehind:
+                'Het opslaan is in een eerdere sessie onderbroken. De versie van het bestand van vóór dat opslaan kan nog in de map {path} staan, in een verborgen bestand met .evb-replaced, .bak of .tmp in de naam. De app kon niet bepalen bij welk bestand die hoort.',
             protectionLeftOut:
                 'De registratie die een ondertekend bestand beschermt, was beschadigd. Bij het opslaan van dat document vraagt EVB Viewer om een nieuw bestand. De registratie is bewaard in {path}.',
             secretsNotCarried:
@@ -2802,7 +2842,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} is beschadigd of onvolledig. Er is een herstelde kopie geopend waarin pagina’s kunnen ontbreken. Sla deze op onder een nieuwe naam. Het originele bestand blijft ongewijzigd.',
             documentNotReopenedDescription:
-                '{fileName} liet de viewer stoppen tijdens het openen en is daarom niet opnieuw geopend. Je kunt het opnieuw openen via Recente bestanden.',
+                '{fileName} liet de viewer stoppen tijdens het openen en is daarom niet opnieuw geopend. U kunt het opnieuw openen via Recente bestanden.',
             unsavedWorkKeptDescription:
                 'De niet-opgeslagen wijzigingen in {fileName} konden niet worden geopend. Ze zijn niet verwijderd. Ze staan in {path} en de app probeert het bij de volgende start opnieuw.',
             openedAsLastSaved: 'Het document is geopend zoals het het laatst is opgeslagen.',
@@ -2819,6 +2859,10 @@ export default {
         settings: {
             load: 'Instellingen konden niet worden geladen',
             save: 'De instellingen konden niet worden opgeslagen. Probeer het opnieuw.',
+            refusalNotKeptTitle: 'Een privacykeuze is niet opgeslagen',
+            refusalNotKept:
+                'U hebt foutrapporten of de gebruikstelling uitgeschakeld, maar dit kon niet worden opgeslagen. Bij de volgende start kan het weer ingeschakeld zijn. Controleer de schrijfrechten en de vrije schijfruimte en probeer het opnieuw.',
+            quitAnyway: 'Toch afsluiten',
             storageFull: 'De opslag is vol. Maak ruimte vrij en probeer het opnieuw.',
             storageUnavailable: 'Toegang tot de opslag is geblokkeerd. Sta toegang toe en probeer het opnieuw.',
             recovered:

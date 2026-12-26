@@ -43,6 +43,13 @@ function Value($key, $name) { if (Test-Path -LiteralPath $key) { (Get-Item -Lite
 
 # /D must come last and takes no quotes.
 function Start-Setup($file, $arguments) { Start-Process -FilePath $file -ArgumentList $arguments -PassThru }
+# The launcher starts setup without the shell, by a path as Windows itself resolves it.
+function Start-Launched($file, $arguments) {
+    $file = $file -match '^\\\\' ? "\\?\UNC$($file.Substring(1))" : "\\?\$file"
+    $start = [Diagnostics.ProcessStartInfo]::new($file, $arguments)
+    $start.UseShellExecute = $false
+    [Diagnostics.Process]::Start($start)
+}
 function Invoke-Setup($file, $arguments, $expected = 0) {
     $process = Start-Setup $file $arguments
     $null = $process.Handle
@@ -104,6 +111,21 @@ function Assert-NoEntry($when) {
             Assert ($null -eq (Value $key $name)) "$when left $name in $key"
         }
     }
+}
+# Windows itself runs the entries, as in a session without Explorer. It treats their
+# paths as Explorer does at a sign-in: with \\?\ in front the entry goes and nothing starts.
+function Invoke-Entry($entry) {
+    Start-Process -FilePath "$env:SystemRoot\System32\runonce.exe" -ArgumentList '/AlternateShellStartup'
+    $repair = $null
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $repair -and $watch.Elapsed.TotalSeconds -lt 30) {
+        $found = Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%--evb-repair%'" | Select-Object -First 1
+        if ($found) { $repair = Get-Process -Id $found.ProcessId -ErrorAction SilentlyContinue }
+    }
+    Assert $repair "Windows did not start $entry"
+    $null = $repair.Handle
+    if (-not $repair.WaitForExit(180000)) { $repair.Kill($true); throw "The repair did not end: $entry" }
+    Assert ($repair.ExitCode -eq 0) "the repair ended with $($repair.ExitCode): $entry"
 }
 function Assert-Installed($folder, $when, $hive = 'HKCU:') {
     foreach ($name in 'EVB Viewer.exe', 'evb-engine.exe', 'vcruntime140.dll', 'Uninstall EVB Viewer.exe', 'resources\THIRD-PARTY-NOTICES.txt') {
@@ -246,7 +268,9 @@ public static class Client {
 
 $person = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 
+# Only from the new version: the old uninstaller deletes the files of the user.
 function Reset-Old {
+    Assert (Test-Path -LiteralPath (Join-Path $app 'evb-engine.exe')) 'the new version is not in place before the next step'
     Invoke-Setup (Join-Path $app 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$app"
     Assert-UserFiles $app 'The removal before the next step'
     Remove-Item -LiteralPath $app -Recurse -Force
@@ -258,7 +282,7 @@ function Reset-Old {
 # before, in this or another folder, must still be whole.
 function Stop-Setup($arguments, $folder, $kind, $installed = $folder) {
     $whole = Get-Whole $installed
-    $process = Start-Setup $Setup $arguments
+    $process = Start-Launched $Setup $arguments
     $parent, $filter = (Split-Path $folder), "$(Split-Path $folder -Leaf).$kind-*"
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $seen = $false
@@ -515,13 +539,20 @@ switch ($Part) {
         Write-Host "ok: update from $oldVersion"
 
         # Killed when the new folder, the repair entry and the moved old folder appear.
-        # The first and the last start from the old version.
-        foreach ($moment in 'new folder', 'entry', 'old folder') {
+        # The first and the last start from the old version. The setup lies on a drive, in
+        # a share, or so deep that Windows can start it at a sign-in only by its short name.
+        fsutil.exe 8dot3name set $root.Substring(0, 2) 0 | Out-Null
+        $deep = Join-Path $root ((@('deep' * 20) * 3 + 'setup.exe') -join '\')
+        New-Item -ItemType Directory -Force (Split-Path $deep) | Out-Null
+        Copy-Item -LiteralPath $Setup $deep
+        $share = "\\localhost\$($Setup.Replace(':', '$'))"
+        foreach ($case in ('new folder', $Setup), ('entry', $share), ('entry', $deep), ('old folder', $Setup)) {
+            $moment, $path = $case
             if ($moment -ne 'entry') {
                 Reset-Old
             }
             $whole = Get-Whole $app
-            $process = Start-Setup $Setup '--updated /S /currentuser'
+            $process = Start-Launched $path '--updated /S /currentuser'
             $watch = [Diagnostics.Stopwatch]::StartNew()
             $seen = $false
             while (-not $seen -and -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) {
@@ -546,9 +577,9 @@ switch ($Part) {
             # What Windows does at the next sign-in. Without the entry the user updates again.
             $entry = Value $runOnce "!$id-setup"
             if ($entry) {
-                Assert ($entry -match '^"(.+?)" (.+)$') "unexpected repair entry $entry"
-                Invoke-Setup $Matches[1] $Matches[2]
-                Remove-ItemProperty -LiteralPath $runOnce -Name "!$id-setup" -ErrorAction SilentlyContinue
+                Write-Host "entry: $entry"
+                Assert ($entry.Length -lt 260 -and $entry -match '^"([A-Z]:|\\\\localhost)\\[^?"]+" --evb-repair ') "unexpected repair entry $entry"
+                Invoke-Entry $entry
             } else {
                 Assert ($moment -eq 'new folder') "no repair entry at '$moment'"
                 Invoke-Setup $Setup '--updated /S /currentuser'
@@ -1429,11 +1460,14 @@ switch ($Part) {
             Assert ([Scanner]::Taken) 'no file of the new version was taken'
             Assert-Old "A setup that could not read $name at first"
             Write-Host "ok: the old version returns although $name was unknown"
+            # The uninstaller of the old version would delete the files of the user.
+            Invoke-Setup $Setup '--updated /S /currentuser'
+            Assert-Installed $app "The setup after an unknown $name"
+            Assert-UserFiles $app "The setup after an unknown $name"
         }
 
         # A cut between the two moves: no app is in its place, and somebody has opened the
         # native one in the folder set aside. It is not moved under the open app.
-        Invoke-Setup $Setup '--updated /S /currentuser'
         Stop-Setup '--updated /S /currentuser' $app 'old'
         $aside = Value "HKCU:\$record" Aside
         $known = Value "HKCU:\$record" OldApp

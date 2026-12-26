@@ -2,6 +2,7 @@
 //! keyboard. Labels and enabled states are projected on every render.
 use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
+use crate::bounded_json::shown;
 use crate::engine::XfaForm;
 use crate::shell::status::{Message as _, Voice};
 use crate::shell::{
@@ -2594,9 +2595,12 @@ impl Viewer {
             && matches!(
                 key,
                 "errors.save.originalChanged"
+                    | "errors.save.fileChanged"
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"
                     | "errors.save.fileBusy"
+                    | "errors.save.writeFailed"
+                    | "errors.save.otherFailure"
             )
             && !self.editor.busy()
             && self.shared().is_some()
@@ -2721,12 +2725,12 @@ impl Viewer {
             )
             .description(strings.text("updates.appliedDescription").to_owned())
             .lifetime(ToastLifetime::Default),
-            update::UpdateToastKind::RestartHeld { .. } => ToastItem::new(
+            update::UpdateToastKind::RestartHeld { refusal, .. } => ToastItem::new(
                 id,
                 ToastTone::Warning,
                 strings.text("updates.restartHeldTitle").to_owned(),
             )
-            .description(strings.text("updates.restartHeldDescription").to_owned())
+            .description(strings.text(update::held_description(refusal)).to_owned())
             .lifetime(ToastLifetime::Persistent),
             update::UpdateToastKind::Error {
                 key,
@@ -2756,10 +2760,6 @@ impl Viewer {
                         strings.text(label).to_owned(),
                         move |_, cx| update::perform(command, cx),
                     ));
-                }
-                // The app may have been away for minutes, so the reader need not be there.
-                if step == update::UpdateStep::Install {
-                    err = err.lifetime(ToastLifetime::Persistent);
                 }
                 err
             }
@@ -3085,6 +3085,7 @@ impl Viewer {
                     strings,
                 );
                 let tip = entry.original_path.clone();
+                let shown_path = shown(&tip).into_owned();
                 let open_path = std::path::PathBuf::from(&tip);
                 let remove_path = open_path.clone();
                 let reveal_target = recent_reveal_target(&tip, entry.unavailable());
@@ -3194,8 +3195,8 @@ impl Viewer {
                     .role(Role::Button)
                     .keyboard_control(theme)
                     .aria_label(format!("{name}  ·  {location}  ·  {opened}"))
-                    .aria_description(tip.clone())
-                    .app_tooltip(tip.clone(), "")
+                    .aria_description(shown_path.clone())
+                    .app_tooltip(shown_path.clone(), "")
                     .flex()
                     .flex_none()
                     .items_center()
@@ -3752,8 +3753,12 @@ impl Viewer {
                     );
                 Some(modal.into_any_element())
             }
-            Panel::ConfirmClose { .. } | Panel::ClearRecent | Panel::StopOcr(_) => {
-                let clear = matches!(dialog.panel, Panel::ClearRecent);
+            Panel::ConfirmClose { .. }
+            | Panel::ClearRecent
+            | Panel::AgentSave(_)
+            | Panel::StopOcr(_) => {
+                // Cancel and one answer that cannot be taken back.
+                let clear = matches!(dialog.panel, Panel::ClearRecent | Panel::AgentSave(_));
                 let stops_job = match &dialog.panel {
                     Panel::StopOcr(_) => true,
                     Panel::ConfirmClose { changes, .. } => changes.only_jobs(),
@@ -3805,6 +3810,7 @@ impl Viewer {
                             text(cx, "emptyState.clearHistoryConfirmAction"),
                         ],
                     ),
+                    Panel::AgentSave(question) => question.copy(cx),
                     _ => unreachable!(),
                 };
                 let row = |index: usize| {
@@ -3997,16 +4003,17 @@ fn recent_reveal_presentation(
     reveal_label: &str,
     unavailable_label: &str,
 ) -> (String, String, String) {
+    let path = shown(original_path);
     if recent_reveal_target(original_path, unavailable).is_some() {
         (
-            format!("{reveal_label}: {original_path}"),
-            original_path.to_owned(),
+            format!("{reveal_label}: {path}"),
+            path.clone().into_owned(),
             String::new(),
         )
     } else {
         (
-            format!("{unavailable_label}: {original_path}"),
-            original_path.to_owned(),
+            format!("{unavailable_label}: {path}"),
+            path.clone().into_owned(),
             unavailable_label.to_owned(),
         )
     }
@@ -5402,12 +5409,14 @@ mod tests {
             test_support::set_state(
                 StateSummary::Held {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );
             test_support::emit_toast(
                 UpdateToastKind::RestartHeld {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );
@@ -5452,22 +5461,6 @@ mod tests {
             let check_copy = check_err.copy_text.as_deref().expect("check error copy");
             assert!(check_copy.contains("release metadata refused: bad checksum"));
             assert_eq!(check_err.actions.len(), 1);
-
-            // An update that was not installed says so until the reader closes it.
-            test_support::emit_toast(
-                UpdateToastKind::Error {
-                    key: "updates.installStillRunning",
-                    version: Some("0.1.639".into()),
-                    reason: "worker.dll is still in use".into(),
-                    step: crate::application::update::UpdateStep::Install,
-                    occurred_at: "2026-12-23 11:05:00".into(),
-                    retry: Some(crate::application::update::Command::Check),
-                },
-                cx,
-            );
-            let blocked = Viewer::update_toast(false, cx).expect("blocked update toast");
-            assert_eq!(blocked.lifetime, ToastLifetime::Persistent);
-            assert_eq!(blocked.actions.len(), 1);
 
             test_support::set_state(
                 StateSummary::Available {

@@ -771,6 +771,47 @@ fn page_operation_keeps_view_and_store_in_step_after_directory_sync_fails() {
     assert_eq!(numbers(&reopened.lease_current().unwrap().path), ["2", "3"]);
 }
 
+/// The disk stops answering while the new manifest gets its name: the reader must not hear that nothing
+/// changed. Closing then keeps the changed pages if they are there, and only then.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_page_operation_the_disk_no_longer_shows_is_uncertain() {
+    use crate::store::{directory::DocumentDirectory, drill::testing};
+
+    for landed in [true, false] {
+        let mut check = check(&format!("page-manifest-lost-{landed}"), 4);
+        // The first operation gives the document its directory; undone, nothing is unsaved.
+        run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+        assert!(check.edits.undo());
+        let clean = {
+            let slot = check.edits.document.directory.lock().unwrap();
+            !slot.as_ref().unwrap().state().dirty
+        };
+        assert!(clean);
+        let store = check.edits.document.store.clone().unwrap();
+        let id = check.edits.directory_id().unwrap();
+        let folder = store.root().join("documents").join(&id);
+        let access = testing::lose_change(folder.join("manifest.json"), landed);
+        let lost = run(&mut check, PageOp::Delete { pages: vec![0] });
+        testing::clear();
+        assert_eq!(
+            lost.unwrap_err().user_reason,
+            Some(engine::UserReason::ChangeUncertain)
+        );
+        access();
+        check.edits.retire(false).unwrap();
+        assert_eq!(folder.exists(), landed);
+        if landed {
+            let reopened = DocumentDirectory::open(&store, &id).unwrap();
+            assert!(reopened.state().dirty);
+            assert_eq!(
+                numbers(&reopened.lease_current().unwrap().path),
+                ["2", "3", "4"]
+            );
+        }
+    }
+}
+
 /// As above for Undo and Redo of a page change, which restore a kept revision.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
@@ -1139,6 +1180,128 @@ fn an_ocr_result_read_before_a_page_operation_is_refused() {
     );
     assert_eq!(rotations(&current(&check)), [0, 0, 0]);
     assert_eq!(fs::read(&check.source).unwrap(), check.original);
+}
+
+/// macOS writes the date of the last use on a file just after it handed the file to the app: the time of the
+/// last change moves, and nothing that is made for the file may take that for another version.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_converted_pdf_that_the_system_touches_keeps_all_that_is_made_for_it() {
+    use crate::{
+        application::grant::Grant,
+        output,
+        store::witness,
+        workspace::recent::{ReadingView, Recent},
+    };
+    let touch = |path: &Path| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let before = witness::approval(path).unwrap();
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(file.metadata().unwrap().modified().unwrap())
+            .unwrap();
+        drop(file);
+        assert_ne!(witness::approval(path).unwrap(), before);
+    };
+    let mut check = check_pdf("converted-touched", |pdf| {
+        let djvu = pdf.with_extension("djvu");
+        let fixture = "../tests/fixtures/djvu/sources/searchable-mixed-dpi.djvu";
+        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture), &djvu).unwrap();
+        let source = output::Source {
+            grant: Grant::acquire(djvu.clone()).unwrap(),
+            destination: djvu,
+            lease: None,
+            edits: None,
+            components: Some(Arc::default()),
+            total: 2,
+            owner: 23,
+            store: Store::open(&pdf.with_extension("profile")).unwrap(),
+        };
+        let export = output::Export {
+            format: output::Format::Pdf,
+            pages: vec![1, 2],
+            conversion: output::Conversion::CompactBalanced,
+            bookmarks: true,
+        };
+        let strings = crate::shell::catalog::Strings::default();
+        let chosen = export.choose(&source, pdf, &strings).unwrap();
+        let stop = crate::jobs::Stop::default();
+        let made = export.run(&source, chosen, &stop, &strings, &mut |_, _| {});
+        assert!(matches!(made, output::Outcome::Saved { .. }));
+        // The conversion itself is done with the file when it opens.
+        let opened = Grant::acquire(pdf.to_owned()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert_eq!(witness::approval(pdf).unwrap().unwrap(), opened.version());
+    });
+    let opened = Grant::acquire(check.source.clone()).unwrap();
+
+    let place = ReadingView {
+        current_page: 2,
+        page_count: 2,
+        zoom: 1.5,
+        zoom_mode: "custom".into(),
+        view_mode: "single".into(),
+        continuous_scroll: true,
+        view_rotation: 0,
+        anchor: None,
+    };
+    let mut recent = Recent::load(None, true).unwrap();
+    recent.opened(&check.source).unwrap();
+    touch(&check.source);
+    assert!(opened.recheck().is_ok());
+    assert!(
+        recent
+            .remember(&check.source, &opened.fact(), place)
+            .unwrap()
+    );
+    touch(&check.source);
+    assert!(Recent::view(recent.entries(), &check.source).is_some());
+
+    // Recognized text, then another page order, then a note, each after one more touch.
+    let basis = check.edits.ocr_basis().unwrap();
+    let candidate = check.source.with_file_name("converted-candidate.pdf");
+    fs::copy(&basis.input, &candidate).unwrap();
+    touch(&check.source);
+    let read = Default::default();
+    check
+        .edits
+        .adopt_ocr(&basis, &check.revision, &candidate, &read, &|| false)
+        .unwrap();
+    touch(&check.source);
+    run(
+        &mut check,
+        PageOp::Rotate {
+            pages: vec![1],
+            angle: 90,
+        },
+    )
+    .unwrap();
+    let pages = boxes(&check);
+    check
+        .edits
+        .highlight(0, pages[0], &[[30., 125., 90., 125., 30., 95., 90., 95.]])
+        .unwrap();
+    touch(&check.source);
+    let saved = check.edits.save(None, &check.revision, &pages).unwrap();
+    assert_eq!(saved, super::Saved::Done);
+    let turned = rotations(&check.source);
+    assert_eq!(turned[1], 90);
+    let notes = |path: &Path| PilotEdit::read_annotations(path).unwrap().len();
+    assert_eq!(notes(&check.source), 1);
+
+    touch(&check.source);
+    check
+        .edits
+        .highlight(0, pages[0], &[[30., 85., 90., 85., 30., 55., 90., 55.]])
+        .unwrap();
+    let copy = check.source.with_file_name("converted-copy.pdf");
+    let pages = boxes(&check);
+    let saved = check
+        .edits
+        .save(Some(&copy), &check.revision, &pages)
+        .unwrap();
+    assert_eq!(saved, super::Saved::Done);
+    assert_eq!((notes(&check.source), notes(&copy)), (1, 2));
+    assert_eq!(rotations(&copy), turned);
 }
 
 /// The opening destination follows its page through a deletion and a move, and Undo brings it back.
@@ -3360,7 +3523,7 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
     doc.edits.import_metadata(initial_meta.clone());
 
     // Page edit first: rotate page 0 by 90 degrees (must end at 90, never applied twice).
-    assert_eq!(
+    assert!(matches!(
         run(
             &mut doc,
             PageOp::Rotate {
@@ -3369,10 +3532,8 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
             },
         )
         .unwrap(),
-        Paged::Done {
-            text_lost: Vec::new(),
-        }
-    );
+        Paged::Done { text_lost, .. } if text_lost.is_empty()
+    ));
     let pages = boxes(&doc);
 
     // Bookmarks, page labels, and opening page in the same save.
@@ -5030,4 +5191,27 @@ fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
             }
         }
     }
+}
+
+/// A06.03: the engine of an extraction is one of the supervisor's jobs, so Quit and Cancel reach it.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
+    use crate::jobs::{self, Stop};
+    let check = check("extract-supervised", 3);
+    let chosen = check.source.with_file_name("extract-supervised-out.pdf");
+    let supervisor = jobs::app().unwrap();
+    // A quitting supervisor admits nothing: an extraction outside it would still write.
+    assert!(supervisor.stop_all(false, std::time::Instant::now()));
+    let extract = || {
+        let source = output_source(&check);
+        let copy = source.choose_copy(chosen.clone(), &Default::default())?;
+        source.extract(vec![0], copy, &Default::default(), &Stop::default())
+    };
+    assert_eq!(extract().unwrap_err().code, "shutting-down");
+    assert!(!chosen.exists());
+    supervisor.reopen();
+    extract().unwrap();
+    assert_eq!(engine::read_page_sizes(&chosen).unwrap().page_count, 1);
+    assert_eq!(supervisor.running(), 0);
 }

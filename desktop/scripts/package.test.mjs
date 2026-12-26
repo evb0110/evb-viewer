@@ -201,6 +201,7 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
             'Rename "$INSTDIR" "$evbGone"',
             'Rename "$evbStage" "$INSTDIR"',
             'IfErrors 0 evbMoved',
+            'Push "$evbGone"\n    Push "$evbGone"\n    Call evbRunsIn\n    Pop $R0\n    ${if} $R0 != "true"',
             'Rename "$evbGone" "$INSTDIR"',
             'evbStop:\n  !insertmacro evbEndSetup\n',
             'evbMoved:',
@@ -781,6 +782,21 @@ test('where the first repair command has room, the second has too', () => {
     }
 });
 
+// At a sign-in Windows uses up an entry with such a path and starts nothing.
+test('setup takes the prefix of the launcher off its own path before it does anything else', () => {
+    for (const { evbPlainPath, preInit } of setupMacros()) {
+        assert.match(preInit, /^\s*!ifndef BUILD_UNINSTALLER\n\s*!insertmacro evbPlainPath\n/u);
+        inOrder(evbPlainPath, [
+            '${if} $R0 == "\\\\?\\"',
+            '${if} $R0 >= 264\n      GetFullPathName /SHORT $EXEPATH $EXEPATH',
+            '${if} $R0 == "\\\\?\\UNC\\"',
+            'StrCpy $EXEPATH $EXEPATH "" 8',
+            'StrCpy $EXEPATH "\\\\$EXEPATH"',
+            'StrCpy $EXEPATH $EXEPATH "" 4',
+        ]);
+    }
+});
+
 test('setup ends only an MCP proxy of its own app, and only when nothing else runs', () => {
     const languages = setupLanguages();
     // The two starts that the app itself takes for a proxy.
@@ -789,6 +805,13 @@ test('setup ends only an MCP proxy of its own app, and only when nothing else ru
     const legacy = `\\${proxy.match(/SUFFIX: &str = "([^"]+)"/u)[1].replaceAll('/', '\\')}`;
     for (const macros of setupMacros()) {
         const running = macros.evbClearFunctions.match(/Function \$\{UN\}evbIsRunning[\s\S]*?FunctionEnd/u)[0];
+        // A failed look at the processes means open, also for the folders asked about.
+        const open = (indent) => `\n${indent}!if "\${UN}" == ""\n${indent}  StrCpy $evbHere "true"\n${indent}!endif\n`;
+        inOrder(running, [
+            '${nsProcess::FindProcess}',
+            `\${if} $1 != 603\n          StrCpy $7 "true"${open(' '.repeat(10))}`,
+            `\${if} $9 = 0\n        StrCpy $7 "true"${open(' '.repeat(8))}`,
+        ]);
         inOrder(running, [
             'OpenProcess(i 0x101001, i 0, i r3) p .r5',
             'QueryFullProcessImageNameW(p r5',

@@ -40,7 +40,7 @@ mod scrollbar;
 mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
-pub(crate) use controls::{ChoiceRow, RestartState};
+pub(crate) use controls::{AgentSaveAnswer, ChoiceRow, RestartState};
 pub(crate) use export::text_lost_in_files;
 pub(crate) use reader::Readers;
 mod tab;
@@ -1861,6 +1861,7 @@ impl Viewer {
         // its lost request. Other views keep their queued work.
         let restarted = document.session.process_id() != 0;
         if !restarted {
+            self.health.start_refused = Some(self.generation);
             self.editor
                 .feedback_key_with_detail("common.pageRenderFailed", why.to_owned());
         }
@@ -2871,6 +2872,19 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        if event.keystroke.key == "escape"
+            && self.editor.composing_sticky_note()
+            && let Some(note) = self.editor.draft_focus(cx)
+        {
+            // Text beside the open note was selected: Escape leaves it and returns to the note.
+            if let Some(document) = &mut self.document {
+                document.text.clear();
+            }
+            window.focus(&note, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // Local text and composition never enter the document shortcuts or log.
         let modifiers = event.keystroke.modifiers;
         if self.editor.composing()
@@ -3738,7 +3752,10 @@ impl Viewer {
             // A reply for the old plan raced an edit. Prepare the next frame first.
             return;
         }
-        if document.session.process_id() == 0 {
+        // A request starts a process again, but not over and over for the same plan.
+        if document.session.process_id() == 0
+            && (!document.session.answers() || self.health.start_refused == Some(generation))
+        {
             return;
         }
         // SB-T4: expire any thumbnail render that exceeded the 30 s timeout.
@@ -5457,7 +5474,7 @@ impl Render for Viewer {
                     if viewer.is_combine_page() {
                         viewer.combine_add_paths(paths.paths().to_vec(), cx);
                     } else {
-                        application::submit(paths.paths().to_vec(), cx);
+                        cx.emit(TabEvent::Dropped(paths.paths().to_vec()));
                     }
                 }
             }))
@@ -6745,6 +6762,40 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// With full memory a new view process can be refused for a while.
+    #[gpui::test]
+    fn retry_asks_a_reader_without_a_process_which_the_same_plan_asked_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("refused-start", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+        view.update(cx, |viewer, cx| {
+            let document = viewer.document.as_mut().unwrap();
+            let id = document.id;
+            document.reader =
+                reader::Reader::stopped(document.grant.clone(), document.pages.clone(), wake);
+            document.session = document.reader.subscribe().0;
+            let refused = Error::new("io", "Cannot allocate memory");
+            viewer.reply(id, None, Err(refused), None, cx);
+        });
+        let asked = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(300));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let document = view.read(cx).document.as_ref().unwrap();
+                document.reader.active_requests()
+            })
+        };
+        assert_eq!(asked(cx), 0, "the same plan");
+        view.update(cx, |viewer, cx| viewer.retry_render(cx));
+        assert!(asked(cx) > 0, "Retry");
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn a_page_with_a_cut_picture_is_painted_and_says_so(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = tab::tests::editable_tab("cut-picture", cx);
@@ -7793,6 +7844,14 @@ mod tests {
         let length = word.encode_utf16().count();
         let (dir, view, cx) = tab::tests::editable_tab("held-turn-marks", cx);
         let mut generation = 1000;
+        // Takes the search request, so that no search thread replaces the match given below.
+        let _search = view.update(cx, |viewer, cx| {
+            let revision = viewer.document.as_ref().unwrap().revision.clone();
+            viewer
+                .shared()
+                .unwrap()
+                .update(cx, |shared, _| shared.search.observe_requests(&revision))
+        });
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let document = viewer.document.as_mut().unwrap();
@@ -9566,6 +9625,8 @@ mod tests {
         let mut delay = DelayedLoading::default();
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY - Duration::from_millis(1));
+        // The set time stands still, however long a slow machine takes to look.
+        std::thread::sleep(Duration::from_millis(5));
         assert!(!delay.is_shown());
         delay.force_elapsed_for_test(LOADING_REVEAL_DELAY);
         assert!(delay.is_shown());

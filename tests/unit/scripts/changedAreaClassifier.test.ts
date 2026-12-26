@@ -2453,10 +2453,10 @@ describe('changed-area classifier', () => {
                 });
                 const [oldGreen, green, red, head] = commits as [string, string, string, string];
                 mkdirSync(fakeBin);
-                const runBase = (ghScript: string) => {
+                const runBase = (ghScript: string, before = red, pushed = head) => {
                     writeFileSync(join(fakeBin, 'gh'), `#!/usr/bin/env bash\n${ghScript}\n`, 'utf8');
                     chmodSync(join(fakeBin, 'gh'), 0o755);
-                    const result = spawnSync('bash', [pushDiffBasePath, red, head, 'ci.yml'], {
+                    const result = spawnSync('bash', [pushDiffBasePath, before, pushed, 'ci.yml'], {
                         cwd: root,
                         encoding: 'utf8',
                         env: {
@@ -2473,6 +2473,13 @@ describe('changed-area classifier', () => {
                 expect(runBase(`[[ "$*" == *"event=push"* ]] && printf '%s\\n' ${oldGreen} ${green}`)).toBe(green);
                 expect(runBase(`echo ${'f'.repeat(40)}`)).toBe('unavailable-push-base');
                 expect(runBase('exit 1')).toBe('unavailable-push-base');
+                // Many merges can land between two green runs. Losing the green one sends the
+                // publication policy through all published history, which can never pass.
+                const later = Array.from({ length: 40 }, (_, index) => {
+                    writeFileSync(join(root, 'file.txt'), `later ${index}\n`, 'utf8');
+                    return commitAll(root, `later commit ${index}`);
+                });
+                expect(runBase(`printf '%s\\n' ${oldGreen} ${green}`, later.at(-2), later.at(-1))).toBe(green);
             } finally {
                 removeTemporaryDirectorySync(root);
             }

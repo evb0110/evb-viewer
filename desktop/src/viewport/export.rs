@@ -1291,7 +1291,6 @@ impl Viewer {
         };
         let owner = source.owner;
         let count = pages.len() as u32;
-        let previous = window.focused(cx);
         let stop = Stop::default();
         self.export.outcome = None;
         self.export.print_warning = None;
@@ -1313,13 +1312,8 @@ impl Viewer {
             let (result, ()) = futures::join!(work, progress);
             let _ = viewer.update_in(cx, |viewer, window, cx| {
                 viewer.export.running = None;
-                // The keys may rest beside the pages, as in the page list, for
-                // the whole print. Only a move elsewhere calls it off.
-                let left =
-                    window.focused(cx) != previous && !viewer.focus.contains_focused(window, cx);
                 if stop.stopped()
                     || !viewer.accepts_input()
-                    || left
                     || viewer.shared().is_none_or(|doc| doc.read(cx).key != owner)
                 {
                     viewer.print_cancelled(cx);
@@ -2078,6 +2072,12 @@ mod tests {
             assert_eq!(viewer.document.as_ref().unwrap().path, path);
             assert_eq!(viewer.page, 2);
             assert_eq!(viewer.zoom, super::super::Zoom::Manual(2.));
+            // What is made for the new file is stored for the version that opened.
+            let opened = &viewer.shared().unwrap().read(cx).scan.on_disk;
+            assert_eq!(
+                opened.as_ref().unwrap().file.version,
+                crate::store::witness::approval(&path).unwrap()
+            );
         });
         let _ = fs::remove_dir_all(dir);
     }
@@ -2085,7 +2085,7 @@ mod tests {
     /// The page list takes the keys on a click and gets them back from the
     /// print dialog, so holding them is no reason to drop the print.
     #[gpui::test]
-    fn a_print_started_from_the_page_list_is_not_cancelled(cx: &mut gpui::TestAppContext) {
+    fn a_print_goes_on_wherever_the_keys_are(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("print-page-list", cx);
         cx.update(|window, cx| {
             // Without a store there is nothing to print from.
@@ -2098,7 +2098,7 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        for (moves_away, outcome) in [(false, "print.failed"), (true, "print.cancelled")] {
+        for moves_away in [false, true] {
             cx.update(|window, cx| {
                 view.update(cx, |viewer, cx| {
                     let generation = viewer.shown_generation();
@@ -2118,7 +2118,7 @@ mod tests {
                 assert!(viewer.export.running.is_none());
                 assert_eq!(
                     viewer.export.outcome.as_ref().unwrap().line,
-                    cx.global::<Settings>().active.strings.text(outcome)
+                    cx.global::<Settings>().active.strings.text("print.failed")
                 );
             });
         }

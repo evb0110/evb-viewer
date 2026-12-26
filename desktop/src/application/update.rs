@@ -37,10 +37,22 @@ pub(crate) enum StateSummary {
     Downloading { version: String, percent: u8 },
     Ready { version: String },
     Preserving { version: String },
-    Held { version: String },
+    Held { version: String, refusal: bool },
     Rechecking { version: String },
     Exiting { version: String },
     Suppressed,
+}
+
+/// The reason of a `State::Held` that waits for `Settings::refusal_unsaved`.
+const REFUSAL_UNSAVED: &str = "a refusal in the settings is not saved";
+
+/// Tells why a restart is held.
+pub(crate) fn held_description(refusal: bool) -> &'static str {
+    if refusal {
+        "errors.settings.refusalNotKept"
+    } else {
+        "updates.restartHeldDescription"
+    }
 }
 
 impl From<&State> for StateSummary {
@@ -62,8 +74,9 @@ impl From<&State> for StateSummary {
             State::Preserving(tag) => Self::Preserving {
                 version: tag.version().to_owned(),
             },
-            State::Held { tag, .. } => Self::Held {
+            State::Held { tag, reason } => Self::Held {
                 version: tag.version().to_owned(),
+                refusal: reason == REFUSAL_UNSAVED,
             },
             State::Rechecking(tag) => Self::Rechecking {
                 version: tag.version().to_owned(),
@@ -277,7 +290,7 @@ pub(crate) enum UpdateToastKind {
     /// Previous update successfully applied after relaunch; no action button.
     Applied { version: String },
     /// Restart postponed due to unsaved/busy work; dismissing cancels `State::Held`.
-    RestartHeld { version: String },
+    RestartHeld { version: String, refusal: bool },
     /// Failure with details and copy. `retry` is what its button does: try
     /// again, or open the download page.
     Error {
@@ -345,21 +358,12 @@ struct Owner {
     changing: bool,
     launched: bool,
     empty_start: Option<bool>,
-    /// A card about a file, a question for its password or the Combine page is on
-    /// its way to the screen. Each proves an app that works.
+    /// A card about a file or a question for its password is on its way to the
+    /// screen. Both prove an app that works.
     card: bool,
-    /// The engine did not answer when a file was opened. It can have answered
-    /// before or since.
-    engine_failed: bool,
-    /// A window has painted, whatever it showed.
-    painted: bool,
 }
 
 impl Owner {
-    fn engine_never_answered(&self) -> bool {
-        self.engine_failed && !crate::engine::answered()
-    }
-
     fn summary(&self) -> StateSummary {
         match &self.source {
             Source::Live(updates) if updates.stopping() => StateSummary::Stopping,
@@ -435,10 +439,15 @@ pub(super) fn start(profile: Option<PathBuf>, preferences: &Settings) -> Option<
     {
         return None;
     }
+    let text = |key| preferences.active.strings.text(key).to_owned();
     Some(Updates::start(updates::Settings {
         profile_dir,
         channel,
         cohort: preferences.cohort().map(str::to_owned),
+        notices: updates::Notices {
+            still_installing: text("updates.stillInstalling"),
+            incomplete: text("updates.installIncomplete"),
+        },
     }))
 }
 
@@ -494,6 +503,7 @@ fn blocked_install(problem: Problem) -> (&'static str, Command) {
         Problem::DidNotStart => ("updates.installDidNotStart", Command::Check),
         Problem::Interrupted => ("updates.installInterrupted", Command::Check),
         Problem::RestartComputer => ("updates.installRestartComputer", Command::Check),
+        Problem::Incomplete => ("updates.installIncomplete", Command::Check),
         Problem::NotAuthorized => ("updates.installNotAuthorized", Command::Install),
         Problem::NoPasswordDialog => ("updates.noPasswordDialog", Command::DownloadPage),
         Problem::Busy => ("updates.packagesBusy", Command::Install),
@@ -518,9 +528,16 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             retry: Some(Command::Check),
         });
     }
+    // The version that was asked for runs. An answer that got lost on the way,
+    // as at a logout during the installation, says nothing against that.
+    let applied = report
+        .legacy
+        .as_ref()
+        .is_some_and(|legacy| legacy.installation_applied);
     // A release that was replaced meanwhile is no failure: the check that
     // follows offers the current one.
-    let handoff_failure = report.previous_handoff.as_ref().and_then(|previous| {
+    let previous = report.previous_handoff.as_ref().filter(|_| !applied);
+    let handoff_failure = previous.and_then(|previous| {
         let problem = previous.problem().filter(|p| *p != Problem::Changed)?;
         Some((problem, handoff_detail(previous)?))
     });
@@ -569,9 +586,11 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             step: UpdateStep::Install,
             occurred_at: local_time_now(),
             // The offer is gone with the last session, so look for it first.
-            retry: problem
-                .filter(|problem| *problem != Problem::RestartComputer)
-                .map(|_| Command::Check),
+            retry: (!matches!(
+                problem,
+                Some(Problem::RestartComputer | Problem::Incomplete)
+            ))
+            .then_some(Command::Check),
         });
     }
     match report.candidate {
@@ -656,8 +675,6 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         launched: false,
         empty_start: None,
         card: false,
-        engine_failed: false,
-        painted: false,
     };
     if let Some(kind) = initial {
         owner.set_toast(kind);
@@ -666,8 +683,9 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     // GPUI has committed to exiting. A dismissed prompt or a cancelled
     // restart never reaches this observer.
     cx.on_app_quit(|cx| {
-        let updates = cx.global::<Owner>().source.live();
-        if let Some(Err(error)) = updates.and_then(Updates::record_clean_shutdown) {
+        if let Some(updates) = cx.global::<Owner>().source.live()
+            && let Some(Err(error)) = updates.record_clean_shutdown()
+        {
             stderr_line!("Cannot record clean update shutdown: {error}");
         }
         std::future::ready(())
@@ -757,22 +775,9 @@ pub(crate) fn empty_start_painted(cx: &mut App) {
 }
 
 /// `key` is what the card says about a file that did not open. The general text
-/// is about an engine that did not answer. If it never did, that proves nothing.
+/// is about an engine that did not answer, which proves nothing.
 pub(crate) fn file_card_shown(key: &str, cx: &mut App) {
-    if key != "errors.file.open" || crate::engine::answered() {
-        card_shown(cx);
-    } else if cx.has_global::<Owner>() {
-        cx.global_mut::<Owner>().engine_failed = true;
-    }
-}
-
-/// The Combine page works without the engine, so it proves nothing after the
-/// engine has failed.
-pub(crate) fn combine_shown(cx: &mut App) {
-    if cx
-        .try_global::<Owner>()
-        .is_some_and(|owner| !owner.engine_never_answered())
-    {
+    if key != "errors.file.open" {
         card_shown(cx);
     }
 }
@@ -783,51 +788,15 @@ pub(crate) fn card_shown(cx: &mut App) {
     }
 }
 
-/// Whether the next drawn window has to call [`window_painted`].
-pub(crate) fn start_is_open(cx: &App) -> bool {
+/// Whether the next drawn window shows such a card first.
+pub(crate) fn card_unpainted(cx: &App) -> bool {
     cx.try_global::<Owner>()
-        .is_some_and(|owner| !owner.launched && (owner.card || !owner.painted))
-}
-
-pub(crate) fn window_painted(cx: &mut App) {
-    if !cx.has_global::<Owner>() {
-        return;
-    }
-    let owner = cx.global_mut::<Owner>();
-    owner.painted = true;
-    if owner.card {
-        page_ready(cx);
-    }
-}
-
-/// The reader quits or has closed the last window, which can no longer be
-/// cancelled. Without a usable page so far, as in a minimised window or while a
-/// file still opens, that shows that the app works, once its engine has
-/// answered. `shutdown::leave` calls this for no other end.
-pub(super) fn confirm_by_quit(cx: &mut App) {
-    if !cx.has_global::<Owner>() {
-        return;
-    }
-    let owner = cx.global_mut::<Owner>();
-    if owner.launched || !owner.painted || !crate::engine::answered() {
-        return;
-    }
-    owner.launched = true;
-    let Some(updates) = owner.source.live() else {
-        return;
-    };
-    if let Err(error) = updates.report_start() {
-        stderr_line!("Cannot confirm the update: {error}");
-    }
-    if let Some(Err(error)) = updates.record_launch() {
-        stderr_line!("Cannot record update launch: {error}");
-    }
+        .is_some_and(|owner| owner.card && !owner.launched)
 }
 
 /// The one milestone of a usable start: a document's tile plan, an eligible
-/// Start page, the Combine page, or a card about a file or its password has
-/// painted. Whatever has to wait for a usable start waits here. The reader's
-/// quit before that can count too ([`confirm_by_quit`]).
+/// Start page, or a card about a file or its password has painted. Whatever has
+/// to wait for a usable start waits here.
 pub(crate) fn page_ready(cx: &mut App) {
     if cx.try_global::<Owner>().is_none_or(|owner| owner.launched) {
         return;
@@ -1231,7 +1200,7 @@ fn project_status(
                 })
             }
         }
-        StateSummary::Ready { version } | StateSummary::Held { version } => {
+        StateSummary::Ready { version } | StateSummary::Held { version, .. } => {
             let tooltip = strings
                 .text("updates.toolbarReadyTooltip")
                 .replace("{version}", version);
@@ -1330,8 +1299,8 @@ fn project_panel_status(
             error: false,
             percent: None,
         }),
-        StateSummary::Held { .. } => Some(PanelStatus {
-            text: strings.text("updates.restartHeldDescription").to_owned(),
+        StateSummary::Held { refusal, .. } => Some(PanelStatus {
+            text: strings.text(held_description(*refusal)).to_owned(),
             detail: None,
             error: true,
             percent: None,
@@ -1553,9 +1522,9 @@ fn project_dialog(
                 close_item(),
             ],
         },
-        StateSummary::Held { .. } => DialogPresentation {
+        StateSummary::Held { refusal, .. } => DialogPresentation {
             title: strings.text("updates.restartHeldTitle").to_owned(),
-            description: strings.text("updates.restartHeldDescription").to_owned(),
+            description: strings.text(held_description(*refusal)).to_owned(),
             detail: None,
             error: true,
             progress: None,
@@ -1685,7 +1654,7 @@ fn event_failure_info(
             | StateSummary::Downloading { version, .. }
             | StateSummary::Ready { version }
             | StateSummary::Preserving { version }
-            | StateSummary::Held { version }
+            | StateSummary::Held { version, .. }
             | StateSummary::Rechecking { version }
             | StateSummary::Exiting { version } => Some(version.clone()),
             _ => None,
@@ -1868,7 +1837,7 @@ fn resolve_event(
                 reason: reason.clone(),
                 step: UpdateStep::Install,
                 occurred_at,
-                retry: None,
+                retry: Some(Command::Check),
             },
             close_modal: true,
             mark_download_failed: false,
@@ -2134,11 +2103,10 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 owner.clear_toast();
                 if let Source::Mock(mock) = &mut owner.source {
                     mock.state = match &mock.state {
-                        StateSummary::Preserving { version } | StateSummary::Held { version } => {
-                            StateSummary::Ready {
-                                version: version.clone(),
-                            }
-                        }
+                        StateSummary::Preserving { version }
+                        | StateSummary::Held { version, .. } => StateSummary::Ready {
+                            version: version.clone(),
+                        },
                         _ => StateSummary::Idle,
                     };
                 }
@@ -2372,9 +2340,15 @@ fn begin_install(cx: &mut App) {
 
 fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &mut App) {
     let settled = written && workspace_settled(cx);
-    let result = settled
-        .then_some(())
-        .ok_or_else(|| "workspace is still in use".to_owned());
+    let refusal = cx.global::<Settings>().refusal_unsaved();
+    let result = settled.then_some(()).ok_or_else(|| {
+        let reason = if refusal {
+            REFUSAL_UNSAVED
+        } else {
+            "workspace is still in use"
+        };
+        reason.to_owned()
+    });
     let (step, held_version) = {
         let owner = cx.global_mut::<Owner>();
         let Some(updates) = owner.source.live_mut() else {
@@ -2396,6 +2370,7 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
             cx.global_mut::<Owner>()
                 .set_toast(UpdateToastKind::RestartHeld {
                     version: held_version.unwrap_or_else(|| APP_VERSION.to_owned()),
+                    refusal,
                 });
         }
         InstallStep::Recheck(job) => {
@@ -2595,8 +2570,6 @@ pub(crate) mod test_support {
             launched: false,
             empty_start: None,
             card: false,
-            engine_failed: false,
-            painted: false,
         });
     }
 
@@ -2724,6 +2697,25 @@ mod tests {
     }
 
     #[test]
+    fn an_update_that_runs_is_no_failure_when_its_answer_got_lost() {
+        let mut report = startup_marker_report("0.1.626", 1.0);
+        report.previous_handoff = Some(PreviousHandoff::Linux(Reply::Refused {
+            problem: Problem::Other,
+            detail: "the installer ended without an answer".into(),
+        }));
+        assert!(matches!(
+            startup_report_toast(&report),
+            Some(UpdateToastKind::Error {
+                key: "updates.installFailed",
+                retry: Some(Command::Check),
+                ..
+            })
+        ));
+        report.legacy.as_mut().unwrap().installation_applied = true;
+        assert!(startup_report_toast(&report).is_none());
+    }
+
+    #[test]
     fn an_unsettled_handoff_is_told_and_can_be_checked_again() {
         let mut report = startup_marker_report("0.1.626", 4.0);
         report.previous_handoff = Some(PreviousHandoff::Unsettled("cannot be read".into()));
@@ -2776,6 +2768,7 @@ mod tests {
             Problem::DidNotStart,
             Problem::Interrupted,
             Problem::RestartComputer,
+            Problem::Incomplete,
         ] {
             let left = if problem.keeps_download() {
                 StateSummary::Ready {
@@ -2821,7 +2814,7 @@ mod tests {
                     key: after, retry, ..
                 }) => {
                     assert_eq!(after, key);
-                    let check = problem != Problem::RestartComputer;
+                    let check = !matches!(problem, Problem::RestartComputer | Problem::Incomplete);
                     assert_eq!(retry, check.then_some(Command::Check), "{problem:?}");
                 }
                 Some(other) => panic!("{problem:?}: {other:?}"),
@@ -3103,6 +3096,7 @@ mod tests {
                 "errors.settings.save",
                 "updates.preparingStatus",
                 "updates.restartHeldDescription",
+                "errors.settings.refusalNotKept",
                 "updates.offerDescription",
                 "updates.readyDescription",
                 "updates.waitForStable",
@@ -3521,6 +3515,7 @@ mod tests {
             },
             StateSummary::Held {
                 version: "0.1.638".into(),
+                refusal: false,
             },
         ] {
             let ready = project_status(&state, Origin::Manual, false, false, &strings).unwrap();
@@ -3900,7 +3895,7 @@ mod tests {
                     reason: "helper exited with code 9".into(),
                     step: UpdateStep::Install,
                     occurred_at: ts(),
-                    retry: None,
+                    retry: Some(Command::Check),
                 },
                 close_modal: true,
                 mark_download_failed: false,
@@ -4027,12 +4022,14 @@ mod tests {
             test_support::install_mock(
                 StateSummary::Held {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );
             test_support::emit_toast(
                 UpdateToastKind::RestartHeld {
                     version: "0.1.638".into(),
+                    refusal: false,
                 },
                 cx,
             );
@@ -4255,6 +4252,7 @@ mod tests {
         let held = project_dialog(
             &StateSummary::Held {
                 version: "0.1.638".into(),
+                refusal: false,
             },
             false,
             false,

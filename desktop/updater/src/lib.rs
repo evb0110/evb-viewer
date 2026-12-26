@@ -18,7 +18,6 @@ mod identity;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
-pub mod mcp_proxy;
 mod problem;
 mod selector;
 pub mod successor;

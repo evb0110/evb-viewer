@@ -733,6 +733,11 @@ pub fn run(
             startup::installing_notice(store, &settings.active.strings);
             return Ok(());
         }
+        Some(evb_desktop::updates::Launch::StillInstalling) => {
+            #[cfg(target_os = "linux")]
+            startup::still_installing(&settings.active.strings);
+            return Ok(());
+        }
         Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
         None => None,
     };
@@ -783,6 +788,7 @@ pub fn run(
         crate::default_app::install(!diagnostic, cx);
         if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
             let retired = cx.background_executor().spawn(async move {
+                crate::store::installed::next::remove_previews(&profile);
                 crate::store::installed::next::take_models(&profile);
                 crate::store::installed::next::retire_app(&profile, &root)
             });
@@ -799,10 +805,16 @@ pub fn run(
         if !diagnostic {
             let profile = session::profile(cx);
             cx.background_executor()
-                .spawn(async move {
-                    drop(crate::jobs::app());
-                    if let Ok(root) = crate::preview_cache::cache_root(profile.as_deref()) {
-                        crate::preview_cache::remove_other_versions(&root);
+                .spawn({
+                    let executor = cx.background_executor().clone();
+                    async move {
+                        let jobs = crate::jobs::app();
+                        if let Ok(root) = crate::preview_cache::cache_root(profile.as_deref()) {
+                            crate::preview_cache::remove_other_versions(&root);
+                        }
+                        if let Ok(jobs) = jobs {
+                            crate::jobs::keep_swept(jobs, executor).await;
+                        }
                     }
                 })
                 .detach();
