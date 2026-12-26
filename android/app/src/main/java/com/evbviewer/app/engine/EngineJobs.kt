@@ -46,12 +46,24 @@ internal class EngineJobs(
     private val availableMemoryBytes: () -> Long,
     private val model: (String) -> File,
 ) {
-    // Inside jobs so the foreground status check still starts the service for pending disposal.
-    private val disposal = root.resolve(".discarded")
     private var state: JSONObject? = null
     private var activeAttempt = 0L
     private val id get() = state?.getString("id")
     private val phase get() = state?.getString("phase")
+
+    // Same-length dot-prefixed sibling inside root: atomic in-place rename without mkdir,
+    // while keeping jobRoot non-empty so foreground startup still retries interrupted cleanup.
+    private fun disposedDirectory(key: String): File {
+        require(UUID.fromString(key).toString() == key)
+        return File(root, ".${key.drop(1)}")
+    }
+
+    private fun sweepDisposed() {
+        root.listFiles().orEmpty()
+            .filter { it.name.startsWith(".") && it.name != "." && it.name != ".." }
+            .forEach { it.deleteRecursively() }
+    }
+
     private fun save(next: JSONObject) {
         val file = root.jobDirectory(next.getString("id")).resolve("state.json")
         file.publish { it.write(next.toString().toByteArray()) }
@@ -81,12 +93,13 @@ internal class EngineJobs(
     }
 
     @Synchronized fun recover() {
-        // Only an atomic move here authorizes cleanup. An interrupted delete stays here for the next start.
-        disposal.deleteRecursively()
+        // Only an atomic rename to a dot-prefixed entry inside root authorizes cleanup.
+        // Sweeping all dot-prefixed entries also clears interrupted deletes and legacy .discarded folders.
+        sweepDisposed()
         if (state != null) return
         // An unavailable manifest or result may be the last copy after input cleanup.
         // Order determines which job to offer first, never which directories to delete.
-        val dirs = root.listFiles().orEmpty().filter { it != disposal && it.isDirectory }
+        val dirs = root.listFiles().orEmpty().filter { !it.name.startsWith(".") && it.isDirectory }
             .sortedByDescending { it.resolve("state.json").lastModified() }
         for (dir in dirs) {
             val job = try {
@@ -146,13 +159,13 @@ internal class EngineJobs(
 
     private fun remove(key: String) {
         val dir = root.jobDirectory(key)
-        Files.createDirectories(disposal.toPath())
-        Files.move(dir.toPath(), disposal.jobDirectory(key).toPath(), ATOMIC_MOVE)
+        val disposed = disposedDirectory(key)
+        Files.move(dir.toPath(), disposed.toPath(), ATOMIC_MOVE)
         val attempt = activeAttempt
         activeAttempt = 0L
         state = null
         if (attempt > 0L) runtime.cancel(attempt)
-        disposal.deleteRecursively()
+        sweepDisposed()
     }
 
     @Synchronized fun acknowledge(key: String) {
