@@ -49,7 +49,9 @@ impl Batch {
         let mut input = File::open(&self.output).unwrap();
         for (name, size) in [("one.png", 5), ("two.png", 6)] {
             fs::write(self.path(name), format!("old {name}")).unwrap();
-            let mut entry = Entry::reserve(self.select(name)).unwrap();
+            // Without an input: on a volume without file ids every existing file could be the source.
+            let target = Destination::select(&self.path(name), &[], &self.store).unwrap();
+            let mut entry = Entry::reserve(target).unwrap();
             entry
                 .stage(&mut input, size, &mut [0; 3], &|| Ok(()))
                 .unwrap();
