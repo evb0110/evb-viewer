@@ -4280,8 +4280,24 @@ pub(crate) fn store_error(error: StoreError) -> Error {
         StoreError::Uncertain(reason) => {
             Error::new("store", reason).with_reason(crate::engine::UserReason::ChangeUncertain)
         }
+        StoreError::Io(error) => Error::new("store-io", error),
         other => Error::new("store", other),
     }
+}
+
+/// Whether `error` is an app-store storage refusal (full disk, I/O error at revision copy,
+/// file sync or manifest write, or uncertain manifest) where a finished validated PDF should
+/// stay with its feature owner for retry instead of being dropped.
+pub(crate) fn is_storage_refusal(error: &Error) -> bool {
+    error.code == "app-disk-full"
+        || error.code == "store-io"
+        || matches!(
+            error.user_reason,
+            Some(
+                crate::engine::UserReason::AppDiskFull(_)
+                    | crate::engine::UserReason::ChangeUncertain
+            )
+        )
 }
 
 // Find each deletion by durable /NM on the actual latest copy; an annotation without a usable /NM by the

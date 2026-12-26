@@ -1926,6 +1926,13 @@ export default {
             other: '{count} fichiers n’ont pas pu être ajoutés. Ouvrez l’application et réessayez.',
         }),
         discardPending: 'Abandonner le résultat',
+        keptTitle: 'Le PDF fusionné est prêt',
+        keptDiskFull:
+            'EVB Viewer a besoin d’environ {size} d’espace libre sur le disque contenant son dossier de données pour ouvrir le PDF fusionné. Libérez de l’espace sur ce disque, puis réessayez : {path}',
+        keptDiskFullUnknownSize:
+            'EVB Viewer a besoin d’espace libre sur le disque contenant son dossier de données pour ouvrir le PDF fusionné. Libérez de l’espace sur ce disque, puis réessayez : {path}',
+        keptClosingTitle: 'Abandonner le PDF fusionné ?',
+        keptClosingDescription: 'La fermeture abandonne le PDF fusionné terminé.',
         leaveWhileRunning: 'Annulez la combinaison ou attendez qu’elle se termine.',
         matchImagePageWidths: 'Donner la même largeur aux pages d’images',
         matchImagePageWidthsHint:

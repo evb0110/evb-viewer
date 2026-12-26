@@ -1933,6 +1933,13 @@ export default {
             other: '{count} Dateien konnten nicht hinzugefügt werden. Öffnen Sie die App und versuchen Sie es erneut.',
         }),
         discardPending: 'Ergebnis verwerfen',
+        keptTitle: 'Das zusammengeführte PDF ist fertig',
+        keptDiskFull:
+            'EVB Viewer benötigt etwa {size} freien Speicherplatz auf dem Laufwerk mit seinem Datenordner, um das zusammengeführte PDF zu öffnen. Geben Sie auf diesem Laufwerk Speicherplatz frei und versuchen Sie es erneut: {path}',
+        keptDiskFullUnknownSize:
+            'EVB Viewer benötigt freien Speicherplatz auf dem Laufwerk mit seinem Datenordner, um das zusammengeführte PDF zu öffnen. Geben Sie auf diesem Laufwerk Speicherplatz frei und versuchen Sie es erneut: {path}',
+        keptClosingTitle: 'Zusammengeführtes PDF verwerfen?',
+        keptClosingDescription: 'Beim Schließen wird das fertige zusammengeführte PDF verworfen.',
         leaveWhileRunning: 'Brechen Sie das Zusammenführen ab oder warten Sie, bis es abgeschlossen ist.',
         matchImagePageWidths: 'Bildseiten auf gleiche Breite bringen',
         matchImagePageWidthsHint:

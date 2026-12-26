@@ -1919,6 +1919,13 @@ export default {
             other: '{count} bestanden konden niet worden toegevoegd. Open de app en probeer het opnieuw.',
         }),
         discardPending: 'Resultaat verwijderen',
+        keptTitle: 'De samengevoegde PDF is klaar',
+        keptDiskFull:
+            'EVB Viewer heeft ongeveer {size} vrije ruimte nodig op de schijf met de gegevensmap om de samengevoegde PDF te openen. Maak ruimte vrij op die schijf en probeer het opnieuw: {path}',
+        keptDiskFullUnknownSize:
+            'EVB Viewer heeft vrije ruimte nodig op de schijf met de gegevensmap om de samengevoegde PDF te openen. Maak ruimte vrij op die schijf en probeer het opnieuw: {path}',
+        keptClosingTitle: 'Samengevoegde PDF verwijderen?',
+        keptClosingDescription: 'Door te sluiten wordt de voltooide samengevoegde PDF verwijderd.',
         leaveWhileRunning: 'Annuleer het samenvoegen of wacht tot het klaar is.',
         matchImagePageWidths: 'Afbeeldingspagina’s even breed maken',
         matchImagePageWidthsHint:

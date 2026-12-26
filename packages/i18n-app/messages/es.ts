@@ -1910,6 +1910,13 @@ export default {
             other: 'No se pudieron añadir {count} archivos. Abre la aplicación e inténtalo de nuevo.',
         }),
         discardPending: 'Descartar el resultado',
+        keptTitle: 'El PDF combinado está listo',
+        keptDiskFull:
+            'EVB Viewer necesita aproximadamente {size} de espacio libre en el disco donde se encuentra su carpeta de datos para abrir el PDF combinado. Libera espacio en ese disco e inténtalo de nuevo: {path}',
+        keptDiskFullUnknownSize:
+            'EVB Viewer necesita espacio libre en el disco donde se encuentra su carpeta de datos para abrir el PDF combinado. Libera espacio en ese disco e inténtalo de nuevo: {path}',
+        keptClosingTitle: '¿Descartar el PDF combinado?',
+        keptClosingDescription: 'Al cerrar se descartará el PDF combinado terminado.',
         leaveWhileRunning: 'Cancela la combinación o espera a que termine.',
         matchImagePageWidths: 'Igualar el ancho de las páginas de imagen',
         matchImagePageWidthsHint:

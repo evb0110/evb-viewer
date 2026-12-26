@@ -1893,6 +1893,13 @@ export default {
             other: '{count} files could not be added. Open the app and try again.',
         }),
         discardPending: 'Discard the result',
+        keptTitle: 'The combined PDF is ready',
+        keptDiskFull:
+            'EVB Viewer needs about {size} of free space on the disk with its data folder to open the combined PDF. Free up space on that disk, then try again: {path}',
+        keptDiskFullUnknownSize:
+            'EVB Viewer needs free space on the disk with its data folder to open the combined PDF. Free up space on that disk, then try again: {path}',
+        keptClosingTitle: 'Discard the combined PDF?',
+        keptClosingDescription: 'Closing discards the finished combined PDF.',
         leaveWhileRunning: 'Cancel combining or wait for it to finish first.',
         matchImagePageWidths: 'Make image pages the same width',
         matchImagePageWidthsHint:

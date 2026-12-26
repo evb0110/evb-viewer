@@ -3809,14 +3809,21 @@ impl Viewer {
                     }
                     Panel::ConfirmClose { changes, .. } if stops_job => {
                         let (t, d) = self.confirm_stop_copy(changes, cx);
-                        (
-                            t,
-                            d,
+                        let kept_combine = changes.jobs.len() == 1
+                            && changes.jobs[0].kind == JobKind::Combine
+                            && self.combine_has_kept();
+                        let rows = if kept_combine {
+                            vec![
+                                text(cx, "common.cancel"),
+                                text(cx, "combinePdf.discardPending"),
+                            ]
+                        } else {
                             vec![
                                 text(cx, "tabs.keepJobRunning"),
                                 text(cx, "tabs.closeAndStopJob"),
-                            ],
-                        )
+                            ]
+                        };
+                        (t, d, rows)
                     }
                     Panel::ConfirmClose { scope, changes, .. } => {
                         let (t, mut d) = self.confirm_close_copy(*scope, cx);
@@ -3904,6 +3911,10 @@ impl Viewer {
             JobKind::Export => ("tabs.stopExportTitle", "tabs.closeStopsExport"),
             JobKind::Print => ("tabs.stopPrintTitle", "tabs.closeStopsPrint"),
             JobKind::Optimize => ("tabs.stopOptimizeTitle", "tabs.closeStopsOptimize"),
+            JobKind::Combine if self.combine_has_kept() => (
+                "combinePdf.keptClosingTitle",
+                "combinePdf.keptClosingDescription",
+            ),
             JobKind::Combine => ("tabs.stopCombineTitle", "tabs.closeStopsCombine"),
         };
         let title = changes.jobs.first().map_or_else(String::new, |job| {

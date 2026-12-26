@@ -1048,6 +1048,7 @@ impl Viewer {
                 || self.controls.picker
                 || self.converting()
                 || self.dialog_holds_close(cx)
+                || self.combine_kept_action_active()
                 || self.review_applying()
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {

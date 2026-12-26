@@ -1426,6 +1426,43 @@ impl DocumentDirectory {
         self.lost.is_some()
     }
 
+    /// Reconciles an uncertain commit against the manifest on disk before a retry.
+    ///
+    /// When the disk holds the prior manifest, discards new-only files from the unlanded manifest
+    /// and clears the uncertain state (`Reconciled::NotApplied`). When the disk holds the new
+    /// manifest, adopts it without rewriting (`Reconciled::Applied`). While neither version is
+    /// readable, keeps the directory refusing mutations with `StoreError::Uncertain`.
+    pub fn reconcile_uncertain(&mut self) -> Result<Reconciled, StoreError> {
+        let Some(lost) = &self.lost else {
+            return Ok(Reconciled::NotApplied);
+        };
+        let on_disk = fs::read(self.dir.join(MANIFEST_NAME)).ok();
+        if on_disk.as_deref() == Some(manifest::encode_bytes(&lost.next).as_slice()) {
+            let lost = self.lost.take().expect("checked");
+            let before = std::mem::replace(&mut self.manifest, lost.next);
+            self.see_new_files();
+            self.record_revision_change(&before);
+            let named = self.manifest.named_files();
+            let unnamed = before.named_files().difference(&named).cloned().collect();
+            for file in self.leases.retire(named, unnamed) {
+                let _ = fsio::remove(&self.dir.join(file));
+            }
+            return Ok(Reconciled::Applied(self.manifest.current.clone()));
+        }
+        if on_disk.as_deref() == Some(manifest::encode_bytes(&self.manifest).as_slice()) {
+            let lost = self.lost.take().expect("checked");
+            for file in lost
+                .next
+                .named_files()
+                .difference(&self.manifest.named_files())
+            {
+                self.discard_copy(file);
+            }
+            return Ok(Reconciled::NotApplied);
+        }
+        Err(StoreError::Uncertain(lost.reason.clone()))
+    }
+
     /// Whether the directory can go now that its last view closed: the reader `discarded` its unsaved work, or
     /// it holds nothing unsettled. After a lost commit the disk decides, read again: while it shows neither
     /// version the directory stays, and so does one that got the change. The next start then offers it. The
@@ -2719,7 +2756,11 @@ impl DocumentDirectory {
             match source {
                 Source::Move(file) => move_into_store(file, &path)?,
                 Source::Path(file) => {
+                    #[cfg(test)]
+                    drill::point("revision-copy")?;
                     fsio::copy_new_working(file, &path)?;
+                    #[cfg(test)]
+                    drill::point("revision-file-sync")?;
                     fsio::sync_file(&open_rw(&path)?)?;
                 }
                 Source::Clone(file) => {
@@ -2808,4 +2849,111 @@ fn copy_then_append(from: &Path, length: u64, bytes: &[u8], target: &mut File) -
         target.write_all(&buffer[..read])?;
     }
     target.write_all(bytes)
+}
+
+/// Outcome of reconciling an uncertain manifest against the disk before a retry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reconciled {
+    /// No uncertain commit was pending, or the disk still holds the prior manifest (now cleaned).
+    NotApplied,
+    /// The disk actually holds the uncertain commit's manifest (now adopted without rewriting).
+    Applied(Option<Revision>),
+}
+
+#[cfg(test)]
+mod reconcile_tests {
+    use super::*;
+    use crate::store::drill::testing as hooks;
+
+    #[test]
+    fn reconcile_uncertain_distinguishes_missing_old_and_applied_manifests() {
+        let root = crate::store::testing::scratch("reconcile-uncertain");
+        let source = root.join("book.pdf");
+        std::fs::write(&source, b"%PDF-1.7\noriginal\n").unwrap();
+        let store = Store::open(&root.join("store")).unwrap();
+        let mut doc = DocumentDirectory::create(
+            &store,
+            Name::File("book.pdf"),
+            Some("doc".into()),
+            Init::Destination(&source),
+        )
+        .unwrap();
+        let candidate = root.join("candidate.pdf");
+        std::fs::write(&candidate, b"%PDF-1.7\nocr-bytes\n").unwrap();
+        let manifest_path = store.root().join(DOCUMENTS_DIR).join("doc").join(MANIFEST_NAME);
+        let old_manifest = std::fs::read(&manifest_path).unwrap();
+
+        // 1. Corrupt manifest during commit so neither old nor new manifest reads back -> Uncertain.
+        let path_for_hook = manifest_path.clone();
+        hooks::on("commit", move || {
+            std::fs::write(&path_for_hook, b"{unreadable").unwrap();
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        });
+        let first = doc.mutate(
+            None,
+            Mutation {
+                change: Change::Rewrite {
+                    source: Source::Path(&candidate),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                },
+                drafts: DraftsAfter::Clear,
+                inherit_text_identity: false,
+            },
+        );
+        hooks::clear();
+        assert!(matches!(first, Err(StoreError::Uncertain(_))));
+        assert!(doc.uncertain());
+        // Still unreadable -> reconcile keeps Uncertain.
+        assert!(matches!(
+            doc.reconcile_uncertain(),
+            Err(StoreError::Uncertain(_))
+        ));
+
+        // 2. Old manifest restored -> reconcile discards unlanded files and allows retry.
+        std::fs::write(&manifest_path, &old_manifest).unwrap();
+        assert_eq!(doc.reconcile_uncertain().unwrap(), Reconciled::NotApplied);
+        assert!(!doc.uncertain());
+
+        // 3. New manifest actually landed while commit returned error -> reconcile adopts it once.
+        let path_for_hook2 = manifest_path.clone();
+        let mut landed_manifest = None;
+        let expected_after = doc.state().current.as_ref().map(|r| r.id);
+        hooks::on("manifest-temp-written", move || {
+            // Corrupt manifest and fail before rename; then we'll write lost.next below.
+            std::fs::write(&path_for_hook2, b"{unreadable").unwrap();
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        });
+        let second = doc.mutate(
+            expected_after,
+            Mutation {
+                change: Change::Rewrite {
+                    source: Source::Path(&candidate),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                },
+                drafts: DraftsAfter::Clear,
+                inherit_text_identity: false,
+            },
+        );
+        hooks::clear();
+        assert!(matches!(second, Err(StoreError::Uncertain(_))));
+        if let Some(lost) = &doc.lost {
+            landed_manifest = Some(manifest::encode_bytes(&lost.next));
+        }
+        std::fs::write(&manifest_path, landed_manifest.unwrap()).unwrap();
+        let reconciled = doc.reconcile_uncertain().unwrap();
+        let Reconciled::Applied(Some(rev)) = reconciled else {
+            panic!("expected Reconciled::Applied, got {reconciled:?}");
+        };
+        assert!(!doc.uncertain());
+        assert_eq!(doc.state().current.as_ref().map(|r| r.id), Some(rev.id));
+        assert_eq!(
+            std::fs::read(&doc.lease_current().unwrap().path).unwrap(),
+            b"%PDF-1.7\nocr-bytes\n"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
