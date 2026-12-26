@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import { assertNoReleaseInFlight, bumpReleaseVersion, readLatestStableTag, releaseVersionParts, run } from './cut-release.mjs';
 import { isTransientGitHubCliError } from './github-workflow-run.mjs';
 import { ACTIVE_RELEASE_RUN_STATUSES, assertNoLiveReleaseInFlight } from './live-release-freeze.mjs';
@@ -559,12 +560,12 @@ export function requireGreenBreakpoint(sha, runCommand = run) {
 // The breakpoint job with macOS Clippy, the desktop tests that need no engine and
 // the package dry-run. Tests with the real engine run on Linux and Windows only.
 const MAC_EVIDENCE_JOB_NAME = 'Desktop Native & Package Dry-Run (macOS)';
-const DESKTOP_TEST_JOB_RE = /^Desktop (?:Native|Engine)\b/u;
+const RUST_TEST_JOB_RE = /^(?:Desktop (?:Native|Engine)\b|Rust \()/u;
 // release.yml runs it on the signed package after the draft.
 const MAC_CHECK_JOB_NAME = 'Start, open and save in the signed Nightly';
 const SAVE_JOB_RE = /^(?:Native PDF Save Integration|Windows Atomic PDF Replacement)$/u;
 // Saving and recovery code is mostly shared, so its tests count on every system.
-const SAVE_TEST_RE = /(?:^|::)(?:store|workspace|output)::|sav(?:e|ing)|recover|draft|checkpoint|restor|publication|atomic/iu;
+const SAVE_TEST_RE = /(?:^|::| )(?:store|workspace|output)::|sav(?:e|ing)|recover|draft|checkpoint|restor|publication|atomic/iu;
 const BOOKKEEPING_JOB_RE = /^(?:gates_ok|breakpoint_ok|Select Breakpoint Lanes|Sync )/u;
 
 /** @param {number} jobId */
@@ -578,20 +579,75 @@ function readJobLog(jobId) {
 }
 
 /**
- * Names the Rust tests a job log reports as failed. `stopped` means that a test
- * program crashed, or that tests ran and the log names none as failed.
+ * Names the Rust tests that a libtest or cargo-nextest log reports as failed.
+ * `stopped` means that the names may be incomplete: a test program crashed, or
+ * the log counts more failures than it names. `unfinished` says how many tests
+ * nextest ran before it stopped at a failure.
  * @param {string} log
  */
 export function readFailedTests(log) {
     const failed = new Set();
-    for (const match of log.matchAll(/\btest (\S+)(?: - should panic)? \.\.\. FAILED\b/gu)) {
-        failed.add(match[1]);
+    let nextest = false;
+    let stopped = /process didn't exit successfully: .*\((?:signal|exit code: 0x)/u.test(log);
+    let unfinished = '';
+    let started = false;
+    /** @type {Set<string>} */
+    const nextestFailed = new Set();
+    /** @type {string[] | null} */
+    let listed = null;
+    for (const raw of log.split('\n')) {
+        const line = stripVTControlCharacters(raw)
+            .replace(/^(?:.*\t)?\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/u, '')
+            .trim();
+        started ||= /^running [1-9]\d* tests?$/u.test(line);
+        // Parallel tests can print between the name and its verdict, so the last name on the line owns it.
+        const verdict = /.*\btest (\S+)(?: - should panic)? \.\.\. FAILED$/u.exec(line);
+        if (verdict) {
+            failed.add(verdict[1]);
+        }
+        // The list before the result is complete, also when a verdict was torn from its name.
+        if (line === 'failures:') {
+            listed = [];
+        } else if (listed && /^[\w:]+$/u.test(line)) {
+            listed.push(line);
+        }
+        const result = /^test result: (?:ok|FAILED)\. \d+ passed; (\d+) failed;/u.exec(line);
+        if (result) {
+            const names = listed ?? [];
+            stopped ||= names.length < Number(result[1]);
+            if (Number(result[1]) > 0) {
+                names.forEach((name) => failed.add(name));
+            }
+            listed = null;
+        }
+        nextest ||= /^Starting \d+ tests? across /u.test(line);
+        const status =
+            /^(?:TRY \d+ )?(?:FAIL|SIG[A-Z0-9]+|ABORT|TIMEOUT|LEAK-FAIL|XFAIL)\s+\[[^\]]*\]\s+(?:\([^)]*\)\s+)?(\S+)\s+(\S+)$/u.exec(line);
+        if (status) {
+            nextestFailed.add(`${status[1]} ${status[2]}`);
+            // Nextest repeats the test's own libtest output.
+            failed.delete(status[2]);
+        }
+        const summary = /^Summary \[[^\]]*\]\s+(\d+)(?:\/(\d+))? tests? run: (.*)$/u.exec(line);
+        if (summary) {
+            nextest = false;
+            const count = [...(summary[3] ?? '').matchAll(/(\d+) (?:exec failed|failed|timed out)/gu)].reduce(
+                (sum, match) => sum + Number(match[1]),
+                0,
+            );
+            stopped ||= nextestFailed.size < count;
+            if (summary[2] && summary[1] !== summary[2]) {
+                unfinished = `${summary[1]} of ${summary[2]} tests ran`;
+            }
+        }
     }
-    const crashed = /process didn't exit successfully: .*\((?:signal|exit code: 0x)/u.test(log);
-    return {
-        failed: [...failed].sort(compareStrings),
-        stopped: crashed || (failed.size === 0 && /\brunning \d+ tests?\b/u.test(log)),
-    };
+    for (const name of nextestFailed) {
+        failed.delete(name.slice(name.indexOf(' ') + 1));
+        failed.add(name);
+    }
+    // Nextest that started and printed no summary was killed.
+    stopped ||= nextest || (failed.size === 0 && started);
+    return { failed: [...failed].sort(compareStrings), stopped, unfinished };
 }
 
 /**
@@ -651,13 +707,14 @@ export function requireMacNightlyEvidence(sha, buildRunId, runCommand, readLog =
             missing.push(job.name);
             continue;
         }
-        const { failed, stopped } = readFailedTests(readLog(job.id));
-        failures.push(failed.length > 0 ? `${job.name}: ${failed.join(', ')}` : job.name);
+        const { failed, stopped, unfinished } = readFailedTests(readLog(job.id));
+        const names = failed.length > 0 ? `: ${failed.join(', ')}` : '';
+        failures.push(job.name + names + (unfinished && ` (${unfinished})`));
         if (SAVE_JOB_RE.test(job.name)) {
             blockers.push(job.name);
         }
-        if (stopped && DESKTOP_TEST_JOB_RE.test(job.name)) {
-            blockers.push(`${job.name}: its tests crashed or failed without naming a test`);
+        if (stopped && RUST_TEST_JOB_RE.test(job.name)) {
+            blockers.push(`${job.name}: its tests crashed, or failed without naming every test`);
         }
         blockers.push(...failed.filter((name) => SAVE_TEST_RE.test(name)).map((name) => `${job.name}: ${name}`));
     }
