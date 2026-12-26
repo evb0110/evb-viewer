@@ -14,17 +14,26 @@ pub struct AnalysisLevel {
     pub effective_dpi: f64,
 }
 
-fn analysis_target_bounds(source: &GrayImage, source_dpi: f64, target_dpi: f64) -> (usize, usize) {
+pub(crate) fn analysis_target_bounds_for_size(
+    width: usize,
+    height: usize,
+    source_dpi: f64,
+    target_dpi: f64,
+) -> (usize, usize) {
     let dpi_scale = (target_dpi / source_dpi.max(1.0)).min(1.0);
-    let edge_scale = (MAX_ANALYSIS_EDGE as f64 / source.width().max(1) as f64)
-        .min(MAX_ANALYSIS_EDGE as f64 / source.height().max(1) as f64)
+    let edge_scale = (MAX_ANALYSIS_EDGE as f64 / width.max(1) as f64)
+        .min(MAX_ANALYSIS_EDGE as f64 / height.max(1) as f64)
         .min(1.0);
-    let pixels = source.width().saturating_mul(source.height()).max(1);
+    let pixels = width.saturating_mul(height).max(1);
     let pixel_scale = (MAX_ANALYSIS_PIXELS as f64 / pixels as f64).sqrt().min(1.0);
     let scale = dpi_scale.min(edge_scale).min(pixel_scale);
-    let max_width = (source.width() as f64 * scale).round().max(1.0) as usize;
-    let max_height = (source.height() as f64 * scale).round().max(1.0) as usize;
+    let max_width = (width as f64 * scale).round().max(1.0) as usize;
+    let max_height = (height as f64 * scale).round().max(1.0) as usize;
     (max_width, max_height)
+}
+
+fn analysis_target_bounds(source: &GrayImage, source_dpi: f64, target_dpi: f64) -> (usize, usize) {
+    analysis_target_bounds_for_size(source.width(), source.height(), source_dpi, target_dpi)
 }
 
 pub(crate) fn build_analysis_image_cow<'a>(

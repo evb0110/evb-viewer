@@ -8,7 +8,15 @@ use evb_ml::{
 };
 use evb_ocr::{Image, ImageRef as OcrImageRef};
 use evb_ocr_policy::{raster::Raster as PolicyRaster, Affine, Rect};
-use evb_scan_cleanup::deskew::{detect_skew_gray_slice, DeskewResult};
+use evb_scan_cleanup::deskew::{detect_skew_gray_slice, detect_skew_rgb_slice, DeskewResult};
+
+/// Tesseract rejects images whose width or height exceeds `i16::MAX`.
+const MAX_DESKEW_DIMENSION_PX: usize = i16::MAX as usize;
+/// Cap deskewed rasters to the engine's pixel budget (tighter on 32-bit WASM).
+#[cfg(target_family = "wasm")]
+const MAX_DESKEW_PIXELS: usize = 20_000_000;
+#[cfg(not(target_family = "wasm"))]
+const MAX_DESKEW_PIXELS: usize = 45_000_000;
 
 /// Packed top-down pixel buffer without stride padding.
 #[derive(Clone)]
@@ -217,25 +225,23 @@ impl OcrRaster {
         }
         match &self.pixels {
             Pixels::Gray(data) => detect_skew_gray_slice(self.width, self.height, data, dpi, 15),
-            Pixels::Rgb(rgb) => {
-                let mut gray = Vec::with_capacity(self.width * self.height);
-                for px in rgb.chunks_exact(3) {
-                    gray.push(
-                        ((77 * u32::from(px[0])
-                            + 150 * u32::from(px[1])
-                            + 29 * u32::from(px[2])
-                            + 128)
-                            >> 8) as u8,
-                    );
-                }
-                detect_skew_gray_slice(self.width, self.height, &gray, dpi, 15)
-            }
+            Pixels::Rgb(rgb) => detect_skew_rgb_slice(self.width, self.height, rgb, dpi, 15),
         }
     }
 
     /// Straightens a page tilted clockwise by `angle_degrees` using bilinear
-    /// resampling on an expanded canvas and composes the exact inverse affine.
-    pub(crate) fn deskewed(&self, angle_degrees: f64) -> Option<Self> {
+    /// resampling on an expanded (and dimension/pixel-bounded) canvas, composing
+    /// the exact inverse affine and returning `(raster, effective_scale)`.
+    pub(crate) fn deskewed(&self, angle_degrees: f64) -> Option<(Self, f64)> {
+        self.deskewed_with_limits(angle_degrees, MAX_DESKEW_DIMENSION_PX, MAX_DESKEW_PIXELS)
+    }
+
+    pub(crate) fn deskewed_with_limits(
+        &self,
+        angle_degrees: f64,
+        max_dim: usize,
+        max_pixels: usize,
+    ) -> Option<(Self, f64)> {
         if self.width == 0
             || self.height == 0
             || !angle_degrees.is_finite()
@@ -244,28 +250,42 @@ impl OcrRaster {
         {
             return None;
         }
-        let (dst_w_f, dst_h_f, inverse) = evb_ocr_policy::raster::inverse_deskew(
+        let (dst_w_f, dst_h_f, inverse, scale) = evb_ocr_policy::raster::inverse_deskew_bounded(
             self.width as f64,
             self.height as f64,
             angle_degrees,
-        );
+            max_dim as f64,
+            max_pixels as f64,
+        )?;
         let dst_w = dst_w_f as usize;
         let dst_h = dst_h_f as usize;
-        if dst_w == 0 || dst_h == 0 || dst_w.saturating_mul(dst_h) > 64_000_000 {
+        if dst_w == 0
+            || dst_h == 0
+            || dst_w > max_dim
+            || dst_h > max_dim
+            || dst_w.saturating_mul(dst_h) > max_pixels
+        {
             return None;
         }
         let pixels =
             rotate_pixels_bilinear(self.width, self.height, &self.pixels, dst_w, dst_h, inverse);
-        let policy = self.policy_raster().deskewed(angle_degrees);
-        Some(Self {
-            width: dst_w,
-            height: dst_h,
-            pixels,
-            rendered_width_px: policy.rendered_width_px,
-            rendered_height_px: policy.rendered_height_px,
-            preprocess_inverse: policy.preprocess_inverse,
-            diagnostic: self.diagnostic.clone(),
-        })
+        let (policy, _) = self.policy_raster().deskewed_bounded(
+            angle_degrees,
+            max_dim as f64,
+            max_pixels as f64,
+        )?;
+        Some((
+            Self {
+                width: dst_w,
+                height: dst_h,
+                pixels,
+                rendered_width_px: policy.rendered_width_px,
+                rendered_height_px: policy.rendered_height_px,
+                preprocess_inverse: policy.preprocess_inverse,
+                diagnostic: self.diagnostic.clone(),
+            },
+            scale,
+        ))
     }
 
     /// Crops `[left, top, right, bottom]` in pixel coordinates (minimum 4x4).
@@ -644,4 +664,50 @@ fn rules_are_erased_and_characters_stay() {
 
     raster.pixels = Pixels::Gray(vec![240; width * height]);
     assert!(raster.without_rules(150.).is_none());
+}
+
+#[test]
+fn deskewed_respects_tesseract_dimension_and_pixel_caps() {
+    let mut wide = OcrRaster::from_rgb(32_767, 1_300, vec![]);
+    wide.pixels = Pixels::Gray(vec![255u8; 32_767 * 1_300]);
+    let (straight_wide, wide_scale) = wide.deskewed(2.5).expect("bounded wide deskew");
+    assert!(
+        straight_wide.width <= 32_767 && straight_wide.height <= 32_767,
+        "exceeded i16::MAX: {}x{}",
+        straight_wide.width,
+        straight_wide.height
+    );
+    assert!(
+        straight_wide.width * straight_wide.height <= 45_000_000,
+        "exceeded 45M pixels: {}",
+        straight_wide.width * straight_wide.height
+    );
+    assert!(wide_scale < 1.0);
+
+    let mut dpi600 = OcrRaster::from_rgb(5_100, 6_600, vec![]);
+    dpi600.pixels = Pixels::Gray(vec![255u8; 5_100 * 6_600]);
+    let (straight_600, scale_600) = dpi600.deskewed(12.0).expect("bounded 600 DPI deskew");
+    assert!(
+        straight_600.width * straight_600.height <= 45_000_000,
+        "600 DPI 12-deg deskew exceeded 45M pixels: {}x{} = {}",
+        straight_600.width,
+        straight_600.height,
+        straight_600.width * straight_600.height
+    );
+    assert!(scale_600 < 1.0);
+    let inv = straight_600.preprocess_inverse.expect("preprocess_inverse");
+    let cx = inv[0] * (straight_600.width as f64 * 0.5)
+        + inv[2] * (straight_600.height as f64 * 0.5)
+        + inv[4];
+    let cy = inv[1] * (straight_600.width as f64 * 0.5)
+        + inv[3] * (straight_600.height as f64 * 0.5)
+        + inv[5];
+    assert!((cx - 2_550.0).abs() < 1e-6 && (cy - 3_300.0).abs() < 1e-6);
+
+    // Verify WASM 20M pixel cap through `deskewed_with_limits`.
+    let (straight_wasm, wasm_scale) = dpi600
+        .deskewed_with_limits(12.0, MAX_DESKEW_DIMENSION_PX, 20_000_000)
+        .expect("bounded WASM 20M deskew");
+    assert!(straight_wasm.width * straight_wasm.height <= 20_000_000);
+    assert!(wasm_scale < scale_600);
 }
