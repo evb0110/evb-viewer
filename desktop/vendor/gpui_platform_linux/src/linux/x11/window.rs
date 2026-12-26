@@ -284,17 +284,17 @@ unsafe impl Sync for RawWindow {}
 
 #[derive(Default)]
 pub struct Callbacks {
-    request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
-    input: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
-    active_status_change: Option<Box<dyn FnMut(bool)>>,
-    visibility_change: Option<Box<dyn FnMut(WindowVisibility)>>,
-    hovered_status_change: Option<Box<dyn FnMut(bool)>>,
-    resize: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
-    moved: Option<Box<dyn FnMut()>>,
-    should_close: Option<Box<dyn FnMut() -> bool>>,
-    close: Option<Box<dyn FnOnce()>>,
-    appearance_changed: Option<Box<dyn FnMut()>>,
-    button_layout_changed: Option<Box<dyn FnMut()>>,
+    pub(crate) request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+    pub(crate) input: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
+    pub(crate) active_status_change: Option<Box<dyn FnMut(bool)>>,
+    pub(crate) visibility_change: Option<Box<dyn FnMut(WindowVisibility)>>,
+    pub(crate) hovered_status_change: Option<Box<dyn FnMut(bool)>>,
+    pub(crate) resize: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
+    pub(crate) moved: Option<Box<dyn FnMut()>>,
+    pub(crate) should_close: Option<Box<dyn FnMut() -> bool>>,
+    pub(crate) close: Option<Box<dyn FnOnce()>>,
+    pub(crate) appearance_changed: Option<Box<dyn FnMut()>>,
+    pub(crate) button_layout_changed: Option<Box<dyn FnMut()>>,
 }
 
 pub struct X11WindowState {
@@ -467,6 +467,55 @@ pub(crate) struct X11WindowStatePtr {
     demand: Rc<FrameDemand>,
     xcb: Rc<XCBConnection>,
     pub(crate) x_window: xproto::Window,
+}
+
+/// Window state access needed to build GPUI's `frame_waker` callback.
+pub(crate) trait FrameWakerOwner: 'static {
+    type WakeClient: 'static;
+
+    fn frame_demand(&self) -> &Rc<FrameDemand>;
+    fn wake_client(&self) -> Self::WakeClient;
+    fn x_window(&self) -> xproto::Window;
+    fn wake_refresh_loop(client: &Self::WakeClient, x_window: xproto::Window);
+}
+
+/// Builds GPUI's `PlatformWindow::frame_waker` callback without retaining strong
+/// references to window state, callbacks, or X11 handles.
+///
+/// GPUI stores this waker inside `WindowInvalidator`, which is captured by the
+/// `request_frame` callback in `Callbacks`. Capturing `X11WindowStatePtr`
+/// strongly here would form a reference cycle that leaks the window on close.
+pub(crate) fn window_frame_waker<W: FrameWakerOwner>(window: &W) -> Rc<dyn Fn()> {
+    let demand = Rc::downgrade(window.frame_demand());
+    let client = window.wake_client();
+    let x_window = window.x_window();
+    Rc::new(move || {
+        let Some(demand) = demand.upgrade() else {
+            return;
+        };
+        demand.wake();
+        W::wake_refresh_loop(&client, x_window);
+    })
+}
+
+impl FrameWakerOwner for X11WindowStatePtr {
+    type WakeClient = X11ClientStatePtr;
+
+    fn frame_demand(&self) -> &Rc<FrameDemand> {
+        &self.demand
+    }
+
+    fn wake_client(&self) -> Self::WakeClient {
+        self.client.clone()
+    }
+
+    fn x_window(&self) -> xproto::Window {
+        self.x_window
+    }
+
+    fn wake_refresh_loop(client: &Self::WakeClient, x_window: xproto::Window) {
+        client.wake_refresh_loop(x_window);
+    }
 }
 
 impl rwh::HasWindowHandle for RawWindow {
@@ -2056,10 +2105,7 @@ impl PlatformWindow for X11Window {
     }
 
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
-        let window = self.0.clone();
-        Some(Rc::new(move || {
-            window.schedule_frame();
-        }))
+        Some(window_frame_waker(&self.0))
     }
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {

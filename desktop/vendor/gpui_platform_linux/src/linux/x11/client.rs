@@ -3994,4 +3994,1021 @@ mod tests {
             .unwrap();
         assert_eq!(seen.borrow().len(), 2);
     }
+
+    mod gpui_window_lifecycle {
+        use std::{
+            cell::{Cell, RefCell},
+            ffi::OsString,
+            path::{Path, PathBuf},
+            rc::{Rc, Weak},
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        use calloop::{LoopHandle, ping::make_ping};
+        use futures::channel::oneshot;
+        use gpui::{
+            Action, ActivityGuard, AnyWindowHandle, AppContext as _, Application, AsyncApp,
+            BackgroundExecutor, Bounds, Capslock, ClipboardItem, Context, CursorStyle,
+            DispatchEventResult, Entity, ForegroundExecutor, GpuSpecs, HeadlessAtlas, IntoElement,
+            Keymap, Menu, MenuItem, Modifiers, NoopTextSystem, PathPromptOptions, Pixels, Platform,
+            PlatformAtlas, PlatformDisplay, PlatformInfo, PlatformInput, PlatformInputHandler,
+            PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow,
+            Point, PromptButton, PromptLevel, QuitMode, Render, RequestFrameOptions, Result, Scene,
+            Size, Task, ThermalState, Window, WindowAppearance, WindowBackgroundAppearance,
+            WindowBounds, WindowButtonLayout, WindowControlArea, WindowOptions, WindowParams,
+            WindowVisibility, WindowingModes, WindowingRequest, point, px, size,
+        };
+        use gpui_util::collections::FxHashMap;
+        use x11rb::protocol::xproto;
+
+        use crate::linux::LinuxPlatform;
+
+        use super::super::super::{
+            Callbacks, DrawOutcome, FrameDemand, FrameWakerOwner, window_frame_waker,
+        };
+        use super::super::{
+            DeferredRefreshWakes, RefreshHost, RefreshSlot, RefreshState, RefreshWindow,
+            install_refresh_timer, register_deferred_wake_source, wake_refresh_loop_or_defer,
+        };
+
+        #[derive(Clone)]
+        struct TestClientPtr {
+            host: Weak<RefCell<TestLifecycleHost>>,
+            deferred_wakes: Rc<DeferredRefreshWakes>,
+        }
+
+        impl TestClientPtr {
+            fn wake_refresh_loop(&self, x_window: xproto::Window) {
+                wake_refresh_loop_or_defer(&self.host, &self.deferred_wakes, x_window);
+            }
+
+            fn drop_window(&self, x_window: xproto::Window) {
+                let Some(host) = self.host.upgrade() else {
+                    return;
+                };
+                let mut state = host.borrow_mut();
+                if let Some(entry) = state.windows.remove(&x_window)
+                    && let Some(RefreshState::PeriodicRefresh {
+                        event_loop_token, ..
+                    }) = entry.refresh_state
+                {
+                    state.loop_handle.remove(event_loop_token);
+                }
+            }
+        }
+
+        struct TestLifecycleWindowState {
+            bounds: Bounds<Pixels>,
+            executor: ForegroundExecutor,
+            input_handler: Option<PlatformInputHandler>,
+            title: Option<String>,
+            is_fullscreen: bool,
+            draws: usize,
+        }
+
+        #[derive(Clone)]
+        struct TestLifecycleWindowPtr {
+            state: Rc<RefCell<TestLifecycleWindowState>>,
+            callbacks: Rc<RefCell<Callbacks>>,
+            client: TestClientPtr,
+            demand: Rc<FrameDemand>,
+            x_window: xproto::Window,
+        }
+
+        impl FrameWakerOwner for TestLifecycleWindowPtr {
+            type WakeClient = TestClientPtr;
+
+            fn frame_demand(&self) -> &Rc<FrameDemand> {
+                &self.demand
+            }
+
+            fn wake_client(&self) -> Self::WakeClient {
+                self.client.clone()
+            }
+
+            fn x_window(&self) -> xproto::Window {
+                self.x_window
+            }
+
+            fn wake_refresh_loop(client: &Self::WakeClient, x_window: xproto::Window) {
+                client.wake_refresh_loop(x_window);
+            }
+        }
+
+        impl TestLifecycleWindowPtr {
+            fn close(&self) {
+                let mut callbacks = self.callbacks.borrow_mut();
+                if let Some(fun) = callbacks.close.take() {
+                    fun();
+                }
+            }
+
+            fn schedule_frame(&self) {
+                self.demand.wake();
+                self.client.wake_refresh_loop(self.x_window);
+            }
+        }
+
+        impl RefreshWindow for TestLifecycleWindowPtr {
+            fn begin_frame(&self) {
+                self.demand.begin_frame();
+            }
+
+            fn refresh(&self, mut options: RequestFrameOptions) {
+                let callback = self.callbacks.borrow_mut().request_frame.take();
+                if let Some(mut fun) = callback {
+                    options.force_render |= self.demand.take_force_render();
+                    options.require_presentation |= self.demand.take_require_presentation();
+                    fun(options);
+                    self.callbacks.borrow_mut().request_frame = Some(fun);
+                }
+            }
+
+            fn should_park_after_frame(&self) -> bool {
+                self.demand.should_park_after_frame()
+            }
+
+            fn has_pending_wake(&self) -> bool {
+                self.demand.has_pending_wake()
+            }
+
+            fn did_park(&self) {
+                self.demand.did_park();
+            }
+        }
+
+        struct TestLifecycleWindow(TestLifecycleWindowPtr);
+
+        impl Drop for TestLifecycleWindow {
+            fn drop(&mut self) {
+                let executor = self.0.state.borrow().executor.clone();
+                self.0.client.drop_window(self.0.x_window);
+                let this_ptr = self.0.clone();
+                executor.spawn(async move { this_ptr.close() }).detach();
+            }
+        }
+
+        impl raw_window_handle::HasWindowHandle for TestLifecycleWindow {
+            fn window_handle(
+                &self,
+            ) -> std::result::Result<
+                raw_window_handle::WindowHandle<'_>,
+                raw_window_handle::HandleError,
+            > {
+                Err(raw_window_handle::HandleError::NotSupported)
+            }
+        }
+
+        impl raw_window_handle::HasDisplayHandle for TestLifecycleWindow {
+            fn display_handle(
+                &self,
+            ) -> std::result::Result<
+                raw_window_handle::DisplayHandle<'_>,
+                raw_window_handle::HandleError,
+            > {
+                Err(raw_window_handle::HandleError::NotSupported)
+            }
+        }
+
+        impl PlatformWindow for TestLifecycleWindow {
+            fn bounds(&self) -> Bounds<Pixels> {
+                self.0.state.borrow().bounds
+            }
+
+            fn is_maximized(&self) -> bool {
+                false
+            }
+
+            fn window_bounds(&self) -> WindowBounds {
+                WindowBounds::Windowed(self.bounds())
+            }
+
+            fn content_size(&self) -> Size<Pixels> {
+                self.bounds().size
+            }
+
+            fn resize(&mut self, size: Size<Pixels>) {
+                self.0.state.borrow_mut().bounds.size = size;
+            }
+
+            fn scale_factor(&self) -> f32 {
+                1.0
+            }
+
+            fn appearance(&self) -> WindowAppearance {
+                WindowAppearance::Light
+            }
+
+            fn display(&self) -> Option<Rc<dyn PlatformDisplay>> {
+                None
+            }
+
+            fn mouse_position(&self) -> Point<Pixels> {
+                Point::default()
+            }
+
+            fn modifiers(&self) -> Modifiers {
+                Modifiers::default()
+            }
+
+            fn capslock(&self) -> Capslock {
+                Capslock::default()
+            }
+
+            fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
+                self.0.state.borrow_mut().input_handler = Some(input_handler);
+            }
+
+            fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
+                self.0.state.borrow_mut().input_handler.take()
+            }
+
+            fn prompt(
+                &self,
+                _level: PromptLevel,
+                _msg: &str,
+                _detail: Option<&str>,
+                _answers: &[PromptButton],
+            ) -> Option<oneshot::Receiver<usize>> {
+                None
+            }
+
+            fn activate(&self) {}
+
+            fn is_active(&self) -> bool {
+                true
+            }
+
+            fn visibility(&self) -> WindowVisibility {
+                WindowVisibility::Visible
+            }
+
+            fn is_hovered(&self) -> bool {
+                false
+            }
+
+            fn background_appearance(&self) -> WindowBackgroundAppearance {
+                WindowBackgroundAppearance::Opaque
+            }
+
+            fn set_title(&mut self, title: &str) {
+                self.0.state.borrow_mut().title = Some(title.to_owned());
+            }
+
+            fn get_title(&self) -> String {
+                self.0.state.borrow().title.clone().unwrap_or_default()
+            }
+
+            fn set_background_appearance(&self, _background: WindowBackgroundAppearance) {}
+
+            fn minimize(&self) {}
+
+            fn zoom(&self) {}
+
+            fn toggle_fullscreen(&self) {
+                let mut state = self.0.state.borrow_mut();
+                state.is_fullscreen = !state.is_fullscreen;
+            }
+
+            fn is_fullscreen(&self) -> bool {
+                self.0.state.borrow().is_fullscreen
+            }
+
+            fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+                Some(window_frame_waker(&self.0))
+            }
+
+            fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
+                self.0.callbacks.borrow_mut().request_frame = Some(callback);
+            }
+
+            fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
+                self.0.callbacks.borrow_mut().input = Some(callback);
+            }
+
+            fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
+                self.0.callbacks.borrow_mut().active_status_change = Some(callback);
+            }
+
+            fn on_visibility_change(&self, callback: Box<dyn FnMut(WindowVisibility)>) {
+                self.0.callbacks.borrow_mut().visibility_change = Some(callback);
+            }
+
+            fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>) {
+                self.0.callbacks.borrow_mut().hovered_status_change = Some(callback);
+            }
+
+            fn on_resize(&self, callback: Box<dyn FnMut(Size<Pixels>, f32)>) {
+                self.0.callbacks.borrow_mut().resize = Some(callback);
+            }
+
+            fn on_moved(&self, callback: Box<dyn FnMut()>) {
+                self.0.callbacks.borrow_mut().moved = Some(callback);
+            }
+
+            fn on_display_changed(&self, _callback: Box<dyn FnMut()>) {}
+
+            fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>) {
+                self.0.callbacks.borrow_mut().should_close = Some(callback);
+            }
+
+            fn on_close(&self, callback: Box<dyn FnOnce()>) {
+                self.0.callbacks.borrow_mut().close = Some(callback);
+            }
+
+            fn on_hit_test_window_control(
+                &self,
+                _callback: Box<dyn FnMut() -> Option<WindowControlArea>>,
+            ) {
+            }
+
+            fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
+                self.0.callbacks.borrow_mut().appearance_changed = Some(callback);
+            }
+
+            fn on_button_layout_changed(&self, callback: Box<dyn FnMut()>) {
+                self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
+            }
+
+            fn draw(&self, _scene: &Scene) {
+                self.0.state.borrow_mut().draws += 1;
+                self.0.demand.complete_draw(
+                    DrawOutcome::Presented {
+                        needs_redraw: false,
+                    },
+                    || self.0.schedule_frame(),
+                );
+            }
+
+            fn schedule_frame(&self) {
+                self.0.schedule_frame();
+            }
+
+            fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+                Arc::new(HeadlessAtlas::default())
+            }
+
+            fn is_subpixel_rendering_supported(&self) -> bool {
+                false
+            }
+
+            fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
+
+            fn gpu_specs(&self) -> Option<GpuSpecs> {
+                None
+            }
+        }
+
+        struct WindowProbe {
+            x_window: xproto::Window,
+            state: Weak<RefCell<TestLifecycleWindowState>>,
+            callbacks: Weak<RefCell<Callbacks>>,
+            demand: Weak<FrameDemand>,
+        }
+
+        struct TestLifecycleWindowEntry {
+            window: TestLifecycleWindowPtr,
+            refresh_state: Option<RefreshState>,
+            refresh_generation: u64,
+            is_visible: bool,
+            is_mapped: bool,
+        }
+
+        struct TestLifecycleHost {
+            this: Weak<RefCell<Self>>,
+            loop_handle: LoopHandle<'static, ()>,
+            next_x_window: xproto::Window,
+            windows: FxHashMap<xproto::Window, TestLifecycleWindowEntry>,
+            probes: Vec<WindowProbe>,
+        }
+
+        impl RefreshHost for TestLifecycleHost {
+            type Window = TestLifecycleWindowPtr;
+
+            fn weak_self(&self) -> Weak<RefCell<Self>> {
+                self.this.clone()
+            }
+
+            fn loop_handle(&self) -> &LoopHandle<'static, ()> {
+                &self.loop_handle
+            }
+
+            fn refresh_slot(
+                &mut self,
+                x_window: xproto::Window,
+            ) -> Option<RefreshSlot<'_, Self::Window>> {
+                let entry = self.windows.get_mut(&x_window)?;
+                Some(RefreshSlot {
+                    window: &entry.window,
+                    refresh_state: &mut entry.refresh_state,
+                    refresh_generation: &mut entry.refresh_generation,
+                    is_visible: entry.is_visible,
+                })
+            }
+
+            fn mapped_window(&self, x_window: xproto::Window) -> Option<Self::Window> {
+                self.windows
+                    .get(&x_window)
+                    .and_then(|entry| entry.is_mapped.then(|| entry.window.clone()))
+            }
+
+            fn after_refresh_tick(_host: &Rc<RefCell<Self>>) {}
+        }
+
+        struct TestGpuiPlatform {
+            inner: LinuxPlatform,
+            host: Rc<RefCell<TestLifecycleHost>>,
+            deferred_wakes: Rc<DeferredRefreshWakes>,
+            text_system: Arc<dyn PlatformTextSystem>,
+        }
+
+        impl Platform for TestGpuiPlatform {
+            fn platform_info(&self) -> PlatformInfo {
+                self.inner.platform_info()
+            }
+
+            fn background_executor(&self) -> BackgroundExecutor {
+                self.inner.background_executor()
+            }
+
+            fn foreground_executor(&self) -> ForegroundExecutor {
+                self.inner.foreground_executor()
+            }
+
+            fn text_system(&self) -> Arc<dyn PlatformTextSystem> {
+                self.text_system.clone()
+            }
+
+            fn run(&self, on_finish_launching: Box<dyn FnOnce()>) {
+                self.inner.run(on_finish_launching);
+            }
+
+            fn quit(&self) {
+                self.inner.quit();
+            }
+
+            fn set_initial_windowing(&self, request: WindowingRequest) {
+                self.inner.set_initial_windowing(request);
+            }
+
+            fn request_windowing(&self, request: WindowingRequest) -> Task<Result<()>> {
+                self.inner.request_windowing(request)
+            }
+
+            fn restart(&self, binary_path: Option<PathBuf>, arguments: Vec<OsString>) {
+                self.inner.restart(binary_path, arguments);
+            }
+
+            fn activate(&self, ignoring_other_apps: bool) {
+                self.inner.activate(ignoring_other_apps);
+            }
+
+            fn hide(&self) {
+                self.inner.hide();
+            }
+
+            fn hide_other_apps(&self) {
+                self.inner.hide_other_apps();
+            }
+
+            fn unhide_other_apps(&self) {
+                self.inner.unhide_other_apps();
+            }
+
+            fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
+                self.inner.displays()
+            }
+
+            fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
+                self.inner.primary_display()
+            }
+
+            fn on_displays_changed(&self, callback: Box<dyn FnMut()>) {
+                self.inner.on_displays_changed(callback);
+            }
+
+            fn active_window(&self) -> Option<AnyWindowHandle> {
+                self.inner.active_window()
+            }
+
+            fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
+                self.inner.window_stack()
+            }
+
+            fn open_window(
+                &self,
+                _handle: AnyWindowHandle,
+                options: WindowParams,
+            ) -> Result<Box<dyn PlatformWindow>> {
+                let mut host = self.host.borrow_mut();
+                let x_window = host.next_x_window;
+                host.next_x_window += 1;
+
+                let ptr = TestLifecycleWindowPtr {
+                    state: Rc::new(RefCell::new(TestLifecycleWindowState {
+                        bounds: options.bounds,
+                        executor: self.inner.foreground_executor(),
+                        input_handler: None,
+                        title: None,
+                        is_fullscreen: false,
+                        draws: 0,
+                    })),
+                    callbacks: Rc::new(RefCell::new(Callbacks::default())),
+                    client: TestClientPtr {
+                        host: host.this.clone(),
+                        deferred_wakes: self.deferred_wakes.clone(),
+                    },
+                    demand: Rc::new(FrameDemand::default()),
+                    x_window,
+                };
+                let event_loop_token = install_refresh_timer(&*host, x_window, 0);
+                host.probes.push(WindowProbe {
+                    x_window,
+                    state: Rc::downgrade(&ptr.state),
+                    callbacks: Rc::downgrade(&ptr.callbacks),
+                    demand: Rc::downgrade(&ptr.demand),
+                });
+                host.windows.insert(
+                    x_window,
+                    TestLifecycleWindowEntry {
+                        window: ptr.clone(),
+                        refresh_state: Some(RefreshState::PeriodicRefresh {
+                            refresh_rate: Duration::from_millis(2),
+                            event_loop_token,
+                            generation: 0,
+                        }),
+                        refresh_generation: 0,
+                        is_visible: true,
+                        is_mapped: true,
+                    },
+                );
+                Ok(Box::new(TestLifecycleWindow(ptr)))
+            }
+
+            fn window_appearance(&self) -> WindowAppearance {
+                self.inner.window_appearance()
+            }
+
+            fn button_layout(&self) -> Option<WindowButtonLayout> {
+                self.inner.button_layout()
+            }
+
+            fn text_scale_factor(&self) -> f32 {
+                self.inner.text_scale_factor()
+            }
+
+            fn on_text_scale_factor_change(&self, callback: Box<dyn FnMut()>) {
+                self.inner.on_text_scale_factor_change(callback);
+            }
+
+            fn open_url(&self, url: &str) {
+                self.inner.open_url(url);
+            }
+
+            fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
+                self.inner.on_open_urls(callback);
+            }
+
+            fn register_url_scheme(&self, url: &str) -> Task<Result<()>> {
+                self.inner.register_url_scheme(url)
+            }
+
+            fn prompt_for_paths(
+                &self,
+                options: PathPromptOptions,
+            ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
+                self.inner.prompt_for_paths(options)
+            }
+
+            fn prompt_for_new_path(
+                &self,
+                directory: &Path,
+                suggested_name: Option<&str>,
+            ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
+                self.inner.prompt_for_new_path(directory, suggested_name)
+            }
+
+            fn can_select_mixed_files_and_dirs(&self) -> bool {
+                self.inner.can_select_mixed_files_and_dirs()
+            }
+
+            fn reveal_path(&self, path: &Path) {
+                self.inner.reveal_path(path);
+            }
+
+            fn open_with_system(&self, path: &Path) {
+                self.inner.open_with_system(path);
+            }
+
+            fn on_quit(&self, callback: Box<dyn FnMut() -> bool>) {
+                self.inner.on_quit(callback);
+            }
+
+            fn on_reopen(&self, callback: Box<dyn FnMut()>) {
+                self.inner.on_reopen(callback);
+            }
+
+            fn on_system_sleep(&self, callback: Box<dyn FnMut()>) {
+                self.inner.on_system_sleep(callback);
+            }
+
+            fn on_system_wake(&self, callback: Box<dyn FnMut()>) {
+                self.inner.on_system_wake(callback);
+            }
+
+            fn set_menus(&self, menus: Vec<Menu>, keymap: &Keymap) {
+                self.inner.set_menus(menus, keymap);
+            }
+
+            fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap) {
+                self.inner.set_dock_menu(menu, keymap);
+            }
+
+            fn on_app_menu_action(&self, callback: Box<dyn FnMut(&dyn Action)>) {
+                self.inner.on_app_menu_action(callback);
+            }
+
+            fn on_will_open_app_menu(&self, callback: Box<dyn FnMut()>) {
+                self.inner.on_will_open_app_menu(callback);
+            }
+
+            fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> bool>) {
+                self.inner.on_validate_app_menu_command(callback);
+            }
+
+            fn thermal_state(&self) -> ThermalState {
+                self.inner.thermal_state()
+            }
+
+            fn on_thermal_state_change(&self, callback: Box<dyn FnMut()>) {
+                self.inner.on_thermal_state_change(callback);
+            }
+
+            fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<ActivityGuard>> {
+                self.inner.prevent_idle_sleep(reason)
+            }
+
+            fn app_path(&self) -> Result<PathBuf> {
+                self.inner.app_path()
+            }
+
+            fn path_for_auxiliary_executable(&self, name: &str) -> Result<PathBuf> {
+                self.inner.path_for_auxiliary_executable(name)
+            }
+
+            fn set_cursor_style(&self, style: CursorStyle) {
+                self.inner.set_cursor_style(style);
+            }
+
+            fn hide_cursor_until_mouse_moves(&self) {
+                self.inner.hide_cursor_until_mouse_moves();
+            }
+
+            fn is_cursor_visible(&self) -> bool {
+                self.inner.is_cursor_visible()
+            }
+
+            fn should_auto_hide_scrollbars(&self) -> bool {
+                self.inner.should_auto_hide_scrollbars()
+            }
+
+            fn read_from_clipboard(&self) -> Option<ClipboardItem> {
+                self.inner.read_from_clipboard()
+            }
+
+            fn write_to_clipboard(&self, item: ClipboardItem) {
+                self.inner.write_to_clipboard(item);
+            }
+
+            fn read_from_primary(&self) -> Option<ClipboardItem> {
+                self.inner.read_from_primary()
+            }
+
+            fn write_to_primary(&self, item: ClipboardItem) {
+                self.inner.write_to_primary(item);
+            }
+
+            fn write_credentials(
+                &self,
+                url: &str,
+                username: &str,
+                password: &[u8],
+            ) -> Task<Result<()>> {
+                self.inner.write_credentials(url, username, password)
+            }
+
+            fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
+                self.inner.read_credentials(url)
+            }
+
+            fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
+                self.inner.delete_credentials(url)
+            }
+
+            fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
+                self.inner.keyboard_layout()
+            }
+
+            fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
+                self.inner.keyboard_mapper()
+            }
+
+            fn on_keyboard_layout_change(&self, callback: Box<dyn FnMut()>) {
+                self.inner.on_keyboard_layout_change(callback);
+            }
+        }
+
+        struct LifecycleTestView {
+            revision: usize,
+            renders: Rc<Cell<usize>>,
+            last_rendered_revision: Rc<Cell<usize>>,
+        }
+
+        impl Render for LifecycleTestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                self.last_rendered_revision.set(self.revision);
+                gpui::Empty
+            }
+        }
+
+        fn test_window_options() -> WindowOptions {
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.0), px(0.0)),
+                    size(px(320.0), px(240.0)),
+                ))),
+                ..WindowOptions::default()
+            }
+        }
+
+        fn window_is_parked(
+            host: &Rc<RefCell<TestLifecycleHost>>,
+            x_window: xproto::Window,
+        ) -> bool {
+            matches!(
+                host.borrow()
+                    .windows
+                    .get(&x_window)
+                    .and_then(|entry| entry.refresh_state.as_ref()),
+                Some(RefreshState::Parked { .. })
+            )
+        }
+
+        async fn drain_foreground_turns(cx: &AsyncApp, turns: usize) {
+            for _ in 0..turns {
+                let (tx, rx) = oneshot::channel::<()>();
+                cx.foreground_executor()
+                    .spawn(async move {
+                        let _ = tx.send(());
+                    })
+                    .detach();
+                let _ = rx.await;
+            }
+        }
+
+        async fn wait_until(
+            cx: &AsyncApp,
+            timeout: Duration,
+            mut condition: impl FnMut() -> bool,
+        ) -> bool {
+            let deadline = Instant::now() + timeout;
+            while Instant::now() < deadline {
+                if condition() {
+                    return true;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(2))
+                    .await;
+            }
+            condition()
+        }
+
+        #[test]
+        fn closing_gpui_window_releases_state_and_callbacks_while_other_window_stays_usable() {
+            let inner = LinuxPlatform::new(WindowingModes::HEADLESS);
+            inner.set_initial_windowing(WindowingRequest::Headless);
+            let loop_handle = inner.loop_handle();
+            let (wake_ping, wake_ping_source) = make_ping().unwrap();
+            let deferred_wakes = Rc::new(DeferredRefreshWakes::new(wake_ping));
+            let host = Rc::new_cyclic(|this| {
+                RefCell::new(TestLifecycleHost {
+                    this: this.clone(),
+                    loop_handle,
+                    next_x_window: 1,
+                    windows: FxHashMap::default(),
+                    probes: Vec::new(),
+                })
+            });
+            register_deferred_wake_source(
+                &host.borrow().loop_handle,
+                wake_ping_source,
+                Rc::downgrade(&host),
+                deferred_wakes.clone(),
+            )
+            .unwrap();
+
+            let platform = Rc::new(TestGpuiPlatform {
+                inner,
+                host: host.clone(),
+                deferred_wakes: deferred_wakes.clone(),
+                text_system: Arc::new(NoopTextSystem::new()),
+            });
+            let completed = Rc::new(Cell::new(false));
+            let host_for_app = host;
+            let deferred_for_app = deferred_wakes;
+            let completed_for_app = completed.clone();
+
+            Application::with_platform(platform)
+                .with_quit_mode(QuitMode::Explicit)
+                .run(move |cx| {
+                    cx.spawn(async move |cx| {
+                        let renders_a = Rc::new(Cell::new(0usize));
+                        let last_revision_a = Rc::new(Cell::new(0usize));
+                        let entity_a_slot: Rc<RefCell<Option<Entity<LifecycleTestView>>>> =
+                            Rc::new(RefCell::new(None));
+
+                        let window_a = cx
+                            .open_window(test_window_options(), {
+                                let renders_a = renders_a.clone();
+                                let last_revision_a = last_revision_a.clone();
+                                let entity_a_slot = entity_a_slot.clone();
+                                move |_, cx| {
+                                    let entity = cx.new(|_| LifecycleTestView {
+                                        revision: 0,
+                                        renders: renders_a,
+                                        last_rendered_revision: last_revision_a,
+                                    });
+                                    *entity_a_slot.borrow_mut() = Some(entity.clone());
+                                    entity
+                                }
+                            })
+                            .await
+                            .expect("open window A");
+
+                        let window_b = cx
+                            .open_window(test_window_options(), |_, cx| {
+                                cx.new(|_| LifecycleTestView {
+                                    revision: 0,
+                                    renders: Rc::new(Cell::new(0)),
+                                    last_rendered_revision: Rc::new(Cell::new(0)),
+                                })
+                            })
+                            .await
+                            .expect("open window B");
+
+                        let _window_c = cx
+                            .open_window(test_window_options(), |_, cx| {
+                                cx.new(|_| LifecycleTestView {
+                                    revision: 0,
+                                    renders: Rc::new(Cell::new(0)),
+                                    last_rendered_revision: Rc::new(Cell::new(0)),
+                                })
+                            })
+                            .await
+                            .expect("open window C");
+
+                        let probes = std::mem::take(&mut host_for_app.borrow_mut().probes);
+                        assert_eq!(probes.len(), 3);
+                        let [probe_a, probe_b, probe_c]: [WindowProbe; 3] = probes
+                            .try_into()
+                            .unwrap_or_else(|_| panic!("expected 3 window probes"));
+
+                        // Wait until all three GPUI windows have rendered at least once and parked.
+                        assert!(
+                            wait_until(cx, Duration::from_secs(2), || {
+                                renders_a.get() >= 1
+                                    && window_is_parked(&host_for_app, probe_a.x_window)
+                                    && window_is_parked(&host_for_app, probe_b.x_window)
+                                    && window_is_parked(&host_for_app, probe_c.x_window)
+                            })
+                            .await,
+                            "opened GPUI windows should render and park when idle"
+                        );
+
+                        // App-driven close of window B (with no extra external waker clone held):
+                        // GPUI's registered request_frame callback and frame_waker must not keep
+                        // window B's state, callbacks, or demand alive after close.
+                        cx.update(|cx| {
+                            window_b
+                                .update(cx, |_, window, _| window.remove_window())
+                                .expect("close window B via GPUI")
+                        });
+                        drain_foreground_turns(cx, 8).await;
+
+                        assert!(
+                            !host_for_app.borrow().windows.contains_key(&probe_b.x_window),
+                            "closed window B must be removed from the X11 window map"
+                        );
+                        assert!(
+                            probe_b.state.upgrade().is_none(),
+                            "window B state leaked after GPUI close"
+                        );
+                        assert!(
+                            probe_b.callbacks.upgrade().is_none(),
+                            "window B callbacks leaked after GPUI close"
+                        );
+                        assert!(
+                            probe_b.demand.upgrade().is_none(),
+                            "window B frame demand leaked after GPUI close"
+                        );
+
+                        // WM-driven close of window C (mirroring WM_DELETE_WINDOW -> window.close()),
+                        // while holding an external stale waker clone beyond close.
+                        let stale_waker_c = {
+                            let c_ptr = host_for_app
+                                .borrow()
+                                .windows
+                                .get(&probe_c.x_window)
+                                .expect("window C should exist before WM close")
+                                .window
+                                .clone();
+                            let waker = window_frame_waker(&c_ptr);
+                            c_ptr.close();
+                            waker
+                        };
+                        drain_foreground_turns(cx, 8).await;
+
+                        assert!(
+                            !host_for_app.borrow().windows.contains_key(&probe_c.x_window),
+                            "WM-closed window C must be removed from the X11 window map"
+                        );
+                        assert!(
+                            probe_c.state.upgrade().is_none(),
+                            "window C state leaked after WM close"
+                        );
+                        assert!(
+                            probe_c.callbacks.upgrade().is_none(),
+                            "window C callbacks leaked after WM close"
+                        );
+                        assert!(
+                            probe_c.demand.upgrade().is_none(),
+                            "window C frame demand leaked after WM close"
+                        );
+
+                        // Invoking a stale waker after close must be a harmless no-op.
+                        stale_waker_c();
+                        drain_foreground_turns(cx, 4).await;
+                        assert!(!host_for_app.borrow().windows.contains_key(&probe_c.x_window));
+                        assert!(deferred_for_app.pending.borrow().is_empty());
+
+                        // Remaining window A is still parked and stays usable: notifying its
+                        // view wakes its refresh loop via GPUI's real frame_waker, redraws the
+                        // new revision, and re-parks cleanly.
+                        let draws_before = probe_a
+                            .state
+                            .upgrade()
+                            .expect("window A state should remain alive")
+                            .borrow()
+                            .draws;
+                        let renders_before = renders_a.get();
+                        assert!(window_is_parked(&host_for_app, probe_a.x_window));
+
+                        let entity_a = entity_a_slot
+                            .borrow_mut()
+                            .take()
+                            .expect("window A root entity should be recorded");
+                        cx.update(|cx| {
+                            entity_a.update(cx, |view, cx| {
+                                view.revision = 1;
+                                cx.notify();
+                            });
+                        });
+
+                        assert!(
+                            wait_until(cx, Duration::from_secs(2), || {
+                                last_revision_a.get() == 1
+                                    && renders_a.get() > renders_before
+                                    && probe_a
+                                        .state
+                                        .upgrade()
+                                        .is_some_and(|state| state.borrow().draws > draws_before)
+                                    && window_is_parked(&host_for_app, probe_a.x_window)
+                            })
+                            .await,
+                            "remaining window A should wake via GPUI's frame_waker, redraw, and re-park"
+                        );
+
+                        // Closing window A releases it as well.
+                        cx.update(|cx| {
+                            window_a
+                                .update(cx, |_, window, _| window.remove_window())
+                                .expect("close window A via GPUI")
+                        });
+                        drain_foreground_turns(cx, 8).await;
+
+                        assert!(probe_a.state.upgrade().is_none());
+                        assert!(probe_a.callbacks.upgrade().is_none());
+                        assert!(probe_a.demand.upgrade().is_none());
+
+                        completed_for_app.set(true);
+                        cx.update(|cx| cx.quit());
+                    })
+                    .detach();
+                });
+
+            assert!(completed.get(), "lifecycle test scenario did not complete");
+        }
+    }
 }
