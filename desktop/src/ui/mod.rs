@@ -816,6 +816,32 @@ mod tests {
         if mono != "monospace" {
             assert!(has_direct_font(&text, mono), "mono={mono}");
         }
+
+        // Verify candidate priority order and missing-all fallback on the real text system.
+        let mut fallback_scans = 0usize;
+        let ordered = resolve_installed_font(
+            &text,
+            ["__evb_missing_font_a__", "__evb_missing_font_b__", display],
+            "__evb_fallback__",
+            || {
+                fallback_scans += 1;
+                &[]
+            },
+        );
+        if has_direct_font(&text, display) {
+            assert_eq!(ordered, display);
+        }
+        let missing = resolve_installed_font(
+            &text,
+            ["__evb_missing_font_a__", "__evb_missing_font_b__"],
+            "__evb_fallback__",
+            || {
+                fallback_scans += 1;
+                &[]
+            },
+        );
+        assert_eq!(missing, "__evb_fallback__");
+        assert_eq!(fallback_scans, 0);
     }
 
     #[gpui::test]

@@ -3980,6 +3980,11 @@ impl Viewer {
 
     /// Starts the deferred disk preview-cache open (file SHA-256 + directory
     /// scan + prune) once page 1 rests or the Pages sidebar opens.
+    ///
+    /// Hashing is bound to the document's pinned `Grant` handle and file
+    /// identity (checked before and after hashing and again at attachment) so
+    /// an atomic replacement or in-place edit can never bind previews from
+    /// another file to the open document.
     pub(super) fn ensure_preview_cache_started(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = self.document.as_mut() else {
             return;
@@ -3992,7 +3997,9 @@ impl Viewer {
         }
         doc.preview_init_pending = false;
         let id = doc.id;
-        let doc_path = doc.path.clone();
+        let grant = doc.grant.clone();
+        let expected_revision = doc.revision.clone();
+        let expected_fact = grant.fact();
         let page_count = doc.pages.len();
         let profile = crate::workspace::session::profile(cx);
         doc._preview_init_task = Some(cx.spawn(async move |this, cx| {
@@ -4000,19 +4007,25 @@ impl Viewer {
                 .background_executor()
                 .spawn(async move {
                     let root = crate::preview_cache::cache_root(profile.as_deref())?;
-                    crate::preview_cache::open_document(
+                    crate::preview_cache::open_document_for_grant(
                         &root,
-                        &doc_path,
+                        &grant,
                         page_count,
                         crate::preview_cache::now_ms(),
                     )
                 })
                 .await;
-            let Ok(opened) = opened else {
+            let Ok(Some(opened)) = opened else {
                 return;
             };
             let _ = this.update(cx, |viewer, cx| {
-                let Some(doc) = viewer.document.as_mut().filter(|doc| doc.id == id) else {
+                let Some(doc) = viewer.document.as_mut().filter(|doc| {
+                    doc.id == id
+                        && doc.revision == expected_revision
+                        && doc.grant.fact() == expected_fact
+                        && doc.preview_cache.is_none()
+                        && doc.grant.recheck().is_ok()
+                }) else {
                     return;
                 };
                 doc.preview_cache = Some(Arc::new(opened.cache));
