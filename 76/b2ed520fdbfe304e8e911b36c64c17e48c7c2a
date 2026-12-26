@@ -1,0 +1,9 @@
+desktop/src/store/installed/left_out.rs
+  ai_agent 504
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "76b2ed520fdbfe304e8e911b36c64c17e48c7c2a",
+  "prompts": {}
+}
