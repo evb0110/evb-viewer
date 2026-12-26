@@ -1,0 +1,70 @@
+desktop/src/viewport/pages.rs
+  s_90bbe477b3f723::t_9becd2e8794937 12,34
+  s_90bbe477b3f723::t_b8ae00b0dbc35e 959,962-974,981-982,986
+desktop/src/viewport/controls/optimize.rs
+  s_90bbe477b3f723::t_9becd2e8794937 17,50,4224,4339,4343-4344,4360,4383,4406,4425,4437,4463,4492,4505
+  s_90bbe477b3f723::t_b8ae00b0dbc35e 1642,1644,1653,1659,1687-1694,1727,1729
+  s_90bbe477b3f723::t_f361e654f5c7fd 1737-1753,4387-4388,4861-4866,4876-4881,4897,4916,4936,4956
+desktop/src/output/pdf_copy.rs
+  s_90bbe477b3f723::t_9becd2e8794937 15
+  s_90bbe477b3f723::t_b8ae00b0dbc35e 34-47
+desktop/src/store/directory.rs
+  s_90bbe477b3f723::t_cf6bc5828a3fde 745,1411,1436
+  s_90bbe477b3f723::t_e4d0fb287b8b08 739-744,746-754
+desktop/src/output/extract.rs
+  s_90bbe477b3f723::t_b8ae00b0dbc35e 12,27-35
+desktop/src/store/witness.rs
+  s_90bbe477b3f723::t_f361e654f5c7fd 585,589-597
+  s_90bbe477b3f723::t_b8ae00b0dbc35e 586-588,598-599
+desktop/src/store/publication.rs
+  s_90bbe477b3f723::t_cf6bc5828a3fde 197,206,218,221-222,227
+desktop/src/viewport/editor.rs
+  s_90bbe477b3f723::t_b8ae00b0dbc35e 1952,1956-1957,1966-1973,1996-1999
+desktop/src/viewport/export.rs
+  s_90bbe477b3f723::t_9becd2e8794937 31
+  s_90bbe477b3f723::t_b8ae00b0dbc35e 295,298,300-317,324-326,335,1138,1141-1157,1162,1174-1175
+desktop/src/output/log_file.rs
+  s_90bbe477b3f723::t_9becd2e8794937 14
+  s_90bbe477b3f723::t_b8ae00b0dbc35e 26-37
+desktop/src/store/replace.rs
+  s_90bbe477b3f723::t_cf6bc5828a3fde 205-210,406,410,422
+  s_90bbe477b3f723::t_0aa89c2b0dfbe6 10,321-324
+desktop/src/store/fsio.rs
+  s_90bbe477b3f723::t_c63db7e679636c 87,410,555,582-585
+  s_90bbe477b3f723::t_fdf1b03844b99d 500
+desktop/src/store/reach.rs
+  s_90bbe477b3f723::t_fdf1b03844b99d 100-101,104-107,112-113
+  s_90bbe477b3f723::t_c63db7e679636c 16-17,64-91,93-99,102-103,108-111,114-115,150,160,290,310,368,403,406-407,423-424,429-436,443,450,914-918,921-942
+  s_90bbe477b3f723::t_9becd2e8794937 37
+  s_90bbe477b3f723::t_f361e654f5c7fd 919-920
+  s_90bbe477b3f723::t_e4d0fb287b8b08 320-332
+desktop/src/workspace/session.rs
+  s_90bbe477b3f723::t_b8ae00b0dbc35e 1039,1042
+desktop/src/output.rs
+  s_90bbe477b3f723::t_9becd2e8794937 22
+  s_90bbe477b3f723::t_b8ae00b0dbc35e 243-252,396-397
+desktop/src/output/publication.rs
+  s_90bbe477b3f723::t_b8ae00b0dbc35e 26,111
+desktop/src/viewport/controls/combine.rs
+  s_90bbe477b3f723::t_9becd2e8794937 15,26
+  s_90bbe477b3f723::t_b8ae00b0dbc35e 119-132,251,257,289,374,458-475,1760,1764,1788-1790,1792-1793,1809,1814-1815,1829-1830,1833,1877,1915,1966,2002,2705
+desktop/src/viewport/export/annotations.rs
+  s_90bbe477b3f723::t_b8ae00b0dbc35e 215,217-224,228
+  s_90bbe477b3f723::t_f361e654f5c7fd 225-227
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "baa688714eac1c231bdb334a5fda1d6ba4624212",
+  "prompts": {},
+  "sessions": {
+    "s_90bbe477b3f723": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bc573630-bd02-4374-ab23-f2c1275d5af4",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
