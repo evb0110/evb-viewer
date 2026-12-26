@@ -267,7 +267,7 @@ enum State {
 }
 
 struct EqualizeRun {
-    doc_id: Option<u64>,
+    owner: gpui::EntityId,
     run_id: u64,
     total: u32,
     doc_page_count: u32,
@@ -1093,7 +1093,8 @@ impl Viewer {
             "pages": touched.iter().map(|p| p + 1).collect::<Vec<_>>(),
         }));
         cx.notify();
-        let doc_id = self.document.as_ref().map(|doc| doc.id);
+        // Reopening the new pages replaces the reader before this task may settle.
+        let owner = shared.entity_id();
 
         let focus_after = self.controls.dialog.as_ref().map(|d| d.previous.clone());
         let window_handle = window.window_handle();
@@ -1106,7 +1107,7 @@ impl Viewer {
                 let (completed, tot) = progress_shared.lock().map(|g| *g).unwrap_or((0, total));
                 let keep_polling = this
                     .update(cx, |viewer, cx| {
-                        if viewer.document.as_ref().map(|doc| doc.id) != doc_id {
+                        if viewer.shared().map(Entity::entity_id) != Some(owner) {
                             return false;
                         }
                         let Some(dialog) = viewer.equalize_dialog() else {
@@ -1139,7 +1140,7 @@ impl Viewer {
         .detach();
 
         let run = EqualizeRun {
-            doc_id,
+            owner,
             run_id,
             total,
             doc_page_count,
@@ -1161,7 +1162,7 @@ impl Viewer {
         result: Result<Paged, crate::engine::Error>,
         cx: &mut Context<Self>,
     ) {
-        if self.document.as_ref().map(|doc| doc.id) != run.doc_id {
+        if self.shared().map(Entity::entity_id) != Some(run.owner) {
             return;
         }
         let Some(dialog) = self.equalize_dialog() else {
@@ -2135,9 +2136,9 @@ mod tests {
         cx.update(|window, cx| {
             let window_handle = window.window_handle();
             view.update(cx, |viewer, cx| {
-                let doc_id = viewer.document.as_ref().unwrap().id;
-                let run = |id, run_id| EqualizeRun {
-                    doc_id: Some(id),
+                let owner = viewer.shared().unwrap().entity_id();
+                let run = |owner, run_id| EqualizeRun {
+                    owner,
                     run_id,
                     total: 2,
                     doc_page_count: 2,
@@ -2145,7 +2146,7 @@ mod tests {
                     window_handle,
                 };
                 viewer.show_panel(Panel::ClearRecent, window, cx);
-                viewer.finish_equalize_result(run(doc_id, 1), Ok(Paged::Unchanged), cx);
+                viewer.finish_equalize_result(run(owner, 1), Ok(Paged::Unchanged), cx);
                 assert!(matches!(
                     viewer.controls.dialog.as_ref().map(|d| &d.panel),
                     Some(Panel::ClearRecent)
@@ -2165,7 +2166,7 @@ mod tests {
                 };
                 viewer.show_panel(Panel::Equalize(Box::new(eq)), window, cx);
                 viewer.editor.feedback_key("errors.pageOps.prepare");
-                for (id, token) in [(doc_id.wrapping_add(1), 2), (doc_id, 1)] {
+                for (id, token) in [(view.entity_id(), 2), (owner, 1)] {
                     for result in [
                         Ok(Paged::Unchanged),
                         Err(crate::engine::Error::new("engine", "old run failed")),
@@ -2179,7 +2180,19 @@ mod tests {
                         );
                     }
                 }
-                viewer.finish_equalize_result(run(doc_id, 2), Ok(Paged::Unchanged), cx);
+                // Force the refresh to win the race with the completion callback.
+                let run = run(owner, 2);
+                let old = viewer.document.as_ref().unwrap();
+                let next = old.id + 1;
+                let opened = cx
+                    .global::<crate::workspace::session::Session>()
+                    .readers
+                    .inert_pdf_pages(old.path.clone(), old.pages.clone());
+                drop(viewer.close_session_for_reopen());
+                viewer.next_document = next;
+                viewer.opened(next, Ok(opened), cx);
+                assert_eq!(viewer.document.as_ref().unwrap().id, next);
+                viewer.finish_equalize_result(run, Ok(Paged::Unchanged), cx);
                 assert!(viewer.controls.dialog.is_none());
                 assert!(viewer.controls.equalize_notice.is_some());
             });
