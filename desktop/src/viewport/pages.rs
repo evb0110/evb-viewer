@@ -514,62 +514,76 @@ impl Viewer {
         if !matches!(error.code.as_str(), "busy" | "stale") {
             crate::app_log::error(&format!("page operation '{name}' refused: {detail}"));
         }
-        match error.code.as_str() {
-            // A refusal names its catalog key.
-            "busy" if error.message == "errors.pageOps.prepare" => {
-                self.editor.feedback_key("errors.pageOps.prepare")
-            }
-            "busy" if error.message == "annotations.inventoryIncompleteDocumentParseFailure" => {
-                self.editor
-                    .feedback_key("annotations.inventoryIncompleteDocumentParseFailure")
-            }
-            "busy" => self.editor.feedback_key("pageOps.operationInProgress"),
-            "stale" => self.editor.feedback_key("errors.pageOps.changed"),
-            "note" => self
-                .editor
-                .feedback_error("errors.annotation.finishNote", error),
-            "picture" => self
-                .editor
-                .feedback_error("errors.annotation.finishPicture", error),
-            "revision" => self.editor.feedback_error("errors.pageOps.changed", error),
-            _ if error.message.contains("Cannot delete all pages") => self
-                .editor
-                .feedback_key_with_detail("errors.pageOps.deleteAll", detail),
-            _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
-                .editor
-                .feedback_error("errors.pageOps.uncertain", error),
-            _ if error.user_reason == Some(crate::engine::UserReason::PublicationUncertain) => self
-                .editor
-                .feedback_error("errors.save.publicationUncertain", error),
-            // Every other refusal comes before the store took the new pages.
-            _ => {
-                if name == "insert"
-                    && let Some(input) = crate::pilot_edit::combine::input_failure(error)
-                {
-                    self.editor.feedback_notice(
-                        crate::shell::catalog::NoticeText::UnchangedInput(
-                            "errors.pageOps.insertFile",
-                            input.name,
-                            input.page,
-                        ),
-                        Some(input.detail),
-                        false,
-                    );
-                } else {
-                    self.editor.feedback_unchanged(
-                        match name {
-                            "rotate" => "errors.pageOps.rotate",
-                            "delete" => "errors.pageOps.delete",
-                            "reorder" => "errors.pageOps.reorder",
-                            "insert" => "errors.pageOps.insertFile",
-                            "crop" => "errors.pageOps.crop",
-                            "removeCrop" => "errors.pageOps.removeCrop",
-                            "equalizeSizes" => "errors.pageOps.equalizeSizes",
-                            _ => "errors.pageOps.extract",
-                        },
-                        Some(detail),
-                    );
+        if name == "insert"
+            && let Some(input) = crate::pilot_edit::combine::input_failure(error)
+        {
+            let key = if error.code == "online-only" {
+                "errors.file.onlineOnly"
+            } else {
+                "errors.pageOps.insertFile"
+            };
+            self.editor.feedback_notice(
+                crate::shell::catalog::NoticeText::UnchangedInput(key, input.name, input.page),
+                Some(input.detail),
+                false,
+            );
+        } else {
+            match error.code.as_str() {
+                // A refusal names its catalog key.
+                "busy" if error.message == "errors.pageOps.prepare" => {
+                    self.editor.feedback_key("errors.pageOps.prepare")
                 }
+                "busy"
+                    if error.message == "annotations.inventoryIncompleteDocumentParseFailure" =>
+                {
+                    self.editor
+                        .feedback_key("annotations.inventoryIncompleteDocumentParseFailure")
+                }
+                "busy" => self.editor.feedback_key("pageOps.operationInProgress"),
+                "stale" => self.editor.feedback_key("errors.pageOps.changed"),
+                "note" => self
+                    .editor
+                    .feedback_error("errors.annotation.finishNote", error),
+                "picture" => self
+                    .editor
+                    .feedback_error("errors.annotation.finishPicture", error),
+                "revision" => self.editor.feedback_error("errors.pageOps.changed", error),
+                _ if error.message.contains("Cannot omit shared PDF data") => {
+                    self.editor.feedback_key("pageOps.extractShared")
+                }
+                _ if error.message.contains("Cannot delete all pages") => self
+                    .editor
+                    .feedback_key_with_detail("errors.pageOps.deleteAll", detail),
+                _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
+                    .editor
+                    .feedback_error("errors.pageOps.uncertain", error),
+                _ if error.user_reason == Some(crate::engine::UserReason::PublicationUncertain) => {
+                    self.editor
+                        .feedback_error("errors.save.publicationUncertain", error)
+                }
+                "online-only-part" => self
+                    .editor
+                    .feedback_unchanged("errors.file.partDownloadFailed", Some(detail)),
+                _ if error.code == "online-only"
+                    || crate::application::online::is_cloud_error_message(&error.message) =>
+                {
+                    self.editor
+                        .feedback_unchanged("errors.file.onlineOnly", Some(detail))
+                }
+                // Every other refusal comes before the store took the new pages.
+                _ => self.editor.feedback_unchanged(
+                    crate::shell::catalog::disk_full_key(error).unwrap_or(match name {
+                        "rotate" => "errors.pageOps.rotate",
+                        "delete" => "errors.pageOps.delete",
+                        "reorder" => "errors.pageOps.reorder",
+                        "insert" => "errors.pageOps.insertFile",
+                        "crop" => "errors.pageOps.crop",
+                        "removeCrop" => "errors.pageOps.removeCrop",
+                        "equalizeSizes" => "errors.pageOps.equalizeSizes",
+                        _ => "errors.pageOps.extract",
+                    }),
+                    Some(detail),
+                ),
             }
         }
         self.record(json!({"event": "page-operation-refused", "operation": name,
@@ -944,9 +958,10 @@ impl Viewer {
 
     /// Extract to New PDF: the targets, with the unsaved edits, into a file the picker names. The
     /// document is not changed.
-    pub(super) fn extract_pages(
+    pub(super) fn extract_pages_with_options(
         &mut self,
         targets: Targets,
+        options: crate::output::ExtractOptions,
         agent: Option<PageReceipt>,
         cx: &mut Context<Self>,
     ) {
@@ -957,6 +972,9 @@ impl Viewer {
             self.page_op_failed("extract", &Error::new("busy", "errors.pageOps.prepare"), cx);
             return;
         };
+        if !self.targets_current(targets.generation, cx) {
+            return;
+        }
         let Targets { pages, generation } = targets;
         let directory = crate::output::folder(&source.destination);
         let name = extract_name(&source.destination, &pages);
@@ -990,7 +1008,7 @@ impl Viewer {
                 crate::store::drill::point("export:chosen").unwrap();
                 let started = copy.and_then(|copy| {
                     shared.update(cx, |shared, cx| {
-                        shared.extract(pages, generation, copy, source, cx)
+                        shared.extract(pages, generation, options, copy, source, cx)
                     })
                 });
                 let task = match started {
@@ -1185,7 +1203,14 @@ mod tests {
             shared.update(cx, |shared, cx| {
                 let generation = shared.generation;
                 shared
-                    .extract(vec![0], generation, copy, source, cx)
+                    .extract(
+                        vec![0],
+                        generation,
+                        crate::output::ExtractOptions::default(),
+                        copy,
+                        source,
+                        cx,
+                    )
                     .expect("the extraction starts")
             })
         });
@@ -1359,7 +1384,7 @@ mod tests {
                 Some(crate::store::Store::open(&dir.join("store")).unwrap());
             view.update(cx, |viewer, cx| {
                 let targets = viewer.page_targets();
-                viewer.extract_pages(targets, None, cx);
+                viewer.extract_pages_with_options(targets, Default::default(), None, cx);
             })
         });
         let folder = path.clone();
@@ -1880,6 +1905,95 @@ mod tests {
                     viewer.rail_opening_page(),
                     Some(3),
                     "stale generation must reject captured ResetOpeningPage"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_op_failed_reports_app_and_temporary_disk_full(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("page-op-disk-full", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page_op_failed(
+                    "rotate",
+                    &Error::new("app-disk-full", "store full").with_reason(
+                        crate::engine::UserReason::AppDiskFull(std::path::PathBuf::from("/data")),
+                    ),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.disk.appFull")
+                );
+
+                viewer.page_op_failed(
+                    "rotate",
+                    &Error::new("temporary-disk-full", "scratch full").with_reason(
+                        crate::engine::UserReason::TemporaryDiskFull(std::path::PathBuf::from(
+                            "/tmp",
+                        )),
+                    ),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.disk.temporaryFull")
+                );
+
+                #[cfg(unix)]
+                let enospc = std::io::Error::from_raw_os_error(28);
+                #[cfg(windows)]
+                let enospc = std::io::Error::from_raw_os_error(112);
+                viewer.page_op_failed(
+                    "rotate",
+                    &Error::new("io", format!("write failed: {enospc}")),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.disk.full")
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_op_failed_reports_online_only_without_save_actions(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("page-op-online-only", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page_op_failed(
+                    "insert",
+                    &Error::new("online-only-part", "component read timed out"),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.file.partDownloadFailed")
+                );
+                assert!(
+                    viewer
+                        .editor
+                        .feedback_detail()
+                        .unwrap()
+                        .contains("component read timed out")
+                );
+                viewer.page_op_failed("insert", &Error::new("online-only", "remote.pdf"), cx);
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.file.onlineOnly")
+                );
+                let toast = viewer
+                    .collect_toasts("t", &cx.entity(), cx)
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-editor-t")
+                    .unwrap();
+                assert!(
+                    toast.actions.is_empty(),
+                    "non-save online-only notice must not attach Save Retry / Save As buttons"
                 );
             });
         });

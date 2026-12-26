@@ -317,6 +317,37 @@ fn conversion_keeps_the_text_and_requires_the_granted_component_versions() {
 }
 
 #[test]
+fn chosen_cloud_destination_distinguishes_recall_from_permission_and_space() {
+    use crate::store::drill::testing;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("source.pdf");
+    fs::write(&path, b"%PDF-1.7\n%%EOF\n").unwrap();
+    let source = local_source(&root, path);
+    let destination = root.join("copy.pdf");
+    fs::write(&destination, b"original").unwrap();
+    let _placeholder = crate::application::online::FakeOnline::mark(&destination);
+    let strings = Strings::default();
+    for (kind, key) in [
+        (io::ErrorKind::TimedOut, "errors.file.onlineOnly"),
+        (
+            io::ErrorKind::PermissionDenied,
+            "errors.export.permissionDenied",
+        ),
+        (io::ErrorKind::StorageFull, "errors.disk.full"),
+    ] {
+        testing::on("export-chosen", move || Err(kind.into()));
+        let copy =
+            pdf_copy::PdfCopy::select(destination.clone(), &[], source.store.root(), &strings);
+        let chosen = request(Format::Pdf, &[1]).choose(&source, &destination, &strings);
+        testing::clear();
+        assert_eq!(copy.err().unwrap().message, strings.text(key));
+        assert_eq!(chosen.err().unwrap().line, strings.text(key));
+    }
+    assert_eq!(fs::read(&destination).unwrap(), b"original");
+}
+
+#[test]
 fn a_stopped_extraction_writes_nothing() {
     let root = crate::store::testing::scratch("extract-stopped");
     let source = root.join("book.pdf");
@@ -330,7 +361,13 @@ fn a_stopped_extraction_writes_nothing() {
         .choose_copy(chosen.clone(), &Default::default())
         .unwrap();
     let error = source
-        .extract(vec![0], copy, &Default::default(), &stop)
+        .extract(
+            vec![0],
+            crate::output::ExtractOptions::default(),
+            copy,
+            &Default::default(),
+            &stop,
+        )
         .unwrap_err();
     assert_eq!(error.code, "cancelled");
     assert_eq!(fs::read(&chosen).unwrap(), b"older copy");
@@ -351,16 +388,13 @@ fn a_document_without_a_folder_is_proposed_the_readers_documents() {
 
 #[test]
 fn export_names_the_document_and_selected_source_page_without_the_snapshot_path() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = Path::new("private-folder");
     let path = root.join("chapter.pdf");
-    fs::write(&path, b"%PDF-1.7\n%%EOF\n").unwrap();
-    let source = local_source(&root, path);
     let strings = Strings::new(crate::shell::catalog::language("en"));
     let warning = request(Format::MultipageTiff, &[2]).failed(
         Error::new("damaged-image", "[page=2] short image stream"),
         &strings,
-        &source,
+        &path,
     );
     assert!(warning.line.contains("chapter.pdf\u{2069} (Page 2)"));
     assert!(!warning.line.contains("short image stream"));

@@ -803,12 +803,11 @@ fn sample_run_phases() -> Vec<crate::ocr::run::Phase> {
             run::{Event, Finish, Request},
         },
     };
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let input = root.path().join("input.pdf");
     fs::write(&input, b"%PDF-1.4\n%%EOF\n").unwrap();
     let engine = root.path().join("fake-engine");
-    fs::write(
+    crate::test_exec::write_script(
         &engine,
         r#"#!/usr/bin/env python3
 import json, sys
@@ -822,9 +821,7 @@ else:
     report={"outcome":"no-pages-to-process"}
 print(json.dumps({"type":"result","result":{"kind":"ocr","report":report}}))
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let body = traineddata(5);
     let server = serve(200, vec![Reply::Slow(body.clone())]);
     let store = models(&root.path().join("models"), &server.url, &body);
@@ -933,8 +930,7 @@ print(json.dumps({{"type":"result","result":{{"kind":"ocr","report":report}}}}))
 "#,
         digest(&body)
     );
-    fs::write(&engine, source).unwrap();
-    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_exec::write_script(&engine, &source);
     let supervisor = jobs::Supervisor::new(jobs::Config {
         engine,
         root: root.path().join("jobs"),
@@ -1080,4 +1076,31 @@ fn ocr_p10_repair_real_pinned_model_and_recognize_generated_pdf() {
         text.contains("ANNUAL ARCHIVE") && text.contains("THIRTY PRINTED MAPS"),
         "{text}"
     );
+}
+
+#[test]
+fn disk_write_full_maps_to_non_retryable_disk_full_not_download_failed() {
+    let full = disk_error("eng", &io::Error::from(io::ErrorKind::StorageFull));
+    assert_eq!((full.code.as_str(), full.retryable), ("DISK_FULL", false));
+    let quota = disk_error("eng", &io::Error::from(io::ErrorKind::QuotaExceeded));
+    assert_eq!((quota.code.as_str(), quota.retryable), ("DISK_FULL", false));
+    let denied = disk_error("eng", &io::Error::from(io::ErrorKind::PermissionDenied));
+    assert_eq!(
+        (denied.code.as_str(), denied.retryable),
+        ("DOWNLOAD_FAILED", true)
+    );
+}
+
+#[test]
+fn model_download_creates_missing_folder_and_relies_on_os_write_not_precheck_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let models_dir = dir.path().join("nested").join("tessdata");
+    let body = traineddata(43);
+    let server = serve(200, vec![Reply::Body(body.clone())]);
+    let store = models(&models_dir, &server.url, &body);
+
+    assert_eq!(ensure(&store, "eng").0, Ok(()));
+    assert_eq!(server.gets.load(Ordering::SeqCst), 1);
+    assert_eq!(fs::read(store.path("eng")).unwrap(), body);
+    assert!(leftovers(&models_dir).is_empty());
 }
