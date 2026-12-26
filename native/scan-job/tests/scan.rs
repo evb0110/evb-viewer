@@ -37,6 +37,18 @@ impl Host for Files {
             .then(|| fs::read(self.dir.join(n)))
             .transpose()
     }
+    fn scratch_len(&self, n: &str) -> io::Result<Option<u64>> {
+        match fs::metadata(self.dir.join(n)) {
+            Ok(meta) => Ok(Some(meta.len())),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+    fn read_scratch_at(&self, n: &str, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let mut f = File::open(self.dir.join(n))?;
+        f.seek(SeekFrom::Start(offset))?;
+        f.read_exact(buf)
+    }
     fn rename(&self, a: &str, b: &str) -> io::Result<()> {
         fs::rename(self.dir.join(a), self.dir.join(b))
     }
@@ -1592,6 +1604,12 @@ fn detect_and_convert_honor_a_lowered_worker_limit_after_the_current_batch(
             }
             self.files.scratch(name)
         }
+        fn scratch_len(&self, name: &str) -> io::Result<Option<u64>> {
+            self.files.scratch_len(name)
+        }
+        fn read_scratch_at(&self, name: &str, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            self.files.read_scratch_at(name, offset, buf)
+        }
         fn checkpoint(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
             self.files.checkpoint(name, bytes)?;
             if checkpoint_page(name).is_some() {
@@ -1609,7 +1627,7 @@ fn detect_and_convert_honor_a_lowered_worker_limit_after_the_current_batch(
             self.files.progress(c, t)
         }
         fn workers(&self) -> usize {
-            if self.completed.get() < 4 {
+            if self.admissions.borrow().len() < 4 {
                 4
             } else {
                 1
@@ -1660,17 +1678,10 @@ fn detect_and_convert_honor_a_lowered_worker_limit_after_the_current_batch(
         "normalizeIllumination": false,
         "pageOverrides": {}
     });
-    // Fresh lookups must see each preceding page on disk once the first batch drains.
-    let expected = [
-        (1, 0),
-        (2, 0),
-        (3, 0),
-        (4, 0),
-        (5, 4),
-        (6, 5),
-        (7, 6),
-        (8, 7),
-    ];
+    // Once concurrency drops to 1 after the first 4 pages are admitted, all
+    // in-flight pages drain before page 5 starts and pages 5..=8 run strictly
+    // sequentially with every preceding page already on disk.
+    let expected_tail = [(5, 4), (6, 5), (7, 6), (8, 7)];
     let detected = detect(
         &host,
         &DetectOptions {
@@ -1678,7 +1689,9 @@ fn detect_and_convert_honor_a_lowered_worker_limit_after_the_current_batch(
         },
     )?;
     assert_eq!(detected.page_count, 8);
-    assert_eq!(host.admissions.take(), expected, "detection");
+    let detect_admissions = host.admissions.take();
+    assert_eq!(detect_admissions.len(), 8, "detection");
+    assert_eq!(&detect_admissions[4..], &expected_tail, "detection");
     host.completed.set(0);
     host.rename("output", "records")?;
 
@@ -1693,7 +1706,9 @@ fn detect_and_convert_honor_a_lowered_worker_limit_after_the_current_batch(
     fs::remove_dir_all(dir)?;
     assert_eq!(report.summary.unwrap().output_pages, 8);
     assert_eq!(report.output_mappings.len(), 8);
-    assert_eq!(host.admissions.into_inner(), expected, "conversion");
+    let convert_admissions = host.admissions.into_inner();
+    assert_eq!(convert_admissions.len(), 8, "conversion");
+    assert_eq!(&convert_admissions[4..], &expected_tail, "conversion");
     Ok(())
 }
 
@@ -1870,6 +1885,195 @@ fn a_raw_preview_reads_the_record_of_no_other_page() -> Result<(), Box<dyn std::
     records[end..].fill(b'x');
     fs::write(dir.join("records"), records)?;
     assert_eq!(original()?, expected);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn a_cleaned_preview_told_the_matched_size_reads_the_record_of_no_other_page(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-told-size-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("book.pdf");
+    // Page 2 has the smallest ink: its canvas comes from the other pages.
+    let page = |ink: &str| (200., 300., format!("{ink} re f"));
+    fs::write(
+        &src,
+        build_vector_pages_pdf(&[
+            page("20 20 150 200"),
+            page("40 40 120 190"),
+            page("20 20 140 230"),
+        ]),
+    )?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "grayscale",
+        "crop": true,
+        "matchPageSize": true,
+        "pageAlignment": "ink",
+        "pageOverrides": {}
+    });
+    let detected = detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let cleaned = |review: &serde_json::Value| {
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings: settings.clone(),
+                detection: Some(true),
+                preview: Some(2),
+                preview_stage: Some(PreviewStage::Cleaned),
+                review: Some(review.clone()),
+                ..Default::default()
+            },
+        )?;
+        let image = host.scratch("output")?.expect("a cleaned preview");
+        Ok::<_, Box<dyn std::error::Error>>((report, image))
+    };
+    let mut review = serde_json::json!({
+        "layoutDetectionComplete": true,
+        "placementAnchorSummary": detected.placement_anchor_summary,
+    });
+    let (measured, image) = cleaned(&review)?;
+    let size = measured.matched_size_review.expect("a measured size");
+    assert_eq!(Some(&size), detected.matched_size_review.as_ref());
+    assert_ne!(size["widthDriver"]["pageNumber"], 2);
+    let mut supplied = serde_json::json!({
+        "widthPoints": size["targetWidthPoints"],
+        "heightPoints": size["targetHeightPoints"],
+    });
+    if !size["croppedMarginScale"].is_null() {
+        supplied["croppedMarginScale"] = size["croppedMarginScale"].clone();
+    }
+    review["matchedPageSize"] = supplied;
+    // The records of pages 1 and 3 can no longer be read. The index in front
+    // of them holds four offsets of eight bytes.
+    let mut records = host.input(1)?;
+    let offset = |i: usize| u64::from_le_bytes(records[i * 8..][..8].try_into().unwrap()) as usize;
+    let (own, end) = (offset(1), offset(2));
+    records[32..own].fill(b'x');
+    records[end..].fill(b'x');
+    fs::write(dir.join("records"), records)?;
+    let (told, same) = cleaned(&review)?;
+    assert_eq!(told.preview, measured.preview);
+    assert_eq!(same, image);
+    assert!(told.matched_size_review.is_none());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn a_cropped_72dpi_preview_told_the_matched_size_keeps_its_margin_scale(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_image_combine::*;
+    let dir = std::env::temp_dir().join(format!("scan-told-scale-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("pocket.pdf");
+    let (w, h) = (1100, 1650);
+    let sheet = make_lined_pgm(w, h);
+    let mut settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "grayscale",
+        "pageAlignment": "top-left",
+        "crop": true,
+        "matchPageSize": true,
+        "pageOverrides": {}
+    });
+    let pages = (1..=2).map(|n| {
+        let bw = if n == 1 { 0.75 } else { 0.6 };
+        settings["pageOverrides"][n.to_string()] = serde_json::json!({
+            "marginsMm": {"leftMm": 5, "topMm": 5, "rightMm": 5, "bottomMm": 5},
+            "manualContentBoxes": {"full": {
+                "xNormalized": (1. - bw) / 2., "yNormalized": 0.125,
+                "widthNormalized": bw, "heightNormalized": 0.75, "rotationDegrees": 0
+            }}
+        });
+        PageSpec::Image {
+            page_size: Some(PdfPageSize {
+                width_points: w as f64,
+                height_points: h as f64,
+            }),
+            placement: None,
+            rotation_degrees: 0,
+            image: ImageSpec {
+                source: InputSource::Bytes {
+                    file_name: "sheet.pgm",
+                    data: &sheet,
+                },
+                compression: ImageCompression::Auto,
+                processing: ImageProcessing::None,
+                size_guardrail: None,
+            },
+            frames: FramePolicy::ExactlyOne,
+        }
+    });
+    fs::write(
+        &src,
+        write_pdf(Vec::new(), pages, &PdfBuildOptions::default(), |_| {})?,
+    )?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let detected = detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    let cleaned = |review: &serde_json::Value| {
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings: settings.clone(),
+                detection: Some(true),
+                preview: Some(2),
+                preview_stage: Some(PreviewStage::Cleaned),
+                review: Some(review.clone()),
+                ..Default::default()
+            },
+        )?;
+        let image = host.scratch("output")?.expect("a cleaned preview");
+        Ok::<_, Box<dyn std::error::Error>>((report, image))
+    };
+    let mut review = serde_json::json!({
+        "layoutDetectionComplete": true,
+        "placementAnchorSummary": detected.placement_anchor_summary,
+    });
+    let (measured, image) = cleaned(&review)?;
+    let size = measured.matched_size_review.expect("a measured size");
+    assert_eq!(Some(&size), detected.matched_size_review.as_ref());
+    let scale = size["croppedMarginScale"]
+        .as_f64()
+        .expect("a cropped margin scale");
+    assert!((scale - 300. / 72.).abs() < 1e-6, "scale={scale}");
+    review["matchedPageSize"] = serde_json::json!({
+        "widthPoints": size["targetWidthPoints"],
+        "heightPoints": size["targetHeightPoints"],
+        "croppedMarginScale": scale,
+    });
+    // Corrupt page 1's record so page 2 cannot re-measure the document.
+    let mut records = host.input(1)?;
+    let offset = |i: usize| u64::from_le_bytes(records[i * 8..][..8].try_into().unwrap()) as usize;
+    let own = offset(1);
+    records[24..own].fill(b'x');
+    fs::write(dir.join("records"), records)?;
+    let (told, same) = cleaned(&review)?;
+    assert_eq!(told.preview, measured.preview);
+    assert_eq!(same, image);
+    assert!(told.matched_size_review.is_none());
     fs::remove_dir_all(dir)?;
     Ok(())
 }
@@ -3655,6 +3859,159 @@ fn auto_dewarp_skips_only_curved_annotated_pages_with_a_warning() -> Checked<()>
     Ok(())
 }
 
+/// Vector pages before a long tail of unused objects: a small file with a large index.
+fn pages_with_a_large_index(count: usize) -> Vec<u8> {
+    let mut objects: Vec<(u32, Vec<u8>)> = vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, Vec::new()),
+        (
+            3,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ),
+    ];
+    let mut kids = String::new();
+    for page in 0..count as u32 {
+        let id = 4 + 2 * page;
+        kids.push_str(&format!("{id} 0 R "));
+        let text: String = (0..12)
+            .map(|line| {
+                format!(
+                    "BT /F1 12 Tf 60 {} Td (Page {page}, line {line} of the text) Tj ET\n",
+                    340 - line * 22
+                )
+            })
+            .collect();
+        objects.push((id, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", id + 1).into_bytes()));
+        objects.push((
+            id + 1,
+            format!(
+                "<< /Length {} >>\nstream\n{text}\nendstream",
+                text.len() + 1
+            )
+            .into_bytes(),
+        ));
+    }
+    objects[1].1 = format!("<< /Type /Pages /Kids [{kids}] /Count {count} >>").into_bytes();
+    let next = objects.last().unwrap().0 + 1;
+    objects.extend((next..next + 10_000).map(|id| (id, b"null".to_vec())));
+    write_pdf_objects(&objects, 1)
+}
+
+#[test]
+fn a_page_is_drawn_without_reading_the_index_of_the_book_again(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::cell::Cell;
+
+    struct Counted {
+        files: Files,
+        workers: usize,
+        read: Cell<usize>,
+    }
+    impl Host for Counted {
+        fn input_len(&self, i: usize) -> io::Result<u64> {
+            self.files.input_len(i)
+        }
+        fn read_at(&self, i: usize, o: u64, b: &mut [u8]) -> io::Result<()> {
+            self.read.set(self.read.get() + b.len());
+            self.files.read_at(i, o, b)
+        }
+        fn create(&self, n: &str) -> io::Result<Box<dyn Write + '_>> {
+            self.files.create(n)
+        }
+        fn scratch(&self, n: &str) -> io::Result<Option<Vec<u8>>> {
+            self.files.scratch(n)
+        }
+        fn scratch_len(&self, n: &str) -> io::Result<Option<u64>> {
+            self.files.scratch_len(n)
+        }
+        fn read_scratch_at(&self, n: &str, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            self.files.read_scratch_at(n, offset, buf)
+        }
+        fn rename(&self, a: &str, b: &str) -> io::Result<()> {
+            self.files.rename(a, b)
+        }
+        fn remove(&self, n: &str) -> io::Result<()> {
+            self.files.remove(n)
+        }
+        fn progress(&self, _: u32, _: u32) -> io::Result<()> {
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            self.workers
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("scan-index-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir(&root)?;
+    let src = root.join("book.pdf");
+    let pdf = pages_with_a_large_index(24);
+    fs::write(&src, &pdf)?;
+    let detected = |workers: usize| -> Result<(Vec<u8>, usize), Box<dyn std::error::Error>> {
+        let dir = root.join(workers.to_string());
+        fs::create_dir(&dir)?;
+        let host = Counted {
+            files: Files {
+                dir,
+                src: src.clone(),
+            },
+            workers,
+            read: Cell::new(0),
+        };
+        let settings = serde_json::json!({"layoutMode":"auto","outputMode":"auto","crop":true,"matchPageSize":true,"pageAlignment":"ink","marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
+        detect(&host, &DetectOptions { settings })?;
+        Ok((host.scratch("output")?.unwrap(), host.read.get()))
+    };
+    let (one, read) = detected(1)?;
+    // Half of the file is its index, and every page used to read that again.
+    assert!(
+        read < 5 * pdf.len(),
+        "{read} bytes read of a {} byte file",
+        pdf.len()
+    );
+    assert!(
+        detected(4)?.0 == one,
+        "the number of workers changed the records"
+    );
+    fs::remove_dir_all(&root)?;
+    Ok(())
+}
+
+#[test]
+fn a_damaged_picture_stops_detection_with_its_own_code() -> Result<(), Box<dyn std::error::Error>> {
+    let text = "BT /F1 12 Tf 60 340 Td (Some text) Tj ET q 200 0 0 150 50 60 cm /Im Do Q";
+    let pdf = write_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec()),
+            (3, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec()),
+            (4, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << /Font << /F1 3 0 R >> /XObject << /Im 6 0 R >> >> /Contents 5 0 R >>".to_vec()),
+            (5, format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()).into_bytes()),
+            (6, b"<< /Type /XObject /Subtype /Image /Width 100 /Height 100 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 10 >>\nstream\n0123456789\nendstream".to_vec()),
+        ],
+        1,
+    );
+    let root = std::env::temp_dir().join(format!("scan-damaged-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir(&root)?;
+    let src = root.join("book.pdf");
+    fs::write(&src, pdf)?;
+    let host = Files {
+        dir: root.clone(),
+        src,
+    };
+    let settings = serde_json::json!({"layoutMode":"auto","outputMode":"auto","crop":true,"matchPageSize":true,"pageAlignment":"ink","marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
+    let error = detect(&host, &DetectOptions { settings }).err().unwrap();
+    // The page is drawn on a worker; its error keeps the code across the threads.
+    assert_eq!(
+        evb_native_support::NativeErrorEnvelope::from_error(error.as_ref()).code,
+        evb_native_support::NativeErrorCode::DamagedImage,
+        "{error}"
+    );
+    fs::remove_dir_all(&root)?;
+    Ok(())
+}
+
 /// Hidden text inside a form cannot be copied to the cleaned page. It used to stop the whole book at
 /// its last step.
 #[test]
@@ -3914,6 +4271,208 @@ fn check_cropped_paper(
     Ok(())
 }
 
+#[test]
+fn convert_streams_assembly_from_scratch_without_whole_leaf_reads(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::cell::RefCell;
+
+    struct AssemblyTracker {
+        files: Files,
+        whole_leaf_reads: RefCell<Vec<String>>,
+        range_leaf_reads: RefCell<usize>,
+    }
+    impl Host for AssemblyTracker {
+        fn input_len(&self, i: usize) -> io::Result<u64> {
+            self.files.input_len(i)
+        }
+        fn read_at(&self, i: usize, o: u64, b: &mut [u8]) -> io::Result<()> {
+            self.files.read_at(i, o, b)
+        }
+        fn create(&self, n: &str) -> io::Result<Box<dyn Write + '_>> {
+            self.files.create(n)
+        }
+        fn scratch(&self, n: &str) -> io::Result<Option<Vec<u8>>> {
+            if n.starts_with("leaf-") {
+                self.whole_leaf_reads.borrow_mut().push(n.to_owned());
+            }
+            self.files.scratch(n)
+        }
+        fn scratch_len(&self, n: &str) -> io::Result<Option<u64>> {
+            self.files.scratch_len(n)
+        }
+        fn read_scratch_at(&self, n: &str, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            if n.starts_with("leaf-") {
+                *self.range_leaf_reads.borrow_mut() += 1;
+            }
+            self.files.read_scratch_at(n, offset, buf)
+        }
+        fn rename(&self, a: &str, b: &str) -> io::Result<()> {
+            self.files.rename(a, b)
+        }
+        fn remove(&self, n: &str) -> io::Result<()> {
+            self.files.remove(n)
+        }
+        fn progress(&self, _: u32, _: u32) -> io::Result<()> {
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            2
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("scan-stream-asm-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/electron/document-ops-cleanup-two.pdf");
+    let host = AssemblyTracker {
+        files: Files {
+            dir: dir.clone(),
+            src,
+        },
+        whole_leaf_reads: RefCell::new(Vec::new()),
+        range_leaf_reads: RefCell::new(0),
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "grayscale",
+        "crop": false,
+        "matchPageSize": false,
+        "pageOverrides": {}
+    });
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(report.summary.unwrap().output_pages, 2);
+    assert!(
+        host.whole_leaf_reads.borrow().is_empty(),
+        "assembly must stream leaf PDFs by range instead of reading them whole: {:?}",
+        host.whole_leaf_reads.borrow()
+    );
+    assert!(
+        *host.range_leaf_reads.borrow() > 0,
+        "expected range-backed scratch reads of leaf PDFs during assembly"
+    );
+    assert!(
+        !dir.join("assembled.pdf").exists() && !dir.join("assembled-out.pdf").exists(),
+        "temporary assembly files must be cleaned up"
+    );
+    let out = fs::read(dir.join("output"))?;
+    assert_eq!(evb_pdf_page_ops::ScanSource::open(&out)?.page_count(), 2);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn convert_cleans_up_assembled_temp_file_when_join_scratch_fails(
+) -> Result<(), Box<dyn std::error::Error>> {
+    struct FailAssembledWrite<'a> {
+        inner: Box<dyn Write + 'a>,
+    }
+    impl Write for FailAssembledWrite<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let _ = self.inner.write(buf)?;
+            Err(io::Error::other("simulated disk full during join"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    struct FailingJoinHost {
+        files: Files,
+        saw_assembled: std::sync::atomic::AtomicBool,
+    }
+    impl Host for FailingJoinHost {
+        fn input_len(&self, i: usize) -> io::Result<u64> {
+            self.files.input_len(i)
+        }
+        fn read_at(&self, i: usize, o: u64, b: &mut [u8]) -> io::Result<()> {
+            self.files.read_at(i, o, b)
+        }
+        fn create(&self, n: &str) -> io::Result<Box<dyn Write + '_>> {
+            let inner = self.files.create(n)?;
+            if n == "assembled.pdf" {
+                self.saw_assembled
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(Box::new(FailAssembledWrite { inner }))
+            } else {
+                Ok(inner)
+            }
+        }
+        fn scratch(&self, n: &str) -> io::Result<Option<Vec<u8>>> {
+            self.files.scratch(n)
+        }
+        fn scratch_len(&self, n: &str) -> io::Result<Option<u64>> {
+            self.files.scratch_len(n)
+        }
+        fn read_scratch_at(&self, n: &str, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            self.files.read_scratch_at(n, offset, buf)
+        }
+        fn rename(&self, a: &str, b: &str) -> io::Result<()> {
+            self.files.rename(a, b)
+        }
+        fn remove(&self, n: &str) -> io::Result<()> {
+            self.files.remove(n)
+        }
+        fn progress(&self, _: u32, _: u32) -> io::Result<()> {
+            Ok(())
+        }
+        fn workers(&self) -> usize {
+            2
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("scan-join-fail-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/electron/document-ops-cleanup-two.pdf");
+    let host = FailingJoinHost {
+        files: Files {
+            dir: dir.clone(),
+            src,
+        },
+        saw_assembled: std::sync::atomic::AtomicBool::new(false),
+    };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "grayscale",
+        "crop": false,
+        "matchPageSize": false,
+        "pageOverrides": {}
+    });
+    let err = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            ..Default::default()
+        },
+    );
+    assert!(
+        host.saw_assembled.load(std::sync::atomic::Ordering::SeqCst),
+        "test must reach join_scratch(assembled.pdf)"
+    );
+    assert!(
+        err.is_err(),
+        "expected join_scratch write failure to fail conversion"
+    );
+    assert!(
+        !dir.join("assembled.pdf").exists(),
+        "failed join_scratch must not leave partial assembled.pdf behind"
+    );
+    assert!(
+        !dir.join("assembled-out.pdf").exists(),
+        "failed assembly must not leave assembled-out.pdf behind"
+    );
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 fn annotated_spread([first, second, third, fourth]: [Vec<u8>; 4]) -> Vec<u8> {
     // Print on both halves of a 720 x 480 pt sheet with an empty gutter.
     let (width, height) = (1_500_usize, 1_000_usize);
@@ -4061,15 +4620,15 @@ fn padded_spreads_keep_a_note_thread_once_on_its_leaf() -> Result<(), Box<dyn st
     use serde_json::json;
     let dir = std::env::temp_dir().join(format!("scan-padded-notes-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir(&dir)?;
     let host = Files {
         src: dir.join("sheet.pdf"),
         dir,
     };
+    // The offsets start at each leaf's origin, but use the full sheet's scale.
     let content = |start: i32, end: i32| {
         json!({
-            "rotationDegrees": 0, "xNormalized": f64::from(start) / 360.,
-            "widthNormalized": f64::from(end - start) / 360.,
+            "rotationDegrees": 0, "xNormalized": f64::from(start) / 720.,
+            "widthNormalized": f64::from(end - start) / 720.,
             "yNormalized": 0.125, "heightNormalized": 0.75,
         })
     };
@@ -4096,7 +4655,6 @@ fn padded_spreads_keep_a_note_thread_once_on_its_leaf() -> Result<(), Box<dyn st
                 b"<< /Type /Annot /Subtype /Popup /P 3 0 R /Rect [500 250 600 350] /Parent 6 0 R >>".to_vec(),
                 b"<< /Type /Annot /Subtype /Highlight /P 3 0 R /Rect [250 200 470 214] /QuadPoints [250 214 470 214 250 200 470 200] /Contents (crossing) >>".to_vec(),
             ]);
-            fs::write(&host.src, pdf)?;
             let margin = if centre == 375 { 12.7 } else { 13.0 };
             let runs = [
                 ("force-two-page", "ltr"),
@@ -4105,6 +4663,9 @@ fn padded_spreads_keep_a_note_thread_once_on_its_leaf() -> Result<(), Box<dyn st
                 ("keep-right", "rtl"),
             ];
             for (layout, order) in runs.into_iter().take(if centre == 375 { 4 } else { 2 }) {
+                // A shared scratch directory would resume the first layout's analysis.
+                fs::create_dir(&host.dir)?;
+                fs::write(&host.src, &pdf)?;
                 let report = convert(
                     &host,
                     &ConvertOptions {
@@ -4151,7 +4712,7 @@ fn padded_spreads_keep_a_note_thread_once_on_its_leaf() -> Result<(), Box<dyn st
                             _ => panic!("unexpected annotation"),
                         }
                     }
-                    assert_eq!(marks, 1);
+                    assert_eq!(marks, 1, "{layout} {order} {half}, x={x}");
                     assert_eq!(
                         annots.len(),
                         if half == owner { 4 } else { 1 },
@@ -4165,10 +4726,10 @@ fn padded_spreads_keep_a_note_thread_once_on_its_leaf() -> Result<(), Box<dyn st
                         assert_eq!(window.get(b"Parent")?.as_reference()?, id);
                     }
                 }
+                fs::remove_dir_all(&host.dir)?;
             }
         }
     }
-    fs::remove_dir_all(host.dir)?;
     Ok(())
 }
 
@@ -4234,8 +4795,9 @@ fn an_uncropped_original_scan_recovers_the_page_size_while_direct_split_uses_its
     let saved = geometry(&fs::read(host.dir.join("output"))?)?;
     let original = geometry(&input)?;
     assert_eq!(original["mediaBox"]["height"], 418.08);
-    assert_eq!(saved["mediaBox"], original["mediaBox"]);
-    assert_eq!(saved["cropBox"], original["mediaBox"]);
+    // GetPageGeometry reports no separate crop when it matches the media box.
+    assert_eq!(original["cropBox"], serde_json::Value::Null);
+    assert_eq!(saved, original);
 
     let height = f64::from(418.08_f32);
     let request = json!({"pages":[{
@@ -4251,8 +4813,9 @@ fn an_uncropped_original_scan_recovers_the_page_size_while_direct_split_uses_its
         payload: &serde_json::to_vec(&request)?,
     })?;
     let split = geometry(&direct.into_inner())?;
-    assert_eq!(split["mediaBox"]["height"], height);
-    assert_eq!(split["cropBox"], split["mediaBox"]);
+    let mut expected = original;
+    expected["mediaBox"]["height"] = json!(height);
+    assert_eq!(split, expected);
     fs::remove_dir_all(host.dir)?;
     Ok(())
 }

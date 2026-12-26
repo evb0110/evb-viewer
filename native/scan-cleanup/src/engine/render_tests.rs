@@ -4204,28 +4204,45 @@ mod tests {
     #[test]
     fn filling_the_right_page_of_a_scanned_spread_preserves_the_left_crop_and_pixels() {
         let sheet = crate::io::png::decode_gray(
-            include_bytes!("../../tests/fixtures/split/spread-grammar-02.png"),
+            include_bytes!("../../tests/fixtures/split/spread-polyglot-05.png"),
             crate::DEFAULT_MAX_PIXELS,
             crate::DEFAULT_MAX_DIMENSION,
         )
         .unwrap();
         let mut options = CleanupOptions {
-            dpi: 107.62331838565024,
+            dpi: 141.1764705882353,
             layout: crate::LayoutMode::TwoPage,
-            output_mode: OutputMode::Grayscale,
+            output_mode: OutputMode::Mixed,
             crop_content: true,
             match_page_size: false,
             ..CleanupOptions::default()
         };
+        let plain = clean_page(&sheet, &options, 0).unwrap().outputs;
+        // Fill removes picture coverage. Mark a picture first so the edit has a visible effect.
+        options.manual_zones.picture.push(crate::PictureZone {
+            polygon: normalized_box_polygon(0.54, 0.14, 0.96, 0.86),
+            layer: crate::PictureZoneLayer::Painter2,
+        });
         let before = clean_page(&sheet, &options, 0).unwrap().outputs;
         options
             .manual_zones
             .fill
             .push(normalized_box_polygon(0.6, 0.2, 0.9, 0.8));
         let after = clean_page(&sheet, &options, 0).unwrap().outputs;
-        assert_eq!((before.len(), after.len()), (2, 2));
+        assert_eq!((plain.len(), before.len(), after.len()), (2, 2, 2));
+        for left in [&before[0], &after[0]] {
+            assert_eq!(left.metadata.crop_rect, plain[0].metadata.crop_rect);
+            assert!(left.image == plain[0].image);
+            assert!(left.picture_mask == plain[0].picture_mask);
+        }
+        let center_is_picture = |page: &CleanupResult| {
+            page.picture_mask
+                .as_ref()
+                .is_some_and(|mask| mask.get(mask.width() / 2, mask.height() / 2))
+        };
+        assert!(center_is_picture(&before[1]));
+        assert!(!center_is_picture(&after[1]));
         assert!(before[1].image != after[1].image);
-        assert!(before[0].image == after[0].image);
     }
 
     #[test]

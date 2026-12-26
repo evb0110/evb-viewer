@@ -25,6 +25,8 @@ pub enum Outcome {
     },
     /// The bytes the run read are no longer the document's: nothing was applied.
     Changed,
+    /// The file on disk could not be confirmed as the one we opened and read.
+    FileChanged,
     Failed {
         code: String,
         outline: Outline,
@@ -333,7 +335,12 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             )
         }
         Outcome::Changed => (
-            strings.text("errors.ocr.changedReload").to_owned(),
+            strings.text("errors.ocr.documentChanged").to_owned(),
+            true,
+            Vec::new(),
+        ),
+        Outcome::FileChanged => (
+            strings.text("errors.ocr.fileChanged").to_owned(),
             true,
             Vec::new(),
         ),
@@ -393,6 +400,18 @@ pub fn states(models: &Models) -> std::collections::HashMap<&'static str, State>
         .iter()
         .map(|model| (model.code, models.state(model.code)))
         .collect()
+}
+
+#[test]
+fn an_unconfirmed_file_suggests_reloading_and_first_protects_edits() {
+    let strings = Strings::default();
+    let (local, warning, _) = outcome(&Outcome::Changed, &strings);
+    assert!(warning && local.contains("Run OCR again"));
+    assert!(!local.to_lowercase().contains("reload"));
+    let (external, warning, _) = outcome(&Outcome::FileChanged, &strings);
+    assert!(warning && external.contains("could not confirm") && external.contains("on disk"));
+    assert!(!external.contains("during OCR"));
+    assert!(external.find("Save As").unwrap() < external.find("reload").unwrap());
 }
 
 #[cfg(test)]
