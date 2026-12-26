@@ -1429,8 +1429,8 @@ impl Viewer {
         Some(prepared)
     }
 
-    // Windows draws each sheet itself and can still cancel between sheets.
-    // Other platforms hand cancellation to the native print system.
+    // Windows draws each sheet itself and can still cancel between sheets. Linux
+    // waits for a print service that may never answer. macOS shows its own panel.
     pub(super) fn deliver_print(
         &mut self,
         prepared: output::Prepared,
@@ -1440,16 +1440,16 @@ impl Viewer {
     ) {
         #[cfg(any(target_os = "linux", windows))]
         let parent = crate::print::dialog_parent(_window);
-        #[cfg(windows)]
+        #[cfg(any(target_os = "linux", windows))]
         let stop = Stop::default();
-        #[cfg(windows)]
+        #[cfg(any(target_os = "linux", windows))]
         let running = Running::SystemPrint(Some(stop.clone()));
-        #[cfg(not(windows))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         let running = Running::SystemPrint(None);
         self.export.running = Some((running, 0, prepared.sheets));
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
             let result = cx.background_executor().spawn(async move {
-                prepared.deliver(printer, #[cfg(windows)] stop, #[cfg(any(target_os="linux", windows))] parent)
+                prepared.deliver(printer, #[cfg(any(target_os="linux", windows))] stop, #[cfg(any(target_os="linux", windows))] parent)
             }).await;
             let _ = viewer.update(cx, |viewer, cx| {
                 viewer.export.running = None;
@@ -1637,6 +1637,29 @@ mod tests {
             assert_eq!(toast.tone, ToastTone::Warning);
             assert!(toast.actions.iter().any(|a| a.id.as_ref() == "export-open"));
         });
+    }
+
+    /// The print service may never answer.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn a_print_handed_to_the_linux_print_service_can_be_stopped(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("stop-system-print", cx);
+        cx.update(|window, cx| {
+            let toast = view.update(cx, |viewer, cx| {
+                let prepared = output::Prepared::for_test(0, Vec::new());
+                viewer.deliver_print(prepared, None, window, cx);
+                viewer.export_toast("t", &cx.entity(), cx).unwrap()
+            });
+            assert_eq!(toast.actions.len(), 1, "Cancel");
+            (toast.actions[0].on_click)(window, cx);
+            let Some((Running::SystemPrint(Some(stop)), ..)) = &view.read(cx).export.running else {
+                panic!("the print waits for its service");
+            };
+            assert!(stop.stopped());
+        });
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).export.running.is_none()));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

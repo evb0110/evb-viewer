@@ -349,7 +349,23 @@ pub(super) fn from_parse(entry: &Value) -> Option<Entity> {
     // The writers know no date before 1970. Without one they leave the date in the file as it is.
     for key in ["createdAt", "modifiedAt"] {
         let date = entry.get(key).filter(|date| date.as_u64().is_some());
-        put(key, date.cloned().unwrap_or(Value::Null));
+        // The two dates can have equal numbers but different time zones.
+        let zoneless = entry
+            .get("zonelessDates")
+            .and_then(Value::as_array)
+            .is_some_and(|names| names.iter().any(|name| name == key));
+        let instant = date
+            .and_then(Value::as_i64)
+            .filter(|clock| zoneless && *clock > 0)
+            .and_then(crate::local_time::as_written)
+            .filter(|time| *time > 0);
+        put(
+            key,
+            instant
+                .map(Value::from)
+                .or_else(|| date.cloned())
+                .unwrap_or(Value::Null),
+        );
     }
     if let Some(replies) = entry.get("replies").filter(|r| r.is_array()) {
         put("replies", replies.clone());

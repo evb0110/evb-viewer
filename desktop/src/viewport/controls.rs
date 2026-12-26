@@ -2312,6 +2312,12 @@ impl Viewer {
         pages: Targets,
         cx: &App,
     ) -> ui::MenuItem<Choice> {
+        // With no page selected a crop is for the page it is drawn on, not for the current page.
+        let pages = if action == Action::Reader(Command::Crop) {
+            self.selected_page_targets()
+        } else {
+            pages
+        };
         let item = ui::MenuItem::new(
             Choice::Command {
                 action,
@@ -2899,7 +2905,7 @@ impl Viewer {
             Reader(OptimizePdfForInteraction) => self.optimize_open(window, cx),
             Reader(Crop) => {
                 self.end_tool();
-                let targets = pages.unwrap_or_else(|| self.page_targets());
+                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
                 let dialog = crop::CropDialog::new(targets, self.page, self.pages());
                 self.show_panel(Panel::Crop(dialog), window, cx);
             }
@@ -2908,7 +2914,7 @@ impl Viewer {
                 self.equalize_open(targets, window, cx);
             }
             RotatePagesClockwise | RotatePagesCounterclockwise => {
-                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
+                let targets = pages.unwrap_or_else(|| self.menu_page_targets(source));
                 if !targets.pages.is_empty() {
                     self.rotate_pages(action == RotatePagesClockwise, targets, None, cx);
                 }
@@ -2920,7 +2926,7 @@ impl Viewer {
                 }
             }
             ExtractPages => {
-                let targets = pages.unwrap_or_else(|| self.selected_page_targets());
+                let targets = pages.unwrap_or_else(|| self.menu_page_targets(source));
                 if !targets.pages.is_empty() {
                     self.request_extract_pages(targets, None, window, cx);
                 }
@@ -3417,10 +3423,6 @@ fn menu_rows(
                 disabled,
                 ..
             } => {
-                // Quick Note stays in the native menu and the toolbar tools list.
-                if action.as_any().is::<shell::commands::QuickNote>() {
-                    continue;
-                }
                 let (choice, shortcut, icon) = if let Some(os_action) = os_action {
                     let shortcut = os_action_hint(os_action);
                     let icon = shell::menu_icons::os_action(os_action);
@@ -3649,7 +3651,9 @@ fn a_quotation_is_copied_with_the_printed_page_it_comes_from(cx: &mut gpui::Test
 
 #[cfg(test)]
 #[gpui::test]
-fn window_annotate_menu_shows_panel_and_image_commands(cx: &mut gpui::TestAppContext) {
+fn window_annotate_menu_shows_the_panel_every_tool_and_image_commands(
+    cx: &mut gpui::TestAppContext,
+) {
     use crate::viewport::tab::tests::editable_tab;
     use ui::MenuEntry::{Item, Separator, Submenu};
 
@@ -3657,24 +3661,47 @@ fn window_annotate_menu_shows_panel_and_image_commands(cx: &mut gpui::TestAppCon
     cx.update(|window, cx| {
         let strings = &cx.global::<Settings>().active.strings;
         let entries = view.read(cx).app_menu_entries(window, cx);
-        let annotate = entries.iter().find_map(|entry| match entry {
-            Submenu { label, entries, .. } if label.as_ref() == strings.text("mobile.annotate") => {
-                Some(entries.as_slice())
-            }
-            _ => None,
-        });
-        let Some([Item(panel), Separator, Item(insert), Item(paste)]) = annotate else {
-            panic!("expected Annotations, separator, Insert Image and Paste Image");
-        };
-        assert_eq!(panel.label.as_ref(), strings.text("toolbar.annotations"));
-        assert_eq!(
-            insert.label.as_ref(),
-            strings.text("menu.insertImageFromFile")
-        );
-        assert_eq!(
-            paste.label.as_ref(),
-            strings.text("menu.pasteImageFromClipboard")
-        );
+        let annotate = entries
+            .iter()
+            .find_map(|entry| match entry {
+                Submenu { label, entries, .. }
+                    if label.as_ref() == strings.text("mobile.annotate") =>
+                {
+                    Some(entries)
+                }
+                _ => None,
+            })
+            .expect("Annotate menu");
+        let rows: Vec<&str> = annotate
+            .iter()
+            .map(|entry| match entry {
+                Item(item) => item.label.as_ref(),
+                Separator => "",
+                _ => panic!("the Annotate menu has only commands and separators"),
+            })
+            .collect();
+        let expected = [
+            "toolbar.annotations",
+            "",
+            "annotations.draw",
+            "annotations.text",
+            "annotations.createNotes",
+            "",
+            "annotations.highlight",
+            "annotations.underline",
+            "annotations.strikethrough",
+            "annotations.squiggly",
+            "",
+            "annotations.rectangle",
+            "annotations.circle",
+            "annotations.line",
+            "annotations.arrow",
+            "",
+            "menu.insertImageFromFile",
+            "menu.pasteImageFromClipboard",
+        ]
+        .map(|key| strings.text(key));
+        assert_eq!(rows, expected);
     });
     let _ = std::fs::remove_dir_all(dir);
 }
