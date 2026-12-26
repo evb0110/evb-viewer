@@ -117,7 +117,8 @@ export default {
             toggle: 'Editar zonas de imagem e preenchimento',
             toggleHint: 'Desenhe e edite zonas de imagem ou de preenchimento do fundo para cada página.',
             controlsLabel: 'Ferramentas de zonas manuais',
-            editorLabel: 'Editor de zonas manuais. Arraste sobre a página para desenhar uma zona.',
+            editorLabel:
+                'Editor de zonas manuais. Arraste sobre a página para desenhar uma zona ou prima Enter para adicionar uma no centro.',
             kindLabel: 'Tipo da nova zona',
             picture: 'Imagem',
             fill: 'Preenchimento',
@@ -631,6 +632,10 @@ export default {
         saveInterruptedDescription:
             'O Android fechou o EVB Viewer antes de «{name}» ser escrito, pelo que esse ficheiro pode estar vazio. O seu documento não foi alterado.',
         retryFailed: 'Não foi possível reabrir o documento. Abra-o a partir de Ficheiros recentes e escolha Guardar como novamente.',
+        resultUnsavedTitle: 'Não foi possível guardar o resultado concluído',
+        resultUnsavedDescription:
+            'Liberte espaço neste dispositivo e tente novamente. O EVB conserva o resultado até o guardar ou eliminar.',
+        discardResult: 'Eliminar resultado',
     },
     localPdf: {
         saveCopy: 'Guardar uma cópia',
@@ -682,6 +687,11 @@ export default {
         engineVisibility: 'Processamento em pausa. Mantenha o EVB Viewer visível ou ative as notificações de processamento.',
         engineTimeout: 'O Android suspendeu o processamento por atingir o limite de tempo em segundo plano.',
         engineResume: 'Retomar',
+        savedPhotos: 'Fotografias guardadas',
+        choosePhoto: 'Tirar ou escolher uma fotografia',
+        keepPhoto: 'Esta fotografia fica no EVB Viewer até a eliminar.',
+        usePhoto: 'Usar fotografia',
+        deletePhoto: 'Eliminar fotografia',
         engineDiscard: 'Descartar',
         updateReady: 'Atualização pronta. Toque para instalar.',
         updateFailed: 'Falha ao transferir a atualização',
@@ -2830,6 +2840,8 @@ export default {
             originalKept: '{file} foi alterado durante a exportação, por isso foi mantido. A versão anterior está ao lado como {kept}.',
             restoredOnNextStart:
                 'O EVB Viewer não conseguiu acabar de verificar os ficheiros de uma exportação incompleta. Certifique-se de que a pasta deles está acessível e reinicie o EVB Viewer. Até lá, conserve as cópias deixadas ao lado dos seus ficheiros.',
+            unfinishedFile:
+                'Uma exportação interrompida deixou um ficheiro oculto em {path}. Pode estar incompleto. Verifique-o antes de o eliminar.',
             nameTaken:
                 'Já existe um ficheiro com este nome, que não foi substituído. Escolha outro nome ou selecione esse ficheiro para o substituir.',
             stillHidden:

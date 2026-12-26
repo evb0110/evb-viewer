@@ -1039,6 +1039,7 @@ impl WorkspaceWindow {
         for (viewer, shown) in visibility_updates {
             viewer.update(cx, |v, cx| {
                 v.set_pane_visible(shown);
+                v.sync_rest_watch(cx);
                 v.commit_open_if_ready(cx);
             });
         }
@@ -3859,6 +3860,7 @@ impl WorkspaceWindow {
         self.sync_menus(window, cx);
         self.reconcile_tab_lifecycle(cx);
         self.settle_restore(tab, false, cx);
+        crate::assistant::runtime::schedule_retire_documents(cx);
         self.schedule_checkpoint(cx);
         cx.notify();
     }
@@ -4344,6 +4346,7 @@ impl WorkspaceWindow {
             self.checked_kept_notices.remove(tab);
             viewer.update(cx, |viewer, cx| viewer.release(cx));
             self.model.remove(tab);
+            crate::assistant::runtime::schedule_retire_documents(cx);
         }
         if last {
             session::retire_checkpoint_tagged(&self.id, heir, "transfer-source-written", cx);
@@ -4375,6 +4378,7 @@ impl WorkspaceWindow {
             self.checked_kept_notices.remove(tab);
             viewer.update(cx, |viewer, cx| viewer.release(cx));
             self.model.remove(tab);
+            crate::assistant::runtime::schedule_retire_documents(cx);
         }
         if self.tabs.is_empty() {
             if incoming.created_for_transfer {

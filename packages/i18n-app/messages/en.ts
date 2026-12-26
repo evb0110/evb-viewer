@@ -23,6 +23,9 @@ export default {
         saveInterruptedDescription:
             'Android closed EVB Viewer before “{name}” was written, so that file may be empty. Your document is unchanged.',
         retryFailed: 'Could not reopen the document. Open it from Recent Files and choose Save As again.',
+        resultUnsavedTitle: 'The finished result could not be stored',
+        resultUnsavedDescription: 'Free some space on this device, then try again. EVB keeps the result until you store or discard it.',
+        discardResult: 'Discard result',
     },
     localPdf: {
         saveCopy: 'Save a copy',
@@ -73,6 +76,11 @@ export default {
         engineVisibility: 'Processing paused. Keep EVB Viewer visible or enable processing notifications.',
         engineTimeout: 'Android paused processing at the background time limit.',
         engineResume: 'Resume',
+        savedPhotos: 'Saved photos',
+        choosePhoto: 'Take or choose a photo',
+        keepPhoto: 'This photo stays in EVB Viewer until you delete it.',
+        usePhoto: 'Use photo',
+        deletePhoto: 'Delete photo',
         engineDiscard: 'Discard',
         updateReady: 'Update ready. Tap to install.',
         updateFailed: 'Update download failed',
@@ -896,7 +904,7 @@ export default {
             toggle: 'Edit picture and fill zones',
             toggleHint: 'Draw and edit per-page picture or background-fill zones.',
             controlsLabel: 'Manual zone tools',
-            editorLabel: 'Manual zone editor. Drag on the page to draw a zone.',
+            editorLabel: 'Manual zone editor. Drag on the page to draw a zone, or press Enter to add one in the middle.',
             kindLabel: 'New zone type',
             picture: 'Picture',
             fill: 'Fill',
@@ -2786,6 +2794,7 @@ export default {
             originalKept: '{file} changed during the export, so it was kept. Its earlier version is next to it as {kept}.',
             restoredOnNextStart:
                 'EVB Viewer could not finish checking the files of an unfinished export. Make sure their folder can be reached, then restart EVB Viewer. Until then, keep any copies it left beside your files.',
+            unfinishedFile: 'An interrupted export left a hidden file at {path}. It may be incomplete. Check it before deleting it.',
             nameTaken: 'A file with this name already exists and was not replaced. Choose another name, or select that file to replace it.',
             stillHidden:
                 'An interrupted export left earlier versions of your files under hidden names in {folder}: {files}. EVB Viewer tries again at each start. You can also rename them back yourself.',

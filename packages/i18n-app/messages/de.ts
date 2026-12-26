@@ -118,7 +118,8 @@ export default {
             toggle: 'Bild- und Füllbereiche bearbeiten',
             toggleHint: 'Seitenspezifische Bild- oder Hintergrundfüllbereiche zeichnen und bearbeiten.',
             controlsLabel: 'Werkzeuge für manuelle Bereiche',
-            editorLabel: 'Editor für manuelle Bereiche. Ziehen Sie auf der Seite, um einen Bereich zu zeichnen.',
+            editorLabel:
+                'Editor für manuelle Bereiche. Ziehen Sie auf der Seite, um einen Bereich zu zeichnen, oder drücken Sie die Eingabetaste, um einen in der Mitte hinzuzufügen.',
             kindLabel: 'Art des neuen Bereichs',
             picture: 'Bild',
             fill: 'Füllung',
@@ -636,6 +637,10 @@ export default {
             'Android hat EVB Viewer geschlossen, bevor „{name}“ geschrieben wurde. Diese Datei ist möglicherweise leer. Ihr Dokument ist unverändert.',
         retryFailed:
             'Das Dokument konnte nicht erneut geöffnet werden. Öffnen Sie es über „Zuletzt verwendete Dateien“ und wählen Sie erneut „Speichern unter“.',
+        resultUnsavedTitle: 'Das fertige Ergebnis konnte nicht gespeichert werden',
+        resultUnsavedDescription:
+            'Geben Sie auf diesem Gerät Speicherplatz frei und versuchen Sie es erneut. EVB behält das Ergebnis, bis Sie es speichern oder verwerfen.',
+        discardResult: 'Ergebnis verwerfen',
     },
     localPdf: {
         saveCopy: 'Kopie speichern',
@@ -686,6 +691,11 @@ export default {
         engineVisibility: 'Verarbeitung pausiert. Lassen Sie EVB Viewer sichtbar oder aktivieren Sie Benachrichtigungen zur Verarbeitung.',
         engineTimeout: 'Android hat das Zeitlimit für die Hintergrundverarbeitung erreicht.',
         engineResume: 'Fortsetzen',
+        savedPhotos: 'Gespeicherte Fotos',
+        choosePhoto: 'Foto aufnehmen oder auswählen',
+        keepPhoto: 'Dieses Foto bleibt in EVB Viewer, bis Sie es löschen.',
+        usePhoto: 'Foto verwenden',
+        deletePhoto: 'Foto löschen',
         engineDiscard: 'Verwerfen',
         updateReady: 'Update bereit. Zum Installieren tippen.',
         updateFailed: 'Update-Download fehlgeschlagen',
@@ -2870,6 +2880,8 @@ export default {
                 '{file} wurde während des Exports geändert und deshalb beibehalten. Die frühere Version liegt daneben als {kept}.',
             restoredOnNextStart:
                 'EVB Viewer konnte die Dateien eines nicht abgeschlossenen Exports nicht zu Ende prüfen. Stellen Sie sicher, dass ihr Ordner erreichbar ist, und starten Sie EVB Viewer dann neu. Behalten Sie bis dahin alle Kopien, die neben Ihren Dateien liegen.',
+            unfinishedFile:
+                'Nach einem unterbrochenen Export ist eine versteckte Datei unter {path} geblieben. Sie ist möglicherweise unvollständig. Prüfen Sie sie, bevor Sie sie löschen.',
             nameTaken:
                 'Eine Datei mit diesem Namen ist bereits vorhanden und wurde nicht ersetzt. Wählen Sie einen anderen Namen oder wählen Sie diese Datei aus, um sie zu ersetzen.',
             stillHidden:

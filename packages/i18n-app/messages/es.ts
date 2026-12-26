@@ -117,7 +117,8 @@ export default {
             toggle: 'Editar zonas de imagen y relleno',
             toggleHint: 'Dibuja y edita zonas de imagen o de relleno de fondo para cada página.',
             controlsLabel: 'Herramientas de zonas manuales',
-            editorLabel: 'Editor de zonas manuales. Arrastra sobre la página para dibujar una zona.',
+            editorLabel:
+                'Editor de zonas manuales. Arrastra sobre la página para dibujar una zona o pulsa Intro para añadir una en el centro.',
             kindLabel: 'Tipo de zona nueva',
             picture: 'Imagen',
             fill: 'Relleno',
@@ -628,6 +629,10 @@ export default {
         saveInterruptedDescription:
             'Android cerró EVB Viewer antes de escribir «{name}», por lo que ese archivo puede estar vacío. Tu documento no ha cambiado.',
         retryFailed: 'No se pudo volver a abrir el documento. Ábrelo desde Archivos recientes y elige Guardar como de nuevo.',
+        resultUnsavedTitle: 'No se pudo guardar el resultado terminado',
+        resultUnsavedDescription:
+            'Libera espacio en este dispositivo y vuelve a intentarlo. EVB conserva el resultado hasta que lo guardes o lo descartes.',
+        discardResult: 'Descartar resultado',
     },
     localPdf: {
         saveCopy: 'Guardar una copia',
@@ -678,6 +683,11 @@ export default {
         engineVisibility: 'Proceso en pausa. Mantén EVB Viewer visible o activa las notificaciones de procesamiento.',
         engineTimeout: 'Android pausó el proceso al alcanzar el límite de tiempo en segundo plano.',
         engineResume: 'Reanudar',
+        savedPhotos: 'Fotos guardadas',
+        choosePhoto: 'Hacer o elegir una foto',
+        keepPhoto: 'Esta foto se guarda en EVB Viewer hasta que la elimines.',
+        usePhoto: 'Usar foto',
+        deletePhoto: 'Eliminar foto',
         engineDiscard: 'Descartar',
         updateReady: 'Actualización lista. Toca para instalar.',
         updateFailed: 'Error al descargar la actualización',
@@ -2823,6 +2833,8 @@ export default {
             originalKept: '{file} cambió durante la exportación, así que se conservó. Su versión anterior está a su lado como {kept}.',
             restoredOnNextStart:
                 'EVB Viewer no pudo terminar de comprobar los archivos de una exportación incompleta. Asegúrate de que se puede acceder a su carpeta y reinicia EVB Viewer. Hasta entonces, conserva las copias que haya dejado junto a tus archivos.',
+            unfinishedFile:
+                'Una exportación interrumpida dejó un archivo oculto en {path}. Puede estar incompleto. Revísalo antes de eliminarlo.',
             nameTaken:
                 'Ya existe un archivo con este nombre y no se reemplazó. Elige otro nombre o selecciona ese archivo para reemplazarlo.',
             stillHidden:

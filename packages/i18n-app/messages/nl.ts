@@ -117,7 +117,8 @@ export default {
             toggle: 'Afbeeldings- en vulzones bewerken',
             toggleHint: 'Teken en bewerk afbeeldings- of achtergrondvulzones per pagina.',
             controlsLabel: 'Gereedschap voor handmatige zones',
-            editorLabel: 'Editor voor handmatige zones. Sleep over de pagina om een zone te tekenen.',
+            editorLabel:
+                'Editor voor handmatige zones. Sleep over de pagina om een zone te tekenen, of druk op Enter om er een in het midden toe te voegen.',
             kindLabel: 'Type nieuwe zone',
             picture: 'Afbeelding',
             fill: 'Vulling',
@@ -631,6 +632,10 @@ export default {
         saveInterruptedDescription:
             'Android heeft EVB Viewer gesloten voordat ‘{name}’ werd geschreven, dus dat bestand is mogelijk leeg. Uw document is ongewijzigd.',
         retryFailed: 'Het document kon niet opnieuw worden geopend. Open het via Recente bestanden en kies opnieuw Opslaan als.',
+        resultUnsavedTitle: 'Het voltooide resultaat kon niet worden opgeslagen',
+        resultUnsavedDescription:
+            'Maak ruimte vrij op dit apparaat en probeer het opnieuw. EVB bewaart het resultaat totdat u het opslaat of verwijdert.',
+        discardResult: 'Resultaat verwijderen',
     },
     localPdf: {
         saveCopy: 'Een kopie opslaan',
@@ -681,6 +686,11 @@ export default {
         engineVisibility: 'Verwerking gepauzeerd. Houd EVB Viewer zichtbaar of schakel verwerkingsmeldingen in.',
         engineTimeout: 'Android heeft de verwerking gepauzeerd wegens de tijdslimiet voor achtergrondtaken.',
         engineResume: 'Hervatten',
+        savedPhotos: 'Opgeslagen foto’s',
+        choosePhoto: 'Een foto maken of kiezen',
+        keepPhoto: 'Deze foto blijft in EVB Viewer totdat je hem verwijdert.',
+        usePhoto: 'Foto gebruiken',
+        deletePhoto: 'Foto verwijderen',
         engineDiscard: 'Verwerpen',
         updateReady: 'Update klaar. Tik om te installeren.',
         updateFailed: 'Downloaden van update mislukt',
@@ -2837,6 +2847,8 @@ export default {
             originalKept: '{file} is tijdens de export gewijzigd en daarom bewaard. De eerdere versie staat ernaast als {kept}.',
             restoredOnNextStart:
                 'EVB Viewer kon de bestanden van een onvoltooide export niet volledig controleren. Zorg dat hun map bereikbaar is en start EVB Viewer opnieuw. Bewaar tot die tijd de kopieën die naast uw bestanden staan.',
+            unfinishedFile:
+                'Na een onderbroken export is er een verborgen bestand achtergebleven op {path}. Het is mogelijk onvolledig. Controleer het voordat u het verwijdert.',
             nameTaken:
                 'Er bestaat al een bestand met deze naam en dat is niet vervangen. Kies een andere naam of selecteer dat bestand om het te vervangen.',
             stillHidden:

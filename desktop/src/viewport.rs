@@ -255,6 +255,9 @@ struct Document {
     preview_cached_jpeg_bytes: usize,
     /// 1-based pages currently being read/decoded from `preview_cache`.
     preview_loading_pages: std::collections::HashSet<u32>,
+    /// 1-based pages whose last disk preview insert was refused by the ledger,
+    /// recording the exact raster byte size needed before retrying.
+    preview_refused_bytes: std::collections::HashMap<u32, u64>,
     /// 1-based pages whose background `preview_cache` write is in flight.
     preview_writing_pages: std::collections::HashSet<u32>,
     /// 1-based pages whose `preview_cache` write failed or was refused in this open pass.
@@ -830,6 +833,12 @@ pub struct Viewer {
     hand: bool,
     #[cfg(test)]
     render_count: Rc<Cell<usize>>,
+    #[cfg(test)]
+    preview_ram_decodes: Cell<usize>,
+    #[cfg(test)]
+    shared_changed_count: Rc<Cell<usize>>,
+    #[cfg(test)]
+    scan_progress_notify_count: Rc<Cell<usize>>,
     drag: Option<Drag>,
     /// A middle or Cmd/Ctrl press on a link, waiting to open it in a new tab on release.
     link_tab_press: Option<(
@@ -957,6 +966,16 @@ fn idle_preview_raster(page_box: PageBox) -> Option<(u32, u32, f64, u16)> {
     Some((width, height, scale, page_box.rotation % 360))
 }
 
+/// Expected ledger byte reservation for a cached preview produced by `idle_preview_raster`.
+pub(super) fn idle_preview_bytes(page_box: PageBox) -> Option<u64> {
+    let (w, h, _, _) = idle_preview_raster(page_box)?;
+    Some(
+        (u64::from(w) + 2)
+            .saturating_mul(u64::from(h) + 2)
+            .saturating_mul(4),
+    )
+}
+
 impl Viewer {
     fn new(options: Options, tab_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let log = cx
@@ -1026,6 +1045,12 @@ impl Viewer {
             hand: false,
             #[cfg(test)]
             render_count: Rc::new(Cell::new(0)),
+            #[cfg(test)]
+            preview_ram_decodes: Cell::new(0),
+            #[cfg(test)]
+            shared_changed_count: Rc::new(Cell::new(0)),
+            #[cfg(test)]
+            scan_progress_notify_count: Rc::new(Cell::new(0)),
             drag: None,
             link_tab_press: None,
             area_armed: false,
@@ -1105,31 +1130,6 @@ impl Viewer {
             "thumbnailOverscan": [viewer.ledger.policy().thumbnail_virtual_overscan_px, viewer.ledger.policy().thumbnail_render_overscan_px],
             "windows": viewer.ledger.pool().windows(), "share": viewer.ledger.share()}}),
         );
-        // G08: a view that does not come to rest is recovered once, then
-        // shows why (`health.rs`). Lanes also log the state that holds it.
-        let lanes = viewer.log.is_some();
-        cx.spawn(async move |this, cx| {
-            let mut logged = None;
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let alive = this.update(cx, |viewer, cx| {
-                    let stalled = viewer.should_log_stall(Instant::now());
-                    if lanes && stalled && logged != Some(viewer.last_input) {
-                        logged = Some(viewer.last_input);
-                        let line = viewer.stall_json();
-                        viewer.record(line);
-                        cx.notify();
-                    }
-                    if viewer.check_health(cx) {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         viewer
     }
 
@@ -1139,6 +1139,7 @@ impl Viewer {
         }
         self.pane_visible = visible;
         if !visible {
+            self.health.clear_rest_watch();
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
             let _ = self.scan.clear_caches();
@@ -1147,6 +1148,7 @@ impl Viewer {
             // Reset the stall clock when a hidden tab returns to screen so time
             // spent unrendered in the background does not count as a render stall.
             self.last_input = Instant::now();
+            self.health.reset_unrested_since(self.last_input);
         }
         if visible {
             // The wait for the loading mark starts when the tab is seen, not when it opened behind.
@@ -1215,6 +1217,7 @@ impl Viewer {
             freed = freed.saturating_add(document.preview_cached_jpeg_bytes as u64);
             document.preview_cached_jpegs.clear();
             document.preview_cached_jpeg_bytes = 0;
+            document.preview_refused_bytes.clear();
             if let Some(cache) = &mut document.preview_cache
                 && cache.is_in_memory()
             {
@@ -1513,6 +1516,7 @@ impl Viewer {
             preview_cached_jpegs: std::collections::HashMap::new(),
             preview_cached_jpeg_bytes: 0,
             preview_loading_pages: std::collections::HashSet::new(),
+            preview_refused_bytes: std::collections::HashMap::new(),
             preview_writing_pages: std::collections::HashSet::new(),
             preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
@@ -1545,7 +1549,9 @@ impl Viewer {
         self.rested = false;
         self.last_input = Instant::now();
         self.attach(cx);
+        crate::assistant::runtime::schedule_retire_documents(cx);
         self.commit_open_if_ready(cx);
+        self.sync_rest_watch(cx);
         cx.notify();
     }
 
@@ -1651,6 +1657,7 @@ impl Viewer {
                             match written {
                                 Ok(jpeg) => {
                                     doc.preview_cached_pages.insert(page);
+                                    doc.preview_refused_bytes.remove(&page);
                                     if !doc.preview_cached_jpegs.contains_key(&page)
                                         && doc.preview_cached_jpeg_bytes.saturating_add(jpeg.len())
                                             <= crate::preview_cache::MAX_IN_MEMORY_BYTES
@@ -1833,6 +1840,7 @@ impl Viewer {
                     self.record(json!({"event": "engine-error", "error": error.to_string()}));
                     if delay {
                         self.note_tile_error(error.to_string());
+                        self.sync_rest_watch(cx);
                     }
                 }
                 if delay {
@@ -1940,6 +1948,7 @@ impl Viewer {
 
     /// A reopen after Save keeps the shared document and retires this subscription.
     fn close_session(&mut self, cx: &mut Context<Self>) {
+        self.health.clear_rest_watch();
         self.capture = Default::default();
         let Some(mut document) = self.document.take() else {
             if matches!(self.status, Status::Opening) {
@@ -1974,12 +1983,14 @@ impl Viewer {
         self.clear_quiet();
         self.rail.clear();
         self.drag = None;
+        crate::assistant::runtime::schedule_retire_documents(cx);
         cx.notify();
     }
 
     /// Closes the active session for a `reopen` while returning its `Tiles` so
     /// painted tiles can be adopted as cross-revision stand-ins (V-R07 / D33).
     fn close_session_for_reopen(&mut self) -> Option<Tiles<Arc<RenderImage>>> {
+        self.health.clear_rest_watch();
         self.capture = Default::default();
         let document = self.document.take()?;
         let Document {
@@ -2016,6 +2027,7 @@ impl Viewer {
     /// Releases a background tab's engine session and all tiles immediately
     /// without waiting for a paint frame (W22 cold eviction).
     fn close_session_cold(&mut self, cx: &mut Context<Self>) {
+        self.health.clear_rest_watch();
         self.clear_page_turn_hold();
         self.capture = Default::default();
         let Some(mut document) = self.document.take() else {
@@ -4305,6 +4317,7 @@ impl Viewer {
                 doc.preview_loading_pages.remove(&page_num);
                 let Ok((w, h, bgra)) = decoded else {
                     doc.preview_cached_pages.remove(&page_num);
+                    doc.preview_refused_bytes.remove(&page_num);
                     return;
                 };
                 let Some(buffer) = image::RgbaImage::from_raw(w, h, bgra) else {
@@ -4320,9 +4333,12 @@ impl Viewer {
                 };
                 if doc
                     .tiles
-                    .insert_cached_thumbnail(key, image, &mut viewer.ledger)
+                    .insert_cached_thumbnail(key.clone(), image, &mut viewer.ledger)
                 {
+                    doc.preview_refused_bytes.remove(&page_num);
                     cx.notify();
+                } else if !doc.tiles.has_exact_or_larger_thumbnail(&key) {
+                    doc.preview_refused_bytes.insert(page_num, key.bytes());
                 }
             });
         })
@@ -4659,6 +4675,7 @@ impl Viewer {
             }
             self.rested_unavailable = true;
             self.rested = true;
+            self.health.clear_rest_watch();
             // The engine answered and its card is painted, so this app works.
             crate::application::update::page_ready(cx);
             self.record(json!({"event": "unavailable", "page": self.page}));
@@ -5198,6 +5215,7 @@ fn rotate_render_image(image: &RenderImage, delta_degrees: u16) -> Option<Arc<Re
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::motion::note_window_renderer(window);
         #[cfg(test)]
         self.render_count.set(self.render_count.get() + 1);
         // Commit BEFORE building toolbar, status bar, and opening overlay on the
@@ -5215,6 +5233,9 @@ impl Render for Viewer {
         // Only shown tabs render (`health.rs`); a view shown again takes
         // its share back, and the others shed to the new split.
         self.health.last_render = Some(Instant::now());
+        if !self.rested {
+            self.sync_rest_watch(cx);
+        }
         if self.ledger.set_hidden(false) {
             cx.refresh_windows();
         }
@@ -5339,7 +5360,8 @@ impl Render for Viewer {
             // pointer moves, and trackpad fingers need not move it.
             .capture_pinch(cx.listener(|viewer, event: &PinchEvent, window, cx| {
                 if !viewer.capture.active()
-                    && !viewer.editor.drawing()
+                    && !viewer.editor.inking()
+                    && viewer.editor.eraser.is_none()
                     && !viewer.editor.pen_down()
                     && viewer
                         .page_hitbox
@@ -5780,6 +5802,16 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn render_count(&self) -> usize {
         self.render_count.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shared_changed_count(&self) -> usize {
+        self.shared_changed_count.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scan_progress_notify_count(&self) -> usize {
+        self.scan_progress_notify_count.get()
     }
 
     /// Shows the open document as a DjVu file, which needs no engine here.

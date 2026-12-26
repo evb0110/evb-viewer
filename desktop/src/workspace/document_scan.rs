@@ -19,10 +19,59 @@ use crate::{
 use futures::{StreamExt, channel::oneshot};
 use gpui::Context;
 use serde_json::json;
+use std::time::Duration;
 
 const PREFS_DEBOUNCE_MS: u64 = 300;
 const PREFS_RETRY_MAX: u32 = 3;
 const PREFS_RETRY_BASE_MS: u64 = 500;
+/// Minimum interval between scan progress UI repaints (5 Hz max). Start, phase changes,
+/// completion, and stop still notify immediately with zero added delay.
+pub(super) const SCAN_PROGRESS_NOTIFY_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Coalesces rapid per-page scan progress updates into bounded `ScanProgressChanged` notifications
+/// while keeping `SharedDocument::scan` synchronously up to date on every event.
+#[derive(Default)]
+pub(super) struct ProgressThrottle {
+    pending: bool,
+    cooldown: Option<gpui::Task<()>>,
+}
+
+impl ProgressThrottle {
+    /// Emits `ScanProgressChanged` immediately when `urgent` or outside a cooldown window;
+    /// otherwise queues one flush for when the active cooldown expires.
+    pub(super) fn notify(&mut self, urgent: bool, cx: &mut Context<SharedDocument>) {
+        if urgent || self.cooldown.is_none() {
+            self.pending = false;
+            cx.emit(super::ScanProgressChanged);
+            self.arm(cx);
+        } else {
+            self.pending = true;
+        }
+    }
+
+    /// Cancels any scheduled progress flush when a job stops or settles.
+    pub(super) fn clear(&mut self) {
+        self.pending = false;
+        self.cooldown = None;
+    }
+
+    fn arm(&mut self, cx: &mut Context<SharedDocument>) {
+        self.cooldown = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(SCAN_PROGRESS_NOTIFY_INTERVAL)
+                .await;
+            let _ = this.update(cx, |document, cx| {
+                document.scan_progress.cooldown = None;
+                if std::mem::take(&mut document.scan_progress.pending)
+                    && (document.scan.run.is_some() || document.scan.detecting.is_some())
+                {
+                    cx.emit(super::ScanProgressChanged);
+                    document.scan_progress.arm(cx);
+                }
+            });
+        }));
+    }
+}
 
 enum Event {
     Progress(u32, u32),
@@ -272,30 +321,115 @@ impl SharedDocument {
             })
             .detach();
         cx.spawn(async move |this, cx| {
-            while let Some(event) = rx.next().await {
-                let ended = matches!(event, Ran::Done(_));
-                let _ = this.update(cx, |document, cx| match event {
-                    Ran::Progress(progress) => {
-                        if document.scan.run_progress(serial, &progress) {
-                            cx.notify();
+            let mut had_progress = false;
+            while let Some(first) = rx.next().await {
+                let mut events = vec![first];
+                while let Ok(next) = rx.try_recv() {
+                    events.push(next);
+                }
+                let mut ended = false;
+                let updated = this.update(cx, |document, cx| {
+                    let mut changed = false;
+                    let mut urgent = false;
+                    let mut done_result = None;
+                    for event in events {
+                        match event {
+                            Ran::Progress(progress) => {
+                                let (step_changed, step_urgent) = document.apply_scan_run_progress(
+                                    serial,
+                                    &progress,
+                                    &mut had_progress,
+                                );
+                                changed |= step_changed;
+                                urgent |= step_urgent;
+                            }
+                            Ran::Done(result) => {
+                                done_result = Some(result);
+                                break;
+                            }
                         }
                     }
-                    Ran::Done(result) => document.end_scan_run(
-                        serial,
-                        generation,
-                        *result,
-                        partial,
-                        source.clone(),
-                        cx,
-                    ),
+                    if let Some(result) = done_result {
+                        ended = true;
+                        document.end_scan_run(
+                            serial,
+                            generation,
+                            *result,
+                            partial,
+                            source.clone(),
+                            cx,
+                        );
+                    } else if changed {
+                        document.scan_progress.notify(urgent, cx);
+                    }
                 });
-                if ended {
+                if updated.is_err() || ended {
                     return;
                 }
             }
         })
         .detach();
         cx.notify();
+    }
+
+    /// Applies one cleanup progress update to `self.scan` and reports `(changed, urgent)`.
+    /// First progress, phase changes, and reaching the final page are urgent so the bar never lags
+    /// on transitions.
+    pub(crate) fn apply_scan_run_progress(
+        &mut self,
+        serial: u64,
+        progress: &crate::engine::Progress,
+        had_progress: &mut bool,
+    ) -> (bool, bool) {
+        let prev_phase = self
+            .scan
+            .run
+            .as_ref()
+            .filter(|run| run.serial == serial)
+            .map(|run| (run.copying(), run.converts()));
+        if !self.scan.run_progress(serial, progress) {
+            return (false, false);
+        }
+        let now_phase = self
+            .scan
+            .run
+            .as_ref()
+            .filter(|run| run.serial == serial)
+            .map(|run| (run.copying(), run.converts()));
+        let phase_changed = prev_phase != now_phase;
+        let reached_end = progress.total > 0 && progress.completed >= progress.total;
+        let urgent = !*had_progress || phase_changed || reached_end;
+        *had_progress = true;
+        (true, urgent)
+    }
+
+    /// Applies one detection progress update to `self.scan` and reports `(changed, urgent)`.
+    pub(crate) fn apply_scan_detect_progress(
+        &mut self,
+        serial: u64,
+        done: u32,
+        total: u32,
+        had_progress: &mut bool,
+    ) -> (bool, bool) {
+        if !self.scan.progress(serial, done, total) {
+            return (false, false);
+        }
+        let reached_end = total > 0 && done >= total;
+        let urgent = !*had_progress || reached_end;
+        *had_progress = true;
+        (true, urgent)
+    }
+
+    /// Notifies scan progress subscribers through the shared throttle (used by tests to drive the
+    /// exact production path without spawning an engine process).
+    #[cfg(test)]
+    pub(crate) fn notify_scan_progress_for_test(&mut self, urgent: bool, cx: &mut Context<Self>) {
+        self.scan_progress.notify(urgent, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_scan_progress_for_test(&mut self) {
+        self.scan_progress.clear();
     }
 
     pub(crate) fn end_scan_run(
@@ -355,6 +489,7 @@ impl SharedDocument {
             }
             return;
         }
+        self.scan_progress.clear();
         let mut line = json!({"event": "scan-run-finished"});
         if let (Some(line), Some(outcome)) = (line.as_object_mut(), outcome.as_object()) {
             line.extend(outcome.clone());
@@ -391,10 +526,12 @@ impl SharedDocument {
     pub fn stop_scan_run(&mut self, cx: &mut Context<Self>) {
         if self.scan.run.is_some() {
             self.scan.stop_run();
+            self.scan_progress.clear();
             session::log(json!({"event": "scan-run-stop-requested"}), cx);
             cx.notify();
         } else if self.scan.cancel_queued_run() {
             self.scan.ran = Some(RunEnd::Stopped);
+            self.scan_progress.clear();
             session::log(
                 json!({"event": "scan-run-stop-requested", "queued": true}),
                 cx,
@@ -477,20 +614,47 @@ impl SharedDocument {
             })
             .detach();
         cx.spawn(async move |this, cx| {
-            while let Some(event) = rx.next().await {
-                let ended = matches!(event, Event::Done(_));
-                let _ = this.update(cx, |document, cx| {
-                    let changed = match event {
-                        Event::Progress(done, total) => document.scan.progress(serial, done, total),
-                        Event::Done(result) => {
-                            document.finish_scan_detection(serial, result.map(|r| *r), cx)
+            let mut had_progress = false;
+            while let Some(first) = rx.next().await {
+                let mut events = vec![first];
+                while let Ok(next) = rx.try_recv() {
+                    events.push(next);
+                }
+                let mut ended = false;
+                let updated = this.update(cx, |document, cx| {
+                    let mut changed = false;
+                    let mut urgent = false;
+                    let mut done_result = None;
+                    for event in events {
+                        match event {
+                            Event::Progress(done, total) => {
+                                let (step_changed, step_urgent) = document
+                                    .apply_scan_detect_progress(
+                                        serial,
+                                        done,
+                                        total,
+                                        &mut had_progress,
+                                    );
+                                changed |= step_changed;
+                                urgent |= step_urgent;
+                            }
+                            Event::Done(result) => {
+                                done_result = Some(result);
+                                break;
+                            }
                         }
-                    };
-                    if changed {
-                        cx.notify();
+                    }
+                    if let Some(result) = done_result {
+                        ended = true;
+                        if document.finish_scan_detection(serial, result.map(|r| *r), cx) {
+                            document.scan_progress.clear();
+                            cx.notify();
+                        }
+                    } else if changed {
+                        document.scan_progress.notify(urgent, cx);
                     }
                 });
-                if ended {
+                if updated.is_err() || ended {
                     return;
                 }
             }
@@ -589,6 +753,7 @@ impl SharedDocument {
     pub fn stop_scan_detection(&mut self, cx: &mut Context<Self>) {
         if self.scan.detecting.is_some() {
             self.scan.stop();
+            self.scan_progress.clear();
             session::log(json!({"event": "scan-detect-stop-requested"}), cx);
             cx.notify();
         }

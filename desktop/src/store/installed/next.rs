@@ -500,7 +500,7 @@ fn below(dir: &Path, path: &str) -> PathBuf {
 }
 
 /// What arrived and the user has not seen yet, from this start or from one that ended too soon.
-fn untold(next: &Path, profile: &Path, fallback: Option<Notice>) -> io::Result<Option<Notice>> {
+fn untold(next: &Path, profile: &Path, pending: Option<Notice>) -> io::Result<Import> {
     let mut kept: Option<Vec<PathBuf>> = None;
     for receipt in receipts(profile)? {
         if receipt.placed
@@ -513,10 +513,16 @@ fn untold(next: &Path, profile: &Path, fallback: Option<Notice>) -> io::Result<O
             }
         }
     }
-    // A clean move has no folder notice and must not hide a warning.
-    Ok(match kept {
-        Some(folders) if !folders.is_empty() || fallback.is_none() => Some(Notice::Moved(folders)),
-        _ => fallback,
+    // A saved folder can take display priority while another import is still
+    // pending. A clean move has no folder and must not hide a warning.
+    Ok(Import {
+        ready: pending.is_none(),
+        notice: match kept {
+            Some(folders) if !folders.is_empty() || pending.is_none() => {
+                Some(Notice::Moved(folders))
+            }
+            _ => pending,
+        },
     })
 }
 
@@ -550,20 +556,35 @@ fn next_profile() -> io::Result<PathBuf> {
     beside(&crate::application::profile_spelling()?)
 }
 
+#[derive(Default)]
+pub(crate) struct Import {
+    pub notice: Option<Notice>,
+    pub ready: bool,
+}
+
+impl Import {
+    fn postponed(notice: Notice) -> Self {
+        Self {
+            notice: Some(notice),
+            ready: false,
+        }
+    }
+}
+
 /// Runs under this profile's instance claim, before anything reads its settings or store. Also
 /// answers what became of the exports that Next did not finish.
-pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> (Option<Notice>, Recovered) {
+pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> (Import, Recovered) {
     let mut exports = Recovered::default();
     let moved = next_profile()
         .and_then(|next| run_in(&next, profile, chosen, space::available, &mut exports));
-    let notice = moved.unwrap_or_else(|error| {
+    let import = moved.unwrap_or_else(|error| {
         log::warn!("taking over EVB Viewer Next waits for the next start: {error}");
-        Some(match error.kind() {
+        Import::postponed(match error.kind() {
             io::ErrorKind::StorageFull => Notice::Full,
             _ => Notice::Later,
         })
     });
-    (notice, exports)
+    (import, exports)
 }
 
 /// Settles the exports that this profile of Next did not finish. `exports` outlives a failure of
@@ -590,7 +611,7 @@ pub(super) fn run_in(
     chosen: &mut Chosen,
     free: fn(&Path) -> io::Result<u64>,
     exports: &mut Recovered,
-) -> io::Result<Option<Notice>> {
+) -> io::Result<Import> {
     #[cfg(target_os = "macos")]
     if let Some(aside) = previous_removal(profile) {
         log::warn!(
@@ -612,7 +633,7 @@ pub(super) fn run_in(
         .into_iter()
         .filter(|receipt| !receipt.placed)
         .collect();
-    let absent = || -> io::Result<Option<Notice>> {
+    let absent = || {
         let linked = next.is_dir() && !fsio::leads_to_one_file(next, profile);
         untold(
             next,
@@ -634,7 +655,7 @@ pub(super) fn run_in(
     }
     if !inspection::inspect(&root).unread_folders.is_empty() {
         log::warn!("the document store cannot be read, so the work of EVB Viewer Next waits");
-        return Ok(Some(Notice::Later));
+        return Ok(Import::postponed(Notice::Later));
     }
     let mut unfinished = BTreeMap::new();
     for receipt in pending {
@@ -674,12 +695,12 @@ pub(super) fn run_in(
     }
     let Some(lock) = claim(next)? else {
         log::warn!("EVB Viewer Next is open, so its work moves at a later start");
-        return Ok(Some(Notice::Later));
+        return Ok(Import::postponed(Notice::Later));
     };
     chosen.own()?;
     if let Some(path) = shared(next, profile, namespace)? {
         log::warn!("{} leads to a folder of both apps", path.display());
-        return Ok(Some(Notice::Shared(path)));
+        return Ok(Import::postponed(Notice::Shared(path)));
     }
     settle_exports(next, exports);
     let id = fsio::random_hex(8);
@@ -689,7 +710,7 @@ pub(super) fn run_in(
     exports.follow(next, &aside(next, &id));
     drill::point("next-committed")?;
     if !finish(receipt, profile, &staging, &root)? {
-        return Ok(Some(Notice::Unfinished(aside(next, &id))));
+        return Ok(Import::postponed(Notice::Unfinished(aside(next, &id))));
     }
     // What arrived is told once, what is missing at every start.
     untold(next, profile, unfinished)

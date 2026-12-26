@@ -1084,10 +1084,13 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let len = self.source_len(0)?;
         self.sink_len.set(0);
         let mut writer = io::BufWriter::with_capacity(1 << 20, self.sink());
-        let (page_count, report) =
-            split_pages_to_sink(self.source(0), len, tail, &mut writer, |revision| {
-                self.append_to_source_file(len, revision)
-            })?;
+        let (page_count, report) = split_pages_to_sink(
+            self.source(0),
+            len,
+            &parse_split_pages(tail)?,
+            &mut writer,
+            |revision| self.append_to_source_file(len, revision),
+        )?;
         writer
             .into_inner()
             .map_err(|error| io_domain_error(error.into_error()))?;
