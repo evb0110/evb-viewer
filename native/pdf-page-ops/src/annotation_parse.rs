@@ -15,6 +15,13 @@ const MARKER_RECT_EPSILON: f64 = f64::EPSILON * 16.0;
 const PDF_REFERENCE_LIMIT: usize = 128;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum DateField {
+    CreatedAt,
+    ModifiedAt,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PdfAnnotationParseTextBox {
     pub(crate) page_index: u64,
@@ -24,9 +31,9 @@ pub(crate) struct PdfAnnotationParseTextBox {
     pub(crate) author: Option<String>,
     pub(crate) created_at: Option<i64>,
     pub(crate) modified_at: Option<i64>,
-    /// Those of the two dates that name no time zone: what a clock showed, as if it were UTC.
+    /// Fields whose dates were written without a time zone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) zoneless_dates: Vec<i64>,
+    pub(crate) zoneless_dates: Vec<DateField>,
     pub(crate) text: String,
     pub(crate) rect: MarkerRect,
     pub(crate) rotation: i64,
@@ -71,13 +78,16 @@ pub(crate) struct PdfAnnotationParseNote {
     pub(crate) author: Option<String>,
     pub(crate) created_at: Option<i64>,
     pub(crate) modified_at: Option<i64>,
-    /// Those of the two dates that name no time zone: what a clock showed, as if it were UTC.
+    /// Fields whose dates were written without a time zone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) zoneless_dates: Vec<i64>,
+    pub(crate) zoneless_dates: Vec<DateField>,
     pub(crate) position: MarkerRect,
     pub(crate) contents: String,
     pub(crate) color: Option<String>,
     pub(crate) open: bool,
+    /// Locked, read-only or grouped in the file: shown, never changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) read_only: bool,
     pub(crate) replies: Vec<PdfAnnotationParseReply>,
 }
 
@@ -143,9 +153,9 @@ pub(crate) struct PdfAnnotationParseHighlight {
     pub(crate) author: Option<String>,
     pub(crate) created_at: Option<i64>,
     pub(crate) modified_at: Option<i64>,
-    /// Those of the two dates that name no time zone: what a clock showed, as if it were UTC.
+    /// Fields whose dates were written without a time zone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) zoneless_dates: Vec<i64>,
+    pub(crate) zoneless_dates: Vec<DateField>,
     pub(crate) subtype: String,
     pub(crate) quad_points: Vec<MarkerRect>,
     pub(crate) color: String,
@@ -174,9 +184,9 @@ pub(crate) struct PdfAnnotationParseStamp {
     pub(crate) author: Option<String>,
     pub(crate) created_at: Option<i64>,
     pub(crate) modified_at: Option<i64>,
-    /// Those of the two dates that name no time zone: what a clock showed, as if it were UTC.
+    /// Fields whose dates were written without a time zone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) zoneless_dates: Vec<i64>,
+    pub(crate) zoneless_dates: Vec<DateField>,
     pub(crate) rect: MarkerRect,
     pub(crate) rotation: f64,
     pub(crate) image: PdfAnnotationParseStampImage,
@@ -201,9 +211,9 @@ pub(crate) struct PdfAnnotationParseShape {
     pub(crate) author: Option<String>,
     pub(crate) created_at: Option<i64>,
     pub(crate) modified_at: Option<i64>,
-    /// Those of the two dates that name no time zone: what a clock showed, as if it were UTC.
+    /// Fields whose dates were written without a time zone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) zoneless_dates: Vec<i64>,
+    pub(crate) zoneless_dates: Vec<DateField>,
     pub(crate) stable_key: Option<String>,
     #[serde(rename = "pdfSubtype")]
     pub(crate) pdf_subtype: String,
@@ -697,44 +707,47 @@ where
         let name = resolve_or_mint_name(dict, existing_names, page_index, object_id, &subtype);
         existing_names.insert(name.clone());
         let kind = parsed_annotation_subtype(&subtype);
-        let entry = if relationship_index.group_primaries.contains(&canonical_id) {
+        let grouped = relationship_index.group_primaries.contains(&canonical_id);
+        let is_note = kind == "Text"
+            || kind == "FreeText"
+                && is_free_text_note_marker(document, dict, page_view, page_rotation);
+        let entry = if grouped && !is_note {
             Err("Annotation is the primary of an annotation group".to_string())
         } else {
             match kind {
-                kind if kind == "Text"
-                    || kind == "FreeText"
-                        && is_free_text_note_marker(document, dict, page_view, page_rotation) =>
-                {
-                    (|| {
-                        if annotation_is_restricted(document, dict)? {
-                            return Err("Note has visibility or edit restrictions".to_string());
-                        }
-                        let rect = read_annotation_rect(document, dict)?;
-                        let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
-                            .map_err(|error| error.to_string())?;
-                        let contents = read_optional_annotation_text(document, dict, b"Contents")?
-                            .unwrap_or_default();
-                        let color = read_annotation_color(document, dict);
-                        let open = read_optional(document, dict, b"Open", Object::as_bool)?
-                            .unwrap_or(false);
-                        Ok(PdfAnnotationParseEntry::Note(PdfAnnotationParseNote {
-                            recovery_data: None,
-                            page_index,
-                            object_number: u64::from(object_id.0),
-                            generation_number: u64::from(object_id.1),
-                            name: name.clone(),
-                            author: read_optional_annotation_author(document, dict)?,
-                            created_at: read_annotation_date(document, dict, b"CreationDate"),
-                            modified_at: read_annotation_date(document, dict, b"M"),
-                            zoneless_dates: zoneless_dates(document, dict),
-                            position,
-                            contents,
-                            color,
-                            open,
-                            replies: Vec::new(),
-                        }))
-                    })()
-                }
+                _ if is_note => (|| {
+                    if annotation_is_hidden(document, dict)? {
+                        return Err("Note is hidden".to_string());
+                    }
+                    let read_only = grouped || annotation_is_restricted(document, dict)?;
+                    let rect = read_annotation_rect(document, dict)?;
+                    let position = pdf_rect_to_note_marker_rect(rect, page_view, page_rotation)
+                        .map_err(|error| error.to_string())?;
+                    let contents = read_optional_annotation_text(document, dict, b"Contents")?
+                        .unwrap_or_default();
+                    let color = read_annotation_color(document, dict);
+                    let open =
+                        read_optional(document, dict, b"Open", Object::as_bool)?.unwrap_or(false);
+                    let (created_at, modified_at, zoneless_dates) =
+                        read_annotation_dates(document, dict);
+                    Ok(PdfAnnotationParseEntry::Note(PdfAnnotationParseNote {
+                        recovery_data: None,
+                        page_index,
+                        object_number: u64::from(object_id.0),
+                        generation_number: u64::from(object_id.1),
+                        name: name.clone(),
+                        author: read_optional_annotation_author(document, dict)?,
+                        created_at,
+                        modified_at,
+                        zoneless_dates,
+                        position,
+                        contents,
+                        color,
+                        open,
+                        read_only,
+                        replies: Vec::new(),
+                    }))
+                })(),
                 "FreeText" => (|| {
                     if annotation_is_restricted(document, dict)? {
                         return Err("FreeText has visibility or edit restrictions".to_string());
@@ -808,6 +821,7 @@ where
                 PdfAnnotationParseEntry::Highlight(parent) => &mut parent.replies,
                 PdfAnnotationParseEntry::Stamp(parent) => &mut parent.replies,
                 PdfAnnotationParseEntry::Shape(parent) => &mut parent.replies,
+                PdfAnnotationParseEntry::Note(parent) if parent.read_only => &mut parent.replies,
                 PdfAnnotationParseEntry::Note(parent) => {
                     parent.recovery_data = Some(
                         capture_note_recovery(document, (object_id, page_index), &reply_refs)
@@ -1088,6 +1102,7 @@ fn parse_highlight_entry(
         }
         .to_string()
     });
+    let (created_at, modified_at, zoneless_dates) = read_annotation_dates(document, dict);
     Ok(PdfAnnotationParseHighlight {
         replies: Vec::new(),
         page_index,
@@ -1095,9 +1110,9 @@ fn parse_highlight_entry(
         generation_number: u64::from(object_id.1),
         name: name.to_string(),
         author: read_optional_annotation_author(document, dict)?,
-        created_at: read_annotation_date(document, dict, b"CreationDate"),
-        modified_at: read_annotation_date(document, dict, b"M"),
-        zoneless_dates: zoneless_dates(document, dict),
+        created_at,
+        modified_at,
+        zoneless_dates,
         subtype: subtype.to_string(),
         quad_points,
         color,
@@ -1166,6 +1181,7 @@ fn parse_stamp_entry(
     }
     let validated = validate_stamp_image_graph(document, dict, page_view, page_rotation)?;
     let image = stamp_image_reference(document, validated.image_id, validated.image_stream)?;
+    let (created_at, modified_at, zoneless_dates) = read_annotation_dates(document, dict);
     Ok(PdfAnnotationParseStamp {
         replies: Vec::new(),
         page_index,
@@ -1173,9 +1189,9 @@ fn parse_stamp_entry(
         generation_number: u64::from(object_id.1),
         name: name.to_string(),
         author: read_optional_annotation_author(document, dict)?,
-        created_at: read_annotation_date(document, dict, b"CreationDate"),
-        modified_at: read_annotation_date(document, dict, b"M"),
-        zoneless_dates: zoneless_dates(document, dict),
+        created_at,
+        modified_at,
+        zoneless_dates,
         rect: validated.marker_rect,
         rotation: validated.rotation,
         image,
@@ -1762,6 +1778,13 @@ fn stamp_image_reference(
     })
 }
 
+fn annotation_is_hidden(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> std::result::Result<bool, String> {
+    Ok(read_optional(document, dict, b"F", Object::as_i64)?.unwrap_or(0) & (2 | 32) != 0)
+}
+
 pub(crate) fn annotation_is_restricted(
     document: &impl PdfObjectSource,
     dict: &Dictionary,
@@ -1825,6 +1848,7 @@ fn parse_shape_entry(
                 .collect()
         })
     };
+    let (created_at, modified_at, zoneless_dates) = read_annotation_dates(document, dict);
     Ok(PdfAnnotationParseShape {
         replies: Vec::new(),
         page_index,
@@ -1832,9 +1856,9 @@ fn parse_shape_entry(
         generation_number: u64::from(object_id.1),
         name: name.to_string(),
         author: read_optional_annotation_author(document, dict)?,
-        created_at: read_annotation_date(document, dict, b"CreationDate"),
-        modified_at: read_annotation_date(document, dict, b"M"),
-        zoneless_dates: zoneless_dates(document, dict),
+        created_at,
+        modified_at,
+        zoneless_dates,
         stable_key: entry.stable_key,
         pdf_subtype: entry.pdf_subtype,
         shape_type: entry.shape_type,
@@ -2090,7 +2114,7 @@ fn is_dangling_reference(
     false
 }
 
-fn resolve_optional<'a>(
+pub(crate) fn resolve_optional<'a>(
     document: &'a impl PdfObjectSource,
     dict: &'a Dictionary,
     key: &[u8],
@@ -2175,16 +2199,27 @@ fn read_date(
         .and_then(|value| parse_pdf_date(&value))
 }
 
-/// The dates of an annotation that name no time zone.
-pub(crate) fn zoneless_dates(document: &impl PdfObjectSource, dict: &Dictionary) -> Vec<i64> {
-    [b"CreationDate".as_slice(), b"M"]
-        .into_iter()
-        .filter_map(|key| read_date(document, dict, key))
-        .filter_map(|(timestamp, zoned)| (!zoned).then_some(timestamp))
-        .collect()
+pub(crate) fn read_annotation_dates(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> (Option<i64>, Option<i64>, Vec<DateField>) {
+    let mut zoneless = Vec::new();
+    let mut date = |key: &[u8], field| {
+        let (timestamp, zoned) = read_date(document, dict, key)?;
+        if !zoned {
+            zoneless.push(field);
+        }
+        Some(timestamp)
+    };
+    let created = date(b"CreationDate", DateField::CreatedAt);
+    let modified = date(b"M", DateField::ModifiedAt);
+    (created, modified, zoneless)
 }
 
-fn read_annotation_color(document: &impl PdfObjectSource, dict: &Dictionary) -> Option<String> {
+pub(crate) fn read_annotation_color(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> Option<String> {
     let object = dict.get(b"C").ok()?;
     let values = document.resolved(object).ok()?.as_array().ok()?;
     if !matches!(values.len(), 1 | 3 | 4) {
@@ -2595,6 +2630,7 @@ mod tests {
                 .find(|dict| read_annotation_name(dict).as_deref() == Some("note-name"))
                 .unwrap();
             note.set("CreationDate", Object::string_literal(written));
+            note.set("M", Object::string_literal("D:20260615140000Z"));
             let entries = collect_parsed_annotations(&document, "D:20260830130000Z").unwrap();
             let entry = entries
                 .iter()
@@ -2602,7 +2638,7 @@ mod tests {
                 .find(|entry| entry["name"] == "note-name")
                 .unwrap();
             assert_eq!(entry["createdAt"], timestamp, "{written}");
-            let zoneless = (!zoned).then(|| serde_json::json!([timestamp]));
+            let zoneless = (!zoned).then(|| serde_json::json!(["createdAt"]));
             assert_eq!(entry.get("zonelessDates"), zoneless.as_ref(), "{written}");
         }
     }
@@ -3594,7 +3630,7 @@ mod tests {
     }
 
     #[test]
-    fn restricted_notes_free_text_and_stamps_stay_foreign() {
+    fn restricted_notes_are_read_only_and_restricted_free_text_and_stamps_stay_foreign() {
         let jpeg_bytes = minimal_stamp_jpeg_bytes();
         for flags in [0, 1, 2, 4, 8, 16, 32, 36, 64, 128, 132, 256, 512, 644] {
             let expected_foreign = (flags & (2 | 32 | 64 | 128 | 512)) != 0;
@@ -3694,14 +3730,64 @@ mod tests {
 
             let entries = collect_parsed_annotations(&document, "").unwrap();
             assert_eq!(entries.len(), 4, "/F {flags}");
+            let hidden = (flags & (2 | 32)) != 0;
             for entry in &entries {
+                if let PdfAnnotationParseEntry::Note(note) = entry {
+                    assert!(!hidden, "/F {flags}, entry={entry:?}");
+                    assert_eq!(note.read_only, expected_foreign, "/F {flags}");
+                    assert!(["note", "legacy"].contains(&note.contents.as_str()));
+                    continue;
+                }
                 assert_eq!(
                     matches!(entry, PdfAnnotationParseEntry::Foreign(_)),
                     expected_foreign,
                     "/F {flags}, entry={entry:?}"
                 );
             }
+            let notes = entries
+                .iter()
+                .filter(|entry| matches!(entry, PdfAnnotationParseEntry::Note(_)));
+            assert_eq!(notes.count(), if hidden { 0 } else { 2 }, "/F {flags}");
         }
+    }
+
+    #[test]
+    fn the_first_note_of_a_group_is_shown_with_its_answers_and_read_only() {
+        let (mut document, page_id) = single_page_writer_document();
+        let note = |contents: &str| {
+            dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "Rect" => rect(10.0, 20.0, 30.0, 40.0),
+                "Contents" => text(contents),
+            }
+        };
+        let first = document.add_object(Object::Dictionary(note("first")));
+        let mut member = note("member");
+        member.set("IRT", first);
+        member.set("RT", "Group");
+        let mut answer = note("answer");
+        answer.set("IRT", first);
+        let member = document.add_object(Object::Dictionary(member));
+        let answer = document.add_object(Object::Dictionary(answer));
+        document.get_dictionary_mut(page_id).unwrap().set(
+            "Annots",
+            vec![first.into(), member.into(), Object::Reference(answer)],
+        );
+
+        let entries = collect_parsed_annotations(&document, "").unwrap();
+        let notes: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                PdfAnnotationParseEntry::Note(note) => Some(note),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notes.len(), 1, "{entries:?}");
+        assert_eq!(notes[0].contents, "first");
+        assert!(notes[0].read_only);
+        assert_eq!(notes[0].replies.len(), 1);
+        assert_eq!(notes[0].replies[0].contents, "answer");
     }
 
     #[test]

@@ -1,10 +1,12 @@
 //! Bounded per-profile background preview cache for huge documents (D44).
 //!
 //! Stores tiny (~3–5 KB) JPEG previews keyed by the file's SHA-256 content hash
-//! strictly under Next's own profile root (`<profile_root>/preview-cache/`, D29):
-//! never beside the document, never inside Electron's profile, and never uploaded.
+//! strictly under Next's own profile root (`<profile_root>/preview-cache/`, D29), or in
+//! the private folder of a diagnostic session (`application::state_root`): never beside
+//! the document, never inside Electron's profile, and never uploaded.
 //! Populated only while idle on non-Low hosts so fast scrollbar scrubbing across
 //! 2,000+ page documents can display an instant stand-in without waking the engine.
+//! The previews of a protected PDF stay in memory.
 
 use crate::store::fsio;
 use image::codecs::jpeg::JpegEncoder;
@@ -16,7 +18,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -42,7 +44,8 @@ pub(crate) const SIDEBAR_PREWARM_PAGES: usize = 12;
 pub(crate) const PAGE_PACE_DELAY: Duration = Duration::from_millis(12);
 
 const JPEG_QUALITY: u8 = 58;
-const SCHEMA_VERSION: u32 = 2;
+/// Version 2 also stored the previews of protected PDFs, which its folders do not tell apart.
+const SCHEMA_VERSION: u32 = 3;
 const META_NAME: &str = "meta.json";
 const MAX_TOTAL_BYTES: u64 = 128 << 20;
 const MAX_DOCUMENTS: usize = 32;
@@ -57,26 +60,42 @@ struct Meta {
     width: u32,
 }
 
-/// One document's directory inside `<profile_root>/preview-cache/<sha256>/`.
+/// Held while the root is cleaned or a document's folder is made in it.
+static ROOT: Mutex<()> = Mutex::new(());
+
+/// One document's previews, in `<profile_root>/preview-cache/<sha256>/` or only in memory.
 #[derive(Debug, Clone)]
 pub(crate) struct DocCache {
-    dir: PathBuf,
+    /// None keeps the previews in memory, with the viewer that made them.
+    dir: Option<PathBuf>,
     max_bytes: u64,
-    disk_bytes: Arc<AtomicU64>,
+    stored_bytes: Arc<AtomicU64>,
 }
 
 impl DocCache {
-    pub(crate) fn page_path(&self, page: u32) -> PathBuf {
-        self.dir.join(format!("p{page:06}.jpg"))
+    /// For a document whose pages must not reach the disk.
+    pub(crate) fn in_memory() -> Self {
+        Self {
+            dir: None,
+            max_bytes: MAX_IN_MEMORY_BYTES as u64,
+            stored_bytes: Arc::default(),
+        }
     }
 
-    /// Whether this document's preview directory has already reached its on-disk byte cap.
+    pub(crate) fn is_in_memory(&self) -> bool {
+        self.dir.is_none()
+    }
+
+    /// Whether this document's previews have already reached their byte cap.
     pub(crate) fn budget_reached(&self) -> bool {
-        self.disk_bytes.load(Ordering::Relaxed) >= self.max_bytes
+        self.stored_bytes.load(Ordering::Relaxed) >= self.max_bytes
     }
 
     pub(crate) fn disk_bytes(&self) -> u64 {
-        self.disk_bytes.load(Ordering::Relaxed)
+        if self.is_in_memory() {
+            return 0;
+        }
+        self.stored_bytes.load(Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -86,7 +105,8 @@ impl DocCache {
     }
 
     /// Writes one GPUI BGRA8 preview tile as a compact JPEG atomically into the
-    /// cache and returns the encoded JPEG bytes for bounded in-memory lookup.
+    /// cache, unless it is in memory, and returns the encoded JPEG bytes for
+    /// bounded in-memory lookup.
     /// Refuses the write once this document would exceed `max_bytes` (R04.4).
     pub(crate) fn write_page_bgra(
         &self,
@@ -97,29 +117,39 @@ impl DocCache {
     ) -> io::Result<Arc<[u8]>> {
         let jpeg = encode_bgra_to_jpeg(bgra, width, height)
             .ok_or_else(|| io::Error::other("failed to encode preview JPEG"))?;
-        let path = self.page_path(page);
-        let prev_len = fs::metadata(&path).map_or(0, |m| m.len());
+        let path = self.dir.as_ref().map(|dir| page_path(dir, page));
+        let prev_len = path
+            .as_ref()
+            .and_then(|path| fs::metadata(path).ok())
+            .map_or(0, |m| m.len());
         let new_len = jpeg.len() as u64;
-        let current = self.disk_bytes.load(Ordering::Relaxed);
+        let current = self.stored_bytes.load(Ordering::Relaxed);
         let projected = current.saturating_sub(prev_len).saturating_add(new_len);
         if projected > self.max_bytes {
             return Err(io::Error::other("preview cache byte budget reached"));
         }
-        fs::create_dir_all(&self.dir)?;
-        fsio::write_atomic(&path, &jpeg)?;
-        self.disk_bytes.store(projected, Ordering::Relaxed);
+        if let Some(path) = path {
+            fsio::write_private(&path, &jpeg)?;
+        }
+        self.stored_bytes.store(projected, Ordering::Relaxed);
         Ok(Arc::from(jpeg))
     }
 
     /// Reads and decodes one cached page JPEG into GPUI BGRA8 pixel bytes.
     pub(crate) fn read_page_bgra(&self, page: u32) -> io::Result<(u32, u32, Vec<u8>)> {
-        let bytes = fs::read(self.page_path(page))?;
+        let dir = self.dir.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        let bytes = fs::read(page_path(dir, page))?;
         decode_jpeg_to_bgra(&bytes).ok_or_else(|| io::Error::other("corrupt preview JPEG"))
     }
 }
 
-/// Returns Next's isolated preview-cache root (D29). Never writes beside the document.
-pub(crate) fn cache_root() -> io::Result<PathBuf> {
+fn page_path(dir: &Path, page: u32) -> PathBuf {
+    dir.join(format!("p{page:06}.jpg"))
+}
+
+/// Returns Next's isolated preview-cache root (D29) for a session with `profile`, or for a
+/// diagnostic one without. Never writes beside the document.
+pub(crate) fn cache_root(profile: Option<&Path>) -> io::Result<PathBuf> {
     if !crate::version::is_packaged()
         && let Some(dir) = std::env::var_os("EVB_NEXT_PREVIEW_CACHE_DIR")
             .map(PathBuf::from)
@@ -127,7 +157,7 @@ pub(crate) fn cache_root() -> io::Result<PathBuf> {
     {
         return Ok(dir);
     }
-    Ok(crate::application::profile_root()?.join("preview-cache"))
+    Ok(crate::application::state_root(profile)?.join("preview-cache"))
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -138,7 +168,11 @@ pub(crate) fn now_ms() -> u64 {
 
 /// Streams a document file in 64 KiB chunks to compute its SHA-256 content hash.
 pub(crate) fn hash_file(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
+    hash_reader(File::open(path)?)
+}
+
+/// `hash_file` of what is left to read of `file`.
+pub(crate) fn hash_reader(mut file: impl Read) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -190,16 +224,13 @@ pub(crate) fn open_document_with_hash(
             "invalid preview cache content hash",
         ));
     }
-    fs::create_dir_all(root)?;
+    let _root = ROOT.lock().unwrap_or_else(|e| e.into_inner());
+    fsio::private_dir(root)?;
     let dir = root.join(hash);
-    fs::create_dir_all(&dir)?;
-    let existing_valid = fs::read(dir.join(META_NAME))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Meta>(&bytes).ok())
-        .is_some_and(|existing| {
-            existing.schema_version == SCHEMA_VERSION && existing.width == PREVIEW_WIDTH_PX
-        });
-    if !existing_valid && let Ok(entries) = fs::read_dir(&dir) {
+    fsio::private_dir(&dir)?;
+    if !is_current(&dir)
+        && let Ok(entries) = fs::read_dir(&dir)
+    {
         for entry in entries.flatten() {
             let name = entry.file_name();
             if name
@@ -217,7 +248,7 @@ pub(crate) fn open_document_with_hash(
         width: PREVIEW_WIDTH_PX,
     };
     let meta_bytes = serde_json::to_vec(&meta).map_err(io::Error::other)?;
-    fsio::write_atomic(&dir.join(META_NAME), &meta_bytes)?;
+    fsio::write_private(&dir.join(META_NAME), &meta_bytes)?;
     prune(
         root,
         now,
@@ -230,14 +261,88 @@ pub(crate) fn open_document_with_hash(
     let initial_bytes = dir_size(&dir);
     Ok(OpenedCache {
         cache: DocCache {
-            dir,
+            dir: Some(dir),
             max_bytes: MAX_TOTAL_BYTES,
-            disk_bytes: Arc::new(AtomicU64::new(initial_bytes)),
+            stored_bytes: Arc::new(AtomicU64::new(initial_bytes)),
         },
         pages,
         jpegs,
         jpeg_bytes,
     })
+}
+
+/// Whether this version made the document folder `dir`.
+fn is_current(dir: &Path) -> bool {
+    read_meta(dir)
+        .is_some_and(|meta| meta.schema_version == SCHEMA_VERSION && meta.width == PREVIEW_WIDTH_PX)
+}
+
+/// At the start: removes what other versions stored, since it can be of protected PDFs. The
+/// previews of the others come back while the app is idle.
+pub(crate) fn remove_other_versions(root: &Path) {
+    let _root = ROOT.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    fsio::keep_private(root);
+    for entry in entries.flatten() {
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if is_dir
+            && entry.file_name().to_str().is_some_and(is_valid_hash)
+            && !is_current(&entry.path())
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Removes the previews under `root`, which no viewer uses, and nothing else that is there: the
+/// user can have put a file beside them.
+pub(crate) fn remove_all(root: &Path) -> io::Result<()> {
+    // One that another program holds does not keep the others.
+    let mut removed = Ok(());
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && entry.file_name().to_str().is_some_and(is_valid_hash) {
+            removed = removed.and(remove_files(&entry.path()));
+        }
+    }
+    let _ = fs::remove_dir(root);
+    removed
+}
+
+fn remove_files(dir: &Path) -> io::Result<()> {
+    let mut removed = Ok(());
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() && entry.file_name().to_str().is_some_and(is_cache_file) {
+            removed = removed.and(fs::remove_file(entry.path()));
+        }
+    }
+    // Anything else in it keeps the folder.
+    let _ = fs::remove_dir(dir);
+    removed
+}
+
+/// Whether this cache writes a file of this name: the metadata, a page, or either of them on its
+/// way (`fsio::write_atomic`).
+fn is_cache_file(name: &str) -> bool {
+    let is_id = |id: &str| {
+        id.len() == 36
+            && id
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+    };
+    let name = name
+        .strip_suffix(".tmp")
+        .and_then(|rest| rest.rsplit_once('.'))
+        .filter(|(_, id)| is_id(id))
+        .map_or(name, |(target, _)| target);
+    let page = name
+        .strip_prefix('p')
+        .and_then(|rest| rest.strip_suffix(".jpg"))
+        .and_then(|page| page.parse().ok());
+    name == META_NAME || page.is_some_and(|page| page_path(Path::new(""), page) == Path::new(name))
 }
 
 fn is_valid_hash(name: &str) -> bool {
@@ -301,35 +406,26 @@ fn read_meta(dir: &Path) -> Option<Meta> {
 /// When `dir` was last used. A time after `now` comes from a clock that was ahead: it counts as
 /// `now`, and is stored so, or the entry would stay the newest until the clock catches up.
 fn touched_by(dir: &Path, now: u64) -> u64 {
-    let touched = read_touched_ms(dir);
-    if touched <= now {
-        return touched;
+    // Without a readable record the folder's own time counts. Version 0 keeps
+    // its pages unusable even after the clock correction.
+    let mut meta = read_meta(dir).unwrap_or_else(|| Meta {
+        schema_version: 0,
+        touched_ms: fs::metadata(dir)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64),
+        page_count: 0,
+        width: 0,
+    });
+    if meta.touched_ms <= now {
+        return meta.touched_ms;
     }
-    // Without a readable record the entry holds no usable pages: version 0 says so.
-    let meta = Meta {
-        touched_ms: now,
-        ..read_meta(dir).unwrap_or(Meta {
-            schema_version: 0,
-            touched_ms: now,
-            page_count: 0,
-            width: 0,
-        })
-    };
+    meta.touched_ms = now;
     if let Ok(bytes) = serde_json::to_vec(&meta) {
         let _ = fsio::write_atomic(&dir.join(META_NAME), &bytes);
     }
     now
-}
-
-fn read_touched_ms(dir: &Path) -> u64 {
-    if let Some(meta) = read_meta(dir) {
-        return meta.touched_ms;
-    }
-    fs::metadata(dir)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Removes expired document caches and evicts oldest entries until both
@@ -350,7 +446,7 @@ pub(crate) fn prune(
     let mut docs: Vec<(String, PathBuf, u64, u64)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
@@ -529,6 +625,18 @@ pub(crate) fn next_missing_page(
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_session_with_a_profile_keeps_previews_there() {
+        let profile = Path::new("/profile");
+        assert_eq!(
+            cache_root(Some(profile)).unwrap(),
+            profile.join("preview-cache")
+        );
+        let own = cache_root(None).unwrap();
+        assert!(own.starts_with(crate::jobs::root()), "{}", own.display());
+        assert!(!own.starts_with(crate::application::profile_root().unwrap()));
+    }
+
     fn synthetic_page_rgba(w: u32, h: u32) -> Vec<u8> {
         let mut rgba = vec![245u8; (w * h * 4) as usize];
         for y in (12..h.saturating_sub(12)).step_by(10) {
@@ -642,6 +750,16 @@ mod tests {
         assert!(root.join(&keep_hash).exists(), "active document stays kept");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn pruning_does_not_date_a_folder_linked_into_the_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("a".repeat(64))).unwrap();
+        prune(root.path(), 1_000, 500, 32, u64::MAX, None);
+        assert!(!outside.path().join(META_NAME).exists());
+    }
+
     #[test]
     fn an_entry_from_the_future_counts_as_used_now() {
         let tmp = tempfile::tempdir().unwrap();
@@ -653,7 +771,7 @@ mod tests {
         fs::create_dir_all(root.join(bare)).unwrap();
         prune(&root, 1_000, 500, 32, u64::MAX, None);
         for hash in [ahead, bare] {
-            assert_eq!(read_touched_ms(&root.join(hash)), 1_000);
+            assert_eq!(read_meta(&root.join(hash)).unwrap().touched_ms, 1_000);
         }
         // Another document is used after them, so they are the oldest and age as any other.
         open_document_with_hash(&root, later, 10, 1_400).unwrap();
@@ -714,6 +832,57 @@ mod tests {
     }
 
     #[test]
+    fn the_start_removes_what_versions_that_stored_protected_pages_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("preview-cache");
+        let rgba = synthetic_page_rgba(128, 166);
+        let folder = |id: u64, schema_version| {
+            let hash = format!("{id:064x}");
+            let opened = open_document_with_hash(&root, &hash, 10, 1_000).unwrap();
+            opened.cache.write_page_bgra(1, 128, 166, &rgba).unwrap();
+            let folder = root.join(hash);
+            let meta = Meta {
+                schema_version,
+                touched_ms: 1_000,
+                page_count: 10,
+                width: PREVIEW_WIDTH_PX,
+            };
+            fs::write(folder.join(META_NAME), serde_json::to_vec(&meta).unwrap()).unwrap();
+            folder
+        };
+        let (old, unmarked, current) = (folder(1, 2), folder(2, 2), folder(3, SCHEMA_VERSION));
+        fs::remove_file(unmarked.join(META_NAME)).unwrap();
+        let foreign = root.join("not-ours");
+        fs::create_dir(&foreign).unwrap();
+
+        remove_other_versions(&root);
+
+        assert!(!old.exists() && !unmarked.exists());
+        assert!(current.join("p000001.jpg").exists() && foreign.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn other_users_cannot_read_the_previews() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("preview-cache");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        let hash = format!("{:064x}", 7u64);
+        let opened = open_document_with_hash(&root, &hash, 10, 1_000).unwrap();
+        let rgba = synthetic_page_rgba(128, 166);
+        opened.cache.write_page_bgra(1, 128, 166, &rgba).unwrap();
+        let folder = root.join(hash);
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&root), mode(&folder)), (0o700, 0o700));
+        for file in ["p000001.jpg", META_NAME] {
+            assert_eq!(mode(&folder.join(file)), 0o600, "{file}");
+        }
+    }
+
+    #[test]
     fn byte_budget_caps_active_book_during_prune_and_write() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("preview-cache");
@@ -746,7 +915,10 @@ mod tests {
 
         // Live writes on DocCache also enforce max_bytes rather than growing unboundedly.
         opened.cache.max_bytes = remaining + jpg_len;
-        opened.cache.disk_bytes.store(remaining, Ordering::Relaxed);
+        opened
+            .cache
+            .stored_bytes
+            .store(remaining, Ordering::Relaxed);
         assert!(opened.cache.write_page_bgra(10, 128, 166, &rgba).is_ok());
         assert!(
             opened.cache.write_page_bgra(11, 128, 166, &rgba).is_err(),

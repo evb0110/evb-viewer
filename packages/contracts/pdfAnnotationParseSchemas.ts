@@ -104,8 +104,8 @@ const parseIdentity = {
     author: nullableString('author'),
     createdAt: nullableTimestamp('createdAt'),
     modifiedAt: nullableTimestamp('modifiedAt'),
-    // Those of the two dates that name no time zone: what a clock showed, as if it were UTC.
-    zonelessDates: v.optional(v.pipe(v.array(v.pipe(v.number(), v.safeInteger())), v.maxLength(2))),
+    // Fields whose dates were written without a time zone.
+    zonelessDates: v.optional(v.pipe(v.array(v.picklist(['createdAt', 'modifiedAt'])), v.maxLength(2))),
     replies: v.optional(repliesSchema),
 };
 const baseRectSchema = v.strictObject(
@@ -231,6 +231,8 @@ const noteSchema = v.strictObject(
         contents: nonEmptyString('annotation parse note.contents', true),
         color: v.optional(v.nullable(rgbColorSchema('annotation parse note.color')), null),
         open: v.boolean('annotation parse note.open must be a boolean'),
+        // Locked, read-only or grouped in the file: shown, never changed.
+        readOnly: v.optional(v.literal(true)),
         replies: repliesSchema,
     },
     'contains unsupported field',

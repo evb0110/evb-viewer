@@ -158,14 +158,14 @@ describe('PDF annotation parse IPC contracts', () => {
             author: null,
             createdAt: 1_781_532_000_000,
             modifiedAt: null,
-            zonelessDates: [1_781_532_000_000],
+            zonelessDates: ['createdAt'],
             subtype: 'Highlight',
             quadPoints: [],
             color: '#ffff00',
             opacity: 1,
             contents: '',
         };
-        expect(decodeEntries({ entries: [highlight] }).entries[0]).toMatchObject({ zonelessDates: [1_781_532_000_000] });
+        expect(decodeEntries({ entries: [highlight] }).entries[0]).toMatchObject({ zonelessDates: ['createdAt'] });
         expect(() => decodeEntries({ entries: [{ ...highlight, zonelessDates: ['yesterday'] }] })).toThrow();
     });
 

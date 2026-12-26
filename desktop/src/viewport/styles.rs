@@ -386,11 +386,12 @@ impl Viewer {
     }
 
     /// Rotates the active image placement draft or selected rotatable annotations.
-    pub(super) fn rotate_selection(&mut self, degrees: f64, cx: &mut Context<Self>) {
+    pub(crate) fn rotate_selection(&mut self, degrees: f64, cx: &mut Context<Self>) {
         if let Some(draft) = self.editor.image.as_mut() {
             let page = self.document.as_ref().unwrap().pages[draft.page_index as usize];
             if let Some(patch) = Frame::of(draft, page).and_then(|frame| frame.turned(degrees)) {
                 draft.fields.extend(patch);
+                self.sync_picture(cx);
                 cx.notify();
             }
             return;

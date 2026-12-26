@@ -79,12 +79,12 @@ impl Identity {
         }
     }
 
-    /// The registry key where setup keeps the folder of the installation. The
-    /// builder derives the name from the bundle identifier.
-    pub const fn windows_install_key(self) -> &'static str {
+    /// The name of the registry key where setup keeps the folder of the
+    /// installation. The builder derives it from the bundle identifier.
+    pub const fn windows_setup_key(self) -> &'static str {
         match self {
-            Self::Development | Self::Next => r"Software\3cc8c0d2-7487-5a55-b3c4-c8048b406968",
-            Self::Stable | Self::Store => r"Software\b68c769c-a90b-5bb3-99a0-27aba9c7c4f1",
+            Self::Development | Self::Next => "3cc8c0d2-7487-5a55-b3c4-c8048b406968",
+            Self::Stable | Self::Store => "b68c769c-a90b-5bb3-99a0-27aba9c7c4f1",
         }
     }
 
@@ -139,8 +139,8 @@ mod tests {
         assert_eq!(stable.windows_executable(), "EVB Viewer.exe");
         // The same key as in setup-test.ps1, which checks the real setup.
         assert_eq!(
-            stable.windows_install_key(),
-            r"Software\b68c769c-a90b-5bb3-99a0-27aba9c7c4f1"
+            stable.windows_setup_key(),
+            "b68c769c-a90b-5bb3-99a0-27aba9c7c4f1"
         );
         assert_eq!(stable.update_channel(), Some(Channel::Stable));
         assert_eq!(Identity::Next.update_channel(), Some(Channel::Nightly));
