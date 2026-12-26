@@ -1,8 +1,7 @@
-; The app reads why its setup has failed. These two pass by themselves, so the
-; version is offered again: ERROR_SHARING_VIOLATION and ERROR_DISK_FULL of Windows.
-; Any other failure is 2.
+; Windows errors that tell the app how to try again.
 !define EVB_IN_USE 32
 !define EVB_DISK_FULL 112
+!define EVB_NOT_LOGGED_ON 1245
 
 ; electron-builder's default running-app check stops and eventually force-kills
 ; processes from the installation directory. EVB Viewer must finish its own
@@ -332,12 +331,8 @@
 !macro evbForgetEntries
   !insertmacro evbDropEntries SHELL_CONTEXT ""
   !ifndef BUILD_UNINSTALLER
-    ${if} $installMode == "all"
-      Push $R0
-      Call evbPersonSid
-      Pop $R0
-      DeleteRegValue HKU "$R0\${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"
-      Pop $R0
+    ${if} $evbPerson != ""
+      DeleteRegValue HKU "$evbPerson\${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"
     ${endIf}
   !endif
 !macroend
@@ -1242,6 +1237,7 @@
     Var evbOldFolder
     Var evbOldElsewhere
     Var evbOwnRegistered
+    Var evbPerson
     Var evbUserFolder
     Var evbUser
     Var evbOwnName
@@ -1729,16 +1725,19 @@
       Push $R4
       StrCpy $R0 ""
       StrCpy $R1 ""
-      System::Call 'wtsapi32::WTSQuerySessionInformation(p 0, i -1, i 5, *t .R0, *i .R2) i .R3'
-      System::Call 'wtsapi32::WTSQuerySessionInformation(p 0, i -1, i 7, *t .R1, *i .R2) i .R4'
+      ; Session zero belongs to services. The setup process's account is never
+      ; a substitute for a person signed in to this session.
+      System::Call 'kernel32::GetCurrentProcessId() i .R2'
+      System::Call 'kernel32::ProcessIdToSessionId(i R2, *i .R3) i .R4'
+      ${if} $R4 != 0
+      ${andIf} $R3 != 0
+        System::Call 'wtsapi32::WTSQuerySessionInformation(p 0, i -1, i 5, *t .R0, *i .R2) i .R3'
+        System::Call 'wtsapi32::WTSQuerySessionInformation(p 0, i -1, i 7, *t .R1, *i .R2) i .R4'
+      ${endIf}
       ${if} $R3 = 0
       ${orIf} $R4 = 0
+      ${orIf} $R0 == ""
         StrCpy $R0 ""
-      ${elseif} $R0 == ""
-        ; Nobody signed in to this session, for example a service.
-        Call evbOwnSid
-        Pop $R1
-        Pop $R0
       ${else}
         StrCpy $R1 "$R1\$R0"
         StrCpy $R0 ""
@@ -2158,6 +2157,26 @@
     ${endIf}
     !insertmacro evbAskToClose evbAlone
   ${endIf}
+  ; A setup for all users needs a person to notify after a cut. Even finishing an
+  ; earlier setup can move or clear a folder, so stop here without running cleanup.
+  ${if} $installMode == "all"
+    Call evbPersonSid
+    Pop $evbPerson
+    ${if} $evbPerson != ""
+      ; Open only an existing hive. Writing RunOnce must not create a substitute.
+      System::Call 'advapi32::RegOpenKeyEx(p 0x80000003, t "$evbPerson", i 0, i 0x20119, *p .R3) i .R4'
+      ${if} $R4 == 0
+        System::Call 'advapi32::RegCloseKey(p R3)'
+      ${else}
+        StrCpy $evbPerson ""
+      ${endIf}
+    ${endIf}
+    ${if} $evbPerson == ""
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Windows could not identify or open your signed-in account. Sign out and sign in again. If this persists, contact your administrator." /SD IDOK
+      SetErrorLevel ${EVB_NOT_LOGGED_ON}
+      Quit
+    ${endIf}
+  ${endIf}
   ${if} $R5 != ""
     Push $R5
     Call evbAskRecord
@@ -2325,23 +2344,19 @@
   ${andIf} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
     StrCpy $evbOldFolder $R0
   ${endIf}
-  ; Who started this setup, and does this person have a version of their own?
+  ; Does the person who started setup have a version of their own?
   ; The record of another person stays.
   StrCpy $evbUser ""
   StrCpy $evbUserFolder ""
   ${if} $installMode == "all"
     ReadRegStr $evbUser SHELL_CONTEXT "${EVB_REPAIR_KEY}" User
-    Call evbPersonSid
-    Pop $R0
-    ${if} $R0 != ""
-      ReadRegStr $evbUserFolder HKU "$R0\${INSTALL_REGISTRY_KEY}" InstallLocation
-      EnumRegValue $R1 HKU "$R0\${EVB_FOLDERS_KEY}" 0
-      ${if} $evbUserFolder != ""
-      ${orIf} $R1 != ""
-        StrCpy $evbUser $R0
-      ${elseif} $evbUser == $R0
-        StrCpy $evbUser ""
-      ${endIf}
+    ReadRegStr $evbUserFolder HKU "$evbPerson\${INSTALL_REGISTRY_KEY}" InstallLocation
+    EnumRegValue $R1 HKU "$evbPerson\${EVB_FOLDERS_KEY}" 0
+    ${if} $evbUserFolder != ""
+    ${orIf} $R1 != ""
+      StrCpy $evbUser $evbPerson
+    ${elseif} $evbUser == $evbPerson
+      StrCpy $evbUser ""
     ${endIf}
   ${endIf}
 
@@ -2509,21 +2524,18 @@
 ; computer must not lead to other folders: those stay recorded for a process of theirs.
 !macro evbForgetOtherScope
   ${if} $installMode == "all"
-    Call evbPersonSid
-    Pop $R1
-    ReadRegStr $R0 HKU "$R1\${EVB_REPAIR_KEY}" Folder
+    ReadRegStr $R0 HKU "$evbPerson\${EVB_REPAIR_KEY}" Folder
     Push $R0
     Push $INSTDIR
     Call evbSameFolder
     Pop $R2
-    ${if} $R1 != ""
-    ${andIf} $R2 == "true"
-      !insertmacro evbDropEntries HKU "$R1\"
-      !insertmacro evbForgetApp HKU "$R1\"
-      !insertmacro evbForgetWhole HKU "$R1\"
-      DeleteRegValue HKU "$R1\${EVB_REPAIR_KEY}" Aside
-      !insertmacro evbDropEmptyKey HKU "$R1\${EVB_REPAIR_KEY}"
-      !insertmacro evbFlushKey 0x80000003 "$R1\Software"
+    ${if} $R2 == "true"
+      !insertmacro evbDropEntries HKU "$evbPerson\"
+      !insertmacro evbForgetApp HKU "$evbPerson\"
+      !insertmacro evbForgetWhole HKU "$evbPerson\"
+      DeleteRegValue HKU "$evbPerson\${EVB_REPAIR_KEY}" Aside
+      !insertmacro evbDropEmptyKey HKU "$evbPerson\${EVB_REPAIR_KEY}"
+      !insertmacro evbFlushKey 0x80000003 "$evbPerson\Software"
     ${endIf}
   ${else}
     ReadRegStr $R0 HKLM "${EVB_REPAIR_KEY}" Folder
@@ -2552,25 +2564,18 @@
 
 ; Before a setup for all users writes its record. A repair of the person at the computer for
 ; the same folder can be one of 0.2.0, which would act without looking. And Windows shows
-; this person after a cut that a setup for all users is not finished. If nobody can say who
-; that is, setup ends before it changes anything.
+; this person after a cut that a setup for all users is not finished.
 !macro evbRetireOther
-  Call evbPersonSid
-  Pop $R0
-  ${if} $R0 != ""
-    ReadRegStr $R1 HKU "$R0\${EVB_REPAIR_KEY}" Folder
-    Push $R1
-    Push $INSTDIR
-    Call evbSameFolder
-    Pop $R2
-    ${if} $R2 == "true"
-      !insertmacro evbDropEntries HKU "$R0\"
-    ${endIf}
-    !insertmacro evbArm HKU "$R0\" "${EVB_ASK_ENTRY}" "--evb-unfinished=all"
-    !insertmacro evbFlushKey 0x80000003 "$R0\Software"
-  ${else}
-    StrCpy $evbFlushed "false"
+  ReadRegStr $R1 HKU "$evbPerson\${EVB_REPAIR_KEY}" Folder
+  Push $R1
+  Push $INSTDIR
+  Call evbSameFolder
+  Pop $R2
+  ${if} $R2 == "true"
+    !insertmacro evbDropEntries HKU "$evbPerson\"
   ${endIf}
+  !insertmacro evbArm HKU "$evbPerson\" "${EVB_ASK_ENTRY}" "--evb-unfinished=all"
+  !insertmacro evbFlushKey 0x80000003 "$evbPerson\Software"
 !macroend
 
 ; An ordinary user cannot remove the record for all users. Then the own one says that

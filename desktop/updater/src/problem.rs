@@ -12,6 +12,8 @@ use crate::Refusal;
 pub enum Problem {
     /// The password was wrong or the dialog was closed.
     NotAuthorized,
+    /// Windows could not identify a signed-in user with a loaded profile.
+    NeedsSignIn,
     /// The desktop has nothing that could ask for a password.
     NoPasswordDialog,
     /// Only an administrator may change this installation.
@@ -53,6 +55,7 @@ impl Problem {
     pub fn keeps_download(self) -> bool {
         match self {
             Self::NotAuthorized
+            | Self::NeedsSignIn
             | Self::NoPasswordDialog
             | Self::NeedsAdministrator
             | Self::ByHand

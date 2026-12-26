@@ -15,7 +15,7 @@ use crate::{
     store::{
         drill, fsio, kept_notices, lease,
         manifest::{self, DOCUMENTS_DIR},
-        replace, signed, witness,
+        meanwhile, replace, signed, witness,
     },
     whiteboard::WHITEBOARD_DIRECTORY_NAME,
     workspace::{checkpoint::WORKSPACES_DIR, recent},
@@ -1501,6 +1501,8 @@ pub(super) const DRAFTS: Fields = &[
     "annotationRecovery.documentInstanceId",
     "annotationRecovery.workingCopyRef",
 ];
+// Only native drafts are combined. Their document id is under each revision key.
+const COMBINED_DRAFTS: Fields = &["*.annotationRecovery.documentInstanceId"];
 const WINDOW: Fields = &[
     "tabs.*.directory",
     "layout.checkpoint.tabs.*.sourceRef",
@@ -1952,6 +1954,7 @@ fn copy_store(
             let (source, target) = (source.join(&name), target.join(&name));
             let fields = match name.as_str() {
                 manifest::MANIFEST_NAME => Some(MANIFEST),
+                name if meanwhile::is_combined(name) => Some(COMBINED_DRAFTS),
                 name if manifest::is_drafts_file(name) => Some(DRAFTS),
                 _ => None,
             };

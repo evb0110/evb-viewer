@@ -97,7 +97,7 @@ fn publish_as(
         asset(name, if image { BYTES } else { b"{}" })
     }));
     let record = serde_json::json!({
-        "tag_name": tag, "draft": false, "prerelease": landing == LATEST, "assets": assets,
+        "tag_name": tag, "draft": false, "prerelease": version.contains("-nightly."), "assets": assets,
     });
     server.set(
         &format!("/api/repos/evb0110/evb-viewer/releases/tags/{tag}"),
@@ -333,10 +333,6 @@ impl Installer for Probe {
     fn did_not_start(&self, _: &Path) -> bool {
         self.copy_did_not_start.load(Ordering::SeqCst)
     }
-    fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
-        self.newer_copy()
-            .filter(|copy| copy.version.as_ref().is_some_and(|version| version >= tag))
-    }
     fn start(&self, _: &Path, _: &Attempt) -> Result<Release, Blocked> {
         let releases = self.releases.clone();
         Ok(Box::new(move || {
@@ -420,6 +416,125 @@ fn preserved(app: &mut Updates, ticket: PreservationTicket) -> Job {
     };
     assert!(!app.accepts_mutations());
     job
+}
+
+fn viewer(probe: &Arc<Probe>, server: &Server, version: &str) -> Box<Updates> {
+    let channel = Channel::Stable;
+    let Launch::Run(app) = Updates::assemble(
+        admit(Some("stable"), ReleaseTag::parse_version(version)),
+        Settings {
+            channel,
+            ..probe.settings()
+        },
+        || {
+            Updater::fixture(FixtureConfig {
+                origin: server.origin.clone(),
+                ca_der: server.ca.clone(),
+                target: Target {
+                    os: Os::Windows,
+                    arch: Arch::X64,
+                },
+                policy: PublisherPolicy::WindowsUnenrolled,
+                channel,
+                native_only: false,
+            })
+        },
+        || Ok(probe.clone()),
+    ) else {
+        panic!("unexpected yield")
+    };
+    app
+}
+
+#[test]
+fn stable_ignores_a_personal_nightly_even_after_a_failed_start() {
+    for stopped in [false, true] {
+        let (probe, server) = (Probe::new(), Server::new());
+        *probe.newer_copy.lock().unwrap() = Some("0.2.1-nightly.20261226.1");
+        probe.copy_did_not_start.store(stopped, Ordering::SeqCst);
+        server.set(
+            "/landing/api/releases/latest",
+            Response::ok(r#"{"release":{"tag":"v0.2.0"}}"#),
+        );
+        let mut app = viewer(&probe, &server, "0.2.0");
+        let check = app.check().unwrap();
+        assert_eq!(
+            app.finish(check.run()),
+            Event::UpToDate(Some(release("0.2.0")))
+        );
+        assert!(app.begin_install().is_none());
+        assert!(app.accepts_mutations());
+    }
+}
+
+#[test]
+fn stable_never_substitutes_a_personal_nightly_for_an_offered_update() {
+    let latest = "/landing/api/releases/latest";
+    for before_download in [true, false] {
+        let (probe, server) = (Probe::new(), Server::new());
+        publish_as(
+            &server,
+            "0.2.1",
+            "v0.2.1",
+            latest,
+            ["latest-win-x64.yml", "EVB-Viewer-0.2.1-x64-setup.exe"],
+            &[],
+        );
+        let mut app = viewer(&probe, &server, "0.2.0");
+        let check = app.check().unwrap();
+        assert_eq!(app.finish(check.run()), Event::Available);
+        let copy = Some("0.2.2-nightly.20261226.1");
+        if before_download {
+            *probe.newer_copy.lock().unwrap() = copy;
+        }
+        let download = app.download(|_| {}).unwrap();
+        assert_eq!(app.finish(download.run()), Event::Ready);
+        assert!(probe.dir.join(staged()).exists());
+        *probe.newer_copy.lock().unwrap() = copy;
+        // A withdrawn Stable must leave the app open, even if the copy appeared meanwhile.
+        server.set(latest, none_eligible());
+        let ticket = app.begin_install().unwrap();
+        let job = preserved(&mut app, ticket);
+        assert_eq!(app.finish(job.run()), Event::UpToDate(None));
+        assert!(app.accepts_mutations());
+        probe.uncharged();
+    }
+}
+
+#[test]
+fn native_nightly_installs_in_place_and_has_its_own_release_page() {
+    let probe = Probe::new();
+    let server = Server::new();
+    server.set(
+        "/landing/api/releases/latest",
+        Response::ok(r#"{"release":{"tag":"v0.1.630"}}"#).header(
+            "Set-Cookie",
+            &format!("evb_release_cohort={COHORT}; Secure"),
+        ),
+    );
+    publish_as(
+        &server,
+        VERSION,
+        &format!("native-v{VERSION}"),
+        "/landing/api/releases/native-nightly?platform=all",
+        [
+            "native-nightly-win-x64.yml",
+            &format!("EVB-Viewer-{VERSION}-x64-setup.exe"),
+        ],
+        &[],
+    );
+    let mut app = viewer(&probe, &server, "0.1.631-nightly.20261220.1");
+    ready(&mut app);
+    assert_eq!(
+        app.release_page(),
+        Some(format!(
+            "https://github.com/evb0110/evb-viewer/releases/tag/native-v{VERSION}"
+        ))
+    );
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(app.finish(job.run()), Event::Exit);
+    assert_eq!(probe.releases.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -2804,6 +2919,11 @@ fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
         (
             r#"{"outcome":"installer-failed","version":"0.1.631-nightly.20261220.2","code":1223,"problem":"not-authorized"}"#,
             Some(Problem::NotAuthorized),
+            false,
+        ),
+        (
+            r#"{"outcome":"installer-failed","version":"0.1.631-nightly.20261220.2","code":1245,"problem":"needs-sign-in"}"#,
+            Some(Problem::NeedsSignIn),
             false,
         ),
         (

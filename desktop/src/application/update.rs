@@ -459,8 +459,9 @@ pub(super) fn start(profile: Option<PathBuf>, preferences: &Settings) -> Option<
     // No controls, timers, network or health I/O in development, diagnostic
     // and Store builds.
     let channel = Identity::THIS_BUILD.update_channel()?;
+    let running = ReleaseTag::this_build()?;
     if !cfg!(any(windows, target_os = "macos", target_os = "linux"))
-        || ReleaseTag::this_build()?.channel() != channel
+        || (channel == Channel::Nightly && running.channel() != Channel::Nightly)
     {
         return None;
     }
@@ -529,6 +530,7 @@ fn blocked_install(problem: Problem) -> (&'static str, Command) {
         Problem::Interrupted => ("updates.installInterrupted", Command::Check),
         Problem::RestartComputer => ("updates.installRestartComputer", Command::Check),
         Problem::Incomplete => ("updates.installIncomplete", Command::Check),
+        Problem::NeedsSignIn => ("updates.installSignInWindows", Command::Install),
         Problem::NotAuthorized => ("updates.installNotAuthorized", Command::Install),
         Problem::NoPasswordDialog => ("updates.noPasswordDialog", Command::DownloadPage),
         Problem::NotOpened => ("updates.imageNotOpened", Command::Install),
@@ -1499,7 +1501,7 @@ fn project_status(
                     kind: StatusKind::Downloading { percent: clamped },
                     announcement: Some(label.clone()),
                     label,
-                    percent_label: Some(format!("{clamped}%")),
+                    percent_label: Some(strings.format_percent(i64::from(clamped))),
                     tooltip,
                     icon: "ph:circle-notch",
                     tone: StatusTone::Muted,
@@ -3119,6 +3121,7 @@ mod tests {
         let mut keys = vec!["updates.installFailed"];
         for problem in [
             Problem::NotAuthorized,
+            Problem::NeedsSignIn,
             Problem::NoPasswordDialog,
             Problem::NeedsAdministrator,
             Problem::ByHand,
@@ -3695,6 +3698,7 @@ mod tests {
                 "updates.openAgainAction",
                 "updates.installMisplaced",
                 "updates.installUpdateFolder",
+                "updates.installSignInWindows",
                 "updates.installStillRunning",
                 "updates.installUnverified",
                 "updates.installChanged",
@@ -4120,6 +4124,33 @@ mod tests {
                 project_status(&state, Origin::Manual, false, false, &strings).unwrap();
             assert_eq!(restarting.kind, StatusKind::Restarting);
             assert_eq!(restarting.action, None);
+        }
+    }
+
+    #[test]
+    fn project_status_downloading_percent_label_uses_locale_percent_formatting() {
+        let state = StateSummary::Downloading {
+            version: "0.1.638".into(),
+            percent: 78,
+        };
+        for (code, expected) in [
+            ("en", "78%"),
+            ("de", "78\u{a0}%"),
+            ("es", "78\u{a0}%"),
+            ("fr", "78\u{a0}%"),
+            ("it", "78%"),
+            ("nl", "78%"),
+            ("pt", "78%"),
+            ("pt-BR", "78%"),
+            ("ru", "78\u{a0}%"),
+        ] {
+            let strings = Strings::new(crate::shell::catalog::language(code));
+            let dl = project_status(&state, Origin::Manual, false, true, &strings).unwrap();
+            assert_eq!(
+                dl.percent_label.as_deref(),
+                Some(expected),
+                "{code} downloading percent label"
+            );
         }
     }
 

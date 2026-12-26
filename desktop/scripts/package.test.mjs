@@ -52,6 +52,34 @@ const scratch = (t) => {
     return dir;
 };
 
+test('native Nightly installs as EVB Viewer and only signs on its own protected dispatch', () => {
+    const release = '0.2.1-nightly.20261226.10';
+    const hosted = {
+        ...env,
+        EVB_RELEASE_VERSION: release,
+        EVB_NATIVE_DRILL: 'false',
+        EVB_RELEASE_DRY_RUN: 'false',
+        EVB_RELEASE_DESKTOP: 'native',
+        EVB_NATIVE_NIGHTLY: 'true',
+    };
+    const options = { platform: 'darwin', arch: 'arm64', version: release, identity: 'native-nightly', env: hosted };
+    const plan = packagePlan(options);
+    const stable = packagePlan({ ...options, version: '0.2.0', identity: 'stable', unsigned: true, env: {} });
+    for (const key of ['appId', 'packageName', 'productName', 'files', 'prefix', 'helper', 'legacyLauncher']) {
+        assert.deepEqual(plan[key], stable[key]);
+    }
+    assert.equal(plan.expected.distribution, 'stable');
+    assert.equal(plan.expected.macTeam, team);
+    assert.equal(plan.signed, true);
+    const info = macBundleInfo(plan, shipping);
+    assert.equal(info.CFBundleIdentifier, 'com.evb.viewer');
+    assert.equal(info.CFBundleShortVersionString, release);
+    assert.deepEqual(info.CFBundleDocumentTypes, macBundleInfo(stable, shipping).CFBundleDocumentTypes);
+    assert.throws(() => packagePlan({ ...options, identity: 'nightly' }));
+    assert.throws(() => packagePlan({ ...options, env: { ...hosted, EVB_NATIVE_NIGHTLY: 'false' } }));
+    assert.throws(() => packagePlan({ ...options, unsigned: true }));
+});
+
 test('Next stays isolated by default for all five targets', () => {
     for (const [platform, arch] of targets) {
         const next = packagePlan({ platform, arch, developmentVersion: '0.1.0', env });
@@ -368,7 +396,7 @@ test('nothing starts by itself with administrator rights', () => {
         const raised = script.split('\n').filter((line) => /insertmacro evbArm (?!SHELL_CONTEXT)/u.test(line));
         assert.deepEqual(
             raised.map((line) => line.trim()),
-            ['!insertmacro evbArm HKU "$R0\\" "${EVB_ASK_ENTRY}" "--evb-unfinished=all"'],
+            ['!insertmacro evbArm HKU "$evbPerson\\" "${EVB_ASK_ENTRY}" "--evb-unfinished=all"'],
         );
         inOrder(macros.customReplace, [
             '${if} $installMode == "all"\n      !insertmacro evbRetireOther',
@@ -378,8 +406,8 @@ test('nothing starts by itself with administrator rights', () => {
         inOrder(macros.preInit, ['HKLM "${EVB_REPAIR_KEY}" Folder', '${if} $R1 == ""', 'quitSuccess', 'evbShowUnfinished']);
         inOrder(macros.evbForgetEntries, [
             'evbDropEntries SHELL_CONTEXT',
-            'Call evbPersonSid',
-            'HKU "$R0\\${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"',
+            '${if} $evbPerson != ""',
+            'HKU "$evbPerson\\${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"',
         ]);
         // The record of a person gives no permission to a process with more rights.
         inOrder(headerPart(macros, 'evbAskRecord'), ['"hand"', 'Call evbIsRaised', '${orIf} $R2 == "true"\n        Return', 'Repair']);
@@ -452,7 +480,7 @@ test('setup for all users leaves the version of a person to that person', () => 
         assert.doesNotMatch(macros.customReplace, /HKEY_CURRENT_USER|HKCU "\$\{(UN)?INSTALL_/u);
         inOrder(macros.customSectionStart, [
             'Call evbPersonSid',
-            'ReadRegStr $evbUserFolder HKU "$R0',
+            'ReadRegStr $evbUserFolder HKU "$evbPerson',
             'StrCpy $INSTDIR "$PROGRAMFILES64\\${APP_FILENAME}"',
         ]);
         const removal = macros.customHeader.slice(macros.customHeader.indexOf('Function evbRemoveUserVersion'));
@@ -872,8 +900,17 @@ test('an earlier repair cannot find the record of a new setup', () => {
         ]);
         inOrder(macros.evbTakeEntry, ['${if} $R1 != ""', 'evbArm']);
         inOrder(macros.evbRetireOther, ['Call evbSameFolder', 'evbDropEntries HKU', 'evbArm HKU', 'evbFlushKey 0x80000003']);
-        // Without a person there is no notice, and then setup does not begin.
-        inOrder(macros.evbRetireOther, ['Call evbPersonSid', '${if} $R0 != ""', 'evbArm HKU', '${else}\n    StrCpy $evbFlushed "false"']);
+        // Without someone to notify, even an earlier setup's folders must stay untouched.
+        inOrder(macros.customSectionStart, [
+            '${if} $installMode == "all"\n    Call evbPersonSid',
+            'RegOpenKeyEx(p 0x80000003, t "$evbPerson"',
+            '${if} $evbPerson == ""',
+            'SetErrorLevel ${EVB_NOT_LOGGED_ON}\n      Quit',
+            'Call evbAskRecord',
+            'ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder',
+            'Call evbPutBack',
+            '!insertmacro evbClearFolders',
+        ]);
         inOrder(macros.evbDropEntries, ['DeleteRegValue', 'ReadRegStr', '${if} "$R3$R4" != ""', 'StrCpy $evbFlushed "false"']);
     }
 });
@@ -889,10 +926,9 @@ test('a proven folder settles the record of the other scope for it', () => {
         ]);
         const [all, user] = macros.evbForgetOtherScope.split('\n  ${else}\n');
         inOrder(all, [
-            'Call evbPersonSid',
-            'ReadRegStr $R0 HKU',
+            'ReadRegStr $R0 HKU "$evbPerson',
             'Call evbSameFolder',
-            '${andIf} $R2 == "true"',
+            '${if} $R2 == "true"',
             'evbDropEntries HKU',
             'evbForgetApp HKU',
         ]);
@@ -931,10 +967,11 @@ test('two names that lead nowhere are not the same folder', () => {
     }
 });
 
-test('setup tells the app which failures pass by themselves', () => {
+test('setup tells the app how to retry an update', () => {
     const script = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
     assert.match(script, /^!define EVB_IN_USE 32$/mu);
     assert.match(script, /^!define EVB_DISK_FULL 112$/mu);
+    assert.match(script, /^!define EVB_NOT_LOGGED_ON 1245$/mu);
     for (const macros of setupMacros()) {
         assert.equal(
             macros.customCheckAppRunning.match(/SetErrorLevel \$\{EVB_IN_USE\}\n(?:\s+!insertmacro evbSayNotUpdated\n)?\s+Abort/gu).length,
