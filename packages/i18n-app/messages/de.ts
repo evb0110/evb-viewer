@@ -16,10 +16,10 @@ export default {
             items: {
                 preserveOriginalQuality: 'Qualität: {value}',
                 layoutMode: 'Layout: {value}',
-                binarization: 'Binarisierung: {value}',
+                binarization: 'Schwarz-Weiß-Verfahren: {value}',
                 normalizeIllumination: 'Beleuchtung: {value}',
                 readingOrder: 'Lesereihenfolge: {value}',
-                thickness: 'S/W-Schwelle: {value}',
+                thickness: 'S/W-Tinte: {value}',
                 crop: 'Zuschnitt: {value}',
                 matchPageSize: 'Seitengröße anpassen: {value}',
                 pageAlignment: 'Ausrichtung: {value}',
@@ -34,6 +34,10 @@ export default {
         settings: {
             title: 'Einstellungen',
             changedFromDefaults: 'Gegenüber den Standardwerten geändert: {settings}',
+            changed: 'Geändert: {settings}',
+            changedValue: '{name}: {value}',
+            changedOn: '„{name}“ ist ein',
+            changedOff: '„{name}“ ist aus',
             tabs: {
                 document: 'Dokument',
                 page: 'Seite {page}',
@@ -58,7 +62,7 @@ export default {
             contentPlacement: 'Inhaltsplatzierung',
             contentPlacementFixedHint: 'Oder eine feste Position wählen',
             inkNeedsContentBoxes:
-                'Die automatische Entzerrung ersetzt den erkannten Inhalt, daher weicht die Tintenplatzierung auf „Oben mittig“ aus.',
+                'Die Korrektur der Seitenkrümmung ersetzt den erkannten Inhalt, daher weicht die Tintenplatzierung auf „Oben mittig“ aus.',
             resetDocument: {
                 confirm: 'Alles auf die Standardwerte zurücksetzen?',
                 body: 'Alle Einstellungen und individuellen Seiteneinstellungen werden auf die Standardwerte zurückgesetzt. Dies kann nicht rückgängig gemacht werden.',
@@ -123,7 +127,7 @@ export default {
             mixedNote: 'Bildbereiche wirken im Ausgabemodus „Text + Bilder“.',
             useMixedOutput: 'Gemischte Ausgabe verwenden',
             delete: 'Ausgewählten Bereich löschen',
-            resizeHandle: 'Bereich von {direction} aus skalieren',
+            resizeHandle: 'Bereich skalieren ({direction})',
             zoneLabel: 'Bereich {number}: {kind}',
             corners: {
                 nw: 'obere linke Ecke',
@@ -143,11 +147,18 @@ export default {
         advanced: {
             title: 'Erweitert',
             binarization: {
-                label: 'Binarisierungsverfahren',
+                label: 'Schwarz-Weiß-Verfahren',
                 auto: 'Automatisch',
-                otsu: 'Otsu',
-                sauvola: 'Sauvola',
-                wolf: 'Wolf',
+                otsu: 'Ausgewogen (Otsu)',
+                sauvola: 'Schatten und Flecken (Sauvola)',
+                wolf: 'Verblasste Schrift (Wolf)',
+                description: {
+                    auto: 'Empfohlen: nutzt das ausgewogene Standardverfahren für klare Schrift und sauberes Papier.',
+                    otsu: 'Nutzt die allgemeinen Tinten- und Papiertöne der Seite als Ausgangspunkt und passt sie lokal an. Am besten für gleichmäßig beleuchtete Scans.',
+                    sauvola:
+                        'Passt sich an Papier und Tinte in der unmittelbaren Umgebung an. Hilft bei Scans mit Schatten, Flecken oder ungleichmäßigem Papier.',
+                    wolf: 'Nutzt die dunkelsten Töne der Seite als Referenz. Hilft, blasse Schrift auf ungleichmäßigem Papier sichtbar zu machen.',
+                },
             },
             despeckle: {
                 label: 'Fleckenentfernung',
@@ -161,10 +172,10 @@ export default {
             autoDewarpDepth: 'Tiefe der Seitenkrümmung',
             autoDewarpDepthAutomatic: 'Automatisch',
             bwThreshold: {
-                label: 'S/W-Schwelle',
+                label: 'S/W-Tinte',
                 lessInk: 'Weniger Tinte',
                 moreInk: 'Mehr Tinte',
-                previewUnaffected: 'Diese Seite verwendet den Modus „{mode}“. Die S/W-Schwelle wirkt sich auf diese Seite nicht aus.',
+                previewUnaffected: 'Diese Seite verwendet den Modus „{mode}“. Die S/W-Tinte wirkt sich auf diese Seite nicht aus.',
                 previewUnresolved: 'Der Ausgabemodus dieser Seite steht noch nicht fest.',
             },
         },
@@ -196,7 +207,7 @@ export default {
                 other: '{count} Quellseiten',
             }),
             technicalDetails: 'Technische Details',
-            detecting: 'Wird erkannt…',
+            detecting: 'Wird geprüft…',
             includeInOutput: 'In die Ausgabe einbeziehen',
             excludedFromOutput: 'Von der Ausgabe ausgeschlossen',
             includeSelectedInOutput: '{count} ausgewählte Seiten in die Ausgabe einbeziehen',
@@ -214,7 +225,7 @@ export default {
             keepThisSize: 'Diese Größe behalten',
             detectedSingle: 'Als Einzelseite erkannt.',
             detectedSpread: 'Als Doppelseite erkannt.',
-            detectedOffcut: 'Als Seite mit Randstück erkannt.',
+            detectedOffcut: 'Als Seite mit überschüssigem Randstreifen erkannt.',
             cohortConflictSpreadHint: 'Als eine Seite belassen, obwohl die meisten Blätter dieser Größe Doppelseiten sind.',
             cohortConflictSingleHint: 'In zwei Seiten geteilt, obwohl die meisten Blätter dieser Größe Einzelseiten sind.',
             layoutFallbackHint: 'Für dieses Blatt wurde keine sichere Schnittlinie gefunden, daher blieb es ganz.',
@@ -243,7 +254,7 @@ export default {
             sourceUnavailable: 'Quellseiten sind nicht verfügbar',
             sourceUnavailableHint:
                 'Kehren Sie zur Dokumentansicht zurück und öffnen Sie die Scanbereinigung erneut. Wenn das Problem weiterhin besteht, öffnen Sie das Dokument erneut.',
-            detectionPending: 'Seite {page} wird erkannt',
+            detectionPending: 'Seite {page} wird geprüft',
             diagnostics: {
                 modeDecision: 'Modusentscheidung',
                 contentTrim: 'Inhaltsbeschnitt',
@@ -255,17 +266,17 @@ export default {
                     blank: 'Seite scheint leer zu sein',
                     'color-chroma': 'Sichtbare Farbinhalte',
                     'text-with-pictures': 'Text mit Bildbereichen',
-                    'continuous-tone': 'Halbtoninhalt',
+                    'continuous-tone': 'Fotos oder weiche Tonübergänge',
                     'bimodal-text': 'Klare Trennung von Text und Hintergrund',
-                    'uncertain-tonal': 'Unsichere Hinweise; Tonwerte werden erhalten',
+                    'uncertain-tonal': 'Seitentyp unsicher; Grautöne werden erhalten',
                 },
                 layout: 'Seitenlayout',
                 layoutValue: '{layout} · {confidence}',
-                reconciled: 'Durch dokumentweite Hinweise abgeglichen',
-                splitAbstained: 'Die Teilungserkennung hat keine Entscheidung getroffen',
+                reconciled: 'An den Rest des Dokuments angepasst',
+                splitAbstained: 'Es ließ sich nicht sicher entscheiden, wo geteilt werden soll',
                 deskew: 'Schräglagenkorrektur',
                 deskewManualValue: '{angle}° · manuell',
-                binarization: 'Binarisierung',
+                binarization: 'Schwarz-Weiß-Verfahren',
                 contrastIllumination: 'Kontrast / Licht',
                 contrastIlluminationValue: '{contrast} / {illumination}',
                 edgeStroke: 'Kanten / Strich',
@@ -275,7 +286,7 @@ export default {
                 despeckleFallback: 'Ersatzverfahren zur Fleckenentfernung',
                 fallbackUsed: 'Verwendet',
                 fallbackNotUsed: 'Nicht verwendet',
-                dewarp: 'Automatische Entkrümmung',
+                dewarp: 'Seitenkrümmungskorrektur',
                 dewarpApplied: 'Angewendet · {confidence}',
                 dewarpGated: 'Wegen Qualitätsprüfung nicht angewendet · {confidence}',
                 acceptedTrim: 'Übernommener Beschnitt',
@@ -303,7 +314,7 @@ export default {
             classification: {
                 single: 'Einzelseite',
                 spread: 'Doppelseite',
-                offcut: 'Randstück',
+                offcut: 'Randstreifen',
             },
             override: {
                 auto: 'Automatisch',
@@ -390,8 +401,8 @@ export default {
             cutter: 'Position der Trennlinie',
             cutterHint: 'Zum Verschieben ziehen; zum Zurücksetzen doppelklicken. Mit den Pfeiltasten schrittweise verschieben.',
             contentBoxFor: 'Bearbeitbares Inhaltsfeld für {half}',
-            placement: 'Platzierung von {half}; ziehen oder mit den Pfeiltasten an einem Anker einrasten',
-            resizeContent: 'Größe des Inhaltsrahmens für {half} über {direction} ändern',
+            placement: 'Platzierung: {half}; ziehen oder mit den Pfeiltasten an einem Anker einrasten',
+            resizeContent: 'Größe des Inhaltsrahmens für die {half} ändern ({direction})',
             resizeDirections: {
                 n: 'Oberkante',
                 ne: 'obere rechte Ecke',
@@ -404,7 +415,7 @@ export default {
             },
         },
         rasterNotice:
-            'Farbe erhält die Farben des Scans; Graustufen wandeln ihn in Grau um. Die Seiten werden mit der erkannten Quellauflösung (150–600 DPI) gerastert.',
+            'Farbe erhält die Farben des Scans; Graustufen wandeln ihn in Grau um. Die Seiten werden als Bilder mit der erkannten Quellauflösung (150–600 DPI) gespeichert.',
         lossNotice:
             'Quelltext und Anmerkungen bleiben auf den bereinigten Seiten erhalten. Eine Seite, deren Krümmung korrigiert oder die anders umgeformt wird, behält nur ihr Bild; ein Lauf, der eine Seite mit Anmerkungen umformen würde, bricht daher ab. Schalten Sie die Korrektur der Seitenkrümmung aus oder „Originalbilder“ ein, um sie zu behalten. Formulare, Anhänge und Vektorgrafiken werden nicht übernommen.',
         imageOnly: 'Seiten werden als Bilder neu aufgebaut.',
@@ -412,14 +423,32 @@ export default {
         cleanUp: 'Bereinigen',
         cleanUpPage: 'Seite {page} bereinigen',
         cleanUpPages: '{count} Seiten bereinigen',
+        cleanUpAll: plural({
+            one: '{count} Seite bereinigen',
+            other: '{count} Seiten bereinigen',
+        }),
+        cleanUpSelected: plural({
+            one: '{count} ausgewählte Seite bereinigen',
+            other: '{count} ausgewählte Seiten bereinigen',
+        }),
+        start: {
+            copy: 'Erstellt eine bereinigte Kopie. Ihr Original bleibt unverändert.',
+            checking: 'Seiten werden geprüft: {done} von {total}. Sie können jetzt starten.',
+            step: 'Seiten werden geprüft',
+            ready: 'Bereit. Starten Sie die Bereinigung oder passen Sie erst eine Seite an.',
+            worthALook: plural({
+                one: '{count} Seite ist einen Blick wert',
+                other: '{count} Seiten sind einen Blick wert',
+            }),
+        },
         estimateExact: 'Quellseiten: {input} → Ausgabeseiten: {output}',
         estimateAbout: 'Quellseiten: {input} → Ausgabeseiten: ca. {output}',
         detectAll: {
-            action: 'Layout aller Seiten erkennen',
-            cancelDetection: 'Seitenerkennung stoppen – bereits erkannte Seiten behalten ihr Ergebnis',
+            action: 'Alle Seiten prüfen',
+            cancelDetection: 'Seitenprüfung stoppen – bereits geprüfte Seiten behalten ihr Ergebnis',
             canceling: 'Wird abgebrochen…',
-            failed: 'Die Seitenerkennung ist fehlgeschlagen.',
-            evidenceMissing: 'Für die Bereinigung müssen erst alle Seiten analysiert sein. Führen Sie die Erkennung erneut aus.',
+            failed: 'Die Seitenprüfung ist fehlgeschlagen.',
+            evidenceMissing: 'Für die Bereinigung müssen erst alle Seiten analysiert sein. Prüfen Sie die Seiten erneut.',
         },
         errors: {
             encrypted: 'Diese PDF-Datei ist verschlüsselt. Geben Sie das Passwort ein und versuchen Sie es erneut.',
@@ -440,14 +469,12 @@ export default {
             toolsUnavailable: 'Die für die Scanbereinigung benötigten Werkzeuge sind auf diesem System nicht verfügbar.',
             sourceMissing: 'Die Quell-PDF ist nicht mehr verfügbar. Sie wurde möglicherweise verschoben oder gelöscht.',
             canceled: 'Die Scanbereinigung wurde abgebrochen.',
-            detectionResultsUnavailable:
-                'Die Ergebnisse der Seitenerkennung sind nicht mehr verfügbar. Führen Sie die Erkennung erneut aus.',
+            detectionResultsUnavailable: 'Die Ergebnisse der Seitenprüfung sind nicht mehr verfügbar. Prüfen Sie die Seiten erneut.',
             internal: 'Die Scanbereinigung ist unerwartet fehlgeschlagen.',
             inkPlacementMissing:
-                'Die Nachweise für die Tintenplatzierung fehlen für eine ausgewählte Seite. Führen Sie die Erkennung erneut aus oder wählen Sie eine andere Ausrichtung.',
+                'Die Nachweise für die Tintenplatzierung fehlen für eine ausgewählte Seite. Prüfen Sie die Seiten erneut oder wählen Sie eine andere Ausrichtung.',
             alreadyRunning: 'Die Scanbereinigung wird bereits ausgeführt.',
-            detectionSubscriptionFailed:
-                'Die Seitenerkennung konnte nach dem Fehlschlagen der Abonnementverbindung nicht beobachtet werden.',
+            detectionSubscriptionFailed: 'Die Seitenprüfung konnte nach dem Fehlschlagen der Abonnementverbindung nicht beobachtet werden.',
             runSubscriptionFailed: 'Die Scanbereinigung konnte nach dem Fehlschlagen der Abonnementverbindung nicht beobachtet werden.',
             runRecoveryFailed: 'Die Scanbereinigung konnte nach der Wiederherstellung der Renderersitzung nicht wiederhergestellt werden.',
             insufficientScratch: 'Auf dem temporären Datenträger ist nicht genug freier Speicher, um dieses Dokument zu analysieren.',
@@ -455,7 +482,7 @@ export default {
                 'Geben Sie Speicherplatz frei und versuchen Sie es erneut: {required} werden benötigt, {available} sind frei.',
         },
         documentChangedBeforeRun:
-            'Das Dokument wurde geändert, während die Erkennung beendet wurde. Prüfen Sie es und starten Sie die Bereinigung erneut.',
+            'Das Dokument wurde geändert, während die Seiten geprüft wurden. Sehen Sie es durch und starten Sie die Bereinigung erneut.',
         runDisabled: {
             noSource: 'Öffnen Sie vor dem Start der Bereinigung eine Quell-PDF.',
             allBlank: 'Keine Seiten übrig. Deaktivieren Sie „Leere Seiten überspringen“.',
@@ -498,7 +525,7 @@ export default {
             showDetails: 'Fortschrittsdetails anzeigen. {status}',
             step: {
                 read: 'Seitenbilder lesen',
-                detect: 'Seitenlayout erkennen',
+                detect: 'Seitenlayout prüfen',
                 compare: 'Unsichere Seiten erneut prüfen',
                 prepare: 'Dokument vorbereiten',
                 clean: 'Seiten bereinigen',
@@ -522,7 +549,7 @@ export default {
             detail: {
                 queued: 'Warten auf Start',
                 read: 'Seitenbilder werden gelesen',
-                detect: 'Seitenlayout wird erkannt',
+                detect: 'Seitenlayout wird geprüft',
                 compare: 'Unsichere Seiten werden geprüft',
                 calibrate: 'Seitenplatzierung wird ausgerichtet',
                 starting: 'Bereinigung wird gestartet',
@@ -538,7 +565,7 @@ export default {
             },
             subPageStage: {
                 decode: 'Seite wird dekodiert',
-                background: 'Hintergrund wird normalisiert',
+                background: 'Hintergrund wird ausgeglichen',
                 analyze: 'Seitenlayout wird analysiert',
                 deskew: 'Seite wird begradigt',
                 render: 'Bereinigte Seite wird gerendert',
@@ -561,8 +588,8 @@ export default {
                 other: '{count} Doppelseiten wurden geteilt.',
             }),
             offcuts: plural({
-                one: '{count} Randstück wurde verworfen.',
-                other: '{count} Randstücke wurden verworfen.',
+                one: '{count} überschüssiger Randstreifen wurde entfernt.',
+                other: '{count} überschüssige Randstreifen wurden entfernt.',
             }),
             blank: plural({
                 one: '{count} leere Seite wurde übersprungen.',
@@ -1234,7 +1261,7 @@ export default {
             },
         },
         preprocessing: {
-            label: 'Vorverarbeitung',
+            label: 'Bildbereinigung',
             options: {
                 off: 'Aus',
                 clean: 'Scan bereinigen',
@@ -1334,7 +1361,7 @@ export default {
             earlyPrintUnavailable:
                 'Seite {page} sieht nach einem Frühdruck aus, aber die Frühdruck-Modelle waren nicht verfügbar, daher können langes s (ſ), æ und Ligaturen falsch gelesen werden.',
             preprocessingGeometryChanged: 'Seite {page}: Scanbereinigung hat die Seitengröße geändert; das Originalbild wurde verwendet.',
-            sourceDpiLimited: 'Seite {page}: Die Quellauflösung hat die effektive OCR-DPI begrenzt.',
+            sourceDpiLimited: 'Seite {page}: OCR lief mit geringerer Auflösung, was feine Textdetails begrenzen kann.',
             existingTextSkipped: 'Seite {page}: Vorhandener Text wurde beibehalten.',
             noTextRecognized: 'Seite {page}: Es wurde kein Text erkannt; die Seite wurde nicht verändert.',
         },
@@ -1346,7 +1373,7 @@ export default {
         progressStage: {
             modelPrep: 'Sprachmodelle werden heruntergeladen...',
             pdfPrep: 'PDF wird vorbereitet...',
-            dpiInspection: 'Quell-DPI wird geprüft...',
+            dpiInspection: 'Scanauflösung wird geprüft...',
             pageSizeProbing: 'Seitengrößen werden geprüft...',
             merging: 'Durchsuchbares PDF wird zusammengeführt...',
             indexing: 'OCR-Text wird indexiert...',
@@ -1705,8 +1732,8 @@ export default {
             argsUnreadable:
                 '{label}: Die Startargumente konnten auf diesem Computer nicht entschlüsselt werden. Geben Sie sie in den Einstellungen erneut ein.',
             unmatchedQuote: 'Die Startargumente enthalten ein Anführungszeichen ohne Gegenstück.',
-            shadowSameAsBase: 'Ein Codex-Schattenverzeichnis muss sich von seinem Basisverzeichnis unterscheiden.',
-            shadowCodexOnly: '{label}: Ein Schattenverzeichnis gilt nur für Codex-Instanzen.',
+            shadowSameAsBase: 'Ein Codex-Shadow-Home-Verzeichnis muss sich von seinem Basisverzeichnis unterscheiden.',
+            shadowCodexOnly: '{label}: Ein Shadow-Home-Verzeichnis gilt nur für Codex-Instanzen.',
             instanceNotConfigured: 'Die Assistenten-Anbieterinstanz „{id}“ ist nicht eingerichtet.',
             storeUnsupported: 'Die Datei der Assistenten-Anbieterinstanzen hat kein unterstütztes Format.',
             launchArgUnsupported:
@@ -2194,7 +2221,7 @@ export default {
         noFileOpen: 'Keine Datei geöffnet',
         unsavedChanges: 'Ungespeicherte Änderungen – zum Speichern klicken',
         allSaved: 'Alle Änderungen gespeichert',
-        saveFailed: 'Letztes Speichern fehlgeschlagen',
+        saveFailed: 'Speichern fehlgeschlagen',
         saveChanges: 'Änderungen speichern',
         savingChanges: 'Änderungen werden gespeichert',
         fileSizeUnknown: 'Größe: -',
@@ -2244,6 +2271,7 @@ export default {
         deselectPageTooltip: 'Seitenauswahl aufheben',
         deselect: 'Auswahl aufheben',
         operationInProgress: 'Seiten werden verarbeitet...',
+        notInserted: 'Nicht eingefügt, Dateityp nicht unterstützt: {names}',
         movePages: 'Seiten verschieben',
         movePagesUp: 'Seiten nach oben verschieben',
         movePagesDown: 'Seiten nach unten verschieben',
@@ -2637,6 +2665,8 @@ export default {
             djvuComponentsRequired:
                 'Dieser DjVu-Index speichert seine Seiten in separaten Dateien. Öffnen Sie ihn erneut und wählen Sie den Index zusammen mit den Dateien daneben aus.',
             changedWhileOpening: 'Die Datei wurde während des Öffnens geändert. Öffnen Sie sie erneut.',
+            replacedAfterExtract: 'Eine andere Datei trägt inzwischen den Namen der extrahierten PDF. Sie wurde nicht geöffnet.',
+            extractedUnchecked: 'Die extrahierte PDF wurde geschrieben, konnte aber nicht überprüft werden. Sie wurde nicht geöffnet.',
             invalid: 'Die Datei ist beschädigt oder kein unterstütztes Dokument.',
             emptyPdf: 'Die PDF-Datei ist leer (0 Byte)',
             noPages: 'Diese PDF-Datei enthält keine Seiten.',

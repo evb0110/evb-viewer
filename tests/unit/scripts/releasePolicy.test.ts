@@ -563,7 +563,11 @@ describe('release policy', () => {
         }
         const source = readFileSync('.github/workflows/release.yml', 'utf8');
         const workflow = cast<{
-            on: { workflow_dispatch: { inputs: { native_drill: unknown; publish_next: unknown; desktop: unknown } } };
+            on: {
+                workflow_dispatch: {
+                    inputs: { native_drill: unknown; native_nightly: unknown; platforms: unknown; publish_next: unknown; desktop: unknown };
+                };
+            };
             jobs: {
                 gate: IJob;
                 package: IJob;
@@ -578,6 +582,8 @@ describe('release policy', () => {
             };
         }>(parseYaml(source));
         expect(workflow.on.workflow_dispatch.inputs.native_drill).toMatchObject({ type: 'boolean', default: false });
+        expect(workflow.on.workflow_dispatch.inputs.native_nightly).toMatchObject({ type: 'boolean', default: false });
+        expect(workflow.on.workflow_dispatch.inputs.platforms).toMatchObject({ options: ['mac', 'all'], default: 'mac' });
         expect(workflow.on.workflow_dispatch.inputs.publish_next).toMatchObject({ type: 'boolean', default: false });
         const {
             gate,
@@ -596,7 +602,9 @@ describe('release policy', () => {
         expect(native.if).toContain("!cancelled() && needs.gate.result == 'success'");
         expect(native.if).toContain('!inputs.android');
         expect(native.if).toContain("!inputs.publish_next && needs.gate.outputs.drill == 'true'");
-        expect(native.if).toContain("needs.gate.outputs.desktop == 'native' && inputs.publish_next && !inputs.native_drill");
+        expect(native.if).toContain(
+            "needs.gate.outputs.desktop == 'native' && (inputs.publish_next || inputs.native_nightly) && !inputs.native_drill",
+        );
         expect(native.if).toContain("!inputs.dry_run && needs.gate.outputs.drill == 'false'");
         expect(JSON.stringify(native)).not.toMatch(/predecessor|release-shared-build|download-artifact|stable-return/u);
         const uploads = native.steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
@@ -615,7 +623,9 @@ describe('release policy', () => {
         expect(reserveNextTag.needs).toEqual(['gate']);
         expect(reserveNextTag.permissions).toEqual({ actions: 'read', contents: 'write' });
         expect(reserveNextTag.environment).toBe('nightly');
-        expect(reserveNextTag.if).toContain('inputs.publish_next && !inputs.native_drill && !inputs.dry_run && !inputs.android');
+        expect(reserveNextTag.if).toContain(
+            '(inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run && !inputs.android',
+        );
         expect(reserveNextTag.if).toContain("needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly'");
         expect(reserveNextTag.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
         expect(reserveNextTag.if).toContain("needs.gate.outputs.drill == 'false'");
@@ -625,7 +635,9 @@ describe('release policy', () => {
         expect(next.needs).toEqual(['gate', 'reserve_next_tag', 'package_native']);
         expect(next.permissions).toEqual({ actions: 'read', contents: 'write' });
         expect(next.environment).toBe('nightly');
-        expect(next.if).toContain('inputs.publish_next && !inputs.native_drill && !inputs.dry_run && !inputs.android');
+        expect(next.if).toContain(
+            '(inputs.publish_next || inputs.native_nightly) && !inputs.native_drill && !inputs.dry_run && !inputs.android',
+        );
         expect(next.if).toContain("needs.gate.outputs.desktop == 'native' && needs.gate.outputs.channel == 'nightly'");
         expect(next.if).toContain('github.ref_protected && github.sha == needs.gate.outputs.target_sha');
         expect(next.if).toContain("needs.reserve_next_tag.result == 'success'");
@@ -638,14 +650,18 @@ describe('release policy', () => {
         expect(next.steps.at(-2)?.run).toBe('node scripts/release/publish-next.mjs');
         expect(next.steps.at(-1)?.uses).toMatch(/^actions\/upload-artifact@/u);
         expect(next.steps.at(-1)?.with).toMatchObject({
-            name: 'next-release-${{ needs.gate.outputs.version }}',
-            path: '${{ runner.temp }}/next-release/next-release-${{ needs.gate.outputs.version }}.json',
+            name: "${{ inputs.native_nightly && 'native' || 'next' }}-release-${{ needs.gate.outputs.version }}",
+            path: "${{ runner.temp }}/next-release/${{ inputs.native_nightly && 'native' || 'next' }}-release-${{ needs.gate.outputs.version }}.json",
             'retention-days': 30,
             'if-no-files-found': 'error',
         });
         expect(JSON.stringify(next)).not.toMatch(/MIRROR_|secrets\.|package_android|shared-build|npm install/u);
         expect(native.steps.some((step) => step.run?.includes('xvfb-run'))).toBe(true);
-        expect(native.strategy?.matrix).toEqual(shipping.strategy?.matrix);
+        const include = cast<{ include: string }>(native.strategy?.matrix).include;
+        expect(include).toContain("inputs.native_nightly && inputs.platforms == 'mac'");
+        const choices = [...include.matchAll(/'(\[.*?\])'/gsu)].map((match) => JSON.parse(match[1] ?? ''));
+        expect(choices[0]).toEqual([{ os: 'macos-15', platform: 'mac', arch: 'arm64' }]);
+        expect({ include: choices[1] }).toEqual(shipping.strategy?.matrix);
         const { desktop_packages: selected, prepare_shared: shared } = workflow.jobs;
         expect(native.steps[0]?.with).toEqual({ ref: '${{ needs.gate.outputs.target_sha }}', 'persist-credentials': false });
         const toolchainsStep = native.steps.find((step) => step.id === 'toolchains');
@@ -741,6 +757,17 @@ describe('release policy', () => {
             INPUT_VERSION: '0.1.632-nightly.20261220.1',
         };
         expect(run(live).stdout).toContain('desktop=electron');
+        const nightly = { ...live, NATIVE_NIGHTLY: 'true', PLATFORMS: 'mac' };
+        for (const platforms of ['mac', 'all']) {
+            const draft = run({ ...nightly, PLATFORMS: platforms });
+            expect(draft.status).toBe(0);
+            expect(draft.stdout).toContain('complete=false');
+            expect(draft.stdout).toContain('desktop=native');
+            expect(draft.stdout).toContain('tag=native-v' + live.INPUT_VERSION);
+            expect(draft.stdout).toContain('version=' + live.INPUT_VERSION);
+        }
+        expect(run({ ...nightly, PUBLISH_NEXT: 'true' }).status).toBe(1);
+        expect(run({ ...nightly, PLATFORMS: 'unknown' }).status).toBe(1);
         const publish = { ...live, PUBLISH_NEXT: 'true' };
         const published = run(publish);
         expect(published.status).toBe(0);
@@ -762,6 +789,7 @@ describe('release policy', () => {
             { NIGHTLY_READY: 'false' },
         ]) {
             expect(run({ ...publish, ...patch }).status, JSON.stringify(patch)).toBe(1);
+            expect(run({ ...nightly, ...patch }).status, JSON.stringify(patch)).toBe(1);
         }
         expect(run({ ...live, NIGHTLY_DESKTOP: 'native' }).status).toBe(1);
         expect(run({ ANDROID_DRILL: 'true' }).status).toBe(1);
@@ -1065,7 +1093,7 @@ describe('release policy', () => {
         }>(parseYaml(releaseSource));
 
         expect(releaseWorkflow['run-name']).toBe(
-            "${{ inputs.publish_next && 'Next' || inputs.channel == 'nightly' && 'Nightly' || 'Release' }}${{ inputs.dry_run && ' drill' || '' }} ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}",
+            "${{ inputs.native_nightly && 'Native Nightly' || inputs.publish_next && 'Next' || inputs.channel == 'nightly' && 'Nightly' || 'Release' }}${{ inputs.dry_run && ' drill' || '' }} ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}",
         );
 
         const gateCheckout = releaseWorkflow.jobs.gate.steps[0];

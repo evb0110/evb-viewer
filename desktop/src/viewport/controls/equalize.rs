@@ -17,8 +17,9 @@
 
 use super::{AfterOcr, Dialog, Panel, Targets, Viewer};
 use crate::{
+    jobs::Stop,
     layout::PageBox,
-    pilot_edit::{EqualizeOutcome, EqualizePage, PageOp, Paged},
+    pilot_edit::{EqualizeOutcome, EqualizePage, PageOp, PageProgress, Paged},
     shell::{catalog::LANGUAGES, settings::Settings, theme::Theme},
     ui::{
         self, DialogButton, Disclosure, NumberField, NumberFieldConfig, ProgressBar, SegmentOption,
@@ -36,7 +37,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 
@@ -259,7 +260,7 @@ enum State {
     Choosing,
     Running {
         run_id: u64,
-        stop: Arc<AtomicBool>,
+        stop: Stop,
         completed: u32,
         total: u32,
     },
@@ -567,23 +568,10 @@ fn sample_pages_for_category(
 
 /// Formats a compact 1-based page list like `1–3, 7, 12–15, …`.
 pub(crate) fn format_page_list(pages: &[u32], max_runs: usize) -> String {
-    if pages.is_empty() {
+    let runs = crate::page_range::runs(pages.iter().map(|&p| p.saturating_add(1)));
+    if runs.is_empty() {
         return String::new();
     }
-    let mut runs: Vec<(u32, u32)> = Vec::new();
-    let mut start = pages[0] + 1;
-    let mut end = start;
-    for &p in &pages[1..] {
-        let one = p + 1;
-        if one == end + 1 {
-            end = one;
-        } else {
-            runs.push((start, end));
-            start = one;
-            end = one;
-        }
-    }
-    runs.push((start, end));
     let truncated = runs.len() > max_runs;
     let shown = &runs[..runs.len().min(max_runs)];
     let mut out = shown
@@ -749,7 +737,7 @@ impl EqualizeDialog {
 
     pub(super) fn stop(&self) {
         if let State::Running { stop, .. } = &self.state {
-            stop.store(true, Ordering::Relaxed);
+            stop.stop();
         }
     }
 
@@ -1059,7 +1047,7 @@ impl Viewer {
             pages: touched.clone(),
             instructions,
         };
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Stop::default();
         let progress_shared = Arc::new(std::sync::Mutex::new((0u32, total)));
         let progress_writer = progress_shared.clone();
         let started = shared.update(cx, |shared, cx| {
@@ -1068,8 +1056,10 @@ impl Viewer {
                 pages,
                 generation,
                 stop.clone(),
-                move |completed, tot| {
-                    if let Ok(mut guard) = progress_writer.lock() {
+                move |at| {
+                    if let PageProgress::Steps(completed, tot) = at
+                        && let Ok(mut guard) = progress_writer.lock()
+                    {
                         *guard = (completed, tot.max(1));
                     }
                 },
@@ -1943,6 +1933,8 @@ mod tests {
     #[test]
     fn formats_compact_page_lists_and_size_ranges() {
         assert_eq!(format_page_list(&[0, 1, 2, 5, 7, 8], 5), "1–3, 6, 8–9");
+        assert_eq!(format_page_list(&[2, 0, 1, 0], 5), "1–3");
+        assert_eq!(format_page_list(&[0, 0, 1], 5), "1–2");
         assert_eq!(format_page_list(&[0, 2, 4, 6, 8, 10], 3), "1, 3, 5, …");
         assert_eq!(
             format_size_range(595.28, 595.28, 841.89, 841.89, Unit::Mm, "mm", "."),
@@ -2167,7 +2159,7 @@ mod tests {
                 let mut eq = EqualizeDialog::new(targets, pages, &[], cx);
                 eq.state = State::Running {
                     run_id: 2,
-                    stop: Arc::new(AtomicBool::new(false)),
+                    stop: Stop::default(),
                     completed: 1,
                     total: 2,
                 };
