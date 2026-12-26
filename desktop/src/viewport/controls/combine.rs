@@ -81,7 +81,7 @@ pub(in crate::viewport) struct CombinedResult {
     edits: PilotEdit,
     name: PathBuf,
     pages: u64,
-    text_lost: Vec<combine::LostText>,
+    losses: Vec<combine::FileLoss>,
 }
 
 /// A finished combined PDF kept in its existing `Combined` scratch holder because the app store
@@ -1219,12 +1219,15 @@ impl Viewer {
                 }
                 match result {
                     Ok(edits) => {
-                        viewer.open_combined_result(CombinedResult {
-                            edits,
-                            name: kept.name.clone(),
-                            pages: kept.combined.pages,
-                            text_lost: kept.combined.text_lost.clone(),
-                        }, cx);
+                        viewer.open_combined_result(
+                            CombinedResult {
+                                edits,
+                                name: kept.name.clone(),
+                                pages: kept.combined.pages,
+                                losses: kept.combined.losses.clone(),
+                            },
+                            cx,
+                        );
                     }
                     Err(error) => {
                         let detail = format!("[{}] {}", error.code, error.message);
@@ -1494,7 +1497,7 @@ impl Viewer {
         }
         cx.emit(super::super::TabEvent::OpenDocument {
             document: made,
-            text_lost: pending.text_lost,
+            losses: pending.losses,
         });
         cx.notify();
     }
@@ -2716,7 +2719,7 @@ fn adopt_combined(
                 edits,
                 name,
                 pages: combined.pages,
-                text_lost: combined.text_lost,
+                losses: combined.losses,
             })))
         }
         Err(error) => {
@@ -3335,7 +3338,7 @@ mod tests {
             edits,
             name,
             pages: 1,
-            text_lost: Vec::new(),
+            losses: Vec::new(),
         }))));
         cx.run_until_parked();
 
@@ -4559,7 +4562,7 @@ mod tests {
         let combined = combine::Combined {
             output,
             pages: 1,
-            text_lost: Vec::new(),
+            losses: Vec::new(),
         };
         KeptCombined {
             adoption: crate::store::fsio::random_uuid(),
@@ -4704,7 +4707,7 @@ mod tests {
             combine::Combined {
                 output,
                 pages: 1,
-                text_lost: vec![],
+                losses: vec![],
             },
             vec![],
             &Stop::default(),
@@ -4820,7 +4823,7 @@ mod tests {
         let combined = combine::Combined {
             output,
             pages: 1,
-            text_lost: Vec::new(),
+            losses: Vec::new(),
         };
         hooks::on(point, move || Err(std::io::Error::from(kind)));
         let outcome = adopt_combined(
@@ -4907,7 +4910,7 @@ mod tests {
             combine::Combined {
                 output,
                 pages: 1,
-                text_lost: Vec::new(),
+                losses: Vec::new(),
             },
             vec![input.clone()],
             &Stop::default(),

@@ -31,6 +31,8 @@ const PRE_INK_SCHEMA: u64 = 1;
 
 /// The old app's choices per document, under the SHA-256 of its bytes.
 const DOCUMENTS: &str = "documentOverrides";
+const DETECTION: &str = "pageDetection";
+const MAX_DETECTIONS: usize = 3;
 /// More than this and the old app refuses the whole file. Only this number makes an entry go, never
 /// its age: a clock that runs ahead once would make every other entry too old.
 const MAX_DOCUMENTS: usize = 50;
@@ -209,10 +211,28 @@ pub fn path(profile: &Path) -> PathBuf {
     profile.join(FILE_NAME)
 }
 
+/// Any read, including a worker carrying choices through Save, can be the first
+/// to discover damage. Only the first visible Cleanup panel for that profile
+/// consumes the notice. Keep the UI lock separate from disk I/O.
+static PENDING_RESETS: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+pub fn take_reset(profile: &Path) -> bool {
+    PENDING_RESETS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .remove(profile)
+}
+
 /// Reads the file. A missing file starts with defaults; a corrupt or unsupported file is moved
 /// aside and defaults are used. Any other I/O error is returned so callers do not treat an
 /// unreadable file as empty and overwrite saved preferences.
 pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
+    // Moving a damaged file aside is a write, even for a read-only caller.
+    let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
+    load_locked(profile, now_ms)
+}
+
+fn load_locked(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     let file = path(profile);
     let Some(bytes) = crate::store::replace::read_recovered(&file, || std::fs::read(&file))? else {
         return Ok(Saved::default());
@@ -224,6 +244,10 @@ pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
                 &file,
                 PathBuf::from(format!("{}.{now_ms:.0}.corrupt", file.display())),
             );
+            PENDING_RESETS
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(profile.to_owned());
             Ok(Saved::default())
         }
     }
@@ -649,6 +673,16 @@ pub fn document_choices_differ(a: &Options, b: &Options) -> bool {
         || a.output_mode != b.output_mode
 }
 
+// A detection alone must never count as an edit or displace a reader's choices.
+fn detection_only(entry: &Value) -> bool {
+    entry.get(DETECTION).is_some()
+        && entry.as_object().is_some_and(|fields| {
+            fields
+                .keys()
+                .all(|key| key == DETECTION || key == "lastUsedAtMs")
+        })
+}
+
 fn last_used(entry: &RawValue) -> Option<f64> {
     serde_json::from_str::<Value>(entry.get()).ok()?["lastUsedAtMs"].as_f64()
 }
@@ -724,9 +758,16 @@ impl Saved {
             while entries.len() >= MAX_DOCUMENTS {
                 let oldest = entries
                     .iter()
-                    .filter_map(|(key, entry)| Some((key.clone(), last_used(entry)?)))
-                    .min_by(|a, b| a.1.total_cmp(&b.1));
-                let Some((oldest, _)) = oldest else {
+                    .filter_map(|(key, raw)| {
+                        let entry: Value = serde_json::from_str(raw.get()).ok()?;
+                        Some((
+                            key.clone(),
+                            !detection_only(&entry),
+                            entry["lastUsedAtMs"].as_f64()?,
+                        ))
+                    })
+                    .min_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)));
+                let Some((oldest, _, _)) = oldest else {
                     return false;
                 };
                 entries.remove(&oldest);
@@ -763,6 +804,9 @@ impl Saved {
     /// a whole.
     pub fn document_options(&self, sha256: &str) -> Option<Options> {
         let entry = self.document_entry(sha256)?;
+        if detection_only(&entry) {
+            return None;
+        }
         entry["lastUsedAtMs"].as_f64().filter(|used| *used >= 0.0)?;
         let mut options = self.preferences.clone();
         if entry["marginsMm"].is_object() {
@@ -869,9 +913,8 @@ pub fn save(profile: &Path, saved: &Saved) -> std::io::Result<()> {
 /// Reads, records and writes `options`' general preferences in one step.
 #[cfg(test)]
 pub fn update(profile: &Path, options: &Options, now_ms: f64) -> std::io::Result<()> {
-    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-    let mut saved = load(profile, now_ms)?;
+    let mut saved = load_locked(profile, now_ms)?;
     saved.record(options);
     save(profile, &saved)
 }
@@ -879,13 +922,81 @@ pub fn update(profile: &Path, options: &Options, now_ms: f64) -> std::io::Result
 /// One write at a time.
 static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Read cache data without ever quarantining or replacing damaged user settings.
+fn for_detection(profile: &Path) -> Option<Saved> {
+    let file = path(profile);
+    match crate::store::replace::read_recovered(&file, || std::fs::read(&file)).ok()? {
+        Some(bytes) => decode(&bytes),
+        None => Some(Saved::default()),
+    }
+}
+
+pub(super) fn detection(profile: &Path, sha256: &str) -> Option<String> {
+    let mut entry = for_detection(profile)?.document_entry(sha256)?;
+    match entry.get_mut(DETECTION)?.take() {
+        Value::String(data) => Some(data),
+        _ => None,
+    }
+}
+
+/// Store the analysis in the same entry that is forgotten or evicted with this file.
+/// Only the last few analyses survive. Eviction leaves every user choice intact.
+pub(super) fn keep_detection(profile: &Path, sha256: &str, data: String) -> Option<()> {
+    let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut saved = for_detection(profile)?;
+    let mut entries: Unknown = match saved.other_blocks.get(DOCUMENTS) {
+        None => Unknown::new(),
+        Some(block) => serde_json::from_str(block.get()).ok()?,
+    };
+    let key = entries
+        .keys()
+        .find(|k| k.eq_ignore_ascii_case(sha256))
+        .cloned()
+        .unwrap_or_else(|| sha256.to_owned());
+    let mut older = Vec::new();
+    for (other, raw) in &entries {
+        if *other != key && raw.get().contains(DETECTION) {
+            let entry: Value = serde_json::from_str(raw.get()).ok()?;
+            if entry.get(DETECTION).is_some() {
+                older.push((other.clone(), entry["lastUsedAtMs"].as_f64().unwrap_or(0.0)));
+            }
+        }
+    }
+    older.sort_by(|a, b| b.1.total_cmp(&a.1));
+    for (old, _) in older.into_iter().skip(MAX_DETECTIONS - 1) {
+        let mut entry: Unknown = serde_json::from_str(entries.remove(&old)?.get()).ok()?;
+        entry.remove(DETECTION);
+        if entry.keys().any(|key| key != "lastUsedAtMs") {
+            entries.insert(old, serde_json::value::to_raw_value(&entry).ok()?);
+        }
+    }
+    let mut entry: Unknown = match entries.remove(&key) {
+        Some(raw) => serde_json::from_str(raw.get()).ok()?,
+        None if entries.len() < MAX_DOCUMENTS => Unknown::new(),
+        None => return None,
+    };
+    entry.insert(
+        DETECTION.into(),
+        serde_json::value::to_raw_value(&data).ok()?,
+    );
+    entry
+        .entry("lastUsedAtMs".to_owned())
+        .or_insert(serde_json::value::to_raw_value(&now_ms()).ok()?);
+    entries.insert(key, serde_json::value::to_raw_value(&entry).ok()?);
+    saved.other_blocks.insert(
+        DOCUMENTS.into(),
+        serde_json::value::to_raw_value(&entries).ok()?,
+    );
+    save(profile, &saved).ok()
+}
+
 /// Reads the current profile file, overlays only the changed fields in `patch`, and saves.
 pub fn update_patch(profile: &Path, patch: &GeneralPatch, now_ms: f64) -> std::io::Result<()> {
     if patch.is_empty() {
         return Ok(());
     }
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-    let mut saved = load(profile, now_ms)?;
+    let mut saved = load_locked(profile, now_ms)?;
     saved.apply_patch(patch);
     save(profile, &saved)
 }
@@ -909,7 +1020,7 @@ pub fn write_document(
         return Ok(Err(NotStored::FileChanged));
     };
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-    let mut saved = load(profile, now_ms)?;
+    let mut saved = load_locked(profile, now_ms)?;
     let options = match (&document.base, saved.document_options(&sha256)) {
         (Some(base), Some(stored)) => merge_edits(base, &stored, &document.options),
         _ => document.options.clone(),
@@ -1024,13 +1135,60 @@ mod tests {
     }
 
     #[test]
+    fn expiring_detection_never_removes_page_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let mut saved = Saved::default();
+        let choices = Options {
+            layout_mode: LayoutMode::ForceSingle,
+            ..Default::default()
+        };
+        assert!(saved.record_document("old", &choices, 1.0));
+        save(profile, &saved).unwrap();
+        keep_detection(profile, "old", "first".into()).unwrap();
+        for name in ["one", "two", "three"] {
+            keep_detection(profile, name, name.into()).unwrap();
+        }
+        assert!(detection(profile, "old").is_none());
+        let saved = load(profile, now_ms()).unwrap();
+        assert_eq!(saved.document_options("old"), Some(choices));
+        assert!(saved.document_options("three").is_none());
+        assert_eq!(detection(profile, "three").as_deref(), Some("three"));
+    }
+
+    #[test]
     fn a_bad_file_is_moved_aside_and_defaults_are_used() {
         let dir = scratch("corrupt");
         std::fs::write(path(&dir), b"{ not json").unwrap();
         assert_eq!(load(&dir, 7.0).unwrap().preferences, Options::default());
         assert!(!path(&dir).exists());
-        assert!(dir.join(format!("{FILE_NAME}.7.corrupt")).exists());
+        assert_eq!(
+            std::fs::read(dir.join(format!("{FILE_NAME}.7.corrupt"))).unwrap(),
+            b"{ not json"
+        );
+        assert_eq!(load(&dir, 8.0).unwrap().preferences, Options::default());
+        assert!(take_reset(&dir));
+        assert!(!take_reset(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_write_keeps_the_reset_for_the_first_panel_of_its_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let other = tempfile::tempdir().unwrap();
+        load(profile, 1.).unwrap();
+        assert!(!take_reset(profile));
+        std::fs::write(path(profile), b"{ damaged").unwrap();
+        let patch = GeneralPatch {
+            thickness: Some(3),
+            ..Default::default()
+        };
+        update_patch(profile, &patch, 2.).unwrap();
+        assert_eq!(load(profile, 3.).unwrap().preferences.thickness, 3);
+        assert!(!take_reset(other.path()));
+        assert!(take_reset(profile));
+        assert!(!take_reset(profile));
     }
 
     #[test]

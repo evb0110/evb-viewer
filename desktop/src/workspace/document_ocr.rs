@@ -221,6 +221,7 @@ impl SharedDocument {
                     }
                     Err(error) if error.code == "cancelled" => Outcome::Cancelled,
                     Err(error) if error.code == "revision" => Outcome::Changed,
+                    Err(error) if error.code == "file-changed" => Outcome::FileChanged,
                     Err(error) if crate::pilot_edit::is_storage_refusal(&error) => Outcome::Kept {
                         folder: ocr_storage_folder(&error, store_root.as_deref(), cx),
                         size_bytes,
@@ -483,6 +484,7 @@ impl SharedDocument {
             Outcome::Applied { .. } => "applied".to_owned(),
             Outcome::NothingToDo { .. } => "nothing-to-do".to_owned(),
             Outcome::Changed => "changed".to_owned(),
+            Outcome::FileChanged => "file-changed".to_owned(),
             Outcome::Kept { .. } => "kept".to_owned(),
             Outcome::Failed { code, outline } => {
                 let detail = if outline.errors.is_empty() {
@@ -1458,8 +1460,13 @@ mod tests {
 
             cx.read(|cx| {
                 let doc = document.read(cx);
+                let expected = if reason == "file-replaced" {
+                    Outcome::FileChanged
+                } else {
+                    Outcome::Changed
+                };
                 assert!(doc.ocr.has_kept());
-                assert_eq!(doc.ocr.status, Status::Finished(Outcome::Changed));
+                assert_eq!(doc.ocr.status, Status::Finished(expected));
                 assert_eq!(std::fs::read(&candidate_path).unwrap(), ocr_bytes);
                 assert!(
                     !doc.edits.as_ref().unwrap().can_undo(),

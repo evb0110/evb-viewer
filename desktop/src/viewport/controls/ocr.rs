@@ -517,7 +517,7 @@ impl Viewer {
                 targets.push(Act::Hide);
                 if !document.saving && !document.paging && !document.correcting {
                     targets.push(Act::DiscardKept);
-                    if !matches!(outcome, Outcome::Changed) {
+                    if !matches!(outcome, Outcome::Changed | Outcome::FileChanged) {
                         targets.push(Act::RetryKept);
                     }
                 }
@@ -1485,7 +1485,7 @@ impl Viewer {
                         ButtonKind::Ghost,
                         t("common.close"),
                     ));
-                    if !matches!(outcome, Outcome::Changed) {
+                    if !matches!(outcome, Outcome::Changed | Outcome::FileChanged) {
                         footer_buttons.push(
                             FooterAction::new(
                                 Act::RetryKept,

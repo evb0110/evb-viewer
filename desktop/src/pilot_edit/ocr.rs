@@ -169,8 +169,19 @@ impl PilotEdit {
         stopped: &dyn Fn() -> bool,
     ) -> Result<Adopted, Error> {
         let changed = || Error::new("revision", "The document changed while OCR ran.");
+        let file_changed = || {
+            Error::new(
+                "file-changed",
+                "Could not confirm that the file on disk is the same one.",
+            )
+        };
         let mut slot = self.document.directory.lock().unwrap();
-        let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
+        // The first view may have opened a different file even before OCR started.
+        let document = ensure_directory(&mut slot, &self.document, &self.source, revision)
+            .map_err(|error| match error.code.as_str() {
+                "revision" => file_changed(),
+                _ => error,
+            })?;
         let state = document.state();
         if state.byte_revision != basis.byte_revision
             || state.protected_original.is_some() != basis.protected_original
@@ -194,10 +205,10 @@ impl PilotEdit {
                 .map_or_else(|| self.source.clone(), PathBuf::from);
             // OCR can reopen this mutable path between preflight, recognition and writing.
             // Equal destination bytes at adoption do not establish what the engine read.
-            if engine::file_revision(&destination)? != *read
+            if !engine::file_revision(&destination).is_ok_and(|now| now == *read)
                 || self.document.destination(document)?.is_none()
             {
-                return Err(changed());
+                return Err(file_changed());
             }
             self.document.describe_opened(document)?;
         }

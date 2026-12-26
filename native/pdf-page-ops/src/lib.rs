@@ -142,8 +142,8 @@ pub(crate) use page_tree_repair::*;
 pub use pdf_source::viewer::{
     appearances::page_slice,
     dpi::{
-        export_page_is_mixed, page_export_pictures, page_source_dpi, ExportPageCoverage,
-        ExportPageDpi,
+        export_page_is_mixed, page_export_pictures, page_image_dpi, ExportPageCoverage,
+        ExportPageDpi, PageImageDpi,
     },
     evb_read_viewer_data, evb_read_viewer_slice_with_prefix,
 };
@@ -169,7 +169,7 @@ pub(crate) use types::*;
 
 pub use incremental::{fuzz_parse_incremental_xref_stream, fuzz_parse_incremental_xref_table};
 pub use ocr_layer::drawn;
-pub use page_structure_edit::merge_sources;
+pub use page_structure_edit::{merge_sources, DisabledAction, FormAction, Merged};
 pub use types::Result;
 
 #[cfg(test)]
@@ -203,6 +203,7 @@ mod tests {
     include!("tests/rotation.rs");
     include!("tests/catalog.rs");
     include!("tests/page_tree_ops.rs");
+    include!("tests/imported_structure.rs");
 }
 
 #[cfg(test)]
