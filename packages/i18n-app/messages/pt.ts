@@ -126,7 +126,7 @@ export default {
             mixedNote: 'As zonas de imagem têm efeito no modo de saída «Texto + imagens».',
             useMixedOutput: 'Usar saída mista',
             delete: 'Eliminar a zona selecionada',
-            resizeHandle: 'Redimensionar a zona a partir do {direction}',
+            resizeHandle: 'Redimensionar a zona ({direction})',
             zoneLabel: 'Zona {number}: {kind}',
             corners: {
                 nw: 'canto superior esquerdo',
@@ -499,6 +499,7 @@ export default {
         completedTitle: 'Limpeza de digitalizações concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
         choicesNotStored: {
+            close: 'Ao fechar «{name}», perderá as definições de limpeza não guardadas.',
             title: 'Estas definições de limpeza não são guardadas',
             fileChanged: 'O ficheiro foi alterado depois de aberto. As suas definições aplicam-se até o fechar.',
             tooManyPages: 'Não é possível guardar definições para mais de {max} páginas. Aplicam-se até fechar o ficheiro.',
@@ -1157,6 +1158,9 @@ export default {
         inventoryIncompleteTitle: 'Lista de anotações incompleta',
         inventoryIncompleteDocumentParseFailure: 'Não foi possível ler as anotações existentes deste PDF.',
         inventoryIncompleteUnreadablePages: 'Algumas páginas não puderam ser lidas, por isso as suas anotações não constam desta lista.',
+        incompleteThread: 'Não é possível eliminar este comentário porque podem faltar respostas.',
+        inventoryIncompleteUnreadablePageAt: 'Não foi possível ler algumas anotações da página {pages}.',
+        inventoryIncompleteUnreadablePagesAt: 'Não foi possível ler algumas anotações das páginas {pages}.',
         inventoryIncompleteScanLimit:
             'Este documento é demasiado grande para ser analisado por completo, por isso faltam algumas anotações nesta lista.',
         noAnnotationsFound: 'Nenhuma anotação encontrada.',
@@ -2022,6 +2026,7 @@ export default {
         incompleteCoverage: 'Apenas {processed} de {total} páginas foram pesquisadas porque o índice de texto atingiu o limite de tamanho.',
         incompleteCoverageHint: 'Para continuar, extraia as páginas {nextPage}–{total} para um novo PDF e pesquise nesse ficheiro.',
         noResultsHint: 'Experimente outro termo ou execute OCR se o texto visível em páginas digitalizadas não for encontrado.',
+        noTextHint: 'Estas páginas não contêm texto pesquisável. O reconhecimento de texto (OCR) pode adicioná-lo.',
         error: 'Erro de pesquisa',
         invalidRegex: 'Verifique a expressão regular e tente novamente.',
         regexTooComplex: 'Esta expressão regular é demasiado complexa. Simplifique-a e tente novamente.',
@@ -2031,7 +2036,11 @@ export default {
             other: '{count} resultados',
         }),
         forQuery: 'para «{query}»',
-        showingRange: 'Correspondências {start}–{end}. Continue com Seguinte ou Anterior.',
+        showingRange: 'Correspondências {start}–{end}. Continue com «Próxima correspondência» ou «Correspondência anterior».',
+        position: '{current} de {total}',
+        positionPartial: '{current} de {total}+',
+        wrappedToFirst: 'Continuação a partir do primeiro resultado',
+        wrappedToLast: 'Continuação a partir do último resultado',
         page: 'Página {page}',
         pageWithCount: plural({
             one: 'Página {page} ({count} correspondência)',
@@ -2090,6 +2099,7 @@ export default {
         citedPage: '(p. {page})',
         citedPages: '(pp. {first}–{last})',
         copySelectionToClipboard: 'Copiar Seleção para a Área de Transferência',
+        searchInDocument: 'Localizar no Documento',
         markupSelection: 'Anotar Seleção',
         highlight: 'Realce',
         underline: 'Sublinhado',
@@ -2214,6 +2224,8 @@ export default {
         unsavedChanges: 'Alterações por guardar: clique para guardar',
         allSaved: 'Todas as alterações guardadas',
         saveFailed: 'Falha ao guardar',
+        retryCopy: 'Tentar guardar uma cópia de novo…',
+        saveOriginal: 'Guardar em {name}',
         saveChanges: 'Guardar alterações',
         savingChanges: 'A guardar alterações',
         fileSizeUnknown: 'Tamanho: -',
@@ -2272,6 +2284,17 @@ export default {
         canceled: 'Operação de páginas cancelada. O documento não foi alterado.',
         elapsed: '{time} decorrido',
         exportPages: 'Exportar páginas',
+        extractUnknown: 'Não foi possível verificar os anexos ou os metadados. Escolha o que omitir.',
+        extractPageItems: 'Mantêm-se os elementos exclusivos de cada página.',
+        extractShared: 'Uma página ou outro elemento usa os dados a omitir. Não foi criado nenhum PDF.',
+        extractIncludesBoth:
+            'Os anexos de todo o documento e os metadados do documento mantêm-se no novo PDF, salvo se optar por deixá-los de fora.',
+        extractIncludesAttachments: 'Os anexos de todo o documento mantêm-se no novo PDF, salvo se optar por deixá-los de fora.',
+        extractIncludesMetadata:
+            'Os metadados do documento (como título, autor e datas) mantêm-se no novo PDF, salvo se optar por deixá-los de fora.',
+        extractOmitAttachments: 'Deixar de fora os anexos de todo o documento',
+        extractOmitMetadata: 'Deixar de fora os metadados do documento',
+        extractAction: 'Extrair…',
     },
     activity: {
         regionLabel: 'Tarefas em curso',
@@ -2304,6 +2327,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avisos de terceiros',
         privacyPolicyLinkLabel: 'Política de privacidade',
         backToViewer: 'Voltar ao visualizador',
+        backTo: 'Voltar para «{name}»',
     },
     settings: {
         search: 'Pesquisar nas definições',
@@ -2524,6 +2548,8 @@ export default {
             'A aplicação não se consegue atualizar a partir do local onde está agora, mas a sua versão atual continua a funcionar: feche-a, mova-a para a pasta Aplicações e abra-a a partir daí.',
         installUpdateFolder:
             'O EVB Viewer não pode escrever na pasta onde guarda as atualizações, mas a sua versão atual continua a funcionar: peça a um administrador que lhe dê acesso a essa pasta, ou transfira a nova versão e instale-a manualmente.',
+        installSignInWindows:
+            'O Windows não conseguiu identificar ou abrir a conta com que iniciou sessão. Termine a sessão e volte a iniciá-la. Se o problema persistir, contacte o administrador.',
         installStillRunning:
             'Outro programa ainda estava a utilizar os ficheiros da aplicação, por isso a atualização não foi instalada, mas a sua versão atual continua a funcionar: feche os programas que trabalham com o EVB Viewer, como um assistente de IA, e tente novamente.',
         installUnverified:
@@ -2587,6 +2613,11 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'O disco onde o EVB Viewer guarda os seus dados está cheio. Liberte espaço e tente novamente.',
+            full: 'Não há espaço livre em disco nem quota suficiente para concluir esta operação. Liberte espaço e tente novamente.',
+            temporaryFull: 'O disco para ficheiros temporários está cheio. Liberte espaço e tente novamente.',
+        },
         capture: {
             smallerPixels: 'Selecione uma área mais pequena (no máximo {limit} píxeis por lado).',
             smallerFile: 'Selecione uma área mais pequena (no máximo {limit} MiB em formato PNG).',
@@ -2634,6 +2665,8 @@ export default {
                 other: 'Selecionou {count} ficheiros, o que excede o limite de {limit}. Não foi aberto nenhum ficheiro.',
             }),
             openNotFound: 'Não foi possível abrir «{name}». O ficheiro pode ter sido movido ou eliminado.',
+            onlineOnly: 'Este ficheiro está guardado apenas online e não foi possível transferi-lo. Verifique a ligação e tente novamente.',
+            partDownloadFailed: 'Não foi possível transferir uma parte deste documento. Verifique a ligação e tente novamente.',
             passwordPromptTitle: 'Palavra-passe necessária',
             passwordPromptDescription: 'Introduza a palavra-passe de «{name}» para abrir este PDF.',
             passwordPromptLabel: 'Palavra-passe',
@@ -2905,6 +2938,7 @@ export default {
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros foram mantidos em {path}.',
             documentExposed:
                 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros estão em {path}. Não inicie uma versão anterior do EVB Viewer até que estes ficheiros sejam movidos para outra pasta, porque ela os eliminaria.',
+            earlierDraftMissing: 'O rascunho anterior não foi encontrado em {path}. Só foi possível recuperar as alterações legíveis.',
             changesLeftOut:
                 'Não foi possível ler algumas alterações não guardadas. As restantes estão abertas e foi mantida uma cópia completa em {path}.',
             windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',

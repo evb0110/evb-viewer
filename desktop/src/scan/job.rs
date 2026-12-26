@@ -7,17 +7,18 @@
 //! - **Preview** (`scan-convert` with `preview`) renders one page twice, the original and then the
 //!   cleaned outputs, with the records when they fit and without them otherwise.
 //!
-//! A stop ends a job with nothing: no records, no preview. Every input is a path the caller holds a
-//! lease on for the job's length.
+//! A stop ends a job with nothing: no records, no preview. The caller leases working revisions.
+//! Conversion takes a private copy when the input is still the file the reader opened.
 use super::settings::{Half, Options, OutputMode, PageOverride, PerHalf, Rect};
 use crate::{
     engine,
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
+    store::witness,
 };
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -313,6 +314,90 @@ impl Basis {
             || (self.generation == other.generation
                 && opened(self).is_some()
                 && opened(self) == opened(other))
+    }
+
+    /// The engine opens its input by name, possibly more than once. Copy from the handle we
+    /// checked before applying any edits. A leased working revision is already private.
+    fn conversion_input(
+        &self,
+        stop: &Stop,
+        progress: &mut dyn FnMut(engine::Progress),
+    ) -> Result<(Option<engine::Scratch>, PathBuf), engine::Error> {
+        let Some(revision) = &self.file_revision else {
+            return Ok((None, self.input.clone()));
+        };
+        let stale = || engine::Error::new("stale", "the scan changed");
+        let mut source = File::open(&self.input).map_err(|_| stale())?;
+        let stat = witness::stat(&source)?;
+        let before = witness::approval_of(&source, &stat);
+        if engine::handle_revision(&source)? != *revision {
+            return Err(stale());
+        }
+        // Some volumes cannot tell when the file last changed. Matching size and mtime
+        // alone do not prove the copy: compare its bytes with a second read of this handle.
+        let passes = if witness::proves_unchanged(&before, &before) {
+            1
+        } else {
+            crate::app_log::info("Scan Cleanup: no source change time, comparing the copied bytes");
+            2
+        };
+        let scratch = engine::Scratch::create()?;
+        let path = scratch.path().join("scan.pdf");
+        let mut copy = File::create_new(&path)?;
+        let mut buffer = vec![0; stat.size.min(1 << 20) as usize];
+        let mut copied = Vec::new();
+        let total = u128::from(stat.size) * passes;
+        let mut done = 0_u128;
+        let mut last = None;
+        let mut advance = |bytes: usize| {
+            done += bytes as u128;
+            let percent = (done * 100 / total.max(1)) as u32;
+            if last != Some(percent) {
+                last = Some(percent);
+                progress(engine::Progress {
+                    completed: percent,
+                    total: 100,
+                    phase: Some("copying".into()),
+                    page: None,
+                    input: None,
+                    pages: None,
+                });
+            }
+            if stop.stopped() {
+                return Err(engine::Error::new("cancelled", "Scan cleanup stopped"));
+            }
+            Ok(())
+        };
+        advance(0)?;
+        for pass in 0..passes {
+            if pass > 0 {
+                source.rewind()?;
+                copy.rewind()?;
+                copied.resize(buffer.len(), 0);
+            }
+            let mut left = stat.size;
+            while left > 0 {
+                let want = left.min(buffer.len() as u64) as usize;
+                let n = source.read(&mut buffer[..want])?;
+                if n == 0 {
+                    return Err(stale());
+                }
+                if pass == 0 {
+                    copy.write_all(&buffer[..n])?;
+                } else {
+                    copy.read_exact(&mut copied[..n])?;
+                    if copied[..n] != buffer[..n] {
+                        return Err(stale());
+                    }
+                }
+                left -= n as u64;
+                advance(n)?;
+            }
+            if witness::approval_of_file(&source)? != before {
+                return Err(stale());
+            }
+        }
+        Ok((Some(scratch), path))
     }
 }
 
@@ -971,11 +1056,7 @@ pub fn convert(
             format!("scan cleanup: {what}"),
         ))
     };
-    if !records.fits(basis, options)
-        || basis.file_revision.as_ref().is_some_and(|revision| {
-            engine::file_revision(&basis.input).as_ref().ok() != Some(revision)
-        })
-    {
+    if !records.fits(basis, options) {
         return Err(Some(engine::Error::new(
             "stale",
             "the detection no longer fits",
@@ -984,12 +1065,15 @@ pub fn convert(
     if stop.stopped() {
         return Err(None);
     }
-    let (_scratch, input) = match output_edits {
-        Some(edits) => edits.apply(&basis.input, stop).map_err(|error| {
-            // Stopped by the reader, which is no failure.
-            (!stop.stopped()).then_some(error)
-        })?,
-        None => (None, basis.input.clone()),
+    let unless_stopped = |error| (!stop.stopped()).then_some(error);
+    let (_source, input) = basis
+        .conversion_input(stop, progress)
+        .map_err(unless_stopped)?;
+    #[cfg(test)]
+    crate::store::drill::point("scan-input-checked").unwrap();
+    let (_edited, input) = match output_edits {
+        Some(edits) => edits.apply(&input, stop).map_err(unless_stopped)?,
+        None => (None, input),
     };
     let (output, report) = supervisor.run_with_progress(
         Spec {
@@ -1017,6 +1101,114 @@ pub fn convert(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::drill::testing;
+
+    fn book(root: &Path) -> Basis {
+        let input = root.join("scan.pdf");
+        File::create_new(&input).unwrap().set_len(3 << 20).unwrap();
+        Basis {
+            file_revision: Some(engine::file_revision(&input).unwrap()),
+            input,
+            generation: 0,
+            copy_of: None,
+        }
+    }
+
+    #[test]
+    fn cleanup_refuses_a_changed_handle_time_even_with_the_same_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let basis = book(dir.path());
+        // Only the time of the last change moves, not the size or modification time.
+        let mut first = true;
+        testing::on("change-time", move || {
+            if !first {
+                testing::stop_clock();
+            }
+            first = false;
+            Ok(())
+        });
+        let result = basis.conversion_input(&Stop::default(), &mut |_| {});
+        testing::clear();
+        assert_eq!(result.err().map(|e| e.code), Some("stale".into()));
+    }
+
+    #[test]
+    fn cleanup_compares_the_bytes_when_the_volume_has_no_change_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let basis = book(dir.path());
+        let modified = std::fs::metadata(&basis.input).unwrap().modified().unwrap();
+        testing::on("change-time", || {
+            Err(std::io::Error::other(crate::store::drill::Forced))
+        });
+        let mut changed = false;
+        let result = basis.conversion_input(&Stop::default(), &mut |update| {
+            if !changed && update.completed > 0 && update.completed < update.total {
+                // Change a byte that has already been copied and restore the modification time.
+                let mut file = File::options().write(true).open(&basis.input).unwrap();
+                file.write_all(&[1]).unwrap();
+                file.set_modified(modified).unwrap();
+                changed = true;
+            }
+        });
+        assert_eq!(
+            engine::file_revision(&basis.input).unwrap(),
+            *basis.file_revision.as_ref().unwrap()
+        );
+        assert_eq!(result.err().map(|e| e.code), Some("stale".into()));
+
+        // An undisturbed read still works on the same volume.
+        let mut seen = Vec::new();
+        let (_scratch, copy) = basis
+            .conversion_input(&Stop::default(), &mut |p| seen.push(p.completed))
+            .unwrap();
+        testing::clear();
+        assert_eq!(seen.first(), Some(&0));
+        assert_eq!(seen.last(), Some(&100));
+        assert!(seen.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(std::fs::read(copy).unwrap() == std::fs::read(&basis.input).unwrap());
+    }
+
+    #[test]
+    fn the_reader_can_stop_cleanup_while_the_book_is_being_copied() {
+        use crate::scan::review::{PageRunState, Review};
+
+        let dir = tempfile::tempdir().unwrap();
+        let basis = book(dir.path());
+        let options = Options::default();
+        let records = Records::for_test(
+            dir.path(),
+            basis.clone(),
+            options.detection_signature(),
+            vec![],
+        );
+        let mut review = Review::default();
+        let run = review.begin_run(vec![1], options.clone());
+        let (serial, stop) = (run.serial, run.stop.clone());
+        let result = convert(
+            &jobs::app().unwrap(),
+            1,
+            Cleanup {
+                basis: &basis,
+                output_edits: None,
+                options: &options,
+                records: &records,
+                pages: None,
+            },
+            &stop,
+            &mut |update| {
+                assert!(review.run_progress(serial, &update));
+                let run = review.run.as_ref().unwrap();
+                assert!(run.copying());
+                assert!(!run.converts());
+                assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
+                if run.done > 0 && run.done < run.total {
+                    review.stop_run();
+                }
+            },
+        );
+        assert!(stop.stopped(), "no progress while copying");
+        assert!(matches!(result, Err(None)));
+    }
 
     #[test]
     fn a_page_proves_its_layout_only_with_enough_confidence() {

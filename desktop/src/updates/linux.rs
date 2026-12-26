@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -26,6 +27,9 @@ const CONFIRMATION: Duration = Duration::from_secs(5);
 
 pub(super) struct Linux {
     pub(super) dir: PathBuf,
+    /// Whether this binary came from our installed Debian package, even when
+    /// polkit or systemd is unavailable for automatic handoff.
+    pub(super) packaged: bool,
     /// `None` when this copy did not come from our package, or the system has
     /// no polkit or no systemd. New versions are then installed by hand.
     pub(super) handoff: Option<Handoff>,
@@ -49,8 +53,11 @@ pub(super) fn for_this_process(notices: Notices) -> Result<Arc<dyn Installer>, S
     let dir = dirs::cache_dir()
         .ok_or("missing user cache directory")?
         .join(staging_name());
+    let is_packaged = from_package(Identity::THIS_BUILD, &exe, Path::new("/"));
     let handoff = packaged(Identity::THIS_BUILD, &exe, Path::new("/")).then(|| {
-        let helper = exe.with_file_name(HELPER_EXECUTABLE).into_os_string();
+        // Use the `/opt/...` path so polkit's `exec.path` matches even when
+        // `/opt` is a symlink to another volume.
+        let helper = packaged_helper(Identity::THIS_BUILD).into_os_string();
         Handoff {
             install: vec![
                 PKEXEC.into(),
@@ -65,6 +72,7 @@ pub(super) fn for_this_process(notices: Notices) -> Result<Arc<dyn Installer>, S
     });
     Ok(Arc::new(Linux {
         dir,
+        packaged: is_packaged,
         handoff,
         work: || linux::work(Identity::THIS_BUILD.package_name()),
         complete: || linux::complete(Identity::THIS_BUILD.package_name()),
@@ -72,17 +80,50 @@ pub(super) fn for_this_process(notices: Notices) -> Result<Arc<dyn Installer>, S
     }))
 }
 
+pub(super) fn packaged_helper(identity: Identity) -> PathBuf {
+    PathBuf::from(format!(
+        "/opt/{}/{HELPER_EXECUTABLE}",
+        identity.product_name()
+    ))
+}
+
+/// Follow a linked /opt, comparing the installation directory as well as
+/// the regular files in it.
+fn same_file(a: &Path, b: &Path) -> bool {
+    let (Ok(first), Ok(second)) = (fs::metadata(a), fs::metadata(b)) else {
+        return false;
+    };
+    first.dev() == second.dev() && first.ino() == second.ino()
+}
+
+/// Whether `exe` is the binary our Debian package installed.
+pub(super) fn from_package(identity: Identity, exe: &Path, root: &Path) -> bool {
+    let package = identity.package_name();
+    let path = format!("/opt/{}/{package}", identity.product_name());
+    let at = |path: &str| root.join(path.trim_start_matches('/'));
+    let installed = at(&path);
+    // The package manager replaces the entry in this directory. Hard links
+    // elsewhere would continue to run the old version after replacement.
+    exe.file_name() == installed.file_name()
+        && exe.is_file()
+        && exe
+            .parent()
+            .zip(installed.parent())
+            .is_some_and(|(a, b)| same_file(a, b))
+        && same_file(exe, &installed)
+        && fs::read_to_string(at(&format!("/var/lib/dpkg/info/{package}.list")))
+            .is_ok_and(|files| files.lines().any(|file| file == path))
+}
+
 /// Whether `exe` is the file our package installed, with all it needs to ask
 /// for the password and to know when apt is done. An unpacked or copied app is
 /// not: root would replace another installation than the one that runs.
 pub(super) fn packaged(identity: Identity, exe: &Path, root: &Path) -> bool {
-    let package = identity.package_name();
-    let path = format!("/opt/{}/{package}", identity.product_name());
+    let helper = format!("/opt/{}/{HELPER_EXECUTABLE}", identity.product_name());
     let at = |path: &str| root.join(path.trim_start_matches('/'));
-    exe == at(&path)
-        && fs::read_to_string(at(&format!("/var/lib/dpkg/info/{package}.list")))
-            .is_ok_and(|files| files.lines().any(|file| file == path))
-        && exe.with_file_name(HELPER_EXECUTABLE).is_file()
+    from_package(identity, exe, root)
+        && at(&helper).is_file()
+        && same_file(&exe.with_file_name(HELPER_EXECUTABLE), &at(&helper))
         && at(&format!(
             "/usr/share/polkit-1/actions/{}.update.policy",
             identity.bundle_id()
@@ -309,6 +350,33 @@ fn confirm(
 }
 
 impl Linux {
+    /// A manual apt or dpkg transaction has no handoff. The database locks
+    /// persist between transactions and may be readable only by root. Match
+    /// their device and inode against the kernel's list of held locks.
+    fn package_manager_idle(&self) -> io::Result<bool> {
+        let locks = fs::read_to_string("/proc/locks")?;
+        for name in ["lock", "lock-frontend"] {
+            let file = match fs::metadata(self.steps.with_file_name(name)) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            let id = format!(
+                "{:02x}:{:02x}:{}",
+                libc::major(file.dev()),
+                libc::minor(file.dev()),
+                file.ino()
+            );
+            if locks
+                .lines()
+                .any(|line| line.split_ascii_whitespace().nth(5) == Some(id.as_str()))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Whether neither the waiter nor dpkg has done anything for a long time.
     /// Also after a change of the clock, which can make a time lie ahead.
     fn stalled(&self) -> bool {
@@ -358,7 +426,23 @@ impl Installer for Linux {
     fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
         let waits = self.running();
         let traces = linux::traces(&self.dir).is_some();
+        let refused = |problem, detail: &str| Reply::Refused {
+            problem,
+            detail: detail.into(),
+        };
         if !waits && !traces {
+            if self.packaged
+                && (self.complete)() == Some(false)
+                && matches!(self.package_manager_idle(), Ok(true))
+            {
+                return Ok(Some((
+                    PreviousHandoff::Linux(refused(
+                        Problem::Incomplete,
+                        "dpkg has not finished with the package",
+                    )),
+                    Some(running.clone()),
+                )));
+            }
             return Ok(None);
         }
         let unended = waits || (self.work)() != Work::Ended;
@@ -367,10 +451,6 @@ impl Installer for Linux {
         }
         let result = linux::take_result(&self.dir).map_err(|e| e.to_string())?;
         let (reply, tag) = result.map_or((None, None), |(reply, tag)| (Some(reply), tag));
-        let refused = |problem, detail: &str| Reply::Refused {
-            problem,
-            detail: detail.into(),
-        };
         // That this version runs is not enough: dpkg puts the app in place long
         // before it has finished with the package.
         let reply = if unended {

@@ -6,14 +6,17 @@ use super::{super::Viewer, text};
 use crate::{
     jobs::eta,
     ocr::session::fill,
-    scan::review::{Ended, RunEnd},
+    scan::{
+        preferences::{DOCUMENT_MAX_PAGES, NotStored},
+        review::{Ended, RunEnd},
+    },
     shell::{
         catalog::Strings,
         settings::Settings,
         status::{Message as _, Voice},
         theme::{KeyboardControl as _, Theme},
     },
-    ui::{self, tokens},
+    ui::{self, ControlStates as _, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Hsla, Modifiers, MouseButton, Role,
@@ -57,9 +60,10 @@ enum State {
     /// A cleanup was refused or failed: the interface key of why.
     Failed(&'static str),
     Running {
+        serial: u64,
         filled: f32,
         step: &'static str,
-        counts: Option<(u32, u32)>,
+        counts: Option<String>,
         left: Option<u64>,
         stopping: bool,
     },
@@ -88,29 +92,41 @@ impl Viewer {
         self.scan_narrow() || self.scan.settings_width < COLUMN_MIN * scale
     }
 
-    fn scan_foot_state(&self, cx: &App) -> State {
+    fn scan_foot_state(&self, strings: &Strings, cx: &App) -> State {
         let Some(shared) = self.shared() else {
             return State::Idle;
         };
         let document = shared.read(cx);
         let scan = &document.scan;
+        let pages = |(done, total): (u32, u32)| {
+            fill(
+                strings.text("scanCleanup.runCount"),
+                &[
+                    ("completed", strings.format_uint(done.into())),
+                    ("total", strings.format_uint(total.into())),
+                ],
+            )
+        };
         if let Some(run) = &scan.run {
             let (step, counts) = if run.stop.stopped() {
                 ("scanCleanup.detectAll.canceling", None)
             } else if !run.converts() {
-                (
-                    "scanCleanup.activity.detail.normalizing",
-                    Some((run.done, run.total)),
-                )
+                let counts = if run.copying() {
+                    strings.format_percent(run.done.into())
+                } else {
+                    pages((run.done, run.total))
+                };
+                ("scanCleanup.activity.detail.normalizing", Some(counts))
             } else if run.done < run.total {
                 (
                     "scanCleanup.activity.detail.rendering",
-                    Some((run.done, run.total)),
+                    Some(pages((run.done, run.total))),
                 )
             } else {
                 ("scanCleanup.activity.detail.assembling", None)
             };
             return State::Running {
+                serial: run.serial,
                 filled: scan.run_filled(),
                 step,
                 counts,
@@ -125,11 +141,12 @@ impl Viewer {
             .as_ref()
             .filter(|detecting| !detecting.stop.stopped())
             .map(|detecting| (detecting.done, detecting.total));
-        if scan.has_queued_run() {
+        if let Some(run) = &scan.queued_run {
             return State::Running {
+                serial: run.serial,
                 filled: scan.run_filled(),
                 step: "scanCleanup.start.step",
-                counts: checking,
+                counts: checking.map(pages),
                 left: scan
                     .detecting
                     .as_ref()
@@ -201,7 +218,7 @@ impl Viewer {
         let s = |v: f32| px(v * scale);
         let below = self.scan_foot_below(cx);
         let scope = self.scan_scope(cx);
-        let state = self.scan_foot_state(cx);
+        let state = self.scan_foot_state(&strings, cx);
         let loading = self.scan_loading(cx);
         let label = SharedString::from(scope.label(&strings));
         let line = s(tokens::TEXT_SIZE_KICKER * tokens::LINE_HEIGHT_BODY).ceil();
@@ -260,7 +277,8 @@ impl Viewer {
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(move |viewer, event, window, cx| {
                             viewer.scan_foot_pressed(event, window, cx);
-                            viewer.scan_start_run(scope.selected, cx);
+                            let pages = scope.selected.then(|| viewer.scan_selected_pages());
+                            viewer.scan_start_run(pages, cx);
                         }))
                 })
                 .when(!ready, |el| {
@@ -430,22 +448,14 @@ impl Viewer {
                     ),
             ),
             State::Running {
+                serial,
                 step,
                 counts,
                 left,
                 stopping,
                 ..
             } => {
-                let counts = counts.map(|(done, total)| {
-                    let counts = fill(
-                        strings.text("scanCleanup.runCount"),
-                        &[
-                            ("completed", strings.format_uint(done.into())),
-                            ("total", strings.format_uint(total.into())),
-                        ],
-                    );
-                    eta::with_time(counts, left, &strings)
-                });
+                let counts = counts.map(|counts| eta::with_time(counts, left, &strings));
                 let counts = counts.or_else(|| left.map(|left| eta::phrase(left, &strings)));
                 let cancel = strings.text("scanCleanup.cancel").to_owned();
                 lines.child(
@@ -490,15 +500,14 @@ impl Viewer {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.strong)
                                 .when(!stopping, |el| {
-                                    let hover = theme.hover;
                                     el.keyboard_control(*theme)
-                                        .hover(move |style| style.bg(hover))
+                                        .control_states(theme.bar, false)
                                         .on_mouse_down(MouseButton::Left, |_, window, _| {
                                             window.prevent_default()
                                         })
-                                        .on_click(cx.listener(|viewer, event, window, cx| {
+                                        .on_click(cx.listener(move |viewer, event, window, cx| {
                                             viewer.scan_foot_pressed(event, window, cx);
-                                            viewer.scan_stop_run(cx);
+                                            viewer.scan_stop_run(serial, cx);
                                         }))
                                 })
                                 .when(stopping, |el| {
@@ -512,6 +521,33 @@ impl Viewer {
                 )
             }
         };
+
+        let lines = lines.when_some(
+            self.shared()
+                .and_then(|shared| shared.read(cx).scan.not_stored),
+            |lines, reason| {
+                let key = match reason {
+                    NotStored::FileChanged => "scanCleanup.choicesNotStored.fileChanged",
+                    NotStored::TooManyPages => "scanCleanup.choicesNotStored.tooManyPages",
+                    NotStored::Failed => "scanCleanup.choicesNotStored.failed",
+                };
+                let detail = fill(
+                    strings.text(key),
+                    &[("max", DOCUMENT_MAX_PAGES.to_string())],
+                );
+                lines.child(
+                    quiet(
+                        "scan-choices-not-saved",
+                        Voice::Status,
+                        theme.muted,
+                        strings
+                            .text("scanCleanup.choicesNotStored.title")
+                            .to_owned(),
+                    )
+                    .app_tooltip(detail, ""),
+                )
+            },
+        );
 
         let lines = div()
             .grid()

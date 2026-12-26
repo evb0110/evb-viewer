@@ -500,6 +500,7 @@ export default {
         completedTitle: 'Scanopschoning voltooid',
         completedPartialTitle: 'Geselecteerde pagina’s opgeschoond',
         choicesNotStored: {
+            close: 'Als u ‘{name}’ sluit, gaan de niet-opgeslagen instellingen voor opschonen verloren.',
             title: 'Deze opschooninstellingen worden niet opgeslagen',
             fileChanged: 'Het bestand is na het openen gewijzigd. Uw instellingen gelden totdat u het sluit.',
             tooManyPages: 'Instellingen voor meer dan {max} pagina’s kunnen niet worden opgeslagen. Ze gelden totdat u het bestand sluit.',
@@ -1157,6 +1158,9 @@ export default {
         inventoryIncompleteTitle: 'Onvolledige annotatielijst',
         inventoryIncompleteDocumentParseFailure: 'Bestaande annotaties konden niet uit deze PDF worden gelezen.',
         inventoryIncompleteUnreadablePages: 'Sommige pagina’s konden niet worden gelezen, waardoor hun annotaties in deze lijst ontbreken.',
+        incompleteThread: 'Deze opmerking kan niet worden verwijderd omdat er mogelijk antwoorden ontbreken.',
+        inventoryIncompleteUnreadablePageAt: 'Sommige annotaties op pagina {pages} konden niet worden gelezen.',
+        inventoryIncompleteUnreadablePagesAt: 'Sommige annotaties op de pagina’s {pages} konden niet worden gelezen.',
         inventoryIncompleteScanLimit:
             'Dit document is te groot om volledig te analyseren, waardoor sommige annotaties in deze lijst ontbreken.',
         noAnnotationsFound: 'Geen annotaties gevonden.',
@@ -2026,6 +2030,7 @@ export default {
             'Slechts {processed} van de {total} pagina’s zijn doorzocht omdat de tekstindex de maximale grootte heeft bereikt.',
         incompleteCoverageHint: 'Extraheer pagina’s {nextPage}–{total} naar een nieuwe PDF en doorzoek die om verder te zoeken.',
         noResultsHint: 'Probeer een andere zoekterm of voer OCR uit als zichtbare tekst op gescande pagina’s niet wordt gevonden.',
+        noTextHint: 'Deze pagina’s bevatten geen doorzoekbare tekst. Tekstherkenning (OCR) kan die toevoegen.',
         error: 'Zoekfout',
         invalidRegex: 'Controleer de reguliere expressie en probeer opnieuw.',
         regexTooComplex: 'Deze reguliere expressie is te complex. Vereenvoudig deze en probeer opnieuw.',
@@ -2035,7 +2040,11 @@ export default {
             other: '{count} resultaten',
         }),
         forQuery: 'voor ‘{query}’',
-        showingRange: 'Overeenkomsten {start}–{end}. Ga verder met Volgende of Vorige.',
+        showingRange: 'Overeenkomsten {start}–{end}. Ga verder met ‘Volgende overeenkomst’ of ‘Vorige overeenkomst’.',
+        position: '{current} van {total}',
+        positionPartial: '{current} van {total}+',
+        wrappedToFirst: 'Verder vanaf het eerste resultaat',
+        wrappedToLast: 'Verder vanaf het laatste resultaat',
         page: 'Pagina {page}',
         pageWithCount: plural({
             one: 'Pagina {page} ({count} overeenkomst)',
@@ -2094,6 +2103,7 @@ export default {
         citedPage: '(p. {page})',
         citedPages: '(pp. {first}–{last})',
         copySelectionToClipboard: 'Selectie naar klembord kopiëren',
+        searchInDocument: 'Zoeken in document',
         markupSelection: 'Selectie markeren',
         highlight: 'Markeren',
         underline: 'Onderstrepen',
@@ -2218,6 +2228,8 @@ export default {
         unsavedChanges: 'Niet-opgeslagen wijzigingen – klik om op te slaan',
         allSaved: 'Alle wijzigingen opgeslagen',
         saveFailed: 'Laatste keer opslaan mislukt',
+        retryCopy: 'Kopie opnieuw opslaan…',
+        saveOriginal: 'Opslaan in {name}',
         saveChanges: 'Wijzigingen opslaan',
         savingChanges: 'Bezig met opslaan',
         fileSizeUnknown: 'Grootte: -',
@@ -2276,6 +2288,16 @@ export default {
         canceled: 'Paginabewerking geannuleerd. Het document is niet gewijzigd.',
         elapsed: '{time} verstreken',
         exportPages: 'Pagina’s exporteren',
+        extractUnknown: 'Bijlagen en metagegevens konden niet worden gecontroleerd. Kies wat u wilt weglaten.',
+        extractPageItems: 'Items die alleen bij een pagina horen, blijven behouden.',
+        extractShared: 'Een pagina of ander item gebruikt de weg te laten gegevens. Er is geen PDF gemaakt.',
+        extractIncludesBoth: 'Bijlagen van het hele document en documentmetagegevens blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
+        extractIncludesAttachments: 'Bijlagen van het hele document blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
+        extractIncludesMetadata:
+            'Documentmetagegevens (zoals titel, auteur en datums) blijven in de nieuwe pdf staan, tenzij u ze weglaat.',
+        extractOmitAttachments: 'Bijlagen van het hele document weglaten',
+        extractOmitMetadata: 'Documentmetagegevens weglaten',
+        extractAction: 'Extraheren…',
     },
     activity: {
         regionLabel: 'Lopende taken',
@@ -2308,6 +2330,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Kennisgevingen van derden',
         privacyPolicyLinkLabel: 'Privacybeleid',
         backToViewer: 'Terug naar de viewer',
+        backTo: 'Terug naar {name}',
     },
     settings: {
         search: 'Instellingen doorzoeken',
@@ -2529,6 +2552,8 @@ export default {
             'De app kan zichzelf niet bijwerken vanaf de plek waar deze nu staat, maar uw huidige versie blijft werken: sluit de app, verplaats deze naar de map Apps en open de app daar.',
         installUpdateFolder:
             'EVB Viewer mag niet schrijven in de map waarin updates worden bewaard, maar uw huidige versie blijft werken: vraag een beheerder om toegang tot die map, of download de nieuwe versie en installeer deze zelf.',
+        installSignInWindows:
+            'Windows kon het account waarmee u bent aangemeld niet herkennen of openen. Meld u af en meld u opnieuw aan. Neem contact op met uw beheerder als het probleem aanhoudt.',
         installStillRunning:
             'Een ander programma gebruikte de bestanden van de app nog, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: sluit programma’s die met EVB Viewer werken, zoals een AI-assistent, en probeer het opnieuw.',
         installUnverified:
@@ -2591,6 +2616,11 @@ export default {
         },
     },
     errors: {
+        disk: {
+            appFull: 'De schijf waarop EVB Viewer zijn gegevens opslaat is vol. Maak ruimte vrij en probeer het opnieuw.',
+            full: 'Onvoldoende vrije schijfruimte of quotum om deze bewerking te voltooien. Maak ruimte vrij en probeer het opnieuw.',
+            temporaryFull: 'De schijf voor tijdelijke bestanden is vol. Maak ruimte vrij en probeer het opnieuw.',
+        },
         capture: {
             smallerPixels: 'Selecteer een kleiner gebied (maximaal {limit} pixels per zijde).',
             smallerFile: 'Selecteer een kleiner gebied (maximaal {limit} MiB als PNG).',
@@ -2640,6 +2670,8 @@ export default {
                 other: 'U hebt {count} bestanden geselecteerd. Dat is meer dan de limiet van {limit}. Er zijn geen bestanden geopend.',
             }),
             openNotFound: '‘{name}’ kon niet worden geopend. Het bestand is mogelijk verplaatst of verwijderd.',
+            onlineOnly: 'Dit bestand staat alleen online en kon niet worden gedownload. Controleer uw verbinding en probeer het opnieuw.',
+            partDownloadFailed: 'Een deel van dit document kon niet worden gedownload. Controleer uw verbinding en probeer het opnieuw.',
             passwordPromptTitle: 'Wachtwoord vereist',
             passwordPromptDescription: 'Voer het wachtwoord voor ‘{name}’ in om deze PDF te openen.',
             passwordPromptLabel: 'Wachtwoord',
@@ -2654,8 +2686,8 @@ export default {
             djvuComponentsRequired:
                 'Deze DjVu-index bewaart zijn pagina’s in aparte bestanden. Open hem opnieuw en selecteer de index samen met de bestanden ernaast.',
             changedWhileOpening: 'Het bestand is gewijzigd terwijl het werd geopend. Open het opnieuw.',
-            replacedAfterExtract: 'Een ander bestand heeft nu de naam van de geëxtraheerde pdf. Het is niet geopend.',
-            extractedUnchecked: 'De geëxtraheerde pdf is geschreven, maar kon niet worden gecontroleerd. Het bestand is niet geopend.',
+            replacedAfterExtract: 'Een ander bestand heeft nu de naam van de geëxtraheerde PDF. Het is niet geopend.',
+            extractedUnchecked: 'De geëxtraheerde PDF is geschreven, maar kon niet worden gecontroleerd. Het bestand is niet geopend.',
             invalid: 'Het bestand is beschadigd of geen ondersteund document.',
             emptyPdf: 'Het PDF-bestand is leeg (0 bytes)',
             noPages: 'Deze PDF bevat geen pagina’s.',
@@ -2914,6 +2946,7 @@ export default {
             documentLeftOut: 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan nog in {path}.',
             documentExposed:
                 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan in {path}. Start geen oudere versie van EVB Viewer totdat deze bestanden naar een andere map zijn verplaatst, want die zou ze verwijderen.',
+            earlierDraftMissing: 'Het eerdere concept ontbreekt op {path}. Alleen de leesbare wijzigingen konden worden hersteld.',
             changesLeftOut:
                 'Sommige niet-opgeslagen wijzigingen konden niet worden gelezen. De andere zijn geopend en een volledige kopie is bewaard in {path}.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',

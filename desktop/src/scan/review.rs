@@ -39,6 +39,8 @@ const OPERATIONS_KEPT: usize = 32;
 
 /// A page takes about this much longer to clean than to check.
 const CLEANING: f32 = 3.0;
+/// The share of preparing the input in runs that need a private copy.
+const COPYING: f32 = 0.05;
 /// The part of a run with original images that measures the pages. Measuring one takes about as long
 /// as checking it, and converting it then only links the source page.
 const MEASURING: f32 = 0.95;
@@ -56,6 +58,8 @@ struct Filled {
     /// The share of measuring in what checking leaves.
     measuring: f32,
     checked: f32,
+    /// A leased working revision needs no copy and gives all this time to the pages.
+    copied: Option<f32>,
     measured: f32,
     converted: f32,
     /// Half when the new file is put together, all when it is opened.
@@ -73,6 +77,9 @@ impl Filled {
     fn now(&self) -> f32 {
         let pages = self.measuring * (1.0 - self.measured)
             + (1.0 - self.measuring) * (1.0 - self.converted);
+        let pages = self.copied.map_or(pages, |copied| {
+            COPYING * (1.0 - copied) + (1.0 - COPYING) * pages
+        });
         let run = (1.0 - FINISHING) * pages + FINISHING * (1.0 - self.finished);
         1.0 - self.checking * (1.0 - self.checked) - (1.0 - self.checking) * run
     }
@@ -106,18 +113,29 @@ pub struct Running {
     pub estimate: Turns,
     /// Ordered 1-based source pages participating in this cleanup run (PR-S14).
     pub pages: Vec<u32>,
-    /// Analysis has its own counts and does not convert a page.
-    converting: bool,
+    phase: RunPhase,
     /// Edits hide the frozen run's receipts until it next reports a conversion.
     hide_receipts: bool,
     /// Frozen settings snapshot captured when this cleanup run was requested.
     pub options: Options,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunPhase {
+    Copying,
+    Analyzing,
+    Converting,
+}
+
 impl Running {
+    /// During preparation the counts are a percentage, not pages.
+    pub fn copying(&self) -> bool {
+        self.phase == RunPhase::Copying
+    }
+
     /// The counts are pages of the new file, not of the measuring before it.
     pub fn converts(&self) -> bool {
-        self.converting && self.total > 0
+        self.phase == RunPhase::Converting && self.total > 0
     }
 }
 
@@ -1052,13 +1070,17 @@ impl Review {
             return;
         }
         let sig = matched_size_signature(&self.options);
-        let review = self
+        let review = if let Some(index) = self
             .matched_size_reviews
             .iter()
-            .rev()
-            .find(|(s, _)| *s == sig)
-            .map(|(_, review)| review)
-            .filter(|review| review.settled);
+            .position(|(s, _)| *s == sig)
+        {
+            // Undo can bring back a cached measurement. Keep the last one shown at the end.
+            self.matched_size_reviews[index..].rotate_left(1);
+            self.matched_size_reviews.last().map(|(_, review)| review)
+        } else {
+            None
+        };
         self.size_warnings = Arc::new(SizeWarnings::build(
             review,
             &self.options,
@@ -1080,6 +1102,15 @@ impl Review {
         self.insert_matched_size_review(generation, signature, review);
         self.rebuild_size_warnings();
         true
+    }
+
+    /// Only the dimensions in Settings keep the last measurement while a crop is measured.
+    /// Findings and acknowledgements always require the current signature.
+    pub fn displayed_size(&self, generation: u64) -> Option<&MatchedSizeReview> {
+        if !self.options.match_page_size || self.size_review_generation != generation {
+            return None;
+        }
+        self.matched_size_reviews.last().map(|(_, review)| review)
     }
 
     /// Cached page-indexed size warnings for `generation` and the current options.
@@ -1212,7 +1243,11 @@ impl Review {
             total,
             estimate: Default::default(),
             pages,
-            converting: !options.preserve_original_quality,
+            phase: if options.preserve_original_quality {
+                RunPhase::Analyzing
+            } else {
+                RunPhase::Converting
+            },
             hide_receipts: false,
             options,
         })
@@ -1227,8 +1262,17 @@ impl Review {
             return false;
         };
         (run.done, run.total) = (progress.completed, progress.total);
-        let converting = progress.phase.as_deref() == Some("converting");
-        run.converting = converting;
+        run.phase = match progress.phase.as_deref() {
+            Some("copying") => RunPhase::Copying,
+            Some("converting") => RunPhase::Converting,
+            _ => RunPhase::Analyzing,
+        };
+        if run.copying() {
+            // Bytes count toward the bar, never toward pages or their estimated time.
+            Filled::reach(self.filled.copied.get_or_insert(0.0), run.done, run.total);
+            return true;
+        }
+        let converting = run.phase == RunPhase::Converting;
         let part = if converting {
             &mut self.filled.converted
         } else {
@@ -1243,7 +1287,7 @@ impl Review {
         }
         run.estimate
             .observe(usize::from(converting), run.done, run.total);
-        if run.converting
+        if converting
             && let Some(page) = progress.page
             && run.pages.binary_search(&page).is_ok()
         {
@@ -1291,7 +1335,8 @@ impl Review {
             return PageRunState::Processed;
         }
         if let Some(run) = &self.run {
-            if run.converting && run.pages.get(run.done as usize) == Some(&page) {
+            if run.phase == RunPhase::Converting && run.pages.get(run.done as usize) == Some(&page)
+            {
                 return PageRunState::Processing;
             }
             return PageRunState::Idle;
@@ -1401,6 +1446,31 @@ mod tests {
         crate::engine::Progress {
             phase: Some(phase.into()),
             ..converted(completed, total, completed)
+        }
+    }
+
+    #[test]
+    fn copying_advances_the_bar_and_leaves_the_pages_to_follow() {
+        for lossless in [false, true] {
+            let mut review = Review::default();
+            review.options.preserve_original_quality = lossless;
+            let serial = review
+                .begin_run((1..=10).collect(), review.options.clone())
+                .serial;
+            let mut filled = 0.0;
+            for done in [50, 100] {
+                let mut progress = progress_of("copying", done, 100);
+                progress.page = None;
+                assert!(review.run_progress(serial, &progress));
+                assert!(review.run_filled() > filled);
+                filled = review.run_filled();
+            }
+            assert!(filled < 0.5, "the pages still need cleaning");
+            let phase = if lossless { "analyzing" } else { "converting" };
+            assert!(review.run_progress(serial, &progress_of(phase, 0, 10)));
+            assert_eq!(review.run_filled(), filled);
+            assert!(review.run_progress(serial, &progress_of(phase, 5, 10)));
+            assert!(review.run_filled() > filled);
         }
     }
 
@@ -1764,7 +1834,13 @@ mod tests {
             Some(90.0)
         );
         assert!(review.size_warnings(1).entry_for(1).is_some());
+        let width = |review: &Review| review.displayed_size(1).unwrap().target_width_points;
+        assert_eq!(width(&review), Some(90.0));
+        assert!(review.undo());
+        assert_eq!(width(&review), Some(120.0));
         assert!(review.edit(|o| o.set_document_margins(Margins::all(15.0))));
+        assert_eq!(width(&review), Some(120.0));
+        assert!(review.displayed_size(2).is_none());
         assert!(Arc::ptr_eq(review.current(1).unwrap(), &measured));
         assert!(!review.wants_detection(1));
         assert!(review.size_warnings(1).by_page.is_empty());
@@ -1913,7 +1989,11 @@ mod tests {
                 });
             });
         }));
-        // Stale pre-crop warning drops immediately.
+        // Only the visible dimensions stay while the crop is measured.
+        assert_eq!(
+            review.displayed_size(1).unwrap().target_width_points,
+            Some(100.0)
+        );
         assert!(review.size_warnings(1).by_page.is_empty());
 
         // R6.3: fresh settled base preview for the cropped page is NOT hidden by the manual box.

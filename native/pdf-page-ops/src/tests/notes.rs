@@ -1425,7 +1425,7 @@ fn refuses_deleting_note_or_batch_with_locked_reply() {
         .iter()
         .find_map(|entry| match entry {
             PdfAnnotationParseEntry::Note(note)
-                if note.object_number == u64::from(hidden_parent.0) =>
+                if matches!(note.location, PdfAnnotationParseLocation::Indirect { object_number, .. } if object_number == u64::from(hidden_parent.0)) =>
             {
                 Some(note)
             }
@@ -1447,7 +1447,7 @@ fn refuses_deleting_note_or_batch_with_locked_reply() {
             .iter()
             .find_map(|entry| match entry {
                 PdfAnnotationParseEntry::Note(note)
-                    if note.object_number == u64::from(parent_id.0) =>
+                    if matches!(note.location, PdfAnnotationParseLocation::Indirect { object_number, .. } if object_number == u64::from(parent_id.0)) =>
                 {
                     Some(note)
                 }
@@ -1612,7 +1612,7 @@ fn damaged_or_unreadable_locked_reply_keeps_parent_readable_without_v1_reply_fie
         .unwrap();
         let parent_note = entries.iter().find_map(|entry| match entry {
             PdfAnnotationParseEntry::Note(note)
-                if note.object_number == u64::from(parent_id.0) =>
+                if matches!(note.location, PdfAnnotationParseLocation::Indirect { object_number, .. } if object_number == u64::from(parent_id.0)) =>
             {
                 Some(note)
             }

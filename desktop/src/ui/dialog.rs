@@ -12,6 +12,7 @@
 
 use super::{Heading as _, tokens, tooltip::TooltipExt as _};
 use crate::shell::{settings::Settings, theme::Theme};
+use crate::ui::ControlStates as _;
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, ElementId, FocusHandle, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce,
@@ -545,7 +546,7 @@ impl RenderOnce for Dialog {
                         ])
                     })
                     .when(back, crate::ui::navigation_cursor)
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.raised, false)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_: &ClickEvent, window, cx| close(window, cx))
                     .child(
@@ -624,10 +625,13 @@ impl RenderOnce for Dialog {
                     theme.error,
                     theme.error.opacity(0.9),
                 ),
-                ButtonKind::Secondary => {
-                    (theme.overlay, theme.text, theme.strong_border, theme.hover)
-                }
-                ButtonKind::Ghost => (theme.overlay, theme.text, theme.overlay, theme.hover),
+                ButtonKind::Secondary => (
+                    theme.overlay,
+                    theme.text,
+                    theme.strong_border,
+                    theme.raised.hover,
+                ),
+                ButtonKind::Ghost => (theme.overlay, theme.text, theme.overlay, theme.raised.hover),
                 ButtonKind::DangerGhost => (
                     theme.overlay,
                     theme.error,

@@ -42,6 +42,9 @@ pub const STAGE_LOCK_FILE: &str = ".lock";
 const SCRATCH: &str = "scratch";
 /// Both product lines. A staging directory belongs to one of them.
 const ARTIFACT_PREFIX: &str = "EVB-Viewer-";
+/// How much of its SHA-256 the name of a staged installer for Windows begins with.
+const DIGITS: usize = 16;
+const SETUP: &str = "-EVB-setup.exe";
 
 /// One check. `running` is the installed version; `cohort` is the persisted
 /// rollout cookie the previous selection returned, if any.
@@ -50,6 +53,18 @@ pub struct CheckRequest<'a> {
     pub running: &'a ReleaseTag,
     pub channel: Channel,
     pub cohort: Option<&'a str>,
+}
+
+impl CheckRequest<'_> {
+    /// EVB Viewer with a dated version keeps its own identity, distinct from Next.
+    fn follows_native_nightly(&self) -> bool {
+        self.channel == Channel::Stable && self.running.channel() == Channel::Nightly
+    }
+
+    /// A Stable offered to Next belongs to its successor, a different install.
+    pub fn accepts(&self, tag: &ReleaseTag) -> bool {
+        self.channel == tag.channel() || self.follows_native_nightly()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +139,14 @@ impl Asset {
         size == self.size
             && sha256 == self.sha256
             && self.sha512.is_none_or(|expected| expected == sha512)
+    }
+
+    /// Whether the file at `path` is a complete copy.
+    fn is_at(&self, path: &Path) -> Result<bool, Refusal> {
+        let Ok(file) = open_regular(path) else {
+            return Ok(false);
+        };
+        Ok(self.is(measure(&file).map_err(storage)?))
     }
 }
 
@@ -302,7 +325,7 @@ impl Updater {
 
     /// The release file that is staged for `tag`.
     fn artifact_name(&self, tag: &ReleaseTag) -> Result<String, Refusal> {
-        let update = self.target.feed(tag)?.artifact;
+        let update = self.target.feed(tag, self.channel)?.artifact;
         if self.disk_image {
             disk_image_of(&update)
                 .ok_or(Refusal::UnsupportedTarget("this system has no disk image"))
@@ -316,6 +339,10 @@ impl Updater {
         self.transport.close();
     }
 
+    pub(crate) fn channel(&self) -> Channel {
+        self.channel
+    }
+
     pub fn target(&self) -> Target {
         self.target
     }
@@ -326,8 +353,42 @@ impl Updater {
 
     /// Selects and authenticates the newest eligible release for this target.
     pub fn check(&self, request: &CheckRequest<'_>) -> Result<Selection, Refusal> {
-        let (selected, cohort) = self.select_tag(request)?;
-        self.selection(request.running, selected, cohort)
+        let mut cohort = self.cohort(request)?;
+        let primary = self.query_landing(self.channel, &mut cohort);
+        if !request.follows_native_nightly() {
+            return self.selection(request.running, primary?, cohort);
+        }
+
+        // Only Stable participates in rollout. Never send its cookie to Nightly.
+        let nightly = self.query_landing(Channel::Nightly, &mut None);
+        let mut outage = None;
+        let mut choices = Vec::new();
+        for answer in [primary, nightly] {
+            match answer {
+                Ok(Some(selected)) => choices.push(selected),
+                Ok(None) => {}
+                Err(error @ Refusal::Unavailable(_)) => outage = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+        choices.sort_by(|a, b| b.tag.cmp(&a.tag));
+        // Only an absent target or an incompatible system lets us try the
+        // next tag. Authentication failures must reach the caller.
+        let mut first = None;
+        for selected in choices {
+            let result = self.selection(request.running, Some(selected), cohort.clone())?;
+            if matches!(result, Selection::Available(_)) {
+                return Ok(result);
+            }
+            first.get_or_insert(result);
+        }
+        if let Some(error) = outage {
+            return Err(error);
+        }
+        Ok(first.unwrap_or(Selection::UpToDate {
+            latest: None,
+            cohort,
+        }))
     }
 
     fn selection(
@@ -383,7 +444,7 @@ impl Updater {
                 "release is outside the private rehearsal series".into(),
             ));
         }
-        let feed = self.target.feed(tag)?;
+        let feed = self.target.feed(tag, self.channel)?;
         let record = match self.release_record(tag) {
             // Never after an answer that GitHub gave and this updater refused.
             // Landing relays only the update files, so it cannot say whether
@@ -428,16 +489,13 @@ impl Updater {
             metadata,
             &feed.artifact,
         )?;
-        if !entry.runs_on(system_version()) {
-            return Err(Refusal::SystemTooOld(tag.clone()));
-        }
         if entry.size != artifact.size {
             return Err(Refusal::Metadata(format!(
                 "{metadata} lists {} bytes for {}, GitHub {}",
                 entry.size, feed.artifact, artifact.size
             )));
         }
-        if self.disk_image {
+        let artifact = if self.disk_image {
             let name = self.artifact_name(tag)?;
             let Some(image) = record.asset(&name, &self.endpoints, MAX_ARTIFACT_BYTES)? else {
                 return Ok(None);
@@ -449,19 +507,24 @@ impl Updater {
                     "{metadata} and GitHub give {name} different sizes"
                 )));
             }
-            return Ok(Some(Asset {
+            Asset {
                 name,
                 size: image.size,
                 sha256: image.sha256,
                 sha512: listed.map(|(_, sha512)| sha512),
-            }));
+            }
+        } else {
+            Asset {
+                name: feed.artifact,
+                size: artifact.size,
+                sha256: artifact.sha256,
+                sha512: Some(entry.sha512),
+            }
+        };
+        if !entry.runs_on(system_version()) {
+            return Err(Refusal::SystemTooOld(tag.clone()));
         }
-        Ok(Some(Asset {
-            name: feed.artifact,
-            size: artifact.size,
-            sha256: artifact.sha256,
-            sha512: Some(entry.sha512),
-        }))
+        Ok(Some(artifact))
     }
 
     /// Downloads the candidate into `dir`, then rechecks eligibility and the
@@ -501,9 +564,17 @@ impl Updater {
             };
             if !self.holds(dir, candidate)? {
                 // An offer can be hours old. Do not fetch what was replaced.
-                self.still_selected(&request, &candidate.tag)?;
-                clear_stage(dir)?;
-                self.download(candidate, dir, &mut progress)?;
+                if request.follows_native_nightly() {
+                    self.reselect(&request, &candidate.tag)?;
+                } else {
+                    self.still_selected(&request, &candidate.tag)?;
+                }
+                let kept = clear_stage(dir)?;
+                let target = staged(dir, &candidate.artifact);
+                if !candidate.artifact.is_at(&target)? {
+                    let room = room(dir, candidate.artifact.size, kept)?;
+                    self.download(candidate, &target, room, &mut progress)?;
+                }
                 write_receipt(dir, candidate)?;
             }
             if progress(None).is_break() {
@@ -585,6 +656,9 @@ impl Updater {
         dir: &Path,
         verifier: &dyn PublisherVerifier,
     ) -> Result<Sealed, Refusal> {
+        if !request.accepts(tag) {
+            return Err(Refusal::UnsupportedTarget("another product's package"));
+        }
         if tag <= request.running {
             return Err(Refusal::NotNewer {
                 candidate: tag.clone(),
@@ -592,7 +666,7 @@ impl Updater {
             });
         }
         let fresh = self.reselect(request, tag)?;
-        let mut file = File::create_new(dir.join(&fresh.artifact.name)).map_err(storage)?;
+        let mut file = File::create_new(staged(dir, &fresh.artifact)).map_err(storage)?;
         let mut left = fresh.artifact.size;
         let mut buffer = vec![0_u8; 256 * 1024];
         while left > 0 {
@@ -617,7 +691,7 @@ impl Updater {
     /// Removes the staged update, for example when health suppresses it.
     pub fn discard(dir: &Path) -> Result<(), Refusal> {
         let _lock = StageLock::acquire(dir)?;
-        clear_stage(dir)
+        clear_stage(dir).map(drop)
     }
 
     /// Removes what is staged in `dir` once `running` is no older, for a release
@@ -636,29 +710,39 @@ impl Updater {
         Ok(open)
     }
 
-    /// Each product line follows its own releases only. Next must never take a
-    /// Stable release, which is another application.
-    fn select_tag(
-        &self,
-        request: &CheckRequest<'_>,
-    ) -> Result<(Option<Selected>, Option<String>), Refusal> {
-        let mut cohort = request
-            .cohort
-            .filter(|value| is_cohort(value))
-            .map(str::to_owned);
+    fn cohort(&self, request: &CheckRequest<'_>) -> Result<Option<String>, Refusal> {
         if request.channel != self.channel {
             return Err(Refusal::UnsupportedTarget(
                 "this build follows another release channel",
             ));
         }
-        let selected = self.query_landing(&mut cohort)?;
-        Ok((selected, cohort))
+        Ok(request
+            .cohort
+            .filter(|value| is_cohort(value))
+            .map(str::to_owned))
     }
 
-    fn query_landing(&self, cohort: &mut Option<String>) -> Result<Option<Selected>, Refusal> {
-        let url = match self.channel {
-            Channel::Stable => &self.endpoints.landing_latest,
-            Channel::Nightly => &self.endpoints.landing_next,
+    fn query_landing(
+        &self,
+        channel: Channel,
+        cohort: &mut Option<String>,
+    ) -> Result<Option<Selected>, Refusal> {
+        let native_url;
+        let (url, prefix) = match (self.channel, channel) {
+            (_, Channel::Stable) => (&self.endpoints.landing_latest, ""),
+            (Channel::Nightly, Channel::Nightly) => (&self.endpoints.landing_next, "next-"),
+            (Channel::Stable, Channel::Nightly) => {
+                let platform = if self.target.os == crate::Os::MacOs {
+                    "mac"
+                } else {
+                    "all"
+                };
+                native_url = format!(
+                    "{}?platform={platform}",
+                    self.endpoints.landing_native_nightly
+                );
+                (&native_url, "native-")
+            }
         };
         let cookie = cohort
             .as_ref()
@@ -701,12 +785,15 @@ impl Updater {
         }
         let body: Body = serde_json::from_slice(&fetched.body)
             .map_err(|error| Refusal::Unavailable(format!("{url}: {error}")))?;
-        let (tag, relayed) = match self.channel {
-            Channel::Stable => (Some(body.release.tag.as_str()), body.update_files),
-            Channel::Nightly => (body.release.tag.strip_prefix("next-"), Vec::new()),
+        let relayed = match channel {
+            Channel::Stable => body.update_files,
+            Channel::Nightly => Vec::new(),
         };
-        tag.and_then(ReleaseTag::parse_tag)
-            .filter(|tag| tag.channel() == self.channel)
+        body.release
+            .tag
+            .strip_prefix(prefix)
+            .and_then(ReleaseTag::parse_tag)
+            .filter(|tag| tag.channel() == channel)
             .map(|tag| Some(Selected { tag, relayed }))
             .ok_or_else(|| {
                 Refusal::Unavailable(format!("{url} selected a release of another product line"))
@@ -714,7 +801,7 @@ impl Updater {
     }
 
     fn release_record(&self, tag: &ReleaseTag) -> Result<ReleaseRecord, Refusal> {
-        let expected = github_tag(tag);
+        let expected = tag.github_tag(self.channel);
         let url = format!("{}{expected}", self.endpoints.github_release_by_tag);
         let headers = [
             ("accept", "application/vnd.github+json"),
@@ -772,7 +859,7 @@ impl Updater {
             url: format!(
                 "{}{}/{name}",
                 self.endpoints.github_download,
-                github_tag(tag)
+                tag.github_tag(self.channel)
             ),
             origins: self.endpoints.github_asset_origins.clone(),
         }];
@@ -827,8 +914,20 @@ impl Updater {
         request: &CheckRequest<'_>,
         staged: &ReleaseTag,
     ) -> Result<Candidate, Refusal> {
-        // A different selection invalidates the stage immediately, even when the
-        // replacement's GitHub record is unavailable.
+        // With two feeds, only an installable release can supersede the stage.
+        if request.follows_native_nightly() {
+            let now = match self.check(request)? {
+                Selection::Available(candidate) if candidate.tag == *staged => {
+                    return Ok(candidate);
+                }
+                Selection::Available(candidate) => Some(candidate.tag),
+                Selection::UpToDate { latest, .. } => latest,
+                Selection::NoFeed { .. } => None,
+            };
+            return Err(replaced(staged, now));
+        }
+        // With a single feed, a different selection invalidates the stage even
+        // when the replacement's GitHub record is unavailable.
         let (selected, cohort) = self.still_selected(request, staged)?;
         let artifact = self.authenticate(&selected)?.ok_or_else(|| {
             Refusal::Metadata(format!("{staged} no longer carries a feed for this target"))
@@ -846,17 +945,10 @@ impl Updater {
         request: &CheckRequest<'_>,
         staged: &ReleaseTag,
     ) -> Result<(Selected, Option<String>), Refusal> {
-        let (now, cohort) = self.select_tag(request)?;
-        match now {
+        let mut cohort = self.cohort(request)?;
+        match self.query_landing(self.channel, &mut cohort)? {
             Some(selected) if selected.tag == *staged => Ok((selected, cohort)),
-            Some(now) if now.tag > *staged => Err(Refusal::Superseded {
-                staged: staged.clone(),
-                now: now.tag,
-            }),
-            now => Err(Refusal::Withdrawn {
-                staged: staged.clone(),
-                now: now.map(|selected| selected.tag),
-            }),
+            now => Err(replaced(staged, now.map(|selected| selected.tag))),
         }
     }
 
@@ -867,16 +959,14 @@ impl Updater {
         if !receipt.matches(candidate) {
             return Ok(false);
         }
-        let Ok(file) = open_regular(&dir.join(&candidate.artifact.name)) else {
-            return Ok(false);
-        };
-        Ok(candidate.artifact.is(measure(&file).map_err(storage)?))
+        candidate.artifact.is_at(&staged(dir, &candidate.artifact))
     }
 
     fn download(
         &self,
         candidate: &Candidate,
-        dir: &Path,
+        target: &Path,
+        room: Room,
         mut progress: impl FnMut(Option<u8>) -> ControlFlow<()>,
     ) -> Result<(), Refusal> {
         let reported = Cell::new(0_u8);
@@ -896,26 +986,30 @@ impl Updater {
             unreachable!("sources always contains GitHub");
         };
         let mirror = rest.first();
-        let mut try_mirror = |primary_eta_us: Option<u128>,
-                              progress: &mut _|
-         -> Result<bool, TransportError> {
-            let Some(mirror) = mirror else {
-                return Ok(false);
+        let mut try_mirror =
+            |primary_eta_us: Option<u128>, progress: &mut _| -> Result<bool, TransportError> {
+                let Some(mirror) = mirror else {
+                    return Ok(false);
+                };
+                let before = reported.get();
+                let result = self.try_faster_source(
+                    mirror,
+                    &candidate.artifact,
+                    target,
+                    primary_eta_us,
+                    progress,
+                );
+                if !matches!(result, Ok(true)) {
+                    reported.set(before);
+                }
+                result
             };
-            let before = reported.get();
-            let result =
-                self.try_faster_source(mirror, &candidate.artifact, dir, primary_eta_us, progress);
-            if !matches!(result, Ok(true)) {
-                reported.set(before);
-            }
-            result
-        };
-        let pace = if mirror.is_some() {
+        let pace = if mirror.is_some() && room == Room::ForTwo {
             Pace::primary(&mut try_mirror)
         } else {
             Pace::Unlimited
         };
-        let result = self.download_from(primary, &candidate.artifact, dir, pace, &mut progress);
+        let result = self.download_from(primary, &candidate.artifact, target, pace, &mut progress);
         match result {
             Err(Refusal::Unavailable(first)) => {
                 let Some(mirror) = mirror else {
@@ -924,7 +1018,7 @@ impl Updater {
                 match self.download_from(
                     mirror,
                     &candidate.artifact,
-                    dir,
+                    target,
                     Pace::Unlimited,
                     &mut progress,
                 ) {
@@ -942,14 +1036,14 @@ impl Updater {
         &self,
         source: &Source,
         asset: &Asset,
-        dir: &Path,
+        target: &Path,
         pace: Pace<'_, P>,
         progress: &mut P,
     ) -> Result<(), Refusal>
     where
         P: FnMut(Option<u8>) -> ControlFlow<()>,
     {
-        let partial = dir.join(format!("{}.partial", asset.name));
+        let partial = beside(target, "partial");
         let file = File::create_new(&partial).map_err(storage)?;
         let mut sink = HashingWriter::new(file);
         let result = self.transport.download(
@@ -970,8 +1064,8 @@ impl Updater {
             Ok(DownloadOutcome::Completed) if asset.is((asset.size, sha256, sha512)) => {
                 crate::sync_file(&file).map_err(storage)?;
                 drop(file);
-                fs::rename(&partial, dir.join(&asset.name)).map_err(storage)?;
-                return sync_dir(dir);
+                fs::rename(&partial, target).map_err(storage)?;
+                return sync_dir(folder(target));
             }
             Ok(DownloadOutcome::Completed) => {
                 Refusal::Integrity("the installer differs from the authenticated digests".into())
@@ -991,14 +1085,14 @@ impl Updater {
         &self,
         source: &Source,
         asset: &Asset,
-        dir: &Path,
+        target: &Path,
         primary_eta_us: Option<u128>,
         progress: &mut P,
     ) -> Result<bool, TransportError>
     where
         P: FnMut(Option<u8>) -> ControlFlow<()>,
     {
-        let partial = dir.join(format!("{}.mirror.partial", asset.name));
+        let partial = beside(target, "mirror.partial");
         let Ok(file) = File::create_new(&partial) else {
             return Ok(false);
         };
@@ -1016,9 +1110,9 @@ impl Updater {
             Ok(DownloadOutcome::Completed) if asset.is((asset.size, sha256, sha512)) => {
                 let synced = crate::sync_file(&file);
                 drop(file);
-                let staged = synced.and_then(|()| fs::rename(&partial, dir.join(&asset.name)));
+                let staged = synced.and_then(|()| fs::rename(&partial, target));
                 match staged {
-                    Ok(()) => sync_dir(dir)
+                    Ok(()) => sync_dir(folder(target))
                         .map(|()| true)
                         .map_err(|error| TransportError::Sink(error.to_string())),
                     Err(error) => {
@@ -1048,7 +1142,7 @@ impl Updater {
         verifier: &dyn PublisherVerifier,
     ) -> Result<Sealed, Refusal> {
         let asset = &candidate.artifact;
-        let artifact_path = dir.join(&asset.name);
+        let artifact_path = staged(dir, asset);
         let file = open_regular(&artifact_path)
             .map_err(|error| Refusal::Integrity(format!("staged installer: {error}")))?;
         // Windows: the read-only share mode already denies writers, renames and
@@ -1157,14 +1251,6 @@ fn first_reachable<T>(
     Err(Refusal::Unavailable(failures.join("; ")))
 }
 
-/// Next releases carry a prefix on GitHub, so they never look like Stable ones.
-fn github_tag(tag: &ReleaseTag) -> String {
-    match tag.channel() {
-        Channel::Stable => tag.to_string(),
-        Channel::Nightly => format!("next-{tag}"),
-    }
-}
-
 /// `major.minor.build` of the running Windows or the Darwin version of the
 /// running macOS, as electron-updater compares them (`os.release()`).
 fn system_version() -> Option<[u64; 3]> {
@@ -1220,8 +1306,11 @@ fn system_version() -> Option<[u64; 3]> {
 
 impl Target {
     pub(crate) fn supported(self) -> Result<(), Refusal> {
-        self.feed(&ReleaseTag::parse_tag("v0.0.1").expect("static tag"))
-            .map(drop)
+        self.feed(
+            &ReleaseTag::parse_tag("v0.0.1").expect("static tag"),
+            Channel::Stable,
+        )
+        .map(drop)
     }
 }
 
@@ -1250,7 +1339,7 @@ struct AuthenticAsset {
 impl ReleaseRecord {
     /// The record as Landing relays it, held to the same checks as GitHub's own.
     fn relayed(selected: &Selected, endpoints: &Endpoints) -> Self {
-        let tag_name = github_tag(&selected.tag);
+        let tag_name = selected.tag.to_string();
         let assets = selected
             .relayed
             .iter()
@@ -1391,8 +1480,10 @@ fn parse_feed(
             "path" => set_once(&mut path, value),
             "sha512" => set_once(&mut sha512, value),
             "releaseDate" => set_once(&mut release_date, value),
-            // The Darwin version on macOS. Only the feeds of Stable may carry it.
-            "minimumSystemVersion" if metadata.starts_with("latest-") => {
+            // EVB Viewer uses the Darwin version on Mac and the Windows build on PC.
+            "minimumSystemVersion"
+                if metadata.starts_with("latest-") || metadata.starts_with("native-nightly-") =>
+            {
                 set_once(&mut minimum, value)
             }
             "files" if value.is_empty() && !saw_files => {
@@ -1550,6 +1641,19 @@ fn cohort_from_set_cookie(header: &str) -> Option<String> {
     is_cohort(value).then(|| value.to_owned())
 }
 
+fn replaced(staged: &ReleaseTag, now: Option<ReleaseTag>) -> Refusal {
+    match now {
+        Some(now) if now > *staged => Refusal::Superseded {
+            staged: staged.clone(),
+            now,
+        },
+        now => Refusal::Withdrawn {
+            staged: staged.clone(),
+            now,
+        },
+    }
+}
+
 fn unavailable(error: TransportError) -> Refusal {
     Refusal::Unavailable(error.to_string())
 }
@@ -1686,20 +1790,132 @@ fn read_receipt(dir: &Path) -> Result<Option<Receipt>, Refusal> {
     Ok(Some(receipt))
 }
 
+/// Where the copy of `asset` in `dir` belongs.
+fn staged(dir: &Path, asset: &Asset) -> PathBuf {
+    if asset.name.ends_with(".exe") {
+        dir.join(staged_setup(&asset.sha256))
+    } else {
+        dir.join(&asset.name)
+    }
+}
+
+/// The name of a staged setup for Windows. Windows can start one from the stage long after
+/// it was put there, with the arguments of its time, and also by a short name. So the name
+/// says which bytes it has: no other release takes it, whether the setup is still there or
+/// not. The digest comes first because a short name keeps only the start. It is no longer
+/// than the name in any release, because the path has to fit into the command of a repair.
+pub fn staged_setup(sha256: &[u8; 32]) -> String {
+    format!("{}{SETUP}", &hex(sha256)[..DIGITS])
+}
+
+/// Whether the stage gives an installer or a part of one this name. Versions up to 0.2.0
+/// keep the one that it has in the release.
+fn names_artifact(name: &str) -> bool {
+    let digits = name.bytes().take_while(u8::is_ascii_hexdigit).count();
+    name.starts_with(ARTIFACT_PREFIX) || (digits == DIGITS && name[digits..].starts_with(SETUP))
+}
+
+fn beside(target: &Path, ending: &str) -> PathBuf {
+    let mut name = target.as_os_str().to_owned();
+    name.push(".");
+    name.push(ending);
+    name.into()
+}
+
+fn folder(target: &Path) -> &Path {
+    target.parent().expect("a file in the stage")
+}
+
+/// The installers that an unfinished setup still needs.
+fn awaited_setups() -> io::Result<Vec<PathBuf>> {
+    #[cfg(feature = "fixture")]
+    if let Some(awaited) = crate::fixture::awaited_setups() {
+        return awaited;
+    }
+    #[cfg(windows)]
+    return crate::windows::successor::awaited_setups();
+    #[cfg(not(windows))]
+    Ok(Vec::new())
+}
+
+/// How many copies of the installer the disk takes at the same time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Room {
+    ForOne,
+    ForTwo,
+}
+
+/// As long as nobody can say which installers are awaited, every one stays, and each
+/// release adds another. The disk must not fill up with them. `kept` comes from the
+/// cleaning itself, because a second question can have another answer.
+fn room(dir: &Path, size: u64, kept: Option<Unknown>) -> Result<Room, Refusal> {
+    const SPARE: u64 = 2 * 1024 * 1024 * 1024;
+    let Some(Unknown(reason)) = kept else {
+        return Ok(Room::ForTwo);
+    };
+    let free = free_space(dir).map_err(storage)?;
+    let one = size.saturating_add(SPARE);
+    if free < one {
+        return Err(Refusal::Storage(format!(
+            "old installers have to stay ({reason}), and the disk has only {free} bytes left"
+        )));
+    }
+    Ok(if free < one.saturating_add(size) {
+        Room::ForOne
+    } else {
+        Room::ForTwo
+    })
+}
+
+fn free_space(dir: &Path) -> io::Result<u64> {
+    #[cfg(feature = "fixture")]
+    if let Some(free) = crate::fixture::free_space() {
+        return Ok(free);
+    }
+    #[cfg(windows)]
+    return crate::windows::free_space(dir);
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Why nobody can say which installers are awaited, so that some may stay for nothing.
+struct Unknown(String);
+
 /// Removes only what the selector writes. The lock file stays with its holder.
-fn clear_stage(dir: &Path) -> Result<(), Refusal> {
+fn clear_stage(dir: &Path) -> Result<Option<Unknown>, Refusal> {
+    clear_stage_except(dir, awaited_setups())
+}
+
+/// A setup that was cut off runs again from here at the next sign-in, so its file
+/// stays until then. If nobody can say which one that is, every installer stays.
+fn clear_stage_except(
+    dir: &Path,
+    awaited: io::Result<Vec<PathBuf>>,
+) -> Result<Option<Unknown>, Refusal> {
+    // Windows can start it by its short name.
+    let real = |path: &Path| match fs::canonicalize(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        path => path.map(Some),
+    };
+    let awaited = awaited.and_then(|setups| {
+        let setups = setups.iter().filter_map(|setup| real(setup).transpose());
+        setups.collect::<io::Result<Vec<_>>>()
+    });
+    let mut unknown = awaited.as_ref().err().map(|why| Unknown(why.to_string()));
     let entries = match fs::read_dir(dir) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(unknown),
         entries => entries.map_err(storage)?,
     };
     for entry in entries {
         let entry = entry.map_err(storage)?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let owned = name.starts_with(ARTIFACT_PREFIX)
-            || name == RECEIPT
-            || name == format!("{RECEIPT}.partial")
-            || name == SCRATCH;
+        let artifact = names_artifact(&name);
+        let owned =
+            artifact || name == RECEIPT || name == format!("{RECEIPT}.partial") || name == SCRATCH;
         if !owned {
             continue;
         }
@@ -1707,11 +1923,26 @@ fn clear_stage(dir: &Path) -> Result<(), Refusal> {
         // file_type() does not follow symlinks, so a planted link is unlinked, not followed.
         if entry.file_type().map_err(storage)?.is_dir() {
             fs::remove_dir_all(&path).map_err(storage)?;
-        } else {
+            continue;
+        }
+        let stays = artifact
+            && match &awaited {
+                Ok(setups) => match real(&path) {
+                    Ok(path) => path.is_some_and(|path| setups.contains(&path)),
+                    Err(_) if setups.is_empty() => false,
+                    Err(why) => {
+                        unknown.get_or_insert(Unknown(why.to_string()));
+                        true
+                    }
+                },
+                Err(_) => path.extension().is_some_and(|extension| extension == "exe"),
+            };
+        if !stays {
             fs::remove_file(&path).map_err(storage)?;
         }
     }
-    sync_dir(dir)
+    sync_dir(dir)?;
+    Ok(unknown)
 }
 
 /// Opens a staged file for reading. On Windows the handle shares read access
@@ -1878,7 +2109,7 @@ releaseDate: '2026-12-19T13:32:32.386Z'
     }
 
     #[test]
-    fn the_oldest_system_is_read_from_the_stable_feeds_only() {
+    fn the_oldest_system_is_read_from_viewer_feeds_only() {
         let tag = ReleaseTag::parse_tag("v0.1.638").unwrap();
         let digest = base64::engine::general_purpose::STANDARD.encode([7_u8; 64]);
         let name = "EVB-Viewer-0.1.638-x64-setup.exe";
@@ -1897,6 +2128,7 @@ releaseDate: '2026-12-19T13:32:32.386Z'
         for invalid in ["10.0", "10.0.17134.1", "10.0.x", "''"] {
             assert!(parse("latest-win-x64.yml", invalid).is_err(), "{invalid}");
         }
+        assert!(parse("native-nightly-win-x64.yml", "10.0.17134").is_ok());
         assert!(parse("next-win-x64.yml", "10.0.17134").is_err());
         assert!(parse("next-mac.yml", "23.0.0").is_err());
         // macOS 14 is Darwin 23.
@@ -1927,5 +2159,62 @@ releaseDate: '2026-12-19T13:32:32.386Z'
         );
         assert_eq!(cohort_from_set_cookie("other=1"), None);
         assert!(!is_cohort("a b"));
+    }
+
+    #[test]
+    fn the_stage_owns_installers_with_and_without_a_digest() {
+        for (name, ours) in [
+            ("EVB-Viewer-0.2.0-x64-setup.exe", true),
+            ("0123456789abcdef-EVB-setup.exe", true),
+            ("0123456789abcdef-EVB-setup.exe.partial", true),
+            ("0123456789abcdef-EVB-setup.exe.mirror.partial", true),
+            ("0123456789abcde-EVB-setup.exe", false),
+            ("0123456789abcdef-another-setup.exe", false),
+            ("0123456789abcdef", false),
+            ("é-EVB-setup.exe", false),
+        ] {
+            assert_eq!(names_artifact(name), ours, "{name}");
+        }
+        // A path that had room for the setup of a release has room for this name.
+        let shortest = "EVB-Viewer-0.2.1-x64-setup.exe";
+        assert!(staged_setup(&[0; 32]).len() <= shortest.len());
+    }
+
+    #[test]
+    fn a_setup_that_runs_again_at_the_next_sign_in_stays_staged() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let [awaited, newer] = [
+            "EVB-Viewer-0.2.1-x64-setup.exe",
+            "0123456789abcdef-EVB-setup.exe",
+        ]
+        .map(|name| dir.join(name));
+        let rest = ["0123456789abcdef-EVB-setup.exe.partial", RECEIPT];
+        let fill = || {
+            for path in [&awaited, &newer] {
+                fs::write(path, "setup").unwrap();
+            }
+            for name in rest {
+                fs::write(dir.join(name), "{}").unwrap();
+            }
+        };
+        let gone = || rest.iter().all(|name| !dir.join(name).exists());
+
+        // The next release was asked for and did not arrive.
+        fill();
+        let kept =
+            clear_stage_except(dir, Ok(vec![awaited.clone(), dir.join("gone.exe")])).unwrap();
+        assert!(kept.is_none());
+        assert!(awaited.exists() && !newer.exists() && gone());
+        // Nobody can say which file it is: the entries or the path cannot be read.
+        let unreadable = Ok(vec![PathBuf::from("a\0b")]);
+        for unknown in [Err(io::Error::other("unreadable")), unreadable] {
+            fill();
+            assert!(clear_stage_except(dir, unknown).unwrap().is_some());
+            assert!(awaited.exists() && newer.exists() && gone());
+        }
+        // Once nothing starts it any more it goes like any other.
+        clear_stage_except(dir, Ok(Vec::new())).unwrap();
+        assert!(!awaited.exists() && !newer.exists());
     }
 }

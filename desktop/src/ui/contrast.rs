@@ -2,7 +2,7 @@
 //! on, its few colours replace both of the app's palettes, as `forced-colors` does in Stable.
 //! [`palette`] is the one place that chooses a palette; pages keep their own colours.
 use super::tokens::{DARK, LIGHT, Palette};
-use gpui::{App, Hsla, rgba};
+use gpui::{App, HighlightStyle, Hsla, rgba};
 use std::cell::Cell;
 
 /// The colours a contrast theme sets, as 0xRRGGBBAA.
@@ -27,6 +27,21 @@ pub fn palette(dark: bool) -> Palette {
         Some(colors) => colors.palette(),
         None if dark => DARK,
         None => LIGHT,
+    }
+}
+
+/// A translucent match can obscure the selected caption's accent ink.
+pub fn search_match(dark: bool) -> HighlightStyle {
+    let palette = palette(dark);
+    let (ink, fill) = if active() || dark {
+        (Some(rgba(palette.primary_fg).into()), palette.primary)
+    } else {
+        (None, palette.search_highlight_bg)
+    };
+    HighlightStyle {
+        color: ink,
+        background_color: Some(rgba(fill).into()),
+        ..Default::default()
     }
 }
 
@@ -92,7 +107,7 @@ fn luminance(color: u32) -> f32 {
 }
 
 /// WCAG's contrast ratio of two opaque colours.
-fn ratio(a: u32, b: u32) -> f32 {
+pub(super) fn ratio(a: u32, b: u32) -> f32 {
     let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
     a.max(b) / a.min(b)
 }
@@ -128,9 +143,22 @@ impl SystemColors {
         let Self {
             window, text, gray, ..
         } = self;
+        // What is on also gets a frame (`ui::state`).
+        let (pointed, pressed, on, on_pointed) = (
+            self.tint(0.08),
+            self.tint(0.24),
+            self.tint(0.12),
+            self.tint(0.16),
+        );
+        // Inside a row that shows one of those itself.
+        let (row_pointed, row_pressed) = (self.tint(0.2), self.tint(0.28));
         let (hover, selected, strong) = (self.tint(0.08), self.tint(0.12), self.tint(0.3));
-        // A person may choose a highlight that only works as a fill. It is also an ink here.
-        let (accent, on_accent) = if ratio(self.highlight, selected) >= 4.5 {
+        // A person may choose a highlight that only works as a fill. It is also an ink here,
+        // including over every bar, strip and raised state fill.
+        let (accent, on_accent) = if [window, pointed, pressed, on, on_pointed]
+            .into_iter()
+            .all(|surface| ratio(self.highlight, surface) >= 4.5)
+        {
             (self.highlight, ink_on(self.highlight, self.highlight_text))
         } else {
             (text, ink_on(text, window))
@@ -153,6 +181,7 @@ impl SystemColors {
             border_accented: text,
             border_inverted: text,
             warning: text,
+            warning_ink: text,
             error: text,
             info: text,
             success: text,
@@ -179,6 +208,22 @@ impl SystemColors {
             toolbar_control_active_hover_bg: selected,
             control_active_bg: selected,
             control_active_hover_bg: selected,
+            state_bar_hover: pointed,
+            state_bar_pressed: pressed,
+            state_bar_on: on,
+            state_bar_on_hover: on_pointed,
+            state_strip_hover: pointed,
+            state_strip_pressed: pressed,
+            state_strip_on: on,
+            state_strip_on_hover: on_pointed,
+            state_raised_hover: pointed,
+            state_raised_pressed: pressed,
+            state_raised_on: on,
+            state_raised_on_hover: on_pointed,
+            state_row_hover: row_pointed,
+            state_row_pressed: row_pressed,
+            state_row_on: on,
+            state_row_on_hover: on_pointed,
             sidebar_bg: window,
             sidebar_border: text,
             sidebar_control_hover_bg: hover,
@@ -285,8 +330,9 @@ pub(crate) mod tests {
 
     pub(crate) const AQUATIC: SystemColors =
         theme(0x202020ff, 0xffffffff, 0xa6a6a6ff, 0x8ee3f0ff, 0x263b50ff);
-    /// The themes Windows 11 comes with, one whose highlight is no ink, and two with a grey one.
-    const THEMES: [SystemColors; 7] = [
+    /// The themes Windows 11 comes with, one whose highlight is no ink, two with a grey one,
+    /// and a light theme whose highlight clears `pressed` (0.24) but fails `row_pressed` (0.28).
+    pub(crate) const THEMES: [SystemColors; 8] = [
         AQUATIC,
         theme(0xfffaefff, 0x3d3d3dff, 0x676767ff, 0x903909ff, 0xfff5e3ff),
         theme(0x2d3236ff, 0xffffffff, 0xa6a6a6ff, 0xa1bfdeff, 0x212d3bff),
@@ -294,6 +340,7 @@ pub(crate) mod tests {
         theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0x000080ff, 0xffffffff),
         theme(0x000000ff, 0xffffffff, 0xa6a6a6ff, 0xa0a0a0ff, 0xffffffff),
         theme(0xffffffff, 0x000000ff, 0x595959ff, 0x606060ff, 0x000000ff),
+        theme(0xffffffff, 0x000000ff, 0x595959ff, 0x505050ff, 0xffffffff),
     ];
 
     fn hex(color: Hsla) -> u32 {
@@ -358,10 +405,24 @@ pub(crate) mod tests {
                 p.chrome_hover,
                 p.toolbar_control_active_bg,
                 p.bg_accented,
+                p.state_bar_hover,
+                p.state_bar_pressed,
+                p.state_bar_on,
+                p.state_bar_on_hover,
+                p.state_row_hover,
+                p.state_row_pressed,
             ] {
                 assert!(ratio(p.text, surface) >= 4.5, "text of {colors:x?}");
             }
-            for surface in [p.bg, p.chrome_hover, p.toolbar_control_active_bg] {
+            for surface in [
+                p.bg,
+                p.chrome_hover,
+                p.toolbar_control_active_bg,
+                p.state_bar_hover,
+                p.state_bar_pressed,
+                p.state_bar_on,
+                p.state_bar_on_hover,
+            ] {
                 assert!(ratio(p.primary, surface) >= 4.5, "accent of {colors:x?}");
             }
             // Filled controls: the main button, and one filled with a status colour.

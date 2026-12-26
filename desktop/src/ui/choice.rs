@@ -7,6 +7,7 @@
 
 use super::tokens;
 use crate::shell::{settings::Settings, theme::Theme};
+use crate::ui::ControlStates as _;
 use accesskit::Toggled;
 use gpui::{
     App, BoxShadow, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -86,29 +87,21 @@ impl Badge {
         self.size = size;
         self
     }
-}
 
-impl RenderOnce for Badge {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (dark, scale) = cx
-            .try_global::<Settings>()
-            .map_or((false, 1.0), |settings| {
-                (settings.active.dark, settings.active.scale())
-            });
+    pub(super) fn colors(&self, dark: bool) -> (Hsla, Hsla, Hsla) {
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
-        let s = |v: f32| px(v * scale);
 
         let tone_color: Hsla = match self.tone {
             BadgeTone::Primary => theme.primary,
             BadgeTone::Neutral => theme.text,
             BadgeTone::Success => theme.success,
             BadgeTone::Info => theme.info,
-            BadgeTone::Warning => rgba(palette.warning).into(),
+            BadgeTone::Warning => theme.warning,
             BadgeTone::Error => theme.error,
         };
 
-        let (bg, fg, border): (Hsla, Hsla, Hsla) = if self.tone == BadgeTone::Neutral {
+        if self.tone == BadgeTone::Neutral {
             match self.variant {
                 BadgeVariant::Solid => (
                     rgba(palette.bg_inverted).into(),
@@ -133,16 +126,28 @@ impl RenderOnce for Badge {
                 ),
                 BadgeVariant::Soft => (
                     tone_color.opacity(0.10),
-                    tone_color,
+                    theme.text,
                     gpui::transparent_black(),
                 ),
                 BadgeVariant::Subtle => (
                     tone_color.opacity(0.10),
-                    tone_color,
+                    theme.text,
                     tone_color.opacity(0.25),
                 ),
             }
-        };
+        }
+    }
+}
+
+impl RenderOnce for Badge {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (dark, scale) = cx
+            .try_global::<Settings>()
+            .map_or((false, 1.0), |settings| {
+                (settings.active.dark, settings.active.scale())
+            });
+        let (bg, fg, border) = self.colors(dark);
+        let s = |v: f32| px(v * scale);
 
         let (py, px_pad, radius, font_size) = match self.size {
             BadgeSize::Xs => (
@@ -430,12 +435,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
         let s = |v: f32| px(v * scale);
 
         let field_border: Hsla = rgba(palette.field_border).into();
-        let selected_bg: Hsla = rgba(palette.choice_selected_bg).into();
-        let selected_border: Hsla = rgba(palette.choice_selected_border).into();
-        let hover_bg: Hsla = match self.variant {
-            RadioCardVariant::Table => rgba(palette.toolbar_control_hover_bg).into(),
-            RadioCardVariant::Card => Hsla::from(rgba(palette.bg_elevated)).opacity(0.5),
-        };
         let group_disabled = self.disabled;
         let selected_ix = self
             .selected
@@ -507,11 +506,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
 
             let (bg, border) = if is_selected {
                 (
-                    selected_bg,
+                    theme.raised.on,
                     if is_table {
                         field_border
                     } else {
-                        selected_border
+                        theme.primary
                     },
                 )
             } else {
@@ -584,13 +583,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 })
                 .when(!is_table, |el| el.rounded(s(tokens::RADIUS_2XL)))
                 .when(item_disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
-                .when(!item_disabled && !is_selected, |el| {
-                    let hover_border = if is_table {
-                        field_border
-                    } else {
-                        theme.strong_border
-                    };
-                    el.hover(move |st| st.bg(hover_bg).border_color(hover_border))
+                // Its own ink: the card holds more than its title.
+                .when(!item_disabled, |el| {
+                    el.control_states(theme.raised, is_selected)
+                        .text_color(theme.text)
                 })
                 .when(focused && !item_disabled, |el| {
                     el.shadow(vec![
@@ -833,7 +829,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
 
 type Press = Box<dyn Fn(&mut Window, &mut App)>;
 
-/// A wrapping ghost button with Stable's inset leading accent when selected.
+/// A wrapping choice row that shows selection with the raised `on` state fill.
 /// Pass it to a RadioGroup to display the same option as a labelled radio.
 #[derive(IntoElement)]
 pub struct ChoiceRow {
@@ -889,7 +885,7 @@ impl RenderOnce for ChoiceRow {
         let scale = cx.global::<Settings>().active.scale();
         let pad = |size: f32| px(size * scale);
         let theme = cx.theme();
-        let colors = crate::ui::contrast::palette(theme.is_dark());
+        let states = Theme::new(theme.is_dark()).raised;
         let label = self.label.clone();
         let selected = self.selected;
         let active = self.keyboard_focus;
@@ -902,17 +898,8 @@ impl RenderOnce for ChoiceRow {
             .line_height(relative(tokens::LINE_HEIGHT_SM))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.foreground)
-            .when_else(
-                selected,
-                |row| {
-                    row.bg(rgba(colors.control_active_bg))
-                        .text_color(theme.primary)
-                        .border_l(pad(tokens::DROP_INDICATOR_HEIGHT))
-                        .border_color(theme.primary)
-                        .pl(pad(tokens::SPACE_6XL - tokens::DROP_INDICATOR_HEIGHT))
-                },
-                |row| row.hover(move |s| s.bg(rgba(colors.chrome_hover))),
-            )
+            .when(selected, |row| row.font_weight(FontWeight::SEMIBOLD))
+            .control_states(states, selected)
             .when(active, |row| row.aria_active_descendant())
             .when(focused, |row| {
                 // Reserve the outline inside the padding so focus cannot reflow the label.
@@ -1133,8 +1120,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn keyboard_outline_is_opt_in_and_click_restores_the_leading_accent(cx: &mut TestAppContext) {
-        use gpui::{Edges, ScaledPixels, VisualTestContext};
+    fn keyboard_outline_is_opt_in_and_click_clears_it(cx: &mut TestAppContext) {
+        use crate::shell::theme::Theme;
+        use gpui::{Background, Edges, ScaledPixels, VisualTestContext};
         use gpui_component::ActiveTheme;
 
         cx.update(|cx| {
@@ -1153,22 +1141,36 @@ mod tests {
                 window.draw(cx).clear(cx);
                 let scale = window.scale_factor();
                 let width = ScaledPixels(2. * scale);
-                let accent = Edges {
-                    left: width,
-                    ..Default::default()
-                };
-                for (bounds, widths) in [
-                    (active, if keyboard { Edges::all(width) } else { accent }),
-                    (other, accent),
-                ] {
+                let states = Theme::new(cx.theme().is_dark()).raised;
+                let active_fill: Background =
+                    if keyboard { states.on } else { states.on_hover }.into();
+                let other_fill: Background = states.on.into();
+                let quads = window.painted_quads();
+                for (bounds, fill, outlined) in
+                    [(active, active_fill, keyboard), (other, other_fill, false)]
+                {
+                    let scaled = bounds.scale(scale);
                     assert!(
-                        window.painted_quads().iter().any(|quad| {
-                            quad.bounds == bounds.scale(scale)
-                                && quad.border_color == cx.theme().primary
-                                && quad.border_widths == widths
+                        quads.iter().any(|quad| {
+                            quad.bounds == scaled
+                                && quad.background == fill
+                                && quad.border_widths == Edges::default()
                         }),
-                        "expected {widths:?} at {bounds:?}"
+                        "expected state fill {fill:?} at {bounds:?}"
                     );
+                    let border_quad = quads.iter().find(|quad| {
+                        quad.bounds == scaled && quad.border_widths != Edges::default()
+                    });
+                    if outlined {
+                        let quad = border_quad.expect("missing keyboard outline quad");
+                        assert_eq!(quad.border_color, cx.theme().primary);
+                        assert_eq!(quad.border_widths, Edges::all(width));
+                    } else {
+                        assert!(
+                            border_quad.is_none(),
+                            "expected no border quad at {bounds:?}, got {border_quad:?}"
+                        );
+                    }
                 }
             });
         };

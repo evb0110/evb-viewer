@@ -115,7 +115,7 @@ fn a_full_disk_under_the_store_names_the_folder_of_the_app() {
 }
 
 #[test]
-fn only_a_real_refusal_of_the_disk_names_a_full_temporary_folder() {
+fn unlocated_engine_disk_full_does_not_name_a_volume() {
     let folder = std::env::temp_dir();
     #[cfg(unix)]
     let full = [libc::ENOSPC, libc::EDQUOT];
@@ -123,10 +123,9 @@ fn only_a_real_refusal_of_the_disk_names_a_full_temporary_folder() {
     let full = [112, 1295];
     for number in full {
         let refused = Error::new("io", std::io::Error::from_raw_os_error(number));
-        assert_eq!(
-            name_full_disk(refused, &folder, 0).user_reason,
-            Some(crate::engine::UserReason::TemporaryDiskFull(folder.clone()))
-        );
+        let error = name_full_disk(refused, &folder, 0);
+        assert_eq!(error.code, "disk-full");
+        assert_eq!(error.user_reason, None);
     }
     // A broken annotation on a nearly full disk keeps its own error.
     for failed in [
@@ -627,7 +626,7 @@ fn saved_changes_hide_their_object_and_new_ones_paint_over_it() {
     assert_eq!(edits.displays(None, &|_| true).count(), 0);
     let icons = |edits: &PilotEdit| {
         edits
-            .note_icons()
+            .note_icons_on(0)
             .map(|e| e.identity.id.clone())
             .collect::<Vec<_>>()
     };
@@ -2627,8 +2626,214 @@ pub(super) fn draw_during_a_save(edits: &PilotEdit, page_index: u32, page: PageB
     let mut note = NoteDraft::sticky(page_index, page, [80., 500.], "#ffd400").unwrap();
     note.text = "Drawn during the Save".into();
     drawn.accept_sticky(note).unwrap();
-    assert!(during.update(drawn, Default::default()));
+    assert!(during.update(drawn, Default::default()).1);
     assert!(during.write());
+}
+
+/// Reading the pages can fail after the directory has opened. A later start needs both drafts intact.
+#[test]
+fn a_save_draft_waits_for_its_pages_before_replacing_the_previous_draft() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+    let page = PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    draw_during_a_save(&edits, 1, page);
+    let id = edits.directory_id().unwrap();
+    let (earlier, side) = {
+        let slot = edits.document.directory.lock().unwrap();
+        let directory = slot.as_ref().unwrap();
+        (
+            directory.path(directory.snapshot().drafts.as_ref().unwrap()),
+            directory.path("drafts-meanwhile-1.json"),
+        )
+    };
+    drop(edits);
+    let bytes = |path: &Path| std::fs::read(path).unwrap();
+    let before = [bytes(&earlier), bytes(&side)];
+    let open = || DocumentDirectory::open(&store, &id).unwrap();
+    assert!(PilotEdit::recover(source.clone(), &store, open(), "tab", |_| None).is_err());
+    assert_eq!([bytes(&earlier), bytes(&side)], before);
+    for _ in 0..2 {
+        let (edits, _) =
+            PilotEdit::recover(source.clone(), &store, open(), "tab", |_| Some(page)).unwrap();
+        assert_eq!(edits.pending().count(), 2);
+        assert!(!earlier.exists() && !side.exists());
+    }
+}
+
+/// The note damaged in the combined file still has its earlier text in the standalone draft.
+struct PartialSave {
+    source: PathBuf,
+    store: Store,
+    page: PageBox,
+    id: String,
+    earlier: PathBuf,
+    side: PathBuf,
+}
+
+impl PartialSave {
+    fn new(root: &Path) -> Self {
+        let (source, store, edits) = with_stored_note(root, Copy::Absent);
+        let page = PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        draw_during_a_save(&edits, 1, page);
+        let id = edits.directory_id().unwrap();
+        let (dir, earlier) = {
+            let slot = edits.document.directory.lock().unwrap();
+            let directory = slot.as_ref().unwrap();
+            (
+                directory.path(""),
+                directory.snapshot().drafts.clone().unwrap(),
+            )
+        };
+        drop(edits);
+        let side = "drafts-meanwhile-1.json";
+        let mut record: Value =
+            serde_json::from_slice(&std::fs::read(dir.join(side)).unwrap()).unwrap();
+        let notes = record["1"]["annotationRecovery"]["payload"]["entities"]
+            .as_array_mut()
+            .unwrap();
+        let note = notes
+            .iter_mut()
+            .find(|note| note["contents"] == "Mine")
+            .unwrap();
+        *note = Value::Null;
+        let damaged = serde_json::to_vec(&record).unwrap();
+        std::fs::write(dir.join(side), &damaged).unwrap();
+
+        Self {
+            source,
+            store,
+            page,
+            id,
+            earlier: dir.join(earlier),
+            side: dir.join(side),
+        }
+    }
+
+    fn recover(&self) -> Result<PilotEdit, Unrecovered> {
+        let directory = DocumentDirectory::open(&self.store, &self.id).unwrap();
+        PilotEdit::recover(self.source.clone(), &self.store, directory, "tab", |_| {
+            Some(self.page)
+        })
+        .map(|(edits, _)| edits)
+    }
+
+    fn copy(&self, path: &Path) -> PathBuf {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        self.store
+            .root()
+            .join("left-out")
+            .join(format!("{}.{name}", self.id))
+    }
+}
+
+#[test]
+fn partial_recovery_keeps_both_the_earlier_note_and_the_record_of_the_save() {
+    use crate::store::installed::left_out;
+    let root = tempfile::tempdir().unwrap();
+    let case = PartialSave::new(root.path());
+    let intact = std::fs::read(&case.earlier).unwrap();
+    let damaged = std::fs::read(&case.side).unwrap();
+    let edits = case.recover().unwrap();
+    assert!(edits.is_partly_recovered);
+    assert_eq!(edits.pending().count(), 1);
+    assert_eq!(
+        edits.pending().next().unwrap().fields["contents"],
+        "Drawn during the Save"
+    );
+    drop(edits);
+    let earlier = case.copy(&case.earlier);
+    let side = case.copy(&case.side);
+    assert_eq!(std::fs::read(&earlier).unwrap(), intact);
+    assert_eq!(std::fs::read(&side).unwrap(), damaged);
+
+    // A second stop leaves a standalone, still incomplete draft. Close all the startup notices.
+    assert!(case.recover().unwrap().is_partly_recovered);
+    let store = case.store.root();
+    let due = || left_out::untold(store).take_copies(store);
+    let copies = due();
+    assert!(copies.contains(&earlier) && copies.contains(&side));
+    for copy in &copies {
+        left_out::seen(copy).unwrap();
+    }
+    assert!(due().is_empty());
+    let named = left_out::name_again(store, &case.id).unwrap();
+    assert_eq!(
+        named.iter().collect::<BTreeSet<_>>(),
+        copies.iter().collect()
+    );
+    assert_eq!(due().len(), copies.len());
+    assert!(left_out::name_again(store, &case.id).unwrap().is_empty());
+}
+
+#[test]
+fn partial_recovery_reuses_the_same_copies_after_a_failed_commit() {
+    use crate::store::{drill::testing, installed::left_out};
+    let root = tempfile::tempdir().unwrap();
+    let case = PartialSave::new(root.path());
+    let taken = case.copy(&case.side);
+    std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
+    std::fs::write(&taken, b"other work").unwrap();
+    let store = case.store.root();
+    let copies = || {
+        left_out::untold(store)
+            .take_copies(store)
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+    };
+    testing::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
+    let failed = case.recover();
+    testing::clear();
+    assert!(failed.is_err());
+    assert!(case.earlier.exists() && case.side.exists());
+    let before = copies();
+    assert_eq!(before.len(), 3);
+    case.recover().unwrap();
+    assert_eq!(std::fs::read(taken).unwrap(), b"other work");
+    assert_eq!(copies(), before);
+}
+
+#[test]
+fn partial_recovery_reports_a_missing_earlier_draft_and_shows_the_readable_note() {
+    use crate::store::installed::left_out;
+    let root = tempfile::tempdir().unwrap();
+    let case = PartialSave::new(root.path());
+    let damaged = std::fs::read(&case.side).unwrap();
+    std::fs::remove_file(&case.earlier).unwrap();
+    let edits = case.recover().unwrap();
+    assert_eq!(
+        edits.pending().next().unwrap().fields["contents"],
+        "Drawn during the Save"
+    );
+    assert_eq!(std::fs::read(case.copy(&case.side)).unwrap(), damaged);
+    let store = case.store.root();
+    let strings = crate::shell::catalog::Strings::new(0);
+    let mut untold = left_out::untold(store);
+    assert_eq!(untold.take_copies(store), [case.copy(&case.side)]);
+    let notices = untold.notices(store, &strings);
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains(&*case.earlier.to_string_lossy()));
+    untold.told(store).unwrap();
+    assert_eq!(left_out::untold(store).notices(store, &strings).len(), 1);
+}
+
+#[test]
+fn partial_recovery_refuses_an_existing_earlier_draft_it_cannot_read() {
+    let root = tempfile::tempdir().unwrap();
+    let case = PartialSave::new(root.path());
+    let damaged = std::fs::read(&case.side).unwrap();
+    std::fs::remove_file(&case.earlier).unwrap();
+    std::fs::create_dir(&case.earlier).unwrap();
+    assert!(case.recover().is_err());
+    assert!(case.earlier.is_dir());
+    assert_eq!(std::fs::read(&case.side).unwrap(), damaged);
 }
 
 /// The app dies in a Save, and a file with the same size and time takes the place of the opened one. What was
@@ -4201,11 +4406,26 @@ fn deleting_note_with_locked_reply_refuses_whole_batch() {
     edit.update(&parent_id, patch)
         .expect("editing unlocked parent note with a locked reply remains allowed");
 
+    // A partial read also protects unrelated file annotations. Both reasons survive Undo.
+    edit.set_inventory(AnnotationInventory::interrupted(
+        1,
+        InventoryOmission::UnreadablePages,
+    ));
+    assert_eq!(
+        edit.change_selection([(unlocked_id.as_str(), AnnotationEdit::Delete)])
+            .unwrap_err()
+            .user_reason,
+        Some(crate::engine::UserReason::IncompleteThread)
+    );
     // Undo after a page operation restores locked-reply knowledge on the previous side.
     edit.apply_pages_for_test(crate::history::pages::PageMap::identity(1), Vec::new());
     assert!(edit.get(&parent_id).is_none());
     // The synthetic checkpoint has no files on disk. Undo its in-memory history.
     assert!(Arc::make_mut(&mut edit.history).undo());
+    assert_eq!(
+        edit.remove(&unlocked_id).unwrap_err().user_reason,
+        Some(crate::engine::UserReason::IncompleteThread)
+    );
     assert!(
         edit.has_locked_reply_id(&parent_id),
         "undoing a page operation must restore locked-reply refs for the restored side"

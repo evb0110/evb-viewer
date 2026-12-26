@@ -4,11 +4,14 @@
 pub(crate) mod ahead;
 #[cfg(target_os = "macos")]
 mod dock;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod frame_log;
 pub mod grant;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod graphics;
 mod instance;
+pub(crate) mod online;
 pub(crate) mod shutdown;
 pub(crate) mod startup;
 pub(crate) mod update;
@@ -275,8 +278,68 @@ struct Workspace {
     initial_frame: Option<oneshot::Sender<()>>,
     presenting: bool,
     ahead: ahead::Ahead,
+    #[cfg(test)]
+    probe_tracker: std::sync::Arc<(std::sync::Mutex<ProbeState>, std::sync::Condvar)>,
 }
 impl Global for Workspace {}
+
+#[cfg(test)]
+#[derive(Default)]
+struct ProbeState {
+    in_flight: usize,
+    completed: u64,
+}
+
+#[cfg(test)]
+struct ProbeGuard(std::sync::Arc<(std::sync::Mutex<ProbeState>, std::sync::Condvar)>);
+
+#[cfg(test)]
+impl Drop for ProbeGuard {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.0;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.in_flight = state.in_flight.saturating_sub(1);
+        state.completed += 1;
+        cv.notify_all();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn probe_seq_for_test(cx: &App) -> u64 {
+    cx.global::<Workspace>()
+        .probe_tracker
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .completed
+}
+
+#[cfg(test)]
+pub(crate) fn wait_probe_for_test(cx: &App, seen: &mut u64, deadline: std::time::Instant) -> bool {
+    let tracker = cx.global::<Workspace>().probe_tracker.clone();
+    let (lock, cv) = &*tracker;
+    let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if state.completed > *seen {
+        *seen = state.completed;
+        return true;
+    }
+    if state.in_flight == 0 {
+        drop(state);
+        std::thread::yield_now();
+        return std::time::Instant::now() < deadline;
+    }
+    let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+        return false;
+    };
+    let (state, _) = cv
+        .wait_timeout_while(state, remaining, |s| {
+            s.completed == *seen && s.in_flight > 0
+        })
+        .unwrap_or_else(|e| e.into_inner());
+    let progressed = state.completed > *seen || state.in_flight == 0;
+    *seen = state.completed;
+    progressed
+}
 
 #[cfg(test)]
 pub(crate) fn queued_for_test(cx: &App) -> Vec<PathBuf> {
@@ -309,6 +372,8 @@ pub(crate) fn install_test_workspace(cx: &mut App) {
         initial_frame: None,
         presenting: true,
         ahead: Default::default(),
+        #[cfg(test)]
+        probe_tracker: Default::default(),
     });
 }
 
@@ -522,9 +587,26 @@ fn open_granted(
     recent: Option<std::sync::Arc<[crate::workspace::recent::Entry]>>,
 ) -> Result<Opened, Error> {
     let opened = Opened::from_grant(grant.clone(), None, readers, None)
-        .map_err(|error| refused(&grant, error))?;
+        .map_err(|error| classify_open_error(&grant.path, refused(&grant, error)))?;
     opened.prepare_first_page(recent.as_deref().unwrap_or_default());
     Ok(opened)
+}
+
+fn classify_open_error(path: &Path, mut error: Error) -> Error {
+    if matches!(
+        error.code.as_str(),
+        "replaced" | "unverified" | "app-disk-full" | "temporary-disk-full" | "disk-full"
+    ) {
+        return error;
+    }
+    if crate::pilot_edit::is_full_disk(&error.message) {
+        error.code = "disk-full".into();
+        return error;
+    }
+    if online::is_online_only_engine_error(path, &error.code, &error.message) {
+        error.code = "online-only".into();
+    }
+    error
 }
 
 /// The file name and Retry travel with the key. Never translate engine prose.
@@ -532,6 +614,10 @@ pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
     match code {
         "not-found" => "errors.file.openNotFound",
         "permission-denied" => "errors.file.openPermissionDenied",
+        "online-only" => "errors.file.onlineOnly",
+        "app-disk-full" => "errors.disk.appFull",
+        "temporary-disk-full" => "errors.disk.temporaryFull",
+        "disk-full" => "errors.disk.full",
         "file-type" | "invalid-source" => "errors.file.unsupportedFileType",
         "replaced" => "errors.file.replacedAfterExtract",
         "unverified" => "errors.file.extractedUnchecked",
@@ -580,6 +666,16 @@ fn pump(cx: &mut App) {
     for (id, path) in cx.global_mut::<Workspace>().queue.start_probes() {
         let written = cx.global::<Workspace>().queue.written(id);
         let (tx, rx) = oneshot::channel();
+        #[cfg(test)]
+        let probe_guard = {
+            let tracker = cx.global::<Workspace>().probe_tracker.clone();
+            tracker
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .in_flight += 1;
+            ProbeGuard(tracker)
+        };
         let worker = std::thread::Builder::new()
             .name("evb-open-probe".into())
             .spawn(move || {
@@ -587,6 +683,8 @@ fn pump(cx: &mut App) {
                     Some(written) => probe_written(path, &written),
                     None => probe(path),
                 });
+                #[cfg(test)]
+                drop(probe_guard);
             });
         cx.spawn(async move |cx| {
             let result = match worker {
@@ -823,6 +921,12 @@ pub fn run(
         None => None,
     };
     #[cfg(target_os = "macos")]
+    if let Some(log) = &options.log
+        && let Err(error) = frame_log::start(log)
+    {
+        stderr_line!("evb-viewer-next: cannot write the frame log: {error}");
+    }
+    #[cfg(target_os = "macos")]
     match_stable_font_smoothing();
     #[cfg(windows)]
     let driver_failed = graphics::prepare(profile.as_deref(), &settings.active.strings);
@@ -923,6 +1027,8 @@ pub fn run(
             initial_frame: wait.then_some(ready),
             presenting: true,
             ahead: Default::default(),
+            #[cfg(test)]
+            probe_tracker: Default::default(),
         });
         cx.on_window_closed(move |cx, _| {
             if cx.windows().is_empty() && !session::quit_ended(cx) {
@@ -1419,5 +1525,70 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn open_error_classifies_online_only_and_disk_full_without_blaming_local_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cloud.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+
+        let local = classify_open_error(&path, Error::new("permission-denied", "denied"));
+        assert_eq!(local.code, "permission-denied");
+        assert_eq!(
+            open_error_key(&local.code, Some(&path)),
+            "errors.file.openPermissionDenied"
+        );
+
+        let _fake = online::FakeOnline::mark(&path);
+        #[cfg(target_os = "macos")]
+        let recall = std::io::Error::from_raw_os_error(60);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let recall = std::io::Error::from_raw_os_error(110);
+        #[cfg(windows)]
+        let recall = std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING as i32,
+        );
+        let online_err =
+            classify_open_error(&path, Error::new("io", format!("read failed: {recall}")));
+        assert_eq!(online_err.code, "online-only");
+        assert_eq!(
+            open_error_key(&online_err.code, Some(&path)),
+            "errors.file.onlineOnly"
+        );
+        // Format/password errors on an online-only file stay format/password errors.
+        let password = classify_open_error(&path, Error::new("needs-password", "encrypted"));
+        assert_eq!(password.code, "needs-password");
+
+        assert_eq!(open_error_key("app-disk-full", None), "errors.disk.appFull");
+        assert_eq!(
+            open_error_key("temporary-disk-full", None),
+            "errors.disk.temporaryFull"
+        );
+        assert_eq!(open_error_key("disk-full", None), "errors.disk.full");
+    }
+
+    #[test]
+    fn open_error_does_not_misclassify_disk_full_or_native_failure_as_online_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cloud.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let _fake = online::FakeOnline::mark(&path);
+
+        #[cfg(unix)]
+        let enospc = std::io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = std::io::Error::from_raw_os_error(112);
+        let full = classify_open_error(
+            &path,
+            Error::new("io", format!("hydration failed: {enospc}")),
+        );
+        assert_eq!(full.code, "disk-full");
+
+        let scratch_err = classify_open_error(
+            &path,
+            Error::new("native-failure", "failed to create scratch directory"),
+        );
+        assert_eq!(scratch_err.code, "native-failure");
     }
 }

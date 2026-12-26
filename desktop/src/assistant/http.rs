@@ -136,6 +136,14 @@ impl Server {
         handler: impl FnOnce(u16) -> Arc<dyn Handler>,
     ) -> io::Result<Self> {
         let listener = bind_listener(&stopping, port, retry)?;
+        Self::bind_listener(stopping, listener, handler)
+    }
+
+    pub(super) fn bind_listener(
+        stopping: Cancel,
+        listener: TcpListener,
+        handler: impl FnOnce(u16) -> Arc<dyn Handler>,
+    ) -> io::Result<Self> {
         let address = listener.local_addr()?;
         let handler = handler(address.port());
         let shared = Arc::new(Shared {
@@ -394,15 +402,18 @@ fn serve(stream: TcpStream, handler: &dyn Handler, shared: &Shared) {
         return;
     }
     // A client that closes its end cancels the request it sent.
-    let watcher = stream.try_clone().ok().map(|watch| {
+    // Without a thread for this, the request simply runs to its end.
+    let watcher = stream.try_clone().ok().and_then(|watch| {
         let cancel = cancel.clone();
-        thread::spawn(move || {
-            let _ = watch.set_read_timeout(None);
-            let mut probe = [0u8; 1];
-            if matches!(watch.peek(&mut probe), Ok(0) | Err(_)) {
-                cancel.cancel();
-            }
-        })
+        crate::worker::builder("evb-mcp-watch")
+            .spawn(move || {
+                let _ = watch.set_read_timeout(None);
+                let mut probe = [0u8; 1];
+                if matches!(watch.peek(&mut probe), Ok(0) | Err(_)) {
+                    cancel.cancel();
+                }
+            })
+            .ok()
     });
     let response = handler.handle(request, &cancel);
     if !cancel.is_cancelled() {
@@ -560,7 +571,8 @@ mod tests {
         fn handle(&self, request: Request, cancel: &Cancel) -> Response {
             if request.path == "/wait" {
                 let _ = self.0.lock().unwrap().send(Wait::Started);
-                for _ in 0..500 {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while Instant::now() < deadline {
                     if cancel.is_cancelled() {
                         let _ = self.0.lock().unwrap().send(Wait::Cancelled(true));
                         return Response::accepted();

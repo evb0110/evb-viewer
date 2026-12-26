@@ -65,7 +65,7 @@ fn numbered_with_notes(path: &Path, count: usize, opening: Option<usize>, notes:
     write_pdf(path, objects);
 }
 
-fn write_pdf(path: &Path, mut objects: Vec<String>) {
+pub(crate) fn write_pdf(path: &Path, mut objects: Vec<String>) {
     // An Info dictionary every rewrite must carry over unchanged.
     objects.push("<< /Title (Numbered fixture) /Author (EVB tests) >>".into());
     let info = objects.len();
@@ -247,7 +247,7 @@ fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
     let saved = PilotEdit::read_annotations(&doc.source).unwrap();
     assert_eq!(saved.len(), 1);
     let object = |key: &str| saved[0].fields["image"][key].as_u64().unwrap();
-    let pixels = crate::viewport::read_saved_picture(
+    let (pixels, partial) = crate::viewport::read_saved_picture(
         doc.source.clone(),
         engine::file_revision(&doc.source).unwrap(),
         1,
@@ -255,6 +255,7 @@ fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
         8_000_000.,
     )
     .unwrap();
+    assert!(!partial);
     assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (60, 40));
     // BGRA: red, the first frame.
     let first = pixels.as_bytes(0).unwrap();
@@ -288,7 +289,7 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
         assert_eq!(saved.len(), 1);
         left.push(saved[0].fields["rect"]["left"].as_f64().unwrap());
         let object = |key: &str| saved[0].fields["image"][key].as_u64().unwrap();
-        let pixels = crate::viewport::read_saved_picture(
+        let (pixels, partial) = crate::viewport::read_saved_picture(
             doc.source.clone(),
             revision.clone(),
             1,
@@ -296,6 +297,7 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
             8_000_000.,
         )
         .unwrap();
+        assert!(!partial);
         assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (80, 40));
         let bytes = pixels.as_bytes(0).unwrap();
         let at = |x: usize, y: usize| &bytes[4 * (y * 80 + x)..][..4];
@@ -433,7 +435,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             assert_eq!(picture.fields["image"], before[0].fields["image"], "{case}");
         }
         let object = |key: &str| picture.fields["image"][key].as_u64().unwrap();
-        let pixels = crate::viewport::read_saved_picture(
+        let (pixels, partial) = crate::viewport::read_saved_picture(
             doc.source.clone(),
             engine::file_revision(&doc.source).unwrap(),
             1,
@@ -441,6 +443,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             8_000_000.,
         )
         .unwrap();
+        assert!(!partial);
         let pixels = pixels.as_bytes(0).unwrap();
         let at = |x: usize| &pixels[4 * (20 * 80 + x)..][..4];
         // BGRA.
@@ -1030,7 +1033,13 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         let source = output_source(&check);
         let strings = Default::default();
         let copy = source.choose_copy(path, &strings)?;
-        let written = source.extract(pages, copy, &strings, &stop);
+        let written = source.extract(
+            pages,
+            crate::output::ExtractOptions::default(),
+            copy,
+            &strings,
+            &stop,
+        );
         written.map(|written| written.path)
     };
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
@@ -5071,6 +5080,75 @@ fn carry_notes(during: &super::DuringSave, edits: &PilotEdit, notes: &super::Not
     during.write();
 }
 
+/// The Save has settled which revision it makes, and the reader types on. The app dies when the disk has the
+/// first write of these words and the new revision, and nothing after that.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn later_words_on_the_disk_outlive_a_cut_right_after_the_new_revision() {
+    use crate::store::{
+        directory::DocumentDirectory,
+        drill::{Forced, testing},
+    };
+    let mut check = check_pdf("later-words", |path| numbered(path, 2));
+    let pages = boxes(&check);
+    let mut written = super::NoteDraft::sticky(0, pages[0], [80., 700.], "#ffd400").unwrap();
+    written.text = "Saved".into();
+    check.edits.accept_sticky(written).unwrap();
+    let mut note = super::NoteDraft::sticky(1, pages[1], [80., 600.], "#ffd400").unwrap();
+    note.text = "First words".into();
+    let mut notes = super::NoteDrafts::from([("tab".to_owned(), note)]);
+    let ticket = check
+        .edits
+        .begin_save(None, &check.revision, pages.clone(), false)
+        .unwrap();
+    let during = ticket.during();
+    carry_notes(&during, &check.edits, &notes);
+
+    let writes = std::rc::Rc::new(std::cell::Cell::new(None));
+    let counted = writes.clone();
+    testing::on("manifest-temp-written", move || match counted.get() {
+        None => Ok(()),
+        Some(count) => {
+            counted.set(Some(count + 1));
+            if count == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::other(Forced))
+            }
+        }
+    });
+    notes.get_mut("tab").unwrap().text = "Later words".into();
+    let (edits, counted) = (check.edits.clone(), writes.clone());
+    testing::on("s2-revision-written", move || {
+        counted.set(Some(0));
+        carry_notes(&during, &edits, &notes);
+        assert!(counted.take().is_some_and(|count| count > 0));
+        Ok(())
+    });
+    testing::on("s2a-committed", || {
+        std::panic::resume_unwind(Box::new(Forced))
+    });
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+    testing::clear();
+    assert!(ended.is_err(), "the Save never came there");
+
+    let store = check.edits.document.store.clone().unwrap();
+    let id = {
+        let slot = check.edits.document.directory.lock();
+        let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.as_ref().unwrap().id().to_owned()
+    };
+    let source = check.source.clone();
+    drop(check);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    assert!(directory.snapshot().current.is_some(), "the new revision");
+    let (_, open) = PilotEdit::recover(source, &store, directory, "tab", |page| {
+        pages.get(page as usize).copied()
+    })
+    .unwrap();
+    assert_eq!(open["tab"].text, "Later words");
+}
+
 /// A note is open in an editor while a Save runs, begun in that view or in another one, and the reader types
 /// on and draws a mark. The Save is cut at each of its points, or fails there, or ends. The next start has the
 /// last words and the mark.
@@ -5183,16 +5261,18 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                         continue;
                     }
                     let directory = DocumentDirectory::open(&folder, &directory).unwrap();
-                    let left: Vec<_> = fs::read_dir(directory.path(""))
-                        .unwrap()
-                        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                        .filter(|name| name.starts_with("drafts-"))
-                        .collect();
+                    let path = directory.path("");
                     let (mut edits, open) =
                         PilotEdit::recover(source.clone(), &folder, directory, "tab", |page| {
                             pages.get(page as usize).copied()
                         })
                         .unwrap();
+                    // Only a successful replay can retire the previous drafts and the Save record.
+                    let left: Vec<_> = fs::read_dir(path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                        .filter(|name| name.starts_with("drafts-"))
+                        .collect();
                     runs += 1;
                     let found = open.get("tab").map(|note| note.text.clone());
                     if found.as_deref() != Some(&wanted) || left.len() != 1 {
@@ -5295,8 +5375,8 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
             testing::clear();
             assert_eq!(done.is_err(), is_cut, "{case}");
-            let named = done.ok().and_then(|mut done| {
-                let named = done.left_out.take();
+            let named = done.ok().map(|mut done| {
+                let named = std::mem::take(&mut done.left_out);
                 check.edits.finish_save(done).unwrap();
                 named
             });
@@ -5318,7 +5398,7 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
             if kept.len() != wanted || is_told() != (wanted == 1) {
                 lost.push(format!("{case}: {kept:?}, told: {}", is_told()));
             }
-            if !is_cut && named.as_ref() != kept.first() {
+            if !is_cut && named.as_ref() != Some(&kept) {
                 lost.push(format!("{case}: the Save names {named:?}"));
             }
         }
@@ -5843,7 +5923,13 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     let extract = || {
         let source = output_source(&check);
         let copy = source.choose_copy(chosen.clone(), &Default::default())?;
-        source.extract(vec![0], copy, &Default::default(), &Stop::default())
+        source.extract(
+            vec![0],
+            crate::output::ExtractOptions::default(),
+            copy,
+            &Default::default(),
+            &Stop::default(),
+        )
     };
     assert_eq!(extract().unwrap_err().code, "shutting-down");
     assert!(!chosen.exists());
@@ -5867,7 +5953,13 @@ fn an_extraction_that_left_another_file_behind_is_uncertain() {
         let copy = source.choose_copy(chosen, &Default::default()).unwrap();
         crate::output::pdf_copy::disturb_next_write(&folder, is_kept);
         let error = source
-            .extract(vec![0], copy, &Default::default(), &Default::default())
+            .extract(
+                vec![0],
+                crate::output::ExtractOptions::default(),
+                copy,
+                &Default::default(),
+                &Default::default(),
+            )
             .unwrap_err();
         crate::store::drill::testing::clear();
         let uncertain = engine::UserReason::PublicationUncertain;

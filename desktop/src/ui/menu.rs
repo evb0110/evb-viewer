@@ -10,6 +10,7 @@
 use super::tooltip::TooltipExt as _;
 use super::{Heading as _, swatch};
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     field::{CancelSearch, CommitSearch, Down, Up},
     shell::{settings::Settings, theme::Theme as Colors},
@@ -40,6 +41,26 @@ const ICON_SIZE: f32 = crate::ui::tokens::CONTROL_ICON_SM;
 
 /// Stable's menu row height (`--app-control-height-md` = 36 px).
 pub(crate) const ROW_HEIGHT: f32 = CONTROL_HEIGHT_MD;
+
+/// Reports the pointer over a row, so the menu's one mark follows it. The mark is the row's only
+/// shading: a hover style beside it would shade a second row whenever the two part, as they do
+/// while a button is held.
+trait UnderPointer: StatefulInteractiveElement + Sized {
+    fn under_pointer(self, over: impl Fn(&(), &mut Window, &mut App) + 'static) -> Self {
+        let over = Rc::new(over);
+        let moved = over.clone();
+        // A hover also follows rows that scroll under a still pointer; a move also reaches the
+        // row whose own press is still held.
+        self.on_hover(move |entered, window, cx| {
+            if *entered {
+                over(&(), window, cx);
+            }
+        })
+        .on_mouse_move(move |_, window, cx| moved(&(), window, cx))
+    }
+}
+
+impl<E: StatefulInteractiveElement> UnderPointer for E {}
 
 /// Stable's menu icon colour: the dimmed token (`--app-text-dimmed`), or the
 /// error token on enabled destructive rows (`pdf-context-menu.css`).
@@ -570,6 +591,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
             bar_buttons = bar_buttons.child(
                 div()
                     .id(("menu-icon-bar-btn", ix))
+                    .debug_selector(move || format!("menu-icon-bar-btn-{ix}"))
                     .role(Role::Button)
                     .aria_label(btn.label.clone())
                     .when(highlighted, |el| el.aria_active_descendant())
@@ -579,21 +601,17 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                     .justify_center()
                     .size(px(CONTROL_HEIGHT_MD * scale))
                     .rounded(px(CONTROL_RADIUS - 1.))
-                    .when(highlighted, |el| el.bg(colors.hover))
+                    .when(highlighted, |el| el.bg(colors.raised.hover))
                     .when(disabled, |el| {
                         el.opacity(OPACITY_DISABLED)
                             .a11y_synthetic_children(|t| t.parent_node().set_disabled())
                     })
                     .when(!disabled, |el| {
-                        let hover_bg = colors.hover;
-                        el.hover(move |s| s.bg(hover_bg))
-                    })
-                    .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
-                        if *entered && !disabled {
+                        el.under_pointer(cx.listener(move |this, _: &(), _, cx| {
                             this.mark(spot, cx);
-                        }
-                    }))
-                    .app_tooltip(btn.label.clone(), "")
+                        }))
+                    })
+                    .menu_tooltip(btn.label.clone())
                     .child(
                         svg()
                             .path(btn.icon)
@@ -674,20 +692,16 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         .rounded(px(CONTROL_RADIUS - 1.))
                         .text_size(px(FONT_SIZE_SM * scale))
                         .text_color(text_color)
-                        .when(highlighted && !disabled, |el| el.bg(colors.hover))
+                        .when(highlighted && !disabled, |el| el.bg(colors.raised.hover))
                         .when(disabled, |el| {
                             el.opacity(OPACITY_DISABLED)
                                 .a11y_synthetic_children(|t| t.parent_node().set_disabled())
                         })
                         .when(!disabled, |el| {
-                            let hover_bg = colors.hover;
-                            el.hover(move |s| s.bg(hover_bg))
-                        })
-                        .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
-                            if *entered && !disabled {
+                            el.under_pointer(cx.listener(move |this, _: &(), _, cx| {
                                 this.mark(spot, cx);
-                            }
-                        }))
+                            }))
+                        })
                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
@@ -1032,6 +1046,32 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
         }
     }
 
+    /// The pointer came onto a row with a submenu, which opens. Coming back from the submenu takes
+    /// the mark, and the keys with it, off the submenu's row.
+    fn point_at_submenu(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.highlighted != Some(RichFocus::Row(ix)) {
+            self.highlighted = Some(RichFocus::Row(ix));
+            cx.notify();
+        }
+        let left = self
+            .submenu
+            .as_ref()
+            .filter(|sub| sub.index == ix && sub.panel.read(cx).highlighted.is_some())
+            .map(|sub| (sub.panel.clone(), sub.focus.clone()));
+        let Some((panel, focus)) = left else {
+            self.open_submenu(ix, false, window, cx);
+            return;
+        };
+        if focus.contains_focused(window, cx) {
+            self.focus_keys(window, cx);
+        }
+        panel.update(cx, |panel, cx| {
+            panel.highlighted = None;
+            panel.submenu = None;
+            cx.notify();
+        });
+    }
+
     fn step_row(&mut self, delta: isize, cx: &mut Context<Self>) {
         let groups = self.row_groups();
         if groups.is_empty() {
@@ -1155,13 +1195,18 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
             return;
         };
         if sub.focus.contains_focused(window, cx) {
-            let focus = match &self.search {
-                Some(search) => search.field.read(cx).field().focus_handle(cx),
-                None => self.focus.clone(),
-            };
-            window.focus(&focus, cx);
+            self.focus_keys(window, cx);
         }
         cx.notify();
+    }
+
+    /// Gives the keys back to this panel: to its search box, or to its rows.
+    fn focus_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = match &self.search {
+            Some(search) => search.field.read(cx).field().focus_handle(cx),
+            None => self.focus.clone(),
+        };
+        window.focus(&focus, cx);
     }
 
     fn open_submenu(
@@ -1277,8 +1322,6 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
         let s = |v: f32| px(v * scale);
         let owner_dismiss = self.owner.clone();
         let dot_border: gpui::Hsla = rgba(palette.pdf_context_menu_swatch_border).into();
-        let active_bg: gpui::Hsla = rgba(palette.control_active_bg).into();
-        let highlighted_text: gpui::Hsla = rgba(palette.text_highlighted).into();
         let base_bg: gpui::Hsla = rgba(palette.bg).into();
 
         let entries = self.active_entries();
@@ -1470,7 +1513,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             .when(has_keys && is_focused && !disabled, |el| {
                                 el.aria_active_descendant()
                             })
-                            .app_tooltip(sw_label, "")
+                            .menu_tooltip(sw_label)
                             .rounded(s(RADIUS_XS))
                             .when(show_ring, |el| el.shadow(swatch::focus_ring(colors)))
                             .when(disabled, |el| {
@@ -1540,13 +1583,9 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             MenuStyleFlagState::Off => accesskit::Toggled::False,
                             MenuStyleFlagState::Mixed => accesskit::Toggled::Mixed,
                         };
-                        let bg_color = match state {
-                            MenuStyleFlagState::On => active_bg,
-                            MenuStyleFlagState::Mixed => colors.hover,
-                            MenuStyleFlagState::Off => base_bg,
-                        };
+                        let on = state == MenuStyleFlagState::On;
                         let fg_color = match state {
-                            MenuStyleFlagState::On => highlighted_text,
+                            MenuStyleFlagState::On => colors.raised.on_ink,
                             MenuStyleFlagState::Mixed => colors.text,
                             MenuStyleFlagState::Off => colors.muted,
                         };
@@ -1565,7 +1604,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             .when(has_keys && is_focused && !disabled, |el| {
                                 el.aria_active_descendant()
                             })
-                            .app_tooltip(t_label, "")
+                            .menu_tooltip(t_label)
                             .flex_none()
                             .flex()
                             .items_center()
@@ -1578,21 +1617,15 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             } else {
                                 colors.border
                             })
-                            .bg(bg_color)
+                            .bg(base_bg)
+                            .when(on && disabled, |el| colors.raised.mark_on(el))
+                            .when(!disabled, |el| el.control_states(colors.raised, on))
                             .when(show_ring, |el| {
                                 el.shadow(vec![focus_ring_shadow(colors.primary, scale)])
                             })
                             .when(disabled, |el| {
                                 el.opacity(OPACITY_DISABLED)
                                     .a11y_synthetic_children(|t| t.parent_node().set_disabled())
-                            })
-                            .when(!disabled, |el| {
-                                let hover_bg = if state == MenuStyleFlagState::On {
-                                    active_bg
-                                } else {
-                                    colors.hover
-                                };
-                                el.hover(move |st| st.bg(hover_bg))
                             })
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
@@ -1654,7 +1687,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             .when(has_keys && is_focused && !disabled, |el| {
                                 el.aria_active_descendant()
                             })
-                            .app_tooltip(sw_label, "")
+                            .menu_tooltip(sw_label)
                             .when(show_ring, |el| el.shadow(swatch::focus_ring(colors)))
                             .when(disabled, |el| {
                                 el.opacity(OPACITY_DISABLED)
@@ -1727,20 +1760,16 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         .rounded(s(CONTROL_RADIUS - 1.))
                         .text_size(s(FONT_SIZE_SM))
                         .text_color(text_color)
-                        .when(highlighted && !disabled, |el| el.bg(colors.hover))
+                        .when(highlighted && !disabled, |el| el.bg(colors.raised.hover))
                         .when(disabled, |el| {
                             el.opacity(OPACITY_DISABLED)
                                 .a11y_synthetic_children(|t| t.parent_node().set_disabled())
                         })
                         .when(!disabled, |el| {
-                            let hover_bg = colors.hover;
-                            el.hover(move |st| st.bg(hover_bg))
-                        })
-                        .on_hover(cx.listener(move |this, entered: &bool, window, cx| {
-                            if *entered && !disabled {
+                            el.under_pointer(cx.listener(move |this, _: &(), window, cx| {
                                 this.point_at(RichFocus::Row(ix), window, cx);
-                            }
-                        }))
+                            }))
+                        })
                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
@@ -1830,21 +1859,16 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         .rounded(s(CONTROL_RADIUS - 1.))
                         .text_size(s(FONT_SIZE_SM))
                         .text_color(colors.text)
-                        .when(highlighted && !disabled, |el| el.bg(colors.hover))
+                        .when(highlighted && !disabled, |el| el.bg(colors.raised.hover))
                         .when(disabled, |el| {
                             el.opacity(OPACITY_DISABLED)
                                 .a11y_synthetic_children(|t| t.parent_node().set_disabled())
                         })
                         .when(!disabled, |el| {
-                            let hover_bg = colors.hover;
-                            el.hover(move |st| st.bg(hover_bg))
+                            el.under_pointer(cx.listener(move |this, _: &(), window, cx| {
+                                this.point_at_submenu(ix, window, cx);
+                            }))
                         })
-                        .on_hover(cx.listener(move |this, entered: &bool, window, cx| {
-                            if *entered && !disabled {
-                                this.highlighted = Some(RichFocus::Row(ix));
-                                this.open_submenu(ix, false, window, cx);
-                            }
-                        }))
                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
@@ -2888,6 +2912,114 @@ mod tests {
             cx.simulate_mouse_move(center, None, gpui::Modifiers::none());
             assert!(spoken(cx).is_some(), "{row}");
         }
+    }
+
+    /// The named rows painted in the marked row's shade.
+    fn shaded(rows: &[&'static str], cx: &mut VisualTestContext) -> Vec<&'static str> {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        rows.iter()
+            .copied()
+            .filter(|&row| {
+                let bounds = cx.debug_bounds(row).expect(row);
+                cx.update(|window, cx| {
+                    let hover = Colors::new(cx.global::<Settings>().active.dark)
+                        .raised
+                        .hover;
+                    let scale = window.scale_factor();
+                    let bounds = bounds.scale(scale);
+                    window.painted_quads().iter().any(|quad| {
+                        quad.background == hover.into()
+                            && quad.bounds.contains(&bounds.center())
+                            && (quad.bounds.size.height.0 - bounds.size.height.0).abs() <= 2.
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// The pointer coming back from a submenu leaves no second row shaded in it, and a held press
+    /// that wanders off a row and back shades one row all the way.
+    #[gpui::test]
+    fn one_row_is_shaded_at_a_time(cx: &mut TestAppContext) {
+        let (host, cx, _) = setup(cx);
+        // Judges the finished menu, not its fade.
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        open(&host, cx);
+        let none = gpui::Modifiers::none();
+        let to = |row: &'static str, button, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let center = cx.debug_bounds(row).expect(row).center();
+            cx.simulate_mouse_move(center, button, none);
+            center
+        };
+        let rows = ["menu-row-View", "menu-row-Close"];
+        let all = [
+            rows[0],
+            rows[1],
+            "menu-row-Continuous",
+            "menu-row-Fit Width",
+        ];
+
+        to("menu-row-View", None, cx);
+        assert_eq!(shaded(&all, cx), ["menu-row-View"]);
+        to("menu-row-Fit Width", None, cx);
+        assert_eq!(
+            shaded(&all, cx),
+            ["menu-row-View", "menu-row-Fit Width"],
+            "the open submenu keeps its own row lit"
+        );
+        to("menu-row-View", None, cx);
+        assert_eq!(shaded(&all, cx), ["menu-row-View"]);
+
+        // The keys leave the pointer's row, and the pointer takes the mark back.
+        press(cx, "down");
+        assert_eq!(shaded(&rows, cx), ["menu-row-Close"]);
+        let close = to("menu-row-Close", None, cx);
+        cx.simulate_mouse_down(close, MouseButton::Left, none);
+        to("menu-row-View", Some(MouseButton::Left), cx);
+        assert_eq!(shaded(&rows, cx), ["menu-row-View"]);
+        to("menu-row-Close", Some(MouseButton::Left), cx);
+        assert_eq!(shaded(&rows, cx), ["menu-row-Close"]);
+    }
+
+    /// An icon in a menu has no text, so its tooltip shows although the menu is open.
+    #[gpui::test]
+    fn an_icon_in_an_open_menu_shows_its_tooltip(cx: &mut TestAppContext) {
+        let (host, cx, _) = setup(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        let entries = vec![MenuEntry::IconBar {
+            label: "Split view".into(),
+            buttons: vec![MenuIconButton::new("left", "Left", "ph:arrow-left")],
+        }];
+        cx.update(|window, cx| {
+            let menu = host.read(cx).menu.clone();
+            menu.update(cx, |menu, cx| {
+                let anchor = MenuAnchor::Below(Bounds::new(
+                    point(px(10.), px(10.)),
+                    gpui::size(px(30.), px(30.)),
+                ));
+                menu.open("Split view", entries, anchor, 240., window, cx)
+            });
+        });
+        let cards = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| {
+                let popover: gpui::Background =
+                    gpui_component::ActiveTheme::theme(cx).tokens.popover.into();
+                let quads = window.painted_quads();
+                quads.iter().filter(|q| q.background == popover).count()
+            })
+        };
+        let before = cards(cx);
+        let icon = cx.debug_bounds("menu-icon-bar-btn-0").expect("icon");
+        cx.simulate_mouse_move(icon.center(), None, gpui::Modifiers::none());
+        cx.executor()
+            .advance_clock(crate::ui::TOOLTIP_DELAY + std::time::Duration::from_millis(50));
+        assert!(cards(cx) > before, "the tooltip is drawn");
     }
 
     /// The keys mark one control and the pointer moves onto another: Enter chooses the one under

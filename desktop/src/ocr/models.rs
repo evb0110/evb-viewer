@@ -162,6 +162,108 @@ struct Shared {
     concurrency: usize,
     inner: Mutex<Inner>,
     changed: Condvar,
+    #[cfg(test)]
+    clock: Option<Arc<TestClock>>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct TestClockState {
+    offset: Duration,
+    wait_polls: usize,
+    wait_polls_while_cancelled: usize,
+    recv_polls_while_aborted: usize,
+    stalled_bytes: u64,
+    body_timeouts: usize,
+    last_body_stall_at: Option<Instant>,
+    max_wait_bound: Duration,
+    max_recv_bound: Duration,
+}
+
+#[cfg(test)]
+struct TestClock {
+    base: Instant,
+    state: Mutex<TestClockState>,
+    changed: Condvar,
+}
+
+#[cfg(test)]
+impl TestClock {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            base: Instant::now(),
+            state: Mutex::new(TestClockState::default()),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn now(&self) -> Instant {
+        self.base + lock(&self.state).offset
+    }
+
+    fn advance(&self, delta: Duration) -> Instant {
+        let mut state = lock(&self.state);
+        state.offset += delta;
+        let now = self.base + state.offset;
+        self.changed.notify_all();
+        now
+    }
+
+    fn record_wait(&self, bound: Duration, cancelled: bool) {
+        let mut state = lock(&self.state);
+        state.wait_polls += 1;
+        if cancelled {
+            state.wait_polls_while_cancelled += 1;
+        }
+        state.max_wait_bound = state.max_wait_bound.max(bound);
+        self.changed.notify_all();
+    }
+
+    fn record_recv(&self, bound: Duration, aborted: bool) {
+        let mut state = lock(&self.state);
+        if aborted {
+            state.recv_polls_while_aborted += 1;
+        }
+        state.max_recv_bound = state.max_recv_bound.max(bound);
+        self.changed.notify_all();
+    }
+
+    fn record_body_stall(&self, checked_at: Instant, total: u64) {
+        let mut state = lock(&self.state);
+        state.stalled_bytes = total;
+        state.last_body_stall_at = Some(checked_at);
+        self.changed.notify_all();
+    }
+
+    fn record_body_timeout(&self) {
+        let mut state = lock(&self.state);
+        state.stalled_bytes = 0;
+        state.body_timeouts += 1;
+        self.changed.notify_all();
+    }
+
+    fn body_timeouts(&self) -> usize {
+        lock(&self.state).body_timeouts
+    }
+
+    fn wait_for(&self, timeout: Duration, mut pred: impl FnMut(&TestClockState) -> bool) -> bool {
+        let guard = lock(&self.state);
+        let (guard, _) = self
+            .changed
+            .wait_timeout_while(guard, timeout, |state| !pred(state))
+            .unwrap_or_else(|poison| poison.into_inner());
+        pred(&guard)
+    }
+
+    fn snapshot(&self) -> (usize, usize, Duration, Duration) {
+        let state = lock(&self.state);
+        (
+            state.wait_polls_while_cancelled,
+            state.recv_polls_while_aborted,
+            state.max_wait_bound,
+            state.max_recv_bound,
+        )
+    }
 }
 
 /// The profile's model store. Clones share it; one per process.
@@ -238,6 +340,34 @@ impl Models {
                 concurrency: concurrency.max(1),
                 inner: Mutex::new(Inner::default()),
                 changed: Condvar::new(),
+                #[cfg(test)]
+                clock: None,
+            }),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_clock(
+        dir: PathBuf,
+        pin: Box<PinOf>,
+        timing: Timing,
+        concurrency: usize,
+        clock: Arc<TestClock>,
+    ) -> Self {
+        let agent_timing = Timing {
+            stall: timing.stall.max(timing.precheck),
+            ..timing
+        };
+        Self {
+            shared: Arc::new(Shared {
+                dir,
+                pin,
+                agent: agent(agent_timing),
+                timing,
+                concurrency: concurrency.max(1),
+                inner: Mutex::new(Inner::default()),
+                changed: Condvar::new(),
+                clock: Some(clock),
             }),
         }
     }
@@ -268,15 +398,25 @@ impl Models {
         cancel: &Cancel,
         progress: &mut dyn FnMut(&Progress),
     ) -> Result<(), ModelError> {
-        let mut joined = Vec::new();
+        struct Waiters<'a> {
+            shared: &'a Shared,
+            joined: Vec<(&'static str, Arc<Mutex<Task>>)>,
+        }
+        impl Drop for Waiters<'_> {
+            fn drop(&mut self) {
+                for (code, task) in &self.joined {
+                    self.shared.leave(code, task);
+                }
+            }
+        }
+        let mut waiters = Waiters {
+            shared: &self.shared,
+            joined: Vec::new(),
+        };
         for code in registry::with_sublanguages(codes.iter().copied()) {
-            joined.push((code, self.join(code)));
+            waiters.joined.push((code, self.join(code)));
         }
-        let result = self.wait(&joined, cancel, progress);
-        for (code, task) in &joined {
-            self.shared.leave(code, task);
-        }
-        result
+        self.wait(&waiters.joined, cancel, progress)
     }
 
     fn join(&self, code: &'static str) -> Arc<Mutex<Task>> {
@@ -298,21 +438,21 @@ impl Models {
         drop(inner);
         let shared = self.shared.clone();
         let running = task.clone();
-        thread::spawn(move || {
-            let abort = lock(&running).abort.clone();
-            let result = shared.provide(code, &abort, &running);
-            let mut inner = shared.lock();
-            lock(&running).result = Some(result);
-            if inner
-                .tasks
-                .get(code)
-                .is_some_and(|task| Arc::ptr_eq(task, &running))
-            {
-                inner.tasks.remove(code);
-            }
-            drop(inner);
-            shared.changed.notify_all();
-        });
+        if thread::Builder::new()
+            .name("evb-ocr-model".into())
+            .spawn(move || {
+                let abort = lock(&running).abort.clone();
+                let result = shared.provide(code, &abort, &running);
+                shared.complete(code, &running, result);
+            })
+            .is_err()
+        {
+            self.shared.complete(
+                code,
+                &task,
+                Err(ModelError::new(code, "DOWNLOAD_FAILED", true)),
+            );
+        }
         task
     }
 
@@ -354,7 +494,7 @@ impl Models {
                 return Err(ModelError::new(model, "DOWNLOAD_ABORTED", false));
             }
             let inner = self.shared.lock();
-            let _ = self.shared.changed.wait_timeout(inner, POLL);
+            let _ = self.shared.wait_changed(inner, POLL, cancel);
         }
     }
 }
@@ -459,12 +599,66 @@ enum Chunk {
 }
 
 impl Shared {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(clock) = &self.clock {
+            return clock.now();
+        }
+        Instant::now()
+    }
+
+    fn elapsed_since(&self, since: Instant) -> Duration {
+        self.now().saturating_duration_since(since)
+    }
+
+    fn wait_changed<'a>(
+        &self,
+        inner: MutexGuard<'a, Inner>,
+        timeout: Duration,
+        #[cfg_attr(not(test), allow(unused_variables))] cancel: &Cancel,
+    ) -> (MutexGuard<'a, Inner>, std::sync::WaitTimeoutResult) {
+        #[cfg(test)]
+        if let Some(clock) = &self.clock {
+            clock.record_wait(timeout, cancel.is_cancelled());
+        }
+        self.changed
+            .wait_timeout(inner, timeout)
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn recv_poll<T>(
+        &self,
+        rx: &mpsc::Receiver<T>,
+        timeout: Duration,
+        #[cfg_attr(not(test), allow(unused_variables))] abort: &AtomicBool,
+    ) -> Result<T, mpsc::RecvTimeoutError> {
+        #[cfg(test)]
+        if let Some(clock) = &self.clock {
+            clock.record_recv(timeout, abort.load(Ordering::SeqCst));
+        }
+        rx.recv_timeout(timeout)
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         lock(&self.inner)
     }
 
     fn path(&self, code: &str) -> PathBuf {
         self.dir.join(format!("{code}.traineddata"))
+    }
+
+    fn complete(&self, code: &str, task: &Arc<Mutex<Task>>, result: Result<(), ModelError>) {
+        let mut inner = self.lock();
+        lock(task).result = Some(result);
+        if inner
+            .tasks
+            .get(code)
+            .is_some_and(|current| Arc::ptr_eq(current, task))
+        {
+            inner.tasks.remove(code);
+        }
+        drop(inner);
+        self.changed.notify_all();
     }
 
     fn leave(&self, code: &str, task: &Arc<Mutex<Task>>) {
@@ -599,6 +793,18 @@ impl Shared {
         if matches!(self.verify(code, &Cancel::default()), Ok(true)) {
             return Ok(());
         }
+        // Advisory only: APFS purgeable space, compressed NTFS/ZFS/Btrfs volumes,
+        // and virtual filesystems reporting total == 0 can still accept the write.
+        // The OS's own StorageFull/QuotaExceeded refusal during write is authoritative.
+        if let Ok(free) = crate::store::installed::available_space(&self.dir)
+            && free > 0
+            && free < pin.bytes
+        {
+            crate::app_log::warn(&format!(
+                "OCR model {code} needs {} bytes, reported available space is {free} bytes",
+                pin.bytes
+            ));
+        }
         self.precheck(code, pin, abort)?;
         let publish = |progress: Progress| {
             let mut task = lock(task);
@@ -664,14 +870,17 @@ impl Shared {
         let (tx, rx) = mpsc::channel();
         let agent = self.agent.clone();
         let url = pin.url.clone();
-        thread::spawn(move || {
+        let check_headers = move || {
             let _ = tx.send(
                 agent
                     .head(&url)
                     .call()
                     .map(|response| response.status().as_u16()),
             );
-        });
+        };
+        thread::Builder::new()
+            .spawn(check_headers)
+            .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
         let until = Instant::now() + self.timing.precheck;
         loop {
             if abort.load(Ordering::SeqCst) {
@@ -743,7 +952,7 @@ impl Shared {
                         crate::app_log::error(&format!(
                             "OCR model {code} install replace failed: {error}"
                         ));
-                        ModelError::new(code, "DOWNLOAD_FAILED", true)
+                        disk_error(code, &error)
                     })?;
                 self.lock().verified.remove(&target);
                 if self.verify(code, &Cancel::default())? {
@@ -780,7 +989,7 @@ impl Shared {
         let agent = self.agent.clone();
         let url = pin.url.clone();
         // The body is read on its own thread, so a stall or a stop never waits on the socket.
-        thread::spawn(move || {
+        let read_body = move || {
             let response = match agent.get(&url).call() {
                 Ok(response) => response,
                 Err(error) => {
@@ -809,18 +1018,21 @@ impl Shared {
                     return;
                 }
             }
-        });
+        };
+        thread::Builder::new()
+            .spawn(read_body)
+            .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
         let stall = self.timing.stall;
         let aborted = || ModelError::new(code, "DOWNLOAD_ABORTED", false);
-        let mut waited = Instant::now();
+        let mut waited = self.now();
         let status = loop {
             if abort.load(Ordering::SeqCst) {
                 return Err(aborted());
             }
-            match head_rx.recv_timeout(POLL) {
+            match self.recv_poll(&head_rx, POLL, abort) {
                 Ok(Ok(status)) => break status,
                 Ok(Err(error)) => return Err(network(error)),
-                Err(mpsc::RecvTimeoutError::Timeout) if waited.elapsed() < stall => {}
+                Err(mpsc::RecvTimeoutError::Timeout) if self.elapsed_since(waited) < stall => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     return Err(ModelError::new(code, "DOWNLOAD_TIMEOUT", true));
                 }
@@ -841,7 +1053,7 @@ impl Shared {
                 "OCR model {code} directory {} unavailable: {error}",
                 self.dir.display()
             ));
-            ModelError::new(code, "DOWNLOAD_FAILED", true)
+            disk_error(code, &error)
         })?;
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
@@ -855,18 +1067,18 @@ impl Shared {
                 "OCR model {code} temp file {} create failed: {error}",
                 temp.display()
             ));
-            ModelError::new(code, "DOWNLOAD_FAILED", true)
+            disk_error(code, &error)
         })?;
         let mut hasher = Sha256::new();
         let mut total = 0u64;
-        waited = Instant::now();
+        waited = self.now();
         loop {
             if abort.load(Ordering::SeqCst) {
                 return Err(aborted());
             }
-            match rx.recv_timeout(POLL) {
+            match self.recv_poll(&rx, POLL, abort) {
                 Ok(Chunk::Bytes(bytes)) => {
-                    waited = Instant::now();
+                    waited = self.now();
                     if total + bytes.len() as u64 > pin.bytes {
                         crate::app_log::error(&format!(
                             "OCR model {code} is larger than its pinned {} bytes",
@@ -877,7 +1089,7 @@ impl Shared {
                     // A disk that is full fails the attempt; the installed model, if any, stays.
                     file.write_all(&bytes).map_err(|error| {
                         crate::app_log::error(&format!("OCR model {code} write failed: {error}"));
-                        ModelError::new(code, "DOWNLOAD_FAILED", true)
+                        disk_error(code, &error)
                     })?;
                     hasher.update(&bytes);
                     total += bytes.len() as u64;
@@ -892,9 +1104,20 @@ impl Shared {
                     };
                     return Err(ModelError::new(code, kind, true));
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) if waited.elapsed() < stall => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    return Err(ModelError::new(code, "DOWNLOAD_TIMEOUT", true));
+                    let checked_at = self.now();
+                    if checked_at.saturating_duration_since(waited) < stall {
+                        #[cfg(test)]
+                        if let Some(clock) = &self.clock {
+                            clock.record_body_stall(checked_at, total);
+                        }
+                    } else {
+                        #[cfg(test)]
+                        if let Some(clock) = &self.clock {
+                            clock.record_body_timeout();
+                        }
+                        return Err(ModelError::new(code, "DOWNLOAD_TIMEOUT", true));
+                    }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(ModelError::new(code, "DOWNLOAD_FAILED", true));
@@ -903,13 +1126,24 @@ impl Shared {
         }
         file.flush().map_err(|error| {
             crate::app_log::error(&format!("OCR model {code} flush failed: {error}"));
-            ModelError::new(code, "DOWNLOAD_FAILED", true)
+            disk_error(code, &error)
         })?;
         drop(file);
         if crate::store::witness::hex(&hasher.finalize()) != pin.sha256 {
             return Err(ModelError::new(code, "CHECKSUM_MISMATCH", false));
         }
         Ok(())
+    }
+}
+
+fn disk_error(code: &'static str, error: &io::Error) -> ModelError {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    ) {
+        ModelError::new(code, "DISK_FULL", false)
+    } else {
+        ModelError::new(code, "DOWNLOAD_FAILED", true)
     }
 }
 

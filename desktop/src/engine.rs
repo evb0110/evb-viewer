@@ -58,6 +58,7 @@ pub enum UserReason {
     ReadOnlyLabel,
     LockedNote,
     LockedReply,
+    IncompleteThread,
     FreeTextEmpty,
     TextBoxMoved,
     FreeTextDraftKept,
@@ -178,6 +179,14 @@ pub struct PdfCatalog {
     /// An XFA form the viewer cannot run, which the reader is told about.
     #[serde(default)]
     pub xfa_form: Option<XfaForm>,
+    /// Whether the document carries document-wide attachments (`/Names /EmbeddedFiles`, `/AF`, `/Collection`).
+    #[serde(default)]
+    pub has_attachments: bool,
+    /// Whether the document carries document metadata (trailer `/Info` or catalog `/Metadata`).
+    #[serde(default)]
+    pub has_metadata: bool,
+    #[serde(default)]
+    pub extras_unknown: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -1278,12 +1287,28 @@ impl ViewProcess {
     /// Ends a process that failed, and reports a crash. A process that closed
     /// its pipe is ending by itself. How it ended is awaited on a thread, as
     /// the caller may draw the window.
-    pub fn fail(mut self, error: &Error) {
+    pub fn fail(self, error: &Error) {
+        self.fail_inner(
+            error,
+            #[cfg(test)]
+            || {},
+        );
+    }
+
+    #[cfg(all(test, unix))]
+    fn fail_with_hook(self, error: &Error, before_end: impl FnOnce() + Send + 'static) {
+        self.fail_inner(error, before_end);
+    }
+
+    fn fail_inner(self, error: &Error, #[cfg(test)] before_end: impl FnOnce() + Send + 'static) {
         let error = error.clone();
         let exited = error.code == "exited";
-        let mut end = move || {
-            self.engine.report_failure("view", &error);
-            let _ = self.engine.kill();
+        let end = move || {
+            #[cfg(test)]
+            before_end();
+            let mut engine = self.engine;
+            engine.report_failure("view", &error);
+            let _ = engine.kill();
         };
         if exited {
             // Without a thread the process is dropped, which kills it.
@@ -1440,12 +1465,34 @@ mod tests {
             stdin: BufWriter::new(child.stdin.take().unwrap()),
             engine: Engine { child },
         };
-        let start = Instant::now();
-        process.fail(&Error::new("exited", "closed"));
-        assert!(start.elapsed() < CRASH_TIMEOUT / 2);
+        let (reaper_entered_tx, reaper_entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (returned_tx, returned_rx) = std::sync::mpsc::channel();
+        let caller = thread::spawn(move || {
+            let caller_id = thread::current().id();
+            process.fail_with_hook(&Error::new("exited", "closed"), move || {
+                let _ = reaper_entered_tx.send((thread::current().id(), caller_id));
+                let _ = release_rx.recv();
+            });
+            let _ = returned_tx.send(());
+        });
+        let (reaper_id, caller_id) = reaper_entered_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("failure reaper never started");
+        if reaper_id == caller_id {
+            let _ = release_tx.send(());
+            caller.join().unwrap();
+            panic!("failed view process was reaped synchronously on the caller thread");
+        }
+        // The caller must return even while the detached reaper is still parked.
+        let returned = returned_rx.recv_timeout(Duration::from_secs(30));
+        let _ = release_tx.send(());
+        caller.join().unwrap();
+        returned.expect("caller waited for the failed view process instead of returning");
         // SAFETY: signal 0 only asks whether the process is there.
+        let deadline = Instant::now() + Duration::from_secs(30);
         while unsafe { libc::kill(pid, 0) } == 0 {
-            assert!(start.elapsed() < Duration::from_secs(20));
+            assert!(Instant::now() < deadline, "failed view process survived");
             thread::sleep(Duration::from_millis(10));
         }
     }

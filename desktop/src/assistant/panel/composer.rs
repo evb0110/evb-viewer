@@ -5,7 +5,9 @@ use super::{
     Pasted, SendMessage, Target, focus_composer, key_of, picker, selected_instance, sign_in_needed,
     text,
 };
+use crate::ui::ControlStates as _;
 use crate::{
+    application::update,
     assistant::{
         attachments,
         chat::{DocumentTab, Outgoing, Status},
@@ -79,6 +81,9 @@ pub(super) fn deliver(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
+    if !update::accepting(cx) {
+        return false;
+    }
     let Some((key, guard)) = key_of(target, cx) else {
         return false;
     };
@@ -115,7 +120,7 @@ pub(super) fn deliver(
 
 /// The composer's draft and images. While a turn runs this steers it.
 pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
-    let Some((field, images)) = cx
+    let Some((field, action_focus, images)) = cx
         .global::<Assistant>()
         .panels
         .get(&target.owner)
@@ -123,6 +128,7 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
         .map(|p| {
             (
                 p.field.clone(),
+                p.buttons[2].clone(),
                 p.images
                     .iter()
                     .map(|i| i.attachment.clone())
@@ -148,12 +154,16 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
         images,
         settings: runtime::settings_for(&target.owner, &instance, cx),
     };
+    let action_was_focused = action_focus.is_focused(window);
     if deliver(target, outgoing, window, cx) {
         field.update(cx, |field, cx| field.clear_text(cx));
         if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
             panel.images.clear();
             panel.expanded_image = None;
             panel.error = None;
+        }
+        if action_was_focused {
+            focus_composer(&target.owner, window, cx);
         }
         runtime::trace(cx);
         cx.refresh_windows();
@@ -323,6 +333,7 @@ pub(super) fn render_presets(
     theme: Theme,
     cx: &App,
 ) -> AnyElement {
+    let disabled = disabled || !update::accepting(cx);
     let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
     let mut row = div()
         .id("assistant-presets")
@@ -330,14 +341,14 @@ pub(super) fn render_presets(
         .flex_wrap()
         .justify_center()
         .gap(px(tokens::SPACE_SM));
-    for (index, (_, label_key, icon, prompt)) in PRESETS.iter().enumerate() {
+    for (index, &(id, label_key, icon, prompt)) in PRESETS.iter().enumerate() {
         let label = text(cx, label_key);
         let preset_target = target.clone();
         let sent = label.clone();
-        let prompt = *prompt;
         row = row.child(
             div()
                 .id(("assistant-preset", index))
+                .debug_selector(move || id.to_owned())
                 .role(A11y::Button)
                 .aria_label(SharedString::from(label.clone()))
                 .flex()
@@ -356,14 +367,14 @@ pub(super) fn render_presets(
                 })
                 .when(!disabled, |el| {
                     el.keyboard_control(theme)
-                        .hover(move |s| s.bg(theme.hover))
+                        .control_states(theme.raised, false)
                         .on_click(move |_: &ClickEvent, window, cx| {
                             send_preset(&preset_target, sent.clone(), prompt, window, cx);
                         })
                 })
                 .child(
                     svg()
-                        .path(*icon)
+                        .path(icon)
                         .size(px(tokens::ICON_SIZE_XS))
                         .flex_none()
                         .text_color(theme.text),
@@ -427,13 +438,16 @@ pub(super) fn render_composer(
     let picker_width = field_read.layout_width() + 2.0 * (tokens::SPACE_9XL - footer_padding)
         - tokens::CONTROL_HEIGHT_SM
         - footer_gap;
-    let field_focused = field_read.focus_handle(cx).is_focused(window);
     let field_focus_handle = field_read.focus_handle(cx);
 
     let provider_reason = provider_disabled_reason(owner, has_document, cx);
-    let send_disabled_reason = provider_reason.clone().or_else(|| {
-        (composing || (draft_empty && pasted.is_empty())).then(|| text(cx, "assistant.emptyDraft"))
-    });
+    let send_disabled_reason = (!update::accepting(cx))
+        .then(|| text(cx, "updates.restartingStatus"))
+        .or_else(|| provider_reason.clone())
+        .or_else(|| {
+            (composing || (draft_empty && pasted.is_empty()))
+                .then(|| text(cx, "assistant.emptyDraft"))
+        });
 
     // While a turn runs, an empty composer stops it and a draft steers it.
     let show_stop = busy && draft_empty && pasted.is_empty();
@@ -442,6 +456,10 @@ pub(super) fn render_composer(
     } else {
         send_disabled_reason.is_some()
     };
+    if action_disabled && action_focus.is_focused(window) {
+        window.focus(&field_focus_handle, cx);
+    }
+    let field_focused = field_focus_handle.is_focused(window);
     let action_icon = if show_stop { "ph:stop" } else { "ph:arrow-up" };
     let action_label = if show_stop {
         text(cx, "assistant.stop")
@@ -480,7 +498,6 @@ pub(super) fn render_composer(
         })
         .role(A11y::Button)
         .aria_label(SharedString::from(action_label.clone()))
-        .track_focus(&action_focus.tab_stop(!action_disabled))
         .flex_none()
         .size(px(tokens::CONTROL_HEIGHT_SM))
         .rounded(px(tokens::RADIUS_FULL))
@@ -494,8 +511,12 @@ pub(super) fn render_composer(
                 .cursor_default()
         })
         .when(!action_disabled, |el| {
-            el.keyboard_control(theme)
+            el.track_focus(&action_focus.tab_stop(true))
+                .keyboard_control(theme)
                 .hover(|s| s.opacity(0.9))
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
                 .on_click(move |_: &ClickEvent, window, cx| {
                     if show_stop {
                         stop(&act_target, cx);
@@ -599,7 +620,7 @@ pub(super) fn render_composer(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .hover(move |s| s.bg(theme.hover))
+                        .control_states(theme.raised, false)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
@@ -827,7 +848,7 @@ pub(super) fn render_lightbox(
                 .flex()
                 .items_center()
                 .justify_center()
-                .hover(move |s| s.bg(theme.hover))
+                .control_states(theme.raised, false)
                 .on_click(move |_: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     close_image_preview(&close_btn, cx);
@@ -855,7 +876,7 @@ pub(super) fn render_lightbox(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.raised, false)
                     .on_click(move |_: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         step_image_preview(&prev_owner, -1, cx);
@@ -907,7 +928,7 @@ pub(super) fn render_lightbox(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .hover(move |s| s.bg(theme.hover))
+                    .control_states(theme.raised, false)
                     .on_click(move |_: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         step_image_preview(&next_owner, 1, cx);
