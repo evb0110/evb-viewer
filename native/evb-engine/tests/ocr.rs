@@ -1038,6 +1038,11 @@ fn a_table_of_single_digits_is_read() {
     )
     .unwrap();
     assert_eq!(report.recognized_pages, 2, "report: {report:?}");
+    let written = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let extracted = OcrPdfSession::open(&written)
+        .unwrap()
+        .probe_page_texts(&[1, 2])
+        .unwrap();
     for page in 1..=2 {
         let bytes = host.scratch_bytes(&format!("page-{page}.json")).unwrap();
         let checkpoint: OcrCheckpoint = serde_json::from_slice(&bytes).unwrap();
@@ -1045,6 +1050,12 @@ fn a_table_of_single_digits_is_read() {
         assert_eq!(
             digits, "526018159083016613186091390996030824628194821993518190937865",
             "page {page}"
+        );
+        // A guessed spanning cell can move the first digits past their neighbours.
+        assert_eq!(
+            extracted[&page].text.split_whitespace().collect::<String>(),
+            digits,
+            "saved page {page}"
         );
     }
 }

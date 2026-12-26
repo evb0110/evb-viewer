@@ -594,8 +594,9 @@ fn finalize_page_checkpoint(
         }
     }
 
-    let has_words = pages.iter().flat_map(Page::words).next().is_some();
-    let layout_analysis = has_words.then(|| active_raster.analyze_layout());
+    // Keep the single-block reading in row order. On isolated characters the
+    // layout model can invent figures or spanning cells across those rows.
+    let layout_analysis = (!lone).then(|| active_raster.analyze_layout());
 
     let layout = layout_analysis.as_ref().and_then(|analysis| {
         Layout::new(
@@ -640,10 +641,7 @@ fn finalize_page_checkpoint(
                 }
             }
         }
-        // A page of lone characters looks like a figure, and has proved itself.
-        if !lone {
-            layout.filter_figures(&mut pages, &mut edits);
-        }
+        layout.filter_figures(&mut pages, &mut edits);
     }
 
     let checkpoint_words = extract_checkpoint_words(&pages, &edits);
