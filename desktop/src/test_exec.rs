@@ -24,7 +24,7 @@ pub(crate) fn write_script_mode(path: &Path, body: &str, mode: &str) {
     let mut child = Command::new("/bin/sh")
         .args([
             "-c",
-            "rm -f -- \"$1\" && cat > \"$1\" && chmod \"$2\" -- \"$1\"",
+            "rm -f -- \"$1\" && cat > \"$1\" && chmod -- \"$2\" \"$1\"",
             "sh",
         ])
         .arg(path)
@@ -60,7 +60,7 @@ pub(crate) fn copy_executable(source: &Path, destination: &Path) {
     let output = Command::new("/bin/sh")
         .args([
             "-c",
-            "rm -f -- \"$2\" && cp -- \"$1\" \"$2\" && chmod 0755 -- \"$2\"",
+            "rm -f -- \"$2\" && cp -- \"$1\" \"$2\" && chmod -- 0755 \"$2\"",
             "sh",
         ])
         .arg(source)
