@@ -158,7 +158,7 @@ pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
     if !names.iter().any(|name| name == MANIFEST_NAME) {
         return Ok(!holds_work(dir)?);
     }
-    let manifest = manifest_of(dir)?;
+    let manifest = manifest_of(dir)?.manifest;
     Ok(manifest.is_unedited_prepared_open()
         || (!manifest.is_dirty()
             && manifest.destination.is_some()
@@ -172,7 +172,7 @@ pub(super) fn is_only_copy(dir: &Path) -> io::Result<bool> {
     if !dir.join(MANIFEST_NAME).try_exists()? {
         return Ok(false);
     }
-    let manifest = manifest_of(dir)?;
+    let manifest = manifest_of(dir)?.manifest;
     // The copy an open made of its own is the reader's version once it was saved.
     let is_saved_open =
         !manifest.is_dirty() && manifest.current.as_ref().is_some_and(|r| r.open_only);
@@ -230,11 +230,14 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 /// The manifest as the next open takes it (`meanwhile::read_manifest`), read with this pass's bounds.
-fn manifest_of(dir: &Path) -> io::Result<manifest::Manifest> {
+fn manifest_of(dir: &Path) -> io::Result<meanwhile::Adopted> {
     let bytes = read(&dir.join(MANIFEST_NAME))?;
     let manifest = manifest::decode_bytes(&bytes).map_err(fsio::invalid)?;
     let adopted = meanwhile::adopted(dir, &fsio::list(dir)?, &manifest)?;
-    Ok(adopted.unwrap_or(manifest))
+    Ok(adopted.unwrap_or(meanwhile::Adopted {
+        manifest,
+        drafts: None,
+    }))
 }
 
 pub(super) fn interrupted_write(name: &str) -> Option<&str> {
@@ -321,7 +324,7 @@ pub(super) fn document(dir: &Path) -> io::Result<bool> {
         // Nothing claims this directory, and recovery skips it.
         return Ok(true);
     }
-    let manifest = manifest_of(dir)?;
+    let meanwhile::Adopted { manifest, drafts } = manifest_of(dir)?;
     for revision in manifest
         .current
         .iter()
@@ -353,8 +356,10 @@ pub(super) fn document(dir: &Path) -> io::Result<bool> {
         publication_files(record)?;
     }
     if let Some(name) = manifest.drafts.as_deref() {
-        let bytes = read(&dir.join(name))?;
-        let drafts = crate::bounded_json::from_slice(&bytes)?;
+        let drafts = match drafts {
+            Some(drafts) => drafts,
+            None => crate::bounded_json::from_slice(&read(&dir.join(name))?)?,
+        };
         let current = manifest.current.as_ref();
         let copy = taken_copy(dir, &manifest);
         if current.is_none() && copy.is_none() {

@@ -2532,7 +2532,7 @@ pub(super) fn draw_during_a_save(edits: &PilotEdit, page_index: u32, page: PageB
     let mut note = NoteDraft::sticky(page_index, page, [80., 500.], "#ffd400").unwrap();
     note.text = "Drawn during the Save".into();
     drawn.accept_sticky(note).unwrap();
-    assert!(during.update(drawn, Default::default()));
+    assert!(during.update(drawn, Default::default()).1);
     assert!(during.write());
 }
 

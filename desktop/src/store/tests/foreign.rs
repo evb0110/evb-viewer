@@ -1459,8 +1459,8 @@ fn work_written_during_a_save_is_adopted_once() {
     set(&mut doc, "before");
     let (files, earlier) = doc.begin_meanwhile();
     assert!(earlier.is_none());
-    files.write(1, &draft("typed on")).unwrap();
-    files.write(2, &draft("over the next revision")).unwrap();
+    let states = [(2, draft("over the next revision")), (1, draft("typed on"))];
+    files.write(&states).unwrap();
     drop(doc);
 
     // The Save was cut before its revision.
@@ -1470,21 +1470,52 @@ fn work_written_during_a_save_is_adopted_once() {
 
     // The adopted file is the drafts now, and stays while later files go.
     let (files, _) = doc.begin_meanwhile();
-    files.write(1, &draft("typed later")).unwrap();
-    files.remove(None).unwrap();
+    files.write(&[(1, draft("typed later"))]).unwrap();
+    files.remove().unwrap();
     assert_eq!(doc.drafts().unwrap(), Some(draft("typed on")));
 
     // A Save that ends leaves its files to the next drafts, which end them, also if they cannot be removed.
     let (files, _) = doc.begin_meanwhile();
-    files.write(1, &draft("older")).unwrap();
+    files.write(&[(1, draft("older"))]).unwrap();
     doc.leave_meanwhile(files.clone());
     set(&mut doc, "later");
-    files.write(1, &draft("older")).unwrap();
+    files.write(&[(1, draft("older"))]).unwrap();
     drop(doc);
     let doc = fixture.reopen();
     assert_eq!(doc.drafts().unwrap(), Some(draft("later")));
     let left = super::super::fsio::list(&fixture.doc_dir()).unwrap();
     assert_eq!(left.len(), 2, "the manifest and its drafts: {left:?}");
+}
+
+/// Version 0.2.0 wrote a file for each revision, and may have been cut in a Save before the update.
+#[test]
+fn work_that_version_0_2_0_wrote_during_a_save_is_adopted() {
+    for made in [false, true] {
+        let fixture = Fixture::new("foreign-meanwhile-files");
+        let path = fixture.file("a.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&path);
+        append(&mut doc, EDIT_A);
+        let current = doc.state().current.unwrap().id;
+        let next = doc.snapshot().next;
+        let draft = |text: &str| serde_json::json!({"text": text});
+        for (number, revision, text) in [
+            (1, current, "older"),
+            (2, current, "before"),
+            (2, next, "after"),
+        ] {
+            let name = format!("drafts-meanwhile-{number}-r{revision}.json");
+            fs::write(doc.path(&name), draft(text).to_string()).unwrap();
+        }
+        if made {
+            append(&mut doc, EDIT_A);
+        }
+        drop(doc);
+        for start in 1..=2 {
+            let doc = fixture.reopen();
+            let text = if made { "after" } else { "before" };
+            assert_eq!(doc.drafts().unwrap(), Some(draft(text)), "start {start}");
+        }
+    }
 }
 
 /// A Save fails after its writer learned the next revision, and that writer is slow. The reader corrects the
@@ -1535,7 +1566,7 @@ fn a_late_write_of_a_failed_save_does_not_replace_the_text_of_the_next_one() {
             };
             let next = doc.snapshot().next;
             let (first, _) = doc.begin_meanwhile();
-            first.write(current, &draft("older")).unwrap();
+            first.write(&[(current, draft("older"))]).unwrap();
             hooks::on("commit", || Err(io::Error::other(drill::Forced)));
             save(&mut doc, DraftsAfter::Replace(draft("older")));
             hooks::clear();
@@ -1548,11 +1579,11 @@ fn a_late_write_of_a_failed_save_does_not_replace_the_text_of_the_next_one() {
 
             let (second, earlier) = doc.begin_meanwhile();
             if case == Case::Stays {
-                first.write(next, &draft("older")).unwrap();
+                first.write(&[(next, draft("older"))]).unwrap();
             } else {
-                earlier.unwrap().remove(None).unwrap();
+                earlier.unwrap().remove().unwrap();
             }
-            second.write(current, &draft("corrected")).unwrap();
+            second.write(&[(current, draft("corrected"))]).unwrap();
             // The Save is cut before the drafts that follow it.
             let point = if case == Case::FailsAgain {
                 "commit"
@@ -1567,9 +1598,9 @@ fn a_late_write_of_a_failed_save_does_not_replace_the_text_of_the_next_one() {
             };
             save(&mut doc, drafts);
             hooks::clear();
-            first.write(next, &draft("older")).unwrap();
+            first.write(&[(next, draft("older"))]).unwrap();
             if case == Case::TypedOn {
-                second.write(next, &draft("typed on")).unwrap();
+                second.write(&[(next, draft("typed on"))]).unwrap();
             }
             drop(doc);
 
