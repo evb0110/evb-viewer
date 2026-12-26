@@ -142,7 +142,7 @@ pub fn setup_unfinished() -> bool {
 fn repair_remains(scope: Scope) -> io::Result<bool> {
     let (root, record) = (root(scope), setup_record());
     // A setup that succeeded can leave these. Two name an old version that the next
-    // one removes. The others are proofs, if the record of the other scope was
+    // one removes. The others are its proof, if the record of the other scope was
     // not its to delete.
     let mut harmless = 0;
     for left in [
@@ -150,12 +150,13 @@ fn repair_remains(scope: Scope) -> io::Result<bool> {
         "Other",
         "Whole",
         "WholeAt",
-        "WholeId",
-        "Answer",
-        // A setup of 0.2.0 does not know these.
-        "Id",
-        "Unsure",
+        // A setup of 0.2.0 does not know these, and leaves them.
+        "Repair",
+        "Digest",
         "Installer",
+        "Unsure",
+        "Past",
+        "OtherApp",
     ] {
         harmless += u32::from(registry_value(root, &record, left)?.is_some());
     }
@@ -190,11 +191,16 @@ pub(crate) fn awaited_setups() -> io::Result<Vec<PathBuf>> {
             let record = format!(r"Software\{key}-setup");
             let folder = registry_value(root, &record, "Folder")?;
             if folder.is_some_and(|folder| !folder.is_empty()) {
-                let installer = registry_value(root, &record, "Installer")?
-                    .filter(|installer| !installer.is_empty());
-                let known = super::rights::record_id(root, &record)?
-                    .filter(|id| id.bound)
-                    .and(installer);
+                let text = |name| registry_value(root, &record, name);
+                // A setup of 0.2.0 that begins again leaves the installer of the one before,
+                // but writes its own time.
+                let own = text("Since")?
+                    .zip(text("Repair")?)
+                    .is_some_and(|(since, repair)| {
+                        let token = repair.strip_prefix(&since);
+                        !since.is_empty() && token.is_some_and(|rest| rest.starts_with('-'))
+                    });
+                let known = text("Installer")?.filter(|path| own && !path.is_empty());
                 setups.push(PathBuf::from(known.ok_or_else(|| {
                     io::Error::other(format!("{record} names no installer"))
                 })?));
@@ -623,8 +629,7 @@ mod tests {
         assert!(!setup_unfinished());
         set(HKEY_CURRENT_USER, &record, "Whole", "proven");
         set(HKEY_CURRENT_USER, &record, "WholeAt", "2");
-        set(HKEY_CURRENT_USER, &record, "Answer", "proven");
-        set(HKEY_CURRENT_USER, &record, "Id", "left by 0.2.0");
+        set(HKEY_CURRENT_USER, &record, "Repair", "left by 0.2.0");
         assert!(!setup_unfinished());
         set(HKEY_CURRENT_USER, &record, "Folder", "proven");
         assert!(setup_unfinished());
@@ -660,7 +665,7 @@ mod tests {
                 fs::write(setup, "setup").unwrap();
             }
             let entry = format!("!{key}-setup{entry}");
-            let command = format!("\"{}\" --evb-repair --updated /S", staged[0].display());
+            let command = format!("\"{}\" --evb-repair=a --updated /S", staged[0].display());
             set(HKEY_CURRENT_USER, RUN_ONCE, &entry, &command);
             crate::Updater::discard(&stage).unwrap();
             let left = || staged.each_ref().map(|it| it.exists());
@@ -695,16 +700,9 @@ mod tests {
                 set(root, &record, "Installer", staged[1].to_str().unwrap());
                 assert_eq!(left(), [true, true]);
                 set(root, &record, "Since", "2");
-                set(root, &record, "Id", "2-{a}");
-                // A setup of 0.2.0 has begun at the same time, and removed only Whole.
-                assert_eq!(left(), [true, true]);
-                set(root, &record, "Whole", "2-{a}");
+                set(root, &record, "Repair", "2-a");
                 assert_eq!(left(), [false, true]);
-                set(root, &record, "Whole", "app");
-                assert_eq!(left(), [true, true]);
-                set(root, &record, "WholeId", "2-{a}");
-                assert_eq!(left(), [false, true]);
-                // One that has begun later.
+                // A setup of 0.2.0 has begun since.
                 set(root, &record, "Since", "22");
                 assert_eq!(left(), [true, true]);
                 set(root, &record, "Folder", "");
@@ -748,7 +746,6 @@ mod tests {
             set(root, &own, "Whole", folder);
             set(root, &own, "WholeAt", at);
         };
-        let answer = |root, named: &str| set(root, &own, "Answer", named);
         for (root, second) in [(ROOTS[0], ROOTS[1]), (ROOTS[1], ROOTS[0])] {
             set(root, &own, "Folder", folder);
             assert_eq!(judged(), "incomplete");
@@ -756,7 +753,7 @@ mod tests {
             set_number(second, &own, "Folder");
             assert_eq!(judged(), "incomplete");
             delete(second, &own);
-            // A record of 0.2.0: without the time of its start nothing can come after it.
+            // Without the time of its start nothing can come after it.
             whole(root, folder, "3");
             assert_eq!(judged(), "incomplete");
             set(root, &own, "Since", "2");
@@ -769,19 +766,6 @@ mod tests {
                 whole(root, folder, at);
                 assert_eq!(judged(), "incomplete", "{folder} {at}");
             }
-            // One with an Id: only that names it, whatever the times say. This proof is from
-            // a setup of 0.2.0 at the same time, or nobody can say of which.
-            set(root, &own, "Id", "2-{a}");
-            whole(root, folder, "3");
-            assert_eq!(judged(), "unknown");
-            set(root, &own, "WholeId", "2-{b}");
-            assert_eq!(judged(), "unknown");
-            set(root, &own, "WholeId", "2-{a}");
-            assert_eq!(judged(), "whole");
-            // A setup of 0.2.0 has begun again and left it.
-            set(root, &own, "Since", "22");
-            assert_eq!(judged(), "incomplete");
-            set(root, &own, "Since", "2");
             set_number(root, &own, "Whole");
             assert_eq!(judged(), "unknown");
             set(root, &own, "Folder", other);
@@ -791,63 +775,25 @@ mod tests {
 
             // Cut here once, and a setup for the other scope has installed here since.
             set(root, &own, "Folder", folder);
-            let begun = || {
-                set(root, &own, "Whole", "2-{a}");
-                set(root, &own, "WholeAt", "");
-                set(root, &own, "WholeId", "");
-            };
-            begun();
-            assert_eq!(judged(), "incomplete");
-            answer(second, "2-{a}");
+            whole(root, folder, "1");
+            whole(second, folder, "3");
             assert_eq!(judged(), "whole");
             // What cannot be read beside a proof does not matter.
-            set_number(second, &own, "Whole");
+            set_number(root, &own, "Whole");
             assert_eq!(judged(), "whole");
-            set(second, &own, "Whole", "");
-            // A setup of 0.2.0 has begun since, at the same time, and left the Id.
-            set(root, &own, "Whole", "");
+            whole(root, folder, "1");
+            // Its proof is older, so nobody can say which of the two is there.
+            set(second, &registered, "InstallLocation", folder);
+            whole(second, folder, "2");
             assert_eq!(judged(), "unknown");
-            begun();
-            // An answer to another record settles nothing.
-            for other in ["2-{b}", "3", "3-{a}", "?3", "?"] {
-                answer(second, other);
-                assert_eq!(judged(), "incomplete", "{other}");
-            }
-            // One that names only a time, which can come again, or any record.
-            for unclear in ["?2", "*", "*S-1-5-21-1"] {
-                answer(second, unclear);
-                assert_eq!(judged(), "unknown", "{unclear}");
-            }
-            set_number(second, &own, "Answer");
-            assert_eq!(judged(), "unknown");
-            answer(second, "");
-            assert_eq!(judged(), "incomplete");
-            // The other record has a proof of nothing, only its own Id.
-            set(second, &own, "Id", "7-{c}");
-            whole(second, "7-{c}", "");
-            assert_eq!(judged(), "incomplete");
-            set(second, &own, "Id", "");
-            // A proof that names no record: no time says that it is older.
-            for at in ["3", "2", "1", ""] {
-                whole(second, folder, at);
-                assert_eq!(judged(), "unknown", "{at}");
-            }
-            whole(second, "", "3");
-            assert_eq!(judged(), "unknown");
-            whole(second, other, "3");
-            assert_eq!(judged(), "incomplete");
-            // The other one was cut here too, and this one says nothing of it.
-            begun();
+            // The other one was cut here too, and later.
             whole(second, folder, "3");
             set(second, &own, "Folder", folder);
             set(second, &own, "Since", "4");
-            set(second, &registered, "InstallLocation", folder);
             assert_eq!(judged(), "incomplete");
             set(second, &registered, "InstallLocation", "nowhere");
             delete(second, &own);
             assert_eq!(judged(), "incomplete");
-            // From here on the times of 0.2.0.
-            set(root, &own, "Id", "");
 
             // Setup holds this name as long as it runs, and its record can go.
             // SAFETY: a NUL-terminated name, and a handle that is closed once.

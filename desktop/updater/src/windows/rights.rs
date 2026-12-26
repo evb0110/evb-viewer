@@ -102,26 +102,21 @@ fn judge(install_dir: &Path) -> Installation {
         }
         Err(error) => unclear = Some(format!("the engine: {error}")),
     }
-    let key = format!(
+    let record = format!(
         r"Software\{}-setup",
         Identity::THIS_BUILD.windows_setup_key()
     );
     let registered = scope(install_dir);
     let (user, all) = (HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE);
     for (hive, root, other) in [(Scope::ThisUser, user, all), (Scope::AllUsers, all, user)] {
-        match self::record(install_dir, root, other, &key) {
-            Ok(Record::Settled) => {}
-            Ok(Record::Doubtful) => {
-                unclear = Some(format!(
-                    "a proof does not name the record of setup for {hive:?}"
-                ));
-            }
+        match open_record(install_dir, root, other, &record) {
+            Ok(false) => {}
             // A setup for the other scope has installed here at some time, without a
             // word on which of the two came last.
-            Ok(Record::Open) if registered.as_ref().is_ok_and(|scope| *scope != hive) => {
+            Ok(true) if registered.as_ref().is_ok_and(|scope| *scope != hive) => {
                 unclear = Some(format!("a record of a setup for {hive:?} is left"));
             }
-            Ok(Record::Open) => {
+            Ok(true) => {
                 return Installation::Incomplete(format!(
                     "setup for {hive:?} did not prove the version in place"
                 ));
@@ -132,112 +127,37 @@ fn judge(install_dir: &Path) -> Installation {
     unclear.map_or(Installation::Whole, Installation::Unknown)
 }
 
-/// What the record under `root` says of a setup in `install_dir`.
-enum Record {
-    /// There is none for this folder, or the version there is proven since.
-    Settled,
-    Open,
-    /// The other scope has proven a version there, and nobody can say when.
-    Doubtful,
-}
-
-/// A proof names the record that it settles by its `Id`: `WholeId` in the same record,
-/// which setup removes before it begins again, and `Answer` in the record of the other
-/// scope, because only an administrator may change the one for all users. Setups up to
-/// 0.2.0 write no `Id`, only times, and a clock can be set back. So their time counts
-/// only in the own record, and any other proof for this folder leaves doubt. So does an
-/// answer that names only the time of a record, or with `*` any record.
-fn record(install_dir: &Path, root: HKEY, other: HKEY, key: &str) -> io::Result<Record> {
-    let Some(folder) = registry_value(root, key, "Folder")? else {
-        return Ok(Record::Settled);
+/// Whether setup has started on this folder and not proven it whole since. Setup of
+/// either scope writes its proof into its own record, because only an administrator
+/// may change the one for all users. `Since` and `WholeAt` are times of Windows, and
+/// without them there is no proof.
+fn open_record(install_dir: &Path, root: HKEY, other: HKEY, record: &str) -> io::Result<bool> {
+    let Some(folder) = registry_value(root, record, "Folder")? else {
+        return Ok(false);
     };
-    let here = fs::canonicalize(install_dir);
-    let names_it = |folder: &str| match fs::canonicalize(folder) {
-        Ok(dir) => match &here {
-            Ok(here) => Ok(dir == *here),
-            Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
-        },
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    };
-    if !names_it(&folder)? {
-        return Ok(Record::Settled);
+    match fs::canonicalize(&folder) {
+        Ok(dir) if dir == fs::canonicalize(install_dir)? => {}
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
     }
-    let text = |root, name| -> io::Result<String> {
-        Ok(registry_value(root, key, name)?.unwrap_or_default())
+    let time = |root, name| -> io::Result<Option<u64>> {
+        Ok(registry_value(root, record, name)?.and_then(|time| time.parse().ok()))
     };
-    let since = text(root, "Since")?;
-    let id = record_id(root, key)?;
-    let own = || -> io::Result<Record> {
-        if text(root, "Whole")? != folder {
-            return Ok(Record::Open);
-        }
-        if let Some(RecordId { id, .. }) = &id {
-            // Another one than its own is from a setup of 0.2.0 at the same time.
-            return Ok(if text(root, "WholeId")? == *id {
-                Record::Settled
-            } else {
-                Record::Doubtful
-            });
-        }
-        let times = (text(root, "WholeAt")?.parse::<u64>(), since.parse::<u64>());
-        Ok(match times {
-            (Ok(proof), Ok(since)) if proof > since => Record::Settled,
-            _ => Record::Open,
-        })
+    let since = time(root, "Since")?;
+    let proven = |root| -> io::Result<bool> {
+        Ok(
+            registry_value(root, record, "Whole")?.as_deref() == Some(folder.as_str())
+                && time(root, "WholeAt")?
+                    .zip(since)
+                    .is_some_and(|(proof, since)| proof > since),
+        )
     };
-    // One proof is enough, whatever cannot be read elsewhere.
-    let (own, answer) = (own(), text(other, "Answer"));
-    let named = matches!((&answer, &id), (Ok(answer), Some(it)) if *answer == it.id);
-    let bound = id.as_ref().is_some_and(|it| it.bound);
-    if (named && bound) || matches!(own, Ok(Record::Settled)) {
-        return Ok(Record::Settled);
+    // One proof is enough, whatever cannot be read in the other record.
+    match (proven(root), proven(other)) {
+        (Ok(true), _) | (_, Ok(true)) => Ok(false),
+        (own, other) => Ok(!(own? || other?)),
     }
-    if matches!(own?, Record::Doubtful) {
-        return Ok(Record::Doubtful);
-    }
-    let answer = answer?;
-    let (whole, at) = (text(other, "Whole")?, text(other, "WholeAt")?);
-    let about_here = if whole.is_empty() {
-        !at.is_empty()
-    } else {
-        // As long as nothing is proven it is the `Id` of that record.
-        whole != text(other, "Id")? && names_it(&whole)?
-    };
-    let doubt =
-        named || answer.starts_with('*') || answer.strip_prefix('?') == Some(&since) || about_here;
-    Ok(if doubt {
-        Record::Doubtful
-    } else {
-        Record::Open
-    })
-}
-
-/// The `Id` of a record, which begins with its `Since`.
-pub(super) struct RecordId {
-    id: String,
-    /// Whether it belongs to this very record. A setup of 0.2.0 that begins again leaves
-    /// the one from before, even if its `Since` is the same, but it removes `Whole`: that
-    /// is the `Id` until the version is proven, and then `WholeId` is.
-    pub(super) bound: bool,
-}
-
-pub(super) fn record_id(root: HKEY, key: &str) -> io::Result<Option<RecordId>> {
-    let text =
-        |name| -> io::Result<String> { Ok(registry_value(root, key, name)?.unwrap_or_default()) };
-    let (id, since) = (text("Id")?, text("Since")?);
-    let belongs = id
-        .strip_prefix(&since)
-        .is_some_and(|rest| !since.is_empty() && rest.starts_with('-'));
-    if !belongs {
-        return Ok(None);
-    }
-    // What cannot be read binds nothing. The caller reads it too if it matters there.
-    let (whole, whole_id) = (text("Whole"), text("WholeId"));
-    let is_id = |text: &io::Result<String>| text.as_ref().is_ok_and(|text| *text == id);
-    let proven = is_id(&whole_id) && whole.as_ref().is_ok_and(|whole| !whole.is_empty());
-    let bound = is_id(&whole) || proven;
-    Ok(Some(RecordId { id, bound }))
 }
 
 /// Whether a setup of this app runs in this session. It holds a mutex with the

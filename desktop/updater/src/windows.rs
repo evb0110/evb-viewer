@@ -411,13 +411,18 @@ pub(crate) fn free_space(dir: &Path) -> io::Result<u64> {
     Ok(free)
 }
 
+/// The length of the token that ties a repair to the record of its setup.
+#[cfg(any(windows, test))]
+const REPAIR_TOKEN: usize = 16;
+
 /// What setup writes for the next sign-in, if it fits: Windows ignores 260 characters or
 /// more. The other command of a repair is as long as this one (`build/installer.nsh`).
 #[cfg(any(windows, test))]
 fn repair_command(setup: &Path) -> Option<String> {
     let command = format!(
-        "\"{}\" --evb-repair --updated /S /currentuser",
-        setup.display()
+        "\"{}\" --evb-repair={} --updated /S /currentuser",
+        setup.display(),
+        "0".repeat(REPAIR_TOKEN)
     );
     (command.encode_utf16().count() < 260).then_some(command)
 }
@@ -1309,10 +1314,10 @@ mod tests {
     #[test]
     fn a_repair_needs_a_command_that_windows_starts() {
         let setup = |length: usize| format!(r"C:\{}", "ж".repeat(length - 3));
-        let longest = setup(218);
+        let longest = setup(201);
         let command = repair_command(Path::new(&longest)).unwrap();
         assert_eq!(command.encode_utf16().count(), 259);
         assert_eq!(entry_program(&command), Some(Path::new(&longest)));
-        assert_eq!(repair_command(Path::new(&setup(219))), None);
+        assert_eq!(repair_command(Path::new(&setup(202))), None);
     }
 }

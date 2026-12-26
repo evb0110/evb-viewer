@@ -121,9 +121,7 @@
 ; and clears folders only when a version with one of these fingerprints is in
 ; place. In doubt everything stays. If the complete old version cannot return, and the
 ; next setup fails too, Aside and OldApp still name it: the version in place then moves
-; to a folder of another name. With Unsure, OldApp names a version that the setup before
-; could not judge: it returns like any other, but it does not count as proven, so no
-; folder is cleared for it.
+; to a folder of another name.
 ;
 ; A version in another folder stays untouched until the new one has passed its last
 ; check. If it fails, the entries lead to that version again. Other is its folder,
@@ -138,152 +136,39 @@
 ; and a second setup, started by Windows Explorer with that person's own rights,
 ; removes the version. If that cannot run, the version stays complete, and the
 ; next setup for all users that this person starts tries again.
+;
+; A repair acts only on what its own record knows; everything else is left to a person,
+; with a notice and before anything is written. Repair is the Since of the record, "-" and
+; the token in the command of the repair, and Digest the SHA-256 of its installer: a
+; repair of another attempt does not match. Then every version it finds must have a
+; fingerprint of the record, without a part that could not be read: the one in Folder, the
+; one in Other, which is OtherApp, and those set aside. Past is OldApp before the new
+; version was accepted. A match only allows the repair to go on: complete is still what
+; passes the check of every file. Installer is what a person has to start. An ordinary
+; setup may find a version that no fingerprint of an unfinished record knows. It becomes
+; the way back, and with Unsure it does not count as proven, so that no folder is cleared
+; for it.
+;
+; Whole and WholeAt are for the setup and the app of 0.2.0, which know nothing of this: the
+; version in the folder Whole was proven at that time, so a repair of 0.2.0 for the other
+; scope with an earlier Since ends. They stay after setup.
 !define EVB_REPAIR_KEY "Software\${APP_GUID}-setup"
 !define EVB_FOLDERS_KEY "${EVB_REPAIR_KEY}\Folders"
 !define EVB_BACK_KEY "${EVB_REPAIR_KEY}\Back"
 !define EVB_REPAIR_ENTRY "!${APP_GUID}-setup"
-!define EVB_REPAIR_ARGUMENTS "--evb-repair --updated /S"
+!define EVB_REPAIR_ARGUMENTS "--evb-repair=$evbToken --updated /S"
 !define EVB_REPAIR_TRIES 5
 !define EVB_AGAIN_ENTRY "${EVB_REPAIR_ENTRY}-again"
 ; As long as the other one: where the first command has room, the second has too.
-!define EVB_AGAIN_ARGUMENTS "--evb-repeat --updated /S"
+!define EVB_AGAIN_ARGUMENTS "--evb-repeat=$evbToken --updated /S"
 ; Earlier test builds wrote this one, and the entry above for all users.
 !define EVB_ASK_ENTRY "${EVB_REPAIR_ENTRY}-all"
 !define EVB_USER_MUTEX "${APP_GUID}-user"
+; One setup at a time in all sessions of Windows.
+!define EVB_SETUP_MUTEX "Global\${APP_GUID}-setup"
 ; The Explorer command on pictures of the Electron app and the native one.
 !define EVB_COMBINE_KEY "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf"
 !define EVB_RUN_ONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
-
-; Reads a value of the record of the other scope into $R1. For all users that is the
-; record of the person at the computer, whose SID is in $R5, if there is one. $R2 is then
-; "text", "none", or "unreadable": ReadRegStr says the same of the last two.
-!define /math EVB_VALUE_BYTES ${NSIS_MAX_STRLEN} * 2
-!macro evbReadOther NAME
-  StrCpy $R2 2
-  ; 0x10002: only a text, and from the 64-bit side, where SetRegView leads too.
-  ${if} $installMode != "all"
-    System::Call 'advapi32::RegGetValue(p 0x80000002, t "${EVB_REPAIR_KEY}", t "${NAME}", i 0x10002, p 0, t .R1, *i ${EVB_VALUE_BYTES}) i .R2'
-  ${elseif} $R5 != ""
-    System::Call 'advapi32::RegGetValue(p 0x80000003, t "$R5\${EVB_REPAIR_KEY}", t "${NAME}", i 0x10002, p 0, t .R1, *i ${EVB_VALUE_BYTES}) i .R2'
-  ${else}
-    ; Nobody can say whose record it is.
-    StrCpy $R2 1
-  ${endIf}
-  ${if} $R2 == 0
-    StrCpy $R2 "text"
-  ${else}
-    StrCpy $R1 ""
-    ${if} $R2 = 2
-    ${orIf} $R2 = 3
-      StrCpy $R2 "none"
-    ${else}
-      StrCpy $R2 "unreadable"
-    ${endIf}
-  ${endIf}
-!macroend
-
-; Sets $evbId and $evbSince to the ones of a record. $evbIdState is "bound" if the Id
-; belongs to it, "loose" if only the Since says so, else "none", and then $evbId is
-; empty, or "unreadable".
-!macro evbIdentify NAME READ
-  Function ${NAME}
-    Push $R0
-    Push $R1
-    Push $R2
-    Push $R3
-    Push $R4
-    StrCpy $evbIdState "none"
-    StrCpy $R0 "text"
-    !insertmacro ${READ} Id
-    StrCpy $evbId $R1
-    !insertmacro evbNoteUnread
-    !insertmacro ${READ} Since
-    StrCpy $evbSince $R1
-    !insertmacro evbNoteUnread
-    !insertmacro ${READ} Whole
-    StrCpy $R3 $R1
-    !insertmacro evbNoteUnread
-    !insertmacro ${READ} WholeId
-    StrCpy $R4 $R1
-    !insertmacro evbNoteUnread
-    StrLen $R1 "$evbSince-"
-    StrCpy $R1 $evbId $R1
-    ${if} $evbSince == ""
-    ${orIf} $R1 S!= "$evbSince-"
-      StrCpy $evbId ""
-    ${elseif} $R3 S== $evbId
-      StrCpy $evbIdState "bound"
-    ${elseif} $R3 != ""
-    ${andIf} $R4 S== $evbId
-      StrCpy $evbIdState "bound"
-    ${else}
-      StrCpy $evbIdState "loose"
-    ${endIf}
-    ${if} $evbIdState != "bound"
-    ${andIf} $R0 == "unreadable"
-      StrCpy $evbIdState "unreadable"
-    ${endIf}
-    Pop $R4
-    Pop $R3
-    Pop $R2
-    Pop $R1
-    Pop $R0
-  FunctionEnd
-!macroend
-!macro evbNoteUnread
-  ${if} $R2 == "unreadable"
-    StrCpy $R0 $R2
-  ${endIf}
-!macroend
-!macro evbReadOwn NAME
-  StrCpy $R2 ""
-  ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" "${NAME}"
-!macroend
-
-; Puts $R0, or nothing, in the place of the answer $R4. That one names a record that has
-; gone or was replaced. If this is not on the disk, a cut can bring the record back: then
-; the answer covers both, or stays. $R6 is the one that covers any record.
-!macro evbPutAnswer
-  ${if} $R4 != ""
-  ${andIf} $R0 S!= $R4
-    StrCpy $R1 $R4
-    Push $evbFlushed
-    StrCpy $evbFlushed "true"
-    !insertmacro evbFlushOther
-    ${if} $evbFlushed == "false"
-      ${if} $R0 == ""
-        StrCpy $R0 $R1
-      ${else}
-        StrCpy $R0 $R6
-      ${endIf}
-    ${endIf}
-    Pop $evbFlushed
-  ${endIf}
-  ${if} $R0 == ""
-    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Answer
-  ${else}
-    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Answer "$R0"
-  ${endIf}
-!macroend
-
-; Sets VAR to the answer that covers any record of the other scope. For all users it names
-; the person in $R5: the next one at the computer says nothing about that record.
-!macro evbAnyRecord VAR
-  StrCpy ${VAR} "*"
-  ${if} $installMode == "all"
-    StrCpy ${VAR} "*$R5"
-  ${endIf}
-!macroend
-
-; Writes the registry of the other scope to the disk. What it shows of a record that was
-; deleted or replaced can be gone after a cut before that, and the old record is back.
-!macro evbFlushOther
-  ${if} $installMode == "all"
-    !insertmacro evbFlushKey 0x80000003 "$R5\Software"
-  ${else}
-    !insertmacro evbFlushKey 0x80000002 "Software"
-  ${endIf}
-!macroend
 
 ; Every failed flush sets $evbFlushed to "false". Setup then keeps the version or
 ; the repair it would have removed.
@@ -447,8 +332,12 @@
 !macro evbForgetApp ROOT PREFIX
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Tries
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Folder
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Repair
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Digest
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Installer
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" OldApp
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Unsure
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Past
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" NewApp
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Damaged
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" DisplayName
@@ -456,62 +345,35 @@
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" DisplayIcon
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" EstimatedSize
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Other
-  ; Not before Folder: until that is gone, a proof of this record must count.
+  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" OtherApp
+  ; Not before Folder: until that is gone, an answer to this record must count.
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Since
-  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Id
-  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Installer
 !macroend
 
-; A record is settled by its own Id, never by the clock, which can be set back. Id is the
-; Since of the record, "-" and a random part. Whole holds the Id as long as nothing is
-; proven, and then the folder of the proven version, with the Id in WholeId. A setup of
-; 0.2.0 that begins again deletes Whole and leaves the Id, which then belongs to no
-; record any more, even if that one has the same Since. WholeAt is for 0.2.0, which reads
-; a time after Since as a proof.
-;
-; Answer is what this scope knows of the record of the other one: its Id if a version was
-; proven in its folder since, or "?" and its Since if nobody can say. "*" is any record, and
-; the one for all users adds whose. It is one value, so a cut leaves the old one or the new
-; one. That a record is settled stays true, so the answer goes only once the record is
-; certainly gone or replaced, and that is on the disk.
-!macro evbSayProof
-  Call evbIdentifyOwn
-  ${if} $evbId != ""
-    System::Int64Op $evbSince + 1
+; Sets $R4 to the time, or to one after the recorded one if the clock was set back.
+!macro evbTimeAfter NAME
+  System::Call 'kernel32::GetSystemTimeAsFileTime(*l .R4)'
+  ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" "${NAME}"
+  ${if} $R3 != ""
+    System::Int64Op $R4 > $R3
     Pop $R2
-    !insertmacro evbRecord "${EVB_REPAIR_KEY}" WholeAt "$R2"
-    !insertmacro evbRecord "${EVB_REPAIR_KEY}" WholeId "$evbId"
-    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Whole "$INSTDIR"
+    ${if} $R2 = 0
+      System::Int64Op $R3 + 1
+      Pop $R4
+    ${endIf}
   ${endIf}
 !macroend
 
-; The version in the folder is not proven any more, or about to change. $evbId is the Id of
-; the own record, or empty.
-!macro evbWithdrawProof
-  ${if} $evbId != ""
-    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Whole "$evbId"
-  ${else}
-    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Whole
-  ${endIf}
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" WholeId
-  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" WholeAt
-!macroend
-
-!macro evbSayWhole
-  !insertmacro evbSayProof
-  Call evbSayAnswer
+!macro evbSayWhole FOLDER
+  !insertmacro evbTimeAfter Since
+  !insertmacro evbRecord "${EVB_REPAIR_KEY}" WholeAt "$R4"
+  !insertmacro evbRecord "${EVB_REPAIR_KEY}" Whole "${FOLDER}"
   !insertmacro evbFlushRegistry
 !macroend
 
-!macro evbForgetProof ROOT PREFIX
-  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" WholeId
+!macro evbForgetWhole ROOT PREFIX
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" WholeAt
   DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Whole
-!macroend
-
-!macro evbForgetWhole ROOT PREFIX
-  !insertmacro evbForgetProof "${ROOT}" "${PREFIX}"
-  DeleteRegValue ${ROOT} "${PREFIX}${EVB_REPAIR_KEY}" Answer
 !macroend
 
 !macro evbForgetRepair
@@ -520,35 +382,6 @@
   !insertmacro evbClearFolders
   ; Until here it tells which folder is cleared first, also after a cut.
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
-  !insertmacro evbDropEmptyKey SHELL_CONTEXT "${EVB_REPAIR_KEY}"
-  !insertmacro evbFlushRegistry
-!macroend
-
-; Before the own proof goes. If what it says of the record of the other scope cannot be
-; written to the disk, setup ends here and has changed nothing.
-!macro evbKeepOrStop
-  Call evbKeepEvidence
-  ${if} $evbKept == "false"
-    ${if} $evbRepair == "false"
-    ${andIf} $evbLast == "false"
-      !insertmacro evbNotPrepared
-    ${endIf}
-    !insertmacro evbGiveUp
-    SetErrorLevel 2
-    Quit
-  ${endIf}
-!macroend
-
-!macro evbNotPrepared
-  MessageBox MB_OK|MB_ICONEXCLAMATION "Setup could not prepare a repair in case of a power cut. The installed version was not changed." /SD IDOK
-!macroend
-
-; For a record that no version of this setup settles. What the own proof says of the
-; record of the other scope stays.
-!macro evbDropRepair
-  !insertmacro evbKeepOrStop
-  !insertmacro evbForgetRepair
-  !insertmacro evbForgetProof SHELL_CONTEXT ""
   !insertmacro evbDropEmptyKey SHELL_CONTEXT "${EVB_REPAIR_KEY}"
   !insertmacro evbFlushRegistry
 !macroend
@@ -568,7 +401,7 @@
 ; Belongs into customUnInstall. What the user removes must not come back.
 !macro evbCancelRepair
   ${ifNot} ${isUpdated}
-    Call un.evbForgetSaid
+    !insertmacro evbForgetWhole SHELL_CONTEXT ""
     !insertmacro evbForgetRepair
     DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" User
     !insertmacro evbDropEmptyKey SHELL_CONTEXT "${EVB_REPAIR_KEY}"
@@ -1140,89 +973,6 @@
   LangString evbNotUpdated ${LANG_VIETNAMESE} "${PRODUCT_NAME} vẫn đang mở nên bản cập nhật chưa được cài đặt. Hãy đóng ứng dụng và bắt đầu cập nhật lại."
 !macroend
 
-!macro evbSidFunctions UN
-  ; Returns the SID of the user this setup runs as, and above it on the stack
-  ; "false" if these are the rights of an ordinary user. An administrator without
-  ; a question (UAC off, the built-in account, a service) and doubt are "true".
-  Function ${UN}evbOwnSid
-    Push $R0
-    Push $R1
-    Push $R2
-    Push $R3
-    Push $R4
-    StrCpy $R1 ""
-    StrCpy $R4 "true"
-    System::Call 'advapi32::OpenProcessToken(p -1, i 8, *p .R0) i .R2'
-    ${if} $R2 != 0
-      ; 20: whether the token is elevated.
-      System::Call 'advapi32::GetTokenInformation(p R0, i 20, *i .R3, i 4, *i .R1) i .R2'
-      System::Call 'shell32::IsUserAnAdmin() i .R1'
-      ${if} $R2 != 0
-      ${andIf} $R3 = 0
-      ${andIf} $R1 = 0
-        StrCpy $R4 "false"
-      ${endIf}
-      StrCpy $R1 ""
-      System::Alloc 256
-      Pop $R3
-      System::Call 'advapi32::GetTokenInformation(p R0, i 1, p R3, i 256, *i 0) i .R2'
-      ${if} $R2 != 0
-        System::Call '*$R3(p .R2)'
-        System::Call 'advapi32::ConvertSidToStringSid(p R2, *t .R1) i'
-      ${endIf}
-      System::Free $R3
-      System::Call 'kernel32::CloseHandle(p R0)'
-    ${endIf}
-    StrCpy $R0 $R4
-    StrCpy $R2 $R1
-    Pop $R4
-    Pop $R3
-    Exch $R2
-    Exch
-    Pop $R1
-    Exch
-    Exch $R0
-  FunctionEnd
-
-  ; Returns the SID of the person at this computer, who started setup. Another
-  ; administrator can have confirmed it. "" if Windows does not tell.
-  Function ${UN}evbPersonSid
-    Push $R0
-    Push $R1
-    Push $R2
-    Push $R3
-    Push $R4
-    StrCpy $R0 ""
-    StrCpy $R1 ""
-    System::Call 'wtsapi32::WTSQuerySessionInformation(p 0, i -1, i 5, *t .R0, *i .R2) i .R3'
-    System::Call 'wtsapi32::WTSQuerySessionInformation(p 0, i -1, i 7, *t .R1, *i .R2) i .R4'
-    ${if} $R3 = 0
-    ${orIf} $R4 = 0
-      StrCpy $R0 ""
-    ${elseif} $R0 == ""
-      ; Nobody signed in to this session, for example a service.
-      Call ${UN}evbOwnSid
-      Pop $R1
-      Pop $R0
-    ${else}
-      StrCpy $R1 "$R1\$R0"
-      StrCpy $R0 ""
-      System::Alloc 256
-      Pop $R2
-      System::Call 'advapi32::LookupAccountName(p 0, t R1, p R2, *i 256, t .R1, *i ${NSIS_MAX_STRLEN}, *i 0) i .R3'
-      ${if} $R3 != 0
-        System::Call 'advapi32::ConvertSidToStringSid(p R2, *t .R0) i'
-      ${endIf}
-      System::Free $R2
-    ${endIf}
-    Pop $R4
-    Pop $R3
-    Pop $R2
-    Pop $R1
-    Exch $R0
-  FunctionEnd
-!macroend
-
 !macro customHeader
   !insertmacro evbElsewhereTexts
   !insertmacro evbNotUpdatedTexts
@@ -1240,12 +990,10 @@
     Var evbProven
     Var evbHidden
     Var evbUnproven
-    Var evbAnswered
+    Var evbToken
+    Var evbGate
+    Var evbThere
     Var evbSetup
-    Var evbId
-    Var evbSince
-    Var evbIdState
-    Var evbKept
     Var evbGone
     Var evbUnread
     Var evbMask
@@ -1896,7 +1644,86 @@
       Exch $R0
     FunctionEnd
 
-    !insertmacro evbSidFunctions ""
+    ; Returns the SID of the user this setup runs as, and above it on the stack
+    ; "false" if these are the rights of an ordinary user. An administrator without
+    ; a question (UAC off, the built-in account, a service) and doubt are "true".
+    Function evbOwnSid
+      Push $R0
+      Push $R1
+      Push $R2
+      Push $R3
+      Push $R4
+      StrCpy $R1 ""
+      StrCpy $R4 "true"
+      System::Call 'advapi32::OpenProcessToken(p -1, i 8, *p .R0) i .R2'
+      ${if} $R2 != 0
+        ; 20: whether the token is elevated.
+        System::Call 'advapi32::GetTokenInformation(p R0, i 20, *i .R3, i 4, *i .R1) i .R2'
+        System::Call 'shell32::IsUserAnAdmin() i .R1'
+        ${if} $R2 != 0
+        ${andIf} $R3 = 0
+        ${andIf} $R1 = 0
+          StrCpy $R4 "false"
+        ${endIf}
+        StrCpy $R1 ""
+        System::Alloc 256
+        Pop $R3
+        System::Call 'advapi32::GetTokenInformation(p R0, i 1, p R3, i 256, *i 0) i .R2'
+        ${if} $R2 != 0
+          System::Call '*$R3(p .R2)'
+          System::Call 'advapi32::ConvertSidToStringSid(p R2, *t .R1) i'
+        ${endIf}
+        System::Free $R3
+        System::Call 'kernel32::CloseHandle(p R0)'
+      ${endIf}
+      StrCpy $R0 $R4
+      StrCpy $R2 $R1
+      Pop $R4
+      Pop $R3
+      Exch $R2
+      Exch
+      Pop $R1
+      Exch
+      Exch $R0
+    FunctionEnd
+
+    ; Returns the SID of the person at this computer, who started setup. Another
+    ; administrator can have confirmed it. "" if Windows does not tell.
+    Function evbPersonSid
+      Push $R0
+      Push $R1
+      Push $R2
+      Push $R3
+      Push $R4
+      StrCpy $R0 ""
+      StrCpy $R1 ""
+      System::Call 'wtsapi32::WTSQuerySessionInformation(p 0, i -1, i 5, *t .R0, *i .R2) i .R3'
+      System::Call 'wtsapi32::WTSQuerySessionInformation(p 0, i -1, i 7, *t .R1, *i .R2) i .R4'
+      ${if} $R3 = 0
+      ${orIf} $R4 = 0
+        StrCpy $R0 ""
+      ${elseif} $R0 == ""
+        ; Nobody signed in to this session, for example a service.
+        Call evbOwnSid
+        Pop $R1
+        Pop $R0
+      ${else}
+        StrCpy $R1 "$R1\$R0"
+        StrCpy $R0 ""
+        System::Alloc 256
+        Pop $R2
+        System::Call 'advapi32::LookupAccountName(p 0, t R1, p R2, *i 256, t .R1, *i ${NSIS_MAX_STRLEN}, *i 0) i .R3'
+        ${if} $R3 != 0
+          System::Call 'advapi32::ConvertSidToStringSid(p R2, *t .R0) i'
+        ${endIf}
+        System::Free $R2
+      ${endIf}
+      Pop $R4
+      Pop $R3
+      Pop $R2
+      Pop $R1
+      Exch $R0
+    FunctionEnd
 
     ; Takes two folders. Returns "true" if they are the same one, also in another spelling.
     Function evbSameFolder
@@ -1925,236 +1752,217 @@
       Exch $R0
     FunctionEnd
 
-    ; Takes the Folder of a record that is there and the folder a proof names. Like
-    ; evbSameFolder, but "unclear" if nobody can say.
-    Function evbAboutFolder
-      Exch $R1
-      Exch
+    ; Takes a folder. Returns which version of the record it holds: "new", "old",
+    ; "damaged", "other" or "past". "none" is no folder or an empty one, and "unknown"
+    ; everything else, also a version of which a part cannot be read.
+    Function evbIdentify
       Exch $R0
-      Push $R2
-      StrCpy $R2 ""
-      Push $R0
-      Push $R1
-      Call evbSameFolder
-      Pop $R2
-      ${if} $R2 == "false"
-        Push $R0
-        Call evbRealPath
-        Pop $R0
-        Push $R1
-        Call evbRealPath
-        Pop $R2
-        ${if} $R2 == ""
-          !insertmacro evbFileType $R1
-          ${if} $R1 == "none"
-            StrCpy $R2 "false"
-          ${else}
-            StrCpy $R2 "unclear"
-          ${endIf}
-        ${elseif} $R0 == ""
-          StrCpy $R2 "unclear"
-        ${else}
-          StrCpy $R2 "false"
-        ${endIf}
-      ${endIf}
-      StrCpy $R0 $R2
-      Pop $R2
-      Exch
-      Pop $R1
-      Exch $R0
-    FunctionEnd
-
-    !insertmacro evbIdentify evbIdentifyOwn evbReadOwn
-    ; $R5 as for evbReadOther.
-    !insertmacro evbIdentify evbIdentifyOther evbReadOther
-
-    ; Sets $evbAnswered to "true" if a setup of the other scope has settled this very
-    ; record: it has proven the folder since. What the record says of the app there is
-    ; then out of date: no older version may take the place of that one. "unclear" is any
-    ; other proof for this folder, and an answer that nobody can tie to this record or to
-    ; another one. No time says that a proof is older. Then nothing is cleared, and
-    ; nothing takes the place of the version there before a new one is proven.
-    Function evbAskOtherScope
-      Push $R5
-      StrCpy $evbAnswered "false"
-      StrCpy $R5 ""
-      ${if} $installMode == "all"
-        Call evbPersonSid
-        Pop $R5
-      ${endIf}
-      ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
-      ${if} $R0 != ""
-      ${andIf} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
-        !insertmacro evbReadOther Id
-        StrCpy $R3 $R1
-        !insertmacro evbReadOther WholeAt
-        StrCpy $R4 $R1
-        ${if} $R2 == "unreadable"
-          StrCpy $evbAnswered "unclear"
-        ${endIf}
-        !insertmacro evbReadOther Whole
-        ${if} $R1 != ""
-          ${if} $R1 S!= $R3
-            Push $R0
-            Push $R1
-            Call evbAboutFolder
-            Pop $R1
-            ${if} $R1 != "false"
-              StrCpy $evbAnswered "unclear"
-            ${endIf}
-          ${endIf}
-        ${elseif} $R2 == "unreadable"
-        ${orIf} $R4 != ""
-          StrCpy $evbAnswered "unclear"
-        ${endIf}
-
-        Call evbIdentifyOwn
-        !insertmacro evbReadOther Answer
-        StrCpy $R4 $R1 1
-        ${if} $R2 == "unreadable"
-        ${orIf} $R4 == "*"
-        ${orIf} $R1 S== "?$evbSince"
-          StrCpy $evbAnswered "unclear"
-        ${elseif} $R1 != ""
-        ${andIf} $R1 S== $evbId
-          ${if} $evbIdState == "bound"
-            StrCpy $evbAnswered "true"
-          ${else}
-            StrCpy $evbAnswered "unclear"
-          ${endIf}
-        ${endIf}
-      ${endIf}
-      Pop $R5
-    FunctionEnd
-
-    ; Before the own proof goes: if it can be about the record of the other scope, the
-    ; answer says so from now on. A setup of 0.2.0 leaves such a proof. Sets $evbKept to
-    ; "false" if that is not on the disk. Then the proof has to stay.
-    Function evbKeepEvidence
-      Push $R0
       Push $R1
       Push $R2
-      Push $R3
-      Push $R4
-      Push $R5
-      Push $R6
-      StrCpy $evbKept "true"
-      StrCpy $R5 ""
-      ${if} $installMode == "all"
-        Call evbPersonSid
-        Pop $R5
-      ${endIf}
-      !insertmacro evbAnyRecord $R6
-      ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Whole
-      ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Id
-      ${if} $R0 != ""
-      ${andIf} $R0 S!= $R3
-        ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Answer
-        !insertmacro evbReadOther Folder
-        ${if} $R2 == "unreadable"
-          StrCpy $R0 $R6
-        ${elseif} $R1 == ""
-          StrCpy $R0 ""
-        ${else}
-          Push $R1
-          Push $R0
-          Call evbAboutFolder
-          Pop $R1
-          Call evbIdentifyOther
-          ${if} $R1 == "false"
-            ; It is about another folder.
-            StrCpy $R0 ""
-          ${elseif} $evbIdState == "unreadable"
-            StrCpy $R0 $R6
-          ${elseif} $evbId != ""
-          ${andIf} $R4 S== $evbId
-            StrCpy $R0 $R4
-          ${else}
-            StrCpy $R0 "?$evbSince"
-          ${endIf}
-        ${endIf}
-        ${if} $R0 != ""
-          StrCpy $R1 $R4 1
-          ${if} $R1 == "*"
-            StrCpy $R0 $R4
-          ${endIf}
-          Push $evbFlushed
-          StrCpy $evbFlushed "true"
-          !insertmacro evbPutAnswer
-          !insertmacro evbFlushRegistry
-          StrCpy $evbKept $evbFlushed
-          Pop $evbFlushed
-        ${endIf}
-      ${endIf}
-      Pop $R6
-      Pop $R5
-      Pop $R4
-      Pop $R3
-      Pop $R2
-      Pop $R1
-      Pop $R0
-    FunctionEnd
-
-    ; The version in $INSTDIR is proven. If the other scope has a record for this folder,
-    ; that one is settled. An answer to a record that is not there any more goes. One for
-    ; any record stays until none that it can mean is left, or this proof settles it.
-    Function evbSayAnswer
-      Push $R0
-      Push $R1
-      Push $R2
-      Push $R3
-      Push $R4
-      Push $R5
-      Push $R6
-      StrCpy $R5 ""
-      ${if} $installMode == "all"
-        Call evbPersonSid
-        Pop $R5
-      ${endIf}
-      !insertmacro evbAnyRecord $R6
-      Call evbIdentifyOther
-      ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Answer
-      !insertmacro evbReadOther Folder
-      StrCpy $R0 "false"
-      ${if} $R1 != ""
-        Push $R1
-        Push $INSTDIR
-        Call evbAboutFolder
-        Pop $R0
-      ${endIf}
-      StrCpy $R3 $R4 1
-      ${if} $R3 == "*"
-      ${andIf} $R4 S!= $R6
-        ; It is about the record of another person.
-        StrCpy $R0 $R4
-      ${elseif} $R2 == "unreadable"
-      ${orIf} $evbIdState == "unreadable"
-        StrCpy $R0 $R6
-      ${elseif} $R0 == "true"
-      ${andIf} $evbIdState == "bound"
-        StrCpy $R0 $evbId
-      ${elseif} $R0 != "false"
-        StrCpy $R0 "?$evbSince"
-      ${elseif} $R1 != ""
-      ${andIf} $R4 S== $evbId
-        StrCpy $R0 $R4
-      ${elseif} $R1 != ""
-      ${andIf} $R4 S== "?$evbSince"
-        StrCpy $R0 $R4
-      ${elseif} $R1 != ""
-      ${andIf} $R4 S== $R6
-        StrCpy $R0 $R4
+      StrCpy $R1 $R0
+      !insertmacro evbFileType $R1
+      ${if} $R0 == ""
+      ${orIf} $R1 == "none"
+        StrCpy $R0 "none"
       ${else}
-        StrCpy $R0 ""
+        Push "$R0"
+        Call evbReceipt
+        Pop $R1
+        ${DirState} "$R0" $R2
+        StrCpy $R0 "unknown"
+        ${if} $R1 != ""
+          StrCpy $R2 $R1 1 -1
+          ${if} $R2 != "|"
+            !insertmacro evbCompare Past past
+            !insertmacro evbCompare OtherApp other
+            !insertmacro evbCompare Damaged damaged
+            !insertmacro evbCompare OldApp old
+            !insertmacro evbCompare NewApp new
+          ${endIf}
+        ${elseif} $R2 = 0
+          StrCpy $R0 "none"
+        ${endIf}
       ${endIf}
-      !insertmacro evbPutAnswer
-      Pop $R6
+      Pop $R2
+      Pop $R1
+      Exch $R0
+    FunctionEnd
+
+    ; Takes a folder. Returns "true" if a folder that setup made beside it holds an app,
+    ; and either no record names it, or it is no version of this record.
+    Function evbHasStranger
+      Exch $R0
+      Push $R1
+      Push $R2
+      Push $R3
+      Push $R4
+      Push $R5
+      StrCpy $R5 "false"
+      Push "$R0"
+      Call GetFileParent
+      Pop $R4
+      !insertmacro evbLookBeside "$R0.old-*"
+      !insertmacro evbLookBeside "$R0.new-*"
+      StrCpy $R0 $R5
       Pop $R5
       Pop $R4
       Pop $R3
       Pop $R2
       Pop $R1
+      Exch $R0
+    FunctionEnd
+
+    ; Decides on a repair before it writes anything. $evbGate is "go", "finish" if the
+    ; new version is complete in its place and only the entries are missing, "done" if
+    ; nothing is unfinished, or "hand".
+    Function evbAskRecord
+      StrCpy $evbGate "hand"
+      ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
+      ReadRegStr $R1 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+      ${if} $installMode == "all"
+        Return
+      ${endIf}
+      ${if} $R0 == ""
+        ${if} $R1 != ""
+        ${andIf} ${FileExists} "$R1\${APP_EXECUTABLE_FILENAME}"
+          StrCpy $evbGate "done"
+        ${endIf}
+        Return
+      ${endIf}
+
+      ; Is it the repair of this record?
+      ReadRegStr $R2 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Since
+      ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Repair
+      ${if} $evbToken == ""
+      ${orIf} $R3 != "$R2-$evbToken"
+        Return
+      ${endIf}
+      ReadRegStr $R2 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Digest
+      ${StdUtils.HashFile} $R3 "SHA2-256" "$evbSetup"
+      StrLen $R4 $R3
+      ${if} $R4 <> 64
+      ${orIf} $R2 != $R3
+        Return
+      ${endIf}
+
+      ; A registered folder that the record does not name is somebody else's work.
+      ReadRegStr $R2 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Other
+      ${DirState} "$R1" $R3
+      ${if} $R1 != ""
+      ${andIf} $R3 = 1
+        Push "$R0"
+        Push "$R1"
+        Call evbSameFolder
+        Pop $R3
+        Push "$R2"
+        Push "$R1"
+        Call evbSameFolder
+        Pop $R4
+        ${if} $R3 != "true"
+        ${andIf} $R4 != "true"
+          Return
+        ${endIf}
+      ${endIf}
+      ${if} $R2 != ""
+      ${andIf} ${FileExists} "$R2\${APP_EXECUTABLE_FILENAME}"
+        Push "$R2"
+        Call evbIsOther
+        Pop $R3
+        ${if} $R3 != "true"
+          Return
+        ${endIf}
+      ${endIf}
+
+      Push "$R0"
+      Call evbHasStranger
+      Pop $R3
+      ${if} $R3 == "true"
+        Return
+      ${endIf}
+      Push "$R0"
+      Call evbIdentify
+      Pop $R3
+      ${if} $R3 == "new"
+      ${orIf} $R3 == "old"
+        Push "$R0"
+        Call evbCheckPackage
+        Pop $R4
+        ${if} $R4 == "true"
+          StrCpy $evbGate "finish"
+          Return
+        ${endIf}
+      ${endIf}
+      ${if} $R3 == "old"
+        StrCpy $evbGate "go"
+        Return
+      ${endIf}
+      ${if} $R3 == "none"
+      ${orIf} $R3 == "new"
+      ${orIf} $R3 == "damaged"
+        ; The old version is set aside, or there was none.
+        ReadRegStr $R2 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
+        Push "$R2"
+        Call evbIdentify
+        Pop $R4
+        ReadRegStr $R2 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
+        ${if} $R4 == "old"
+          StrCpy $evbGate "go"
+        ${elseif} $R4 == "none"
+        ${andIf} $R2 == ""
+          StrCpy $evbGate "go"
+        ${endIf}
+      ${endIf}
+    FunctionEnd
+
+    ; Takes a folder. Returns "true" if it holds exactly the version of Other.
+    Function evbIsOther
+      Exch $R0
+      Push $R1
+      ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OtherApp
+      Push "$R0"
+      Call evbReceipt
       Pop $R0
+      ${if} $R0 != ""
+      ${andIf} $R0 == $R1
+        StrCpy $R0 $R0 1 -1
+        ${if} $R0 != "|"
+          StrCpy $R0 "true"
+        ${endIf}
+      ${endIf}
+      Pop $R1
+      Exch $R0
+    FunctionEnd
+
+    ; Waits until no other setup of this app is at work, also one of another person. Returns
+    ; "false" after a while. Windows gives the name back when this process ends.
+    Function evbAwaitOthers
+      Push $R0
+      Push $R1
+      Push $R2
+      StrCpy $R1 0
+      ${Do}
+        ; 0 also if it belongs to another person.
+        System::Call 'kernel32::CreateMutex(p 0, i 0, t "${EVB_SETUP_MUTEX}") p .R0'
+        ${if} $R0 P<> 0
+          System::Call 'kernel32::WaitForSingleObject(p R0, i 0) i .R2'
+          ; 128: the setup that had it was ended.
+          ${if} $R2 = 0
+          ${orIf} $R2 = 128
+            StrCpy $R0 "true"
+            ${ExitDo}
+          ${endIf}
+          System::Call 'kernel32::CloseHandle(p R0)'
+        ${endIf}
+        StrCpy $R0 "false"
+        IntOp $R1 $R1 + 1
+        ${if} $R1 >= 60
+          ${ExitDo}
+        ${endIf}
+        Sleep 1000
+      ${Loop}
+      Pop $R2
+      Pop $R1
+      Exch $R0
     FunctionEnd
 
     ; Removes the version of one user after a setup for all users. Runs as that
@@ -2239,72 +2047,6 @@
     ; customRemoveFiles takes the place of two of electron-builder's functions.
     !pragma warning disable 6010
     !insertmacro evbClearFunctions "un."
-    !insertmacro evbSidFunctions "un."
-
-    ; Another folder of the other scope can still have a record, and this app has gone
-    ; only from $INSTDIR. So the answer stays unless that record is certainly gone.
-    Function un.evbForgetSaid
-      Push $R0
-      Push $R1
-      Push $R2
-      Push $R3
-      Push $R4
-      Push $R5
-      Push $R6
-      StrCpy $evbFlushed "true"
-      StrCpy $R5 ""
-      ${if} $installMode == "all"
-        Call un.evbPersonSid
-        Pop $R5
-      ${endIf}
-      !insertmacro evbAnyRecord $R6
-      ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Answer
-      StrCpy $R4 $R0 1
-      !insertmacro evbReadOther Folder
-      ${if} $R1 == ""
-      ${andIf} $R2 != "unreadable"
-        ${if} $R4 != "*"
-        ${orIf} $R0 S== $R6
-          !insertmacro evbFlushOther
-          ${if} $evbFlushed == "true"
-            DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Answer
-          ${endIf}
-          StrCpy $evbFlushed "true"
-        ${endIf}
-      ${elseif} $R4 != "*"
-        ; A proof of 0.2.0 for a folder that stays can be about that record.
-        ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Whole
-        ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Id
-        ${if} $R1 != ""
-        ${andIf} $R1 S!= $R3
-        ${andIf} $R1 != $INSTDIR
-          StrCpy $R4 $R2
-          !insertmacro evbReadOther Id
-          ${if} $R0 == ""
-          ${orIf} $R0 S!= $R1
-            !insertmacro evbReadOther Since
-            ${if} $R4 == "unreadable"
-            ${orIf} $R2 == "unreadable"
-              StrCpy $R0 $R6
-            ${else}
-              StrCpy $R0 "?$R1"
-            ${endIf}
-            !insertmacro evbRecord "${EVB_REPAIR_KEY}" Answer "$R0"
-            !insertmacro evbFlushRegistry
-          ${endIf}
-        ${endIf}
-      ${endIf}
-      ${if} $evbFlushed == "true"
-        !insertmacro evbForgetProof SHELL_CONTEXT ""
-      ${endIf}
-      Pop $R6
-      Pop $R5
-      Pop $R4
-      Pop $R3
-      Pop $R2
-      Pop $R1
-      Pop $R0
-    FunctionEnd
   !endif
 !macroend
 
@@ -2385,6 +2127,56 @@
   LangString evbUnfinished ${LANG_VIETNAMESE} "Không thể hoàn tất bản cập nhật bị gián đoạn của ${PRODUCT_NAME}. Hãy đóng ${PRODUCT_NAME}, rồi chạy lại trình cài đặt:"
 !macroend
 
+!macro evbCompare NAME ANSWER
+  ReadRegStr $R2 SHELL_CONTEXT "${EVB_REPAIR_KEY}" ${NAME}
+  ${if} $R1 == $R2
+    StrCpy $R0 "${ANSWER}"
+  ${endIf}
+!macroend
+
+; $R4 is the folder that PATTERN lies in. The folder a version was unpacked in, which has
+; no home, and one from which a version must return are named by the record itself.
+!macro evbLookBeside PATTERN
+  FindFirst $R1 $R2 "${PATTERN}"
+  ${DoWhile} $R2 != ""
+    ${if} ${FileExists} "$R4\$R2\${APP_EXECUTABLE_FILENAME}"
+      ClearErrors
+      ReadRegStr $R3 SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R4\$R2"
+      ${if} ${errors}
+        StrCpy $R5 "true"
+      ${elseif} $R3 != ""
+        Push "$R4\$R2"
+        Call evbIdentify
+        Pop $R3
+        ${if} $R3 == "unknown"
+          StrCpy $R5 "true"
+        ${endIf}
+      ${endIf}
+    ${endIf}
+    FindNext $R1 $R2
+  ${Loop}
+  FindClose $R1
+!macroend
+
+; Reads what Windows has started this setup with at sign-in.
+!macro evbReadCommand OPTION NEXT
+  ClearErrors
+  ${GetOptions} $R2 "${OPTION}" $R3
+  ${ifNot} ${errors}
+    StrCpy $R5 "${NEXT}"
+    ; Without the "=".
+    StrCpy $evbToken $R3 "" 1
+  ${endIf}
+!macroend
+
+; A repair that must not act. The entry that has run goes, and no other is written.
+!macro evbLeaveToPerson
+  StrCpy $evbLast "true"
+  !insertmacro evbGiveUp
+  SetErrorLevel 2
+  Quit
+!macroend
+
 ; Runs once the scope is chosen and setup is elevated, because both read the
 ; installation folder again.
 !macro customSectionStart
@@ -2393,44 +2185,37 @@
   !insertmacro identify_package
   StrCpy $evbRepair "false"
   StrCpy $evbLast "false"
-  Call evbAskOtherScope
+  StrCpy $evbToken ""
+  StrCpy $evbGate ""
   StrCpy $R5 ""
   ${GetParameters} $R2
-  ClearErrors
-  ${GetOptions} $R2 "--evb-repair" $R3
-  ${ifNot} ${errors}
-    StrCpy $R5 "${EVB_AGAIN_ENTRY}"
-  ${endIf}
-  ClearErrors
-  ${GetOptions} $R2 "--evb-repeat" $R3
-  ${ifNot} ${errors}
-    StrCpy $R5 "${EVB_REPAIR_ENTRY}"
-  ${endIf}
-  ${if} $R5 != ""
-  ${andIf} $evbAnswered == "true"
-    ; There is nothing to repair. This is decided before anything is written.
-    StrCpy $evbLast "true"
-    !insertmacro evbDropRepair
-    !insertmacro quitSuccess
+  !insertmacro evbReadCommand "--evb-repair" "${EVB_AGAIN_ENTRY}"
+  !insertmacro evbReadCommand "--evb-repeat" "${EVB_REPAIR_ENTRY}"
+  evbAlone:
+  Call evbAwaitOthers
+  Pop $R0
+  ${if} $R0 != "true"
+    ${if} $R5 != ""
+      !insertmacro evbLeaveToPerson
+    ${endIf}
+    !insertmacro evbAskToClose evbAlone
   ${endIf}
   ${if} $R5 != ""
-  ${andIf} $evbAnswered == "unclear"
-    ; This setup can be older than the version there. A person has to decide.
-    StrCpy $evbLast "true"
-    !insertmacro evbGiveUp
-    SetErrorLevel 2
-    Quit
-  ${endIf}
-  ${if} $R5 != ""
+    Push $R5
+    Call evbAskRecord
+    Pop $R5
+    ${if} $evbGate == "hand"
+      !insertmacro evbLeaveToPerson
+    ${elseif} $evbGate == "done"
+      !insertmacro quitSuccess
+    ${endIf}
     StrCpy $evbRepair "true"
     StrCpy $evbFlushed "true"
     ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Tries
     IntOp $R4 $R4 + 1
     ; A repair that cannot be counted would come back for ever.
     !insertmacro evbRecord "${EVB_REPAIR_KEY}" Tries "$R4"
-    ; Nothing starts by itself for all users.
-    ${if} $installMode == "all"
-    ${orIf} $R4 >= ${EVB_REPAIR_TRIES}
+    ${if} $R4 >= ${EVB_REPAIR_TRIES}
     ${orIf} $evbFlushed == "false"
       StrCpy $evbLast "true"
     ${elseif} $R5 == "${EVB_AGAIN_ENTRY}"
@@ -2452,16 +2237,6 @@
   ; Finish or undo what an interrupted setup has left.
   !insertmacro evbProve "$R0"
   ${if} $R0 != ""
-  ${andIf} $evbProven == "false"
-    !insertmacro evbKeepOrStop
-    Call evbIdentifyOwn
-    ${if} $evbIdState != "bound"
-      StrCpy $evbId ""
-    ${endIf}
-    !insertmacro evbWithdrawProof
-  ${endIf}
-  ${if} $R0 != ""
-  ${andIf} $evbAnswered == "false"
   ${andIf} $R1 != ""
   ${andIf} $evbProven == "false"
   ${andIf} ${FileExists} "$R1\${APP_EXECUTABLE_FILENAME}"
@@ -2562,21 +2337,15 @@
   ${endIf}
   StrCpy $evbUnproven "false"
   ${if} $evbProven == "false"
-  ${andIf} $evbAnswered != "true"
     StrCpy $evbUnproven "true"
   ${endIf}
 
   ${if} $evbRepair == "true"
-    ; Without the app and without its moved folder, the user has removed it.
-    ${ifNot} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
-      ${if} $R0 == ""
-      ${orIf} $R1 == ""
-      ${orIfNot} ${FileExists} "$R1\*.*"
-        !insertmacro evbDropRepair
-        !insertmacro quitSuccess
-      ${endIf}
-    ${endIf}
     StrCpy $INSTDIR "$R0"
+    ; Only this version may be moved aside later.
+    Push "$INSTDIR"
+    Call evbReceipt
+    Pop $evbThere
   ${endIf}
 
   ReadRegStr $evbOldFolder SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
@@ -2665,6 +2434,14 @@
   ${endIf}
 !macroend
 
+; Gives an entry of an earlier setup to this one.
+!macro evbTakeEntry ENTRY ARGUMENTS
+  ReadRegStr $R1 SHELL_CONTEXT "${EVB_RUN_ONCE}" "${ENTRY}"
+  ${if} $R1 != ""
+    !insertmacro evbArm "${ENTRY}" "${ARGUMENTS}"
+  ${endIf}
+!macroend
+
 !macro evbLeaveOldFolder FOLDER
   ${if} ${FOLDER} != ""
     StrLen $R1 "${FOLDER}\"
@@ -2741,6 +2518,8 @@
   ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
   ; It can have been accepted before.
   ${if} $R1 != ""
+    ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Past "$R0"
     !insertmacro evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"
     ${if} $evbFlushed == "true"
       DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Unsure
@@ -2750,7 +2529,7 @@
   ${endIf}
   ; The app reads this: only the record is left to clear.
   ${if} $evbFlushed == "true"
-    !insertmacro evbSayWhole
+    !insertmacro evbSayWhole "$INSTDIR"
   ${endIf}
 !macroend
 
@@ -2773,6 +2552,7 @@
       !insertmacro evbForgetWhole HKU "$R1\"
       DeleteRegValue HKU "$R1\${EVB_REPAIR_KEY}" Aside
       !insertmacro evbDropEmptyKey HKU "$R1\${EVB_REPAIR_KEY}"
+      !insertmacro evbFlushKey 0x80000003 "$R1\Software"
     ${endIf}
   ${else}
     ReadRegStr $R0 HKLM "${EVB_REPAIR_KEY}" Folder
@@ -2787,17 +2567,8 @@
       ${ifNot} ${errors}
         SetShellVarContext all
         StrCpy $installMode "all"
+        !insertmacro evbForgetWhole HKLM ""
         !insertmacro evbForgetRepair
-        !insertmacro evbForgetProof HKLM ""
-        ; It was about the record of this user, unless it names somebody else.
-        ReadRegStr $R0 HKLM "${EVB_REPAIR_KEY}" Answer
-        Call evbPersonSid
-        Pop $R1
-        StrCpy $R2 $R0 1
-        ${if} $R2 != "*"
-        ${orIf} $R0 S== "*$R1"
-          DeleteRegValue HKLM "${EVB_REPAIR_KEY}" Answer
-        ${endIf}
         DeleteRegValue HKLM "${EVB_REPAIR_KEY}" User
         !insertmacro evbDropEmptyKey HKLM "${EVB_REPAIR_KEY}"
         !insertmacro evbFlushRegistry
@@ -2808,12 +2579,43 @@
   ${endIf}
 !macroend
 
+; Before a setup for all users moves the app: a repair of the person at the computer for
+; the same folder can be one of 0.2.0, which would act without looking.
+!macro evbRetireOther
+  Call evbPersonSid
+  Pop $R1
+  ReadRegStr $R0 HKU "$R1\${EVB_REPAIR_KEY}" Folder
+  Push $R0
+  Push $INSTDIR
+  Call evbSameFolder
+  Pop $R2
+  ${if} $R1 != ""
+  ${andIf} $R2 == "true"
+    !insertmacro evbDropEntries HKU "$R1\"
+    !insertmacro evbFlushKey 0x80000003 "$R1\Software"
+  ${endIf}
+!macroend
+
 ; An ordinary user cannot remove the record for all users. Then the own one says that
-; the folder is whole.
-; Belongs before the own record goes, or a cut would leave no proof.
+; the folder is whole, in the spelling of the other record. The one for all users says it
+; always: the record of a person who is not at the computer can still be there.
+; Belongs before a record goes, or a cut would leave no proof.
 !macro evbAnswerOtherScope
   StrCpy $evbFlushed "true"
-  !insertmacro evbSayWhole
+  ${if} $installMode == "all"
+    !insertmacro evbSayWhole "$INSTDIR"
+  ${else}
+    ReadRegStr $R0 HKLM "${EVB_REPAIR_KEY}" Folder
+    Push $R0
+    Push $INSTDIR
+    Call evbSameFolder
+    Pop $R2
+    ${if} $R2 == "true"
+      !insertmacro evbSayWhole "$R0"
+    ${else}
+      !insertmacro evbForgetWhole SHELL_CONTEXT ""
+    ${endIf}
+  ${endIf}
 !macroend
 
 ; Writes what electron-builder's section writes for the app, for the one in FOLDER.
@@ -2844,15 +2646,7 @@
     StrCpy $evbProven "true"
   ${endIf}
   ${if} $evbProven == "true"
-    ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-      ; Until this record is gone, only a proof with its own Since settles it.
-      !insertmacro evbSayProof
-      !insertmacro evbFlushRegistry
-    ${endIf}
     !insertmacro evbForgetRepair
-    !insertmacro evbForgetProof SHELL_CONTEXT ""
-    !insertmacro evbDropEmptyKey SHELL_CONTEXT "${EVB_REPAIR_KEY}"
-    !insertmacro evbFlushRegistry
   ${else}
     !insertmacro evbGiveUp
   ${endIf}
@@ -2864,7 +2658,6 @@
 ; before the new one was in place.
 !macro customReplace
   StrCpy $evbExit 2
-  !insertmacro evbKeepOrStop
   evbChooseNames:
   System::Call 'kernel32::GetTickCount() i .R0'
   IntFmt $evbSuffix "%08X" $R0
@@ -2876,8 +2669,46 @@
     Goto evbChooseNames
   ${endIf}
   StrCpy $evbAside "$evbGone"
+  ${if} $evbGate == "finish"
+    ReadRegStr $evbAside SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
+    StrCpy $evbOldElsewhere "false"
+    ${if} $evbOldFolder != ""
+    ${andIf} ${FileExists} "$evbOldFolder\*.*"
+      Push "$evbOldFolder"
+      Push "$INSTDIR"
+      Call evbSameFolder
+      Pop $R0
+      ${if} $R0 != "true"
+        StrCpy $evbOldElsewhere "true"
+      ${endIf}
+    ${endIf}
+    Goto evbMoved
+  ${endIf}
 
   StrCpy $evbFlushed "true"
+  ${if} $evbRepair == "false"
+    StrCpy $R1 ""
+    System::Call 'ole32::CoCreateGuid(g .R1) i .R0'
+    ${if} $R0 != 0
+    ${orIf} $R1 == ""
+      StrCpy $evbFlushed "false"
+    ${endIf}
+    StrCpy $evbToken $R1 8 1
+    StrCpy $R0 $R1 4 10
+    StrCpy $evbToken "$evbToken$R0"
+    StrCpy $R0 $R1 4 20
+    StrCpy $evbToken "$evbToken$R0"
+    ${if} $installMode == "all"
+      !insertmacro evbRetireOther
+    ${else}
+      ; A repair of an earlier setup must not find the new record: one of 0.2.0 would
+      ; act on it. From here on both entries start this setup.
+      !insertmacro evbTakeEntry "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"
+      !insertmacro evbTakeEntry "${EVB_AGAIN_ENTRY}" "${EVB_AGAIN_ARGUMENTS}"
+      !insertmacro evbFlushRegistry
+    ${endIf}
+  ${endIf}
+
   ; What an earlier setup left unproven proves nothing now. If the complete version
   ; from before it is still set aside, that one stays the way back, and the record
   ; keeps naming it, also if a file of it cannot be read now: nobody can say then that
@@ -2885,13 +2716,21 @@
   ; file would stop it for ever.
   StrCpy $R1 ""
   StrCpy $evbKnown "false"
+  StrCpy $R4 ""
+  ${if} $evbUnproven == "true"
+  ${andIf} $evbRepair == "false"
+  ${andIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    Push "$INSTDIR"
+    Call evbIdentify
+    Pop $R4
+  ${endIf}
   ${if} $evbUnproven == "false"
     Push "$INSTDIR"
     Call evbReceipt
     Pop $R1
-  ${elseif} $evbAnswered == "unclear"
-    ; The version there can be a proven one that is newer than what is set aside, so it is
-    ; the way back. Nobody has proven it for certain, so every folder stays recorded.
+  ${elseif} $R4 == "unknown"
+    ; It can be a complete one that is newer than what is set aside, so it is the way
+    ; back. Every folder stays recorded.
     Push "$INSTDIR"
     Call evbReceipt
     Pop $R1
@@ -2926,13 +2765,17 @@
       ${endIf}
     ${endIf}
   ${endIf}
+  ${if} $evbRepair == "false"
+    ; From here on it is another record. No repair belongs to it until it is complete.
+    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Repair
+  ${endIf}
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" Folder "$INSTDIR"
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" Aside "$evbAside"
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbGone" "$INSTDIR"
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"
   ; A way back that stays the same stays as unsure as it was.
   ${if} $evbKnown == "false"
-  ${andIf} $evbAnswered != "unclear"
+  ${andIf} $R4 != "unknown"
     DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Unsure
   ${endIf}
   ${if} $evbKnown == "false"
@@ -2943,30 +2786,26 @@
     !insertmacro evbKeepEntry DisplayIcon
     !insertmacro evbKeepEntry EstimatedSize
   ${endIf}
-  ${if} $evbOldFolder != $INSTDIR
-    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Other "$evbOldFolder"
-  ${else}
-    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Other
-  ${endIf}
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
-  ; What a person has to start if no repair is left.
-  !insertmacro evbRecord "${EVB_REPAIR_KEY}" Installer "$evbSetup"
-  ; Last, because from here on it is another record. A repair goes on with its own.
-  Call evbIdentifyOwn
   ${if} $evbRepair == "false"
-  ${orIf} $evbIdState != "bound"
-    System::Call 'kernel32::GetSystemTimeAsFileTime(*l .R0)'
-    StrCpy $R1 ""
-    System::Call 'ole32::CoCreateGuid(g .R1) i .R2'
-    ${if} $R2 != 0
-    ${orIf} $R1 == ""
-      StrCpy $evbFlushed "false"
+    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Past
+    ${if} $evbOldFolder != $INSTDIR
+      Push "$evbOldFolder"
+      Call evbReceipt
+      Pop $R1
+      !insertmacro evbRecord "${EVB_REPAIR_KEY}" OtherApp "$R1"
+      !insertmacro evbRecord "${EVB_REPAIR_KEY}" Other "$evbOldFolder"
+    ${else}
+      DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Other
+      DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" OtherApp
     ${endIf}
-    StrCpy $evbId "$R0-$R1"
-    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Since "$R0"
-    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Id "$evbId"
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Installer "$evbSetup"
+    ${StdUtils.HashFile} $R1 "SHA2-256" "$evbSetup"
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Digest "$R1"
+    !insertmacro evbTimeAfter WholeAt
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Since "$R4"
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Repair "$R4-$evbToken"
   ${endIf}
-  !insertmacro evbWithdrawProof
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbStage" ""
   ${if} $evbUser != ""
     !insertmacro evbRecord "${EVB_REPAIR_KEY}" User "$evbUser"
@@ -3043,10 +2882,8 @@
   ${if} $installMode != "all"
   ${andIf} $evbRepair == "false"
   ${andIf} $evbFlushed == "true"
-    ; The repair of an earlier setup can be an older version, and would run beside this
-    ; one. Until now it was the only one.
+    ; Both entries start this setup by now, and one is enough.
     DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_AGAIN_ENTRY}"
-    !insertmacro evbFlushRegistry
   ${endIf}
   ${if} $evbFlushed == "false"
   ${andIf} ${FileExists} "$INSTDIR\*.*"
@@ -3061,6 +2898,17 @@
   Pop $R0
   ${if} $R0 == "true"
     Goto evbHeld
+  ${endIf}
+  ${if} $evbRepair == "true"
+  ${andIf} ${FileExists} "$INSTDIR\*.*"
+    Push "$INSTDIR"
+    Call evbReceipt
+    Pop $R0
+    ${if} $R0 != $evbThere
+      !insertmacro evbForgetEntries
+      StrCpy $evbLast "true"
+      Goto evbStop
+    ${endIf}
   ${endIf}
   ClearErrors
   ${if} ${FileExists} "$INSTDIR\*.*"
@@ -3098,7 +2946,7 @@
   Goto evbStop
 
   evbNotArmed:
-  !insertmacro evbNotPrepared
+  MessageBox MB_OK|MB_ICONEXCLAMATION "Setup could not prepare a repair in case of a power cut. The installed version was not changed." /SD IDOK
   Goto evbStop
 
   evbUnpackFailed:
@@ -3268,6 +3116,17 @@
   !insertmacro evbFlushRegistry
   !insertmacro evbAwaitPackage
   !insertmacro evbProve "$INSTDIR"
+  ${if} $evbRepair == "true"
+  ${andIf} $evbOldElsewhere == "true"
+    ; A repair removes only the version that its record knows.
+    Push "$evbOldFolder"
+    Call evbIsOther
+    Pop $R0
+    ${if} $R0 != "true"
+      DetailPrint "Kept: $evbOldFolder"
+      StrCpy $evbOldElsewhere "false"
+    ${endIf}
+  ${endIf}
   ${if} $evbFlushed == "true"
   ${andIf} $evbProven == "true"
   ${andIf} $evbOldElsewhere == "true"
@@ -3281,11 +3140,9 @@
   ${endIf}
   ${if} $evbFlushed == "true"
   ${andIf} $evbProven == "true"
-    ; Before what the other scope says of this folder goes.
+    ; Before the record of the other scope goes.
     !insertmacro evbAnswerOtherScope
-    ${if} $evbFlushed == "true"
-      !insertmacro evbForgetOtherScope
-    ${endIf}
+    !insertmacro evbForgetOtherScope
     ${if} $evbUser != ""
     ${andIf} ${FileExists} "$evbSetup"
       ; Explorer starts it with the rights of the person at the computer. Before
@@ -3320,13 +3177,8 @@
         DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" User
       ${endIf}
     ${endIf}
-    !insertmacro evbAnswerOtherScope
     ${if} $evbFlushed == "true"
       !insertmacro evbForgetRepair
-      ; It was about the own record.
-      !insertmacro evbForgetProof SHELL_CONTEXT ""
-      !insertmacro evbDropEmptyKey SHELL_CONTEXT "${EVB_REPAIR_KEY}"
-      !insertmacro evbFlushRegistry
     ${else}
       !insertmacro evbGiveUp
     ${endIf}

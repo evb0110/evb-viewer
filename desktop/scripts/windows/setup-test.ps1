@@ -664,7 +664,7 @@ switch ($Part) {
             $entry = Value $runOnce "!$id-setup"
             if ($entry) {
                 Write-Host "entry: $entry"
-                Assert ($entry.Length -lt 260 -and $entry -match '^"([A-Z]:|\\\\localhost)\\[^?"]+" --evb-repair ') "unexpected repair entry $entry"
+                Assert ($entry.Length -lt 260 -and $entry -match '^"([A-Z]:|\\\\localhost)\\[^?"]+" --evb-repair=[0-9A-F]{16} ') "unexpected repair entry $entry"
                 Assert ($path -ne $deep -or $entry -match '~\d') "the entry for a deep setup has no short name: $entry"
                 Invoke-Entry $entry
             } else {
@@ -710,11 +710,14 @@ switch ($Part) {
         Assert-UserFiles $aside 'A blocked setup'
         $entry = Value $runOnce "!$id-setup"
         Assert ($entry -match '^"(.+?)" (.+)$') "unexpected repair entry $entry"
-        Invoke-Setup $Matches[1] $Matches[2]
+        # What lies there is no version, and nobody can say what it is. A person decides.
+        Invoke-LastRepair $Matches[1] $Matches[2] 2
+        Assert ((Value "HKCU:\$record" Aside) -eq $aside -and (Test-Path -LiteralPath "$aside\ffmpeg.dll")) 'the repair touched the old version'
         Remove-ItemProperty -LiteralPath $runOnce -Name "!$id-setup" -ErrorAction SilentlyContinue
-        Assert-Installed $app 'The repair of a blocked setup'
-        Assert-UserFiles $app 'The repair of a blocked setup'
-        Assert (Test-Path -LiteralPath "$app\intruder.txt") 'the repair deleted a file of somebody else'
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert-Installed $app 'The setup after a blocked setup'
+        Assert-UserFiles $app 'The setup after a blocked setup'
+        Assert (Test-Path -LiteralPath "$app\intruder.txt") 'the setup deleted a file of somebody else'
         Remove-Item -LiteralPath "$app\intruder.txt"
         Write-Host 'ok: neither folder could take the place of the app'
 
@@ -974,7 +977,7 @@ switch ($Part) {
         # aside before the repair, so the repair gives up, and leaves the next entry.
         # The path of the setup is the longest that Windows runs at a sign-in.
         $folder = Join-Path $root ('long' * 20)
-        $long = Join-Path $folder ('s' * (218 - $folder.Length - 5) + '.exe')
+        $long = Join-Path $folder ('s' * (201 - $folder.Length - 5) + '.exe')
         New-Item -ItemType Directory -Force $folder | Out-Null
         Copy-Item -LiteralPath $Setup $long
         $Setup = $long
@@ -1735,17 +1738,13 @@ switch ($Part) {
         $held.Dispose()
         Assert ((Value $mine Folder) -eq $app) 'setup forgot a record that is not on the disk'
         Assert ((Value $mine Whole) -ceq (Value $mine Folder)) 'the record does not call a proven version whole'
-        Assert ((Value $mine Id).StartsWith("$(Value $mine Since)-{")) 'the record has no Id of its own'
-        Assert ((Value $mine WholeId) -ceq (Value $mine Id)) 'the proof does not name its record'
-        Assert ([long](Value $mine WholeAt) -gt [long](Value $mine Since)) 'version 0.2.0 does not understand the proof'
-        Assert ((Value $mine Installer) -eq $Setup) 'the record does not name its setup'
-        Assert ($null -eq (Value $mine Answer)) 'the proof answers a record that is not there'
+        Assert ([long](Value $mine WholeAt) -gt [long](Value $mine Since)) 'the proof is not later than the replacement'
         Assert ($null -eq (Value $mine NewApp)) 'the proven version is still called new'
         Write-Host 'ok: a proven version is called whole'
         # The next setup is cut while it unpacks.
         Stop-Setup '--updated /S /currentuser' $app 'new'
         Assert ((Value $mine Folder) -eq $app) 'a cut setup has no record'
-        Assert ((Value $mine Whole) -ceq (Value $mine Id)) 'the record of a cut setup calls the version whole'
+        Assert ([long](Value $mine WholeAt) -lt [long](Value $mine Since)) 'the record of a cut setup calls the version whole'
         Invoke-Setup $Setup '--updated /S /currentuser'
         Assert-Installed $app 'The setup after a cut'
         Assert-UserFiles $app 'The setup after a cut'
@@ -1772,34 +1771,24 @@ switch ($Part) {
         # Without the right to change that record, its own one gives the answer.
         New-Item -Force $machine | Out-Null
         Set-ItemProperty -LiteralPath $machine -Name Folder -Value $shared
-        Set-ItemProperty -LiteralPath $machine -Name Since -Value '5'
-        Set-ItemProperty -LiteralPath $machine -Name Id -Value '5-{a}'
-        Set-ItemProperty -LiteralPath $machine -Name Whole -Value '5-{a}'
         Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-all" -Value 'cmd.exe /c exit'
         Edit-Rights $record 'AddAccessRule' 'LocalMachine'
-        # The answer comes while the own record is still there, and a cut leaves both proofs.
+        # The answer comes while the own record is still there, and a cut leaves it.
         $process = Start-Launched $Setup "--updated /S /currentuser /D=$shared"
-        $answer = $folder = $null
-        while (-not $answer -and -not $process.HasExited) {
-            $answer = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$record", 'Answer', $null)
-            if ($answer) { $folder = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$record", 'Folder', $null) }
+        $whole = $folder = $null
+        while (-not $whole -and -not $process.HasExited) {
+            $whole = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$record", 'Whole', $null)
+            if ($whole) { $folder = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$record", 'Folder', $null) }
         }
         $process.Kill($true)
         $process.WaitForExit()
         Assert ($folder -eq $shared) 'the own record went before the answer was there'
-        Assert ($answer -ceq '5-{a}' -and (Value $mine Answer) -ceq '5-{a}') 'a cut after the answer lost it'
-        Assert ((Value $mine Whole) -ceq $shared) 'the answer took the own proof away'
-        Assert ((Value $mine WholeId) -and (Value $mine WholeId) -ceq (Value $mine Id)) 'the answer changed the own proof'
-        # The next setup of the user is cut too. That the record for all users is settled
-        # stays true, whatever becomes of this one.
-        Stop-Setup "--updated /S /currentuser /D=$shared" $shared 'new'
-        Assert ((Value $mine Folder) -eq $shared -and (Value $mine Whole) -ceq (Value $mine Id)) 'the next setup has no record of its own'
-        Assert ((Value $mine Answer) -ceq '5-{a}') 'the next setup took the answer away before it had proven anything'
+        Assert ((Value $mine Whole) -ceq $shared) 'a cut after the answer lost it'
         Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
         Edit-Rights $record 'RemoveAccessRule' 'LocalMachine'
         Assert ((Value $machine Folder) -eq $shared) 'the test did not protect the record for all users'
-        Assert ((Value $mine Answer) -ceq '5-{a}') 'nothing says that the folder is whole'
-        Assert ($null -eq (Value $mine Folder) -and $null -eq (Value $mine Whole)) 'the setup for the user left its own record'
+        Assert ((Value $mine Whole) -ceq $shared) 'nothing says that the folder is whole'
+        Assert ($null -eq (Value $mine Folder)) 'the setup for the user left its own record'
         Assert-NoEntry 'A setup without the right to change the other record'
         Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
         Assert-Installed $shared 'The setup with the right to change both records'
@@ -1809,198 +1798,108 @@ switch ($Part) {
         # A record of another folder stays.
         New-Item -Force $machine | Out-Null
         Set-ItemProperty -LiteralPath $machine -Name Folder -Value $third
-        # Once nobody could read that record. The answer from then stays as long as it does.
-        if (-not (Test-Path -LiteralPath $mine)) { New-Item $mine | Out-Null }
-        Set-ItemProperty -LiteralPath $mine -Name Answer -Value '*'
         Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
         Assert-Installed $shared 'A setup beside a record of another folder'
         Assert ((Value $machine Folder) -eq $third) 'the record of another folder is gone'
-        Assert ((Value $mine Answer) -ceq '*') 'a setup in another folder took the answer to any record away'
-        Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared"
-        Assert ((Value $mine Answer) -ceq '*') 'the removal of another folder took the answer away'
         Remove-Item -LiteralPath $machine -Recurse
-        Invoke-Setup $Setup "/S /currentuser /D=$shared"
-        Assert ($null -eq (Value $mine Answer)) 'an answer without a record stays for ever'
         Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared"
 
-        # A setup is cut after its two moves, so an older version is set aside. One file of
-        # the version in place is changed and has the right size: the record knows that
-        # version, and the setup finds that it is not its own.
-        function Set-Unjudged($scope, $key) {
+        # A setup is cut after its two moves, so an older version is set aside.
+        function Set-Cut($scope, $key) {
             Invoke-Setup $old "/S $scope /D=$shared"
             Stop-Setup "--updated /S $scope" $shared 'old'
             $script:older = Value $key Aside
             Assert (Test-Path -LiteralPath "$older\ffmpeg.dll") 'the older version is not set aside'
             if (-not (Test-Path -LiteralPath $shared)) {
-                $script:stage = @((Get-Item -LiteralPath "$key\Folders").GetValueNames() | Where-Object { $_ -match '\.new-' })
+                $stage = @((Get-Item -LiteralPath "$key\Folders").GetValueNames() | Where-Object { $_ -match '\.new-' })
                 Move-Item -LiteralPath $stage[0] $shared
             }
             $script:engine = Join-Path $shared 'evb-engine.exe'
-            [IO.File]::WriteAllBytes($engine, [byte[]]::new((Get-Item -LiteralPath $engine).Length))
+            $script:bytes = [IO.File]::ReadAllBytes($engine)
         }
 
-        # A setup for all users is cut beside a version that is older than its own. Later
-        # the user gets a version there that this setup cannot judge, like a newer one. It
-        # must not go back to the older one if the answer names this record. One that names
-        # another record says nothing. A proof without an answer, as 0.2.0 wrote it, has only
-        # a time: then neither of the two versions goes.
-        foreach ($proof in 'this record', 'another record', 'only a time') {
-            Set-Unjudged '/allusers' $machine
-            if (-not (Test-Path -LiteralPath $mine)) { New-Item $mine | Out-Null }
-            $since = [long](Value $machine Since)
-            if ($proof -eq 'only a time') {
-                Set-ItemProperty -LiteralPath $mine -Name Whole -Value $shared
-                Set-ItemProperty -LiteralPath $mine -Name WholeAt -Value "$($since - 1)"
+        # An ordinary setup finds a version that the record does not know, like a newer one.
+        # It must not go back to the older one. If the version there is its own, with a file
+        # that changed, the older one returns first.
+        foreach ($known in $false, $true) {
+            Set-Cut '/allusers' $machine
+            [IO.File]::WriteAllBytes($engine, [byte[]]::new($bytes.Length + ($known ? 0 : 1)))
+            $before = [IO.Directory]::GetDirectories($root, 'shared.new-*')
+            $process = Start-Launched $Setup "--updated /S /allusers /D=$shared"
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            $stages = 0
+            while ($stages -eq 0 -and -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) {
+                $stages = @([IO.Directory]::GetDirectories($root, 'shared.new-*') | Where-Object { $_ -notin $before }).Length
+            }
+            $process.Kill($true)
+            $process.WaitForExit()
+            Assert ($stages -gt 0) 'the setup for all users never unpacked'
+            if ($known) {
+                Assert (Test-Path -LiteralPath "$shared\ffmpeg.dll") 'a damaged version of the setup itself stayed'
             } else {
-                $answer = $proof -eq 'this record' ? (Value $machine Id) : "$($since + 1)-{b}"
-                Set-ItemProperty -LiteralPath $mine -Name Answer -Value $answer
-            }
-            # Written later, and no proof of anything.
-            Set-ItemProperty -LiteralPath $machine -Name Tries -Value '1'
-            if ($proof -eq 'only a time') {
-                # This setup replaces the version and fails. That version returns, not the
-                # older one. It lacks a file, so a virus scanner can take only the new one.
-                $library = Join-Path $shared 'vcruntime140.dll'
-                Remove-Item -LiteralPath $library
-                [Scanner]::Start($library, '', '', '')
-                Invoke-Setup $Setup "--updated /S /allusers /D=$shared" 2
-                [Scanner]::End()
-                Assert ([Scanner]::Taken) 'no file of the replacing version was taken'
-                Close-Notice 'A setup that failed beside an unclear proof' 'notice-unclear'
-                Assert ([IO.File]::ReadAllBytes($engine)[0] -eq 0) 'the version that was there did not return'
-                Assert (-not (Test-Path -LiteralPath $library)) 'the failed version is still in place'
-                Assert ((Get-Item -LiteralPath "$machine\Folders").GetValueNames() -contains $older) 'the older version is no longer recorded'
-            } else {
-                $process = Start-Launched $Setup "--updated /S /allusers /D=$shared"
-                $watch = [Diagnostics.Stopwatch]::StartNew()
-                $stages = 0
-                while ($stages -eq 0 -and -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) {
-                    $stages = @([IO.Directory]::GetDirectories($root, 'shared.new-*') | Where-Object { $_ -notin $stage }).Length
-                }
-                $process.Kill($true)
-                $process.WaitForExit()
-                Assert ($stages -gt 0) 'the setup for all users never unpacked'
-            }
-            if ($proof -eq 'another record') {
-                Assert (Test-Path -LiteralPath "$shared\ffmpeg.dll") 'an answer to another record kept a damaged version'
-            } else {
-                Assert (Test-Path -LiteralPath $engine) 'the older version took the place of the proven one'
-                Assert (-not (Test-Path -LiteralPath "$shared\ffmpeg.dll")) 'files of the older version are back'
-            }
-            if ($proof -eq 'this record') {
-                Assert ((Value $machine Aside) -ne $older) 'the older version is still the way back'
-            }
-            if ($proof -eq 'only a time') {
-                Assert ((Value $machine Aside) -ne $older) 'the older version is the way back from an unclear one'
-                Assert (Test-Path -LiteralPath "$older\ffmpeg.dll") 'a proof that names no record cleared the older version'
+                Assert (Test-Path -LiteralPath $engine) 'the older version took the place of an unknown one'
+                Assert ((Value $machine Aside) -ne $older) 'the older version is the way back from an unknown one'
+                Assert (Test-Path -LiteralPath "$older\ffmpeg.dll") 'the older version went before a new one was proven'
             }
             Invoke-Setup $Setup "--updated /S /allusers /D=$shared"
             Assert-Installed $shared 'The setup for all users after it' 'HKLM:'
-            Remove-Item -LiteralPath $mine -Recurse -ErrorAction SilentlyContinue
+            Assert ((Value $machine Whole) -ceq $shared) 'nothing answers a repair of version 0.2.0 for the user'
             Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /allusers _?=$shared"
             Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue
-            Write-Host "ok: a proof of the other scope that names $proof"
+            Write-Host "ok: a cut setup finds a version that its record knows: $known"
         }
 
-        # A repair of the user is cut after it has counted itself, and a setup for all users
-        # has proven the folder since. The next repair only clears its record.
-        Set-Unjudged '/currentuser' $mine
-        New-Item -Force $machine | Out-Null
-        # A short name of the same folder.
-        fsutil.exe file setshortname $shared 'SHARED~1' | Out-Null
-        $short = Join-Path $root 'SHARED~1'
-        Assert (Test-Path -LiteralPath (Join-Path $short 'evb-engine.exe')) 'the folder has no short name'
-        Set-ItemProperty -LiteralPath $mine -Name Tries -Value '1'
+        # A repair acts only on what its own record knows. Else it changes nothing and says so.
+        Set-Cut '/currentuser' $mine
         $entry = Value $runOnce "!$id-setup"
         Assert ($entry -match '^"(.+?)" (.+)$') 'the cut setup of the user left no repair'
         $repair, $arguments = $Matches[1], $Matches[2]
-        # Nobody can say that such a proof is older: the repair changes nothing, and says so.
-        $since = Value $mine Since
-        foreach ($proof in @(
-            @{ Whole = $short; WholeAt = "$([long]$since + 1)" },
-            # The clock went back, for both scopes.
-            @{ Whole = $short; WholeAt = "$([long]$since - 1)" },
-            # An answer that names only the time of the record.
-            @{ Answer = "?$since" },
-            # An answer to the record before. A setup of 0.2.0 began again at the same time:
-            # it left that Id and removed only the value that ties it to its record.
-            @{ Answer = (Value $mine Id); Loose = 'yes' }
+        $elsewhere = Join-Path $root 'elsewhere'
+        New-Item -ItemType Directory -Force $elsewhere | Out-Null
+        Set-Content -LiteralPath "$elsewhere\EVB Viewer.exe" -Value 'another version'
+        $location = Value "HKCU:\Software\$id" InstallLocation
+        $token = Value $mine Repair
+        $busy = [Threading.Mutex]::new($false, "Global\$id-setup")
+        foreach ($scene in @(
+            @{ Name = 'beside an unknown version'; Do = { [IO.File]::WriteAllBytes($engine, [byte[]]::new($bytes.Length + 1)) }; Undo = { [IO.File]::WriteAllBytes($engine, $bytes) } },
+            @{ Name = 'of another record'; Do = { Set-ItemProperty -LiteralPath $mine -Name Repair -Value '5-0123456789ABCDEF' }; Undo = { Set-ItemProperty -LiteralPath $mine -Name Repair -Value $token } },
+            @{ Name = 'beside a version registered elsewhere'; Do = { Set-ItemProperty -LiteralPath "HKCU:\Software\$id" -Name InstallLocation -Value $elsewhere }; Undo = { Set-ItemProperty -LiteralPath "HKCU:\Software\$id" -Name InstallLocation -Value $location } },
+            @{ Name = 'beside another setup'; Do = { $null = $busy.WaitOne() }; Undo = { $busy.ReleaseMutex() } }
         )) {
-            if ($proof.Loose) {
-                $proof.Remove('Loose')
-                Remove-ItemProperty -LiteralPath $mine -Name Whole
-            }
-            New-Item -Force $machine | Out-Null
-            foreach ($name in $proof.Keys) { Set-ItemProperty -LiteralPath $machine -Name $name -Value $proof[$name] }
-            $what = "a repair beside $($proof.Keys -join ' and ')"
+            & $scene.Do
+            $before = Get-Item -LiteralPath $mine | ForEach-Object { $key = $_; $key.GetValueNames() | ForEach-Object { "$_=$($key.GetValue($_))" } }
             Invoke-LastRepair $repair $arguments 2
-            Assert ((Value $mine Aside) -eq $older -and (Value $mine Tries) -eq '1') "$what changed the record"
-            Assert (Test-Path -LiteralPath "$older\ffmpeg.dll") "$what cleared the older version"
-            Assert ([IO.File]::ReadAllBytes($engine)[0] -eq 0) "$what replaced the version there"
+            $after = Get-Item -LiteralPath $mine | ForEach-Object { $key = $_; $key.GetValueNames() | ForEach-Object { "$_=$($key.GetValue($_))" } }
+            Assert (-not (Compare-Object $before $after)) "a repair $($scene.Name) changed the record"
+            Assert (Test-Path -LiteralPath "$older\ffmpeg.dll") "a repair $($scene.Name) cleared the older version"
+            Assert ([IO.File]::ReadAllText("$elsewhere\EVB Viewer.exe") -match 'another version') "a repair $($scene.Name) touched the other folder"
+            & $scene.Undo
+            Write-Host "ok: a repair $($scene.Name) changes nothing"
         }
-        Set-ItemProperty -LiteralPath $mine -Name Whole -Value (Value $mine Id)
-        Set-ItemProperty -LiteralPath $machine -Name Answer -Value (Value $mine Id)
+        $busy.Dispose()
+        # The new version is complete in its place, so only the entries are missing.
+        $made = (Get-Item -LiteralPath $shared).CreationTimeUtc
         Invoke-Setup $repair $arguments
-        Assert ((Get-Item -LiteralPath $engine).Length -gt 0 -and [IO.File]::ReadAllBytes($engine)[0] -eq 0) 'the repair replaced a version that is proven'
-        Assert (-not (Test-Path -LiteralPath "$shared\ffmpeg.dll")) 'the repair brought the older version back'
-        Assert (-not (Test-Path -LiteralPath $mine)) 'the repair left its record'
-        Assert (-not (Test-Path -LiteralPath $older)) 'the repair left the older version'
-        Assert-NoEntry 'A repair that is not needed'
-        Remove-Item -LiteralPath $machine -Recurse
-        Invoke-Setup $Setup "--updated /S /currentuser /D=$shared"
-        Assert-Installed $shared 'The setup after a repair that is not needed'
+        Remove-ItemProperty -LiteralPath $runOnce -Name "!$id-setup" -ErrorAction SilentlyContinue
+        Assert-Installed $shared 'The repair after the two moves'
+        Assert ((Get-Item -LiteralPath $shared).CreationTimeUtc -eq $made) 'the repair replaced a complete version'
         Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared"
-        Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue
-        Write-Host 'ok: a repair after a proof of the other scope'
+        Remove-Item -LiteralPath $shared, $elsewhere -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host 'ok: a repair finishes what is complete'
 
-        # An ordinary setup beside an unclear proof is cut between its two moves. The version
-        # that was there is the way back, and the older one stays until a new one is proven.
-        Set-Unjudged '/currentuser' $mine
-        $library = Join-Path $shared 'vcruntime140.dll'
-        Remove-Item -LiteralPath $library
-        New-Item -Force $machine | Out-Null
-        Set-ItemProperty -LiteralPath $machine -Name Whole -Value $shared
-        Set-ItemProperty -LiteralPath $machine -Name WholeAt -Value "$([long](Value $mine Since) + 1)"
-        # An earlier setup has left its second entry. It could be one of an older version.
-        Set-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-again" -Value 'cmd.exe /c exit'
-        $process = Start-Launched $Setup "--updated /S /currentuser /D=$shared"
+        # The very first setup is cut while it unpacks. Nothing is there to return.
+        $process = Start-Launched $Setup "/S /currentuser /D=$shared"
         $watch = [Diagnostics.Stopwatch]::StartNew()
-        $moved = @()
-        while ($moved.Count -eq 0 -and -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) {
-            $moved = @([IO.Directory]::GetDirectories($root, 'shared.old-*') | Where-Object { $_ -ne $older })
-        }
+        while (-not ($entry = Value $runOnce "!$id-setup") -and -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) { }
         $process.Kill($true)
         $process.WaitForExit()
-        Assert ($moved.Count -eq 1 -and (Value $mine Aside) -eq $moved[0]) 'the setup never moved the version there'
-        if (Test-Path -LiteralPath $shared) {
-            # It was killed after the second move: that one is undone.
-            Move-Item -LiteralPath $shared $moved[0].Replace('.old-', '.new-')
-        }
-        Assert ($null -eq (Value $runOnce "!$id-setup-again")) 'the repair of an earlier setup would run too'
-        $named = Value $mine Id
-        # The repair fails too, and says nothing because another one follows.
-        $entry = Value $runOnce "!$id-setup"
-        Assert ($entry -match '^"(.+?)" (.+)$') 'the cut setup left no repair'
-        $repair, $arguments = $Matches[1], $Matches[2]
-        Remove-ItemProperty -LiteralPath $runOnce -Name "!$id-setup"
-        [Scanner]::Start($library, '', '', '')
-        Invoke-Setup $repair $arguments 2
-        [Scanner]::End()
-        Assert ([Scanner]::Taken) 'no file of the repaired version was taken'
-        Assert ([IO.File]::ReadAllBytes($engine)[0] -eq 0) 'the version from before the cut did not return'
-        Assert (-not (Test-Path -LiteralPath "$shared\ffmpeg.dll")) 'the older version returned after the cut'
-        Assert (Test-Path -LiteralPath "$older\ffmpeg.dll") 'the older version went before a new one was proven'
-        Assert ($named -and (Value $mine Id) -ceq $named) 'a repair made another record of it'
-        $entry = Value $runOnce "!$id-setup-again"
-        Assert ($entry -match '^"(.+?)" (.+)$') 'the failed repair left no next one'
-        $repair, $arguments = $Matches[1], $Matches[2]
-        Remove-ItemProperty -LiteralPath $runOnce -Name "!$id-setup-again"
-        Invoke-Setup $repair $arguments
-        Assert-Installed $shared 'The repair after a cut beside an unclear proof'
-        Remove-Item -LiteralPath $machine -Recurse
+        Assert ($entry -match '^"(.+?)" (.+)$') 'the first setup left no repair'
+        Invoke-Setup $Matches[1] $Matches[2]
+        Remove-ItemProperty -LiteralPath $runOnce -Name "!$id-setup" -ErrorAction SilentlyContinue
+        Assert-Installed $shared 'The repair of a first setup'
         Invoke-Setup (Join-Path $shared 'Uninstall EVB Viewer.exe') "/S /currentuser _?=$shared"
         Remove-Item -LiteralPath $shared -Recurse -Force -ErrorAction SilentlyContinue
-        Write-Host 'ok: a cut beside an unclear proof keeps both versions'
+        Write-Host 'ok: a repair completes a first setup'
 
         # The other way round. An administrator does not follow a record of a user to
         # other folders: what it names stays, and stays recorded.
