@@ -2674,7 +2674,7 @@ fn edit_undo_redo_acts_on_focused_text_field_before_document(cx: &mut gpui::Test
 
     // Open the page-navigation text field and type into it so it holds focus and its own undo history.
     let go_to_page = if cfg!(target_os = "macos") {
-        "cmd-g"
+        "cmd-alt-g"
     } else {
         "ctrl-g"
     };
@@ -14902,6 +14902,299 @@ fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppCont
         assert!(session.inspection.is_none(), "nothing is waited for");
         assert!(session.inspected.is_none(), "and nothing was proved");
     });
+}
+
+#[gpui::test]
+fn assistant_start_screen_stays_silent_on_check_announces_failure_above_composer_and_opens_settings(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::{
+        panel,
+        providers::{Driver, Instance},
+        runtime::{self, Assistant, Catalog},
+    };
+    use crate::shell::settings::PreferenceEdit;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("document.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+        runtime::install_with(Some(root.path().to_path_buf()), true, vec![], cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut visual = gpui::VisualTestContext::from_window(handle.window(), cx);
+    visual.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(700.)));
+    handle
+        .update(&mut visual, |workspace, window, cx| {
+            let tab = workspace.agent_tabs().0.unwrap().clone();
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            panel::toggle(Some(tab), Some(viewer), window, cx);
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.instances = Some(vec![Instance {
+                id: "codex".into(),
+                driver: Driver::Codex,
+                display_name: "Codex".into(),
+                accent_color: None,
+                enabled: true,
+                binary_path: None,
+                home_path: None,
+                shadow_home_path: None,
+                launch_args: None,
+                launch_args_secret: false,
+                launch_args_blob: false,
+                environment: vec![],
+                custom_models: vec![],
+                hidden_models: vec![],
+                customized: true,
+            }]);
+            assistant.selected = Some("codex".into());
+            assistant.catalogs.insert("codex".into(), Catalog::Checking);
+            assistant
+                .checking_delay
+                .force_elapsed_for_test(crate::ui::motion::LOADING_REVEAL_DELAY);
+            cx.refresh_windows();
+        })
+        .unwrap();
+    visual.simulate_accessibility_activation();
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Routine check stays silent on the start screen.
+    assert!(
+        visual.debug_bounds("assistant-provider-banner").is_none(),
+        "routine check must not show a banner on the start screen"
+    );
+
+    // Failure appears just above the composer, announces via status::Message, disables presets,
+    // and offers Try again beside Assistant settings.
+    visual.update(|window, cx| {
+        cx.global_mut::<Assistant>().catalogs.insert(
+            "codex".into(),
+            Catalog::Failed("Provider binary missing".into()),
+        );
+        cx.refresh_windows();
+        window.draw(cx).clear(cx);
+    });
+
+    let presets = visual
+        .debug_bounds("assistant-presets")
+        .expect("preset row");
+    let banner = visual
+        .debug_bounds("assistant-provider-banner")
+        .expect("failure banner");
+    let composer = visual
+        .debug_bounds("assistant-composer")
+        .expect("composer card");
+    let retry_btn = visual
+        .debug_bounds("assistant-banner-refresh-btn")
+        .expect("Try again button");
+    let settings_btn = visual
+        .debug_bounds("assistant-banner-settings-btn")
+        .expect("Assistant settings button");
+
+    assert!(
+        banner.top() >= presets.bottom() - gpui::px(1.)
+            && banner.bottom() <= composer.top() + gpui::px(1.),
+        "failure notice {banner:?} must sit below start-screen presets {presets:?} and just above composer {composer:?}"
+    );
+    assert!(
+        settings_btn.size.width > gpui::px(0.) && retry_btn.size.width > gpui::px(0.),
+        "both Try again and Assistant settings buttons must be laid out"
+    );
+
+    visual.update(|window, cx| {
+        let nodes = crate::ui::a11y_nodes(window);
+        let alert = nodes.values().find(|n| {
+            n["aria"]["role"] == "Alert"
+                && n["aria"]["label"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("Provider binary missing"))
+                && n["aria"]["value"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("Provider binary missing"))
+        });
+        assert!(
+            alert.is_some(),
+            "failure notice must announce label and value as Alert: {nodes:?}"
+        );
+        for key in [
+            "assistant.presetAddBookmarks",
+            "assistant.presetNumberPages",
+            "assistant.presetDoBothDescription",
+        ] {
+            let label = cx.global::<Settings>().active.strings.text(key);
+            let node = nodes
+                .values()
+                .find(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == label)
+                .unwrap_or_else(|| panic!("preset button {label:?} missing"));
+            let clickable = node["aria"]["on_action"].to_string().contains("Click");
+            assert!(
+                !clickable,
+                "preset {label:?} must be disabled on failure: {node:?}"
+            );
+        }
+    });
+
+    // Keep the in-memory provider fixture when Settings opens. A disk profile
+    // would reload real provider defaults and start probes off GPUI's test thread.
+    visual.update(|_, cx| cx.global_mut::<Assistant>().profile = None);
+
+    // Clicking "Assistant settings" opens the Settings page.
+    visual.simulate_click(settings_btn.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    visual.run_until_parked();
+    let settings_open = handle
+        .update(&mut visual, |workspace, _, cx| {
+            workspace
+                .active_viewer()
+                .is_some_and(|viewer| viewer.read(cx).is_settings_page())
+        })
+        .unwrap();
+    assert!(
+        settings_open,
+        "Assistant settings button must open the Settings page"
+    );
+}
+
+#[gpui::test]
+fn assistant_panel_stays_open_when_view_is_split(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{panel, runtime};
+    use crate::shell::settings::PreferenceEdit;
+
+    let root = tempfile::tempdir().unwrap();
+    let path_a = root.path().join("first.pdf");
+    let path_b = root.path().join("second.pdf");
+    std::fs::write(&path_a, b"%PDF-1.4\n").unwrap();
+    std::fs::write(&path_b, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+        runtime::install_with(Some(root.path().to_path_buf()), true, vec![], cx);
+        let opened_a = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(path_a.clone(), page);
+        let opened_b = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(path_b.clone(), page);
+        window::open(
+            options,
+            vec![Seed::opened(Ok(opened_a)), Seed::opened(Ok(opened_b))],
+            None,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut visual = gpui::VisualTestContext::from_window(handle.window(), cx);
+    visual.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(800.)));
+
+    let is_panel_open = |handle: WorkspaceHandle, visual: &mut gpui::VisualTestContext| {
+        handle
+            .update(visual, |workspace, _, cx| {
+                let tab = workspace.agent_tabs().0.unwrap().clone();
+                let viewer = workspace.active_viewer().unwrap();
+                panel::is_open(&tab, viewer.read(cx), cx)
+            })
+            .unwrap()
+    };
+
+    // Splitting while the panel is closed must NOT spontaneously open it.
+    assert!(!is_panel_open(handle, &mut visual));
+    visual.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
+    });
+    visual.run_until_parked();
+    assert!(!is_panel_open(handle, &mut visual));
+
+    // Open the assistant panel, then split right (linked view): it must stay open.
+    handle
+        .update(&mut visual, |workspace, window, cx| {
+            let tab = workspace.agent_tabs().0.unwrap().clone();
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            panel::toggle(Some(tab), Some(viewer), window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(is_panel_open(handle, &mut visual));
+    assert!(visual.debug_bounds("assistant-composer").is_some());
+
+    let before_tab = handle
+        .update(&mut visual, |workspace, _, _| {
+            workspace.agent_tabs().0.unwrap().clone()
+        })
+        .unwrap();
+    visual.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::SplitRight), cx);
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    let after_linked_tab = handle
+        .update(&mut visual, |workspace, _, _| {
+            workspace.agent_tabs().0.unwrap().clone()
+        })
+        .unwrap();
+    assert_ne!(before_tab, after_linked_tab);
+    handle
+        .update(&mut visual, |workspace, _, cx| {
+            let original = workspace.tab_viewer(&before_tab).unwrap();
+            assert!(panel::is_open(&before_tab, original.read(cx), cx));
+        })
+        .unwrap();
+    assert!(
+        is_panel_open(handle, &mut visual),
+        "linked split must keep the assistant panel open"
+    );
+    assert!(
+        visual.debug_bounds("assistant-composer").is_some(),
+        "assistant panel must remain mounted after linked split"
+    );
+
+    // Splitting into an empty pane and opening a file in it must keep the panel open too.
+    visual.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::NewPaneDown), cx);
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        is_panel_open(handle, &mut visual),
+        "blank split pane must keep the assistant panel open"
+    );
+    let opened_c = visual.update(|_, cx| {
+        cx.global::<Session>()
+            .readers
+            .inert_pdf(path_a.clone(), page)
+    });
+    handle
+        .update(&mut visual, |workspace, window, cx| {
+            workspace.open_document(opened_c, true, false, None, window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        is_panel_open(handle, &mut visual),
+        "opening a document into the empty split tab must keep the assistant panel open"
+    );
+    assert!(visual.debug_bounds("assistant-composer").is_some());
 }
 
 #[gpui::test]

@@ -5,7 +5,6 @@ use super::text::{self, Content, Entry, PageText, ViewBox};
 use serde::Deserialize;
 use serde_json::Value;
 
-#[cfg(unix)]
 fn recv_within<T: Send + 'static>(
     mut rx: futures::channel::mpsc::UnboundedReceiver<T>,
     timeout: std::time::Duration,
@@ -58,14 +57,17 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
 "#,
     );
     let mut pool = Pool::default();
+    let book = dir.path().join("book.pdf");
+    fs::write(&book, b"original").unwrap();
+    let revision = engine::file_revision(&book).unwrap();
     let source = Source::Pdf {
-        path: dir.path().join("book.pdf"),
+        grant: Grant::acquire(book.clone()).unwrap(),
         pages: 0,
     };
     let (search, receiver) = pool
-        .connect(source.clone(), "test", engine.clone())
+        .connect(source.clone(), &revision, engine.clone())
         .unwrap();
-    let (other, second) = pool.connect(source, "test", engine).unwrap();
+    let (other, second) = pool.connect(source, &revision, engine).unwrap();
     let wait_for = |file| {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !dir.path().join(file).exists() {
@@ -102,7 +104,7 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
         offset: Offset::At(0),
     });
     send(2, "next");
-    let (answer, _receiver) = recv_within(receiver, Duration::from_secs(30));
+    let (answer, receiver) = recv_within(receiver, Duration::from_secs(30));
     assert!(
         matches!(answer, Some(Event::Results { generation: 2, .. })),
         "{answer:?}"
@@ -111,6 +113,12 @@ print(json.dumps({"type":"result","result":{"output":None,"report":report}}))
     assert!(
         matches!(linked_answer, Some(Event::Results { generation: 1, .. })),
         "{linked_answer:?}"
+    );
+    fs::write(&book, b"replacement book").unwrap();
+    send(3, "next");
+    let (answer, _) = recv_within(receiver, Duration::from_secs(30));
+    assert!(
+        matches!(answer, Some(Event::Failed { generation: 3, message }) if message.code == "revision")
     );
 }
 
@@ -135,12 +143,14 @@ print(json.dumps({"type":"result","result":{"output":output,"report":report}}))
     );
     let scratch = Scratch::create().unwrap();
     let folder = scratch.path().to_owned();
+    let book = dir.path().join("book.pdf");
+    fs::write(&book, b"original").unwrap();
     let index = Index {
         source: Source::Pdf {
-            path: dir.path().join("book.pdf"),
+            grant: Grant::acquire(book.clone()).unwrap(),
             pages: 0,
         },
-        revision: "test".into(),
+        revision: engine::file_revision(&book).unwrap(),
         scratch,
         engine,
         next_output: AtomicU64::new(0),
@@ -766,7 +776,7 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
     // 1. Direct payload parity: `evb-ocr-text-only` == `with-evb-ocr-text`.
     let (events_tx, _events_rx) = futures::channel::mpsc::unbounded();
     let source = Source::Pdf {
-        path: pdf_path.clone(),
+        grant: crate::application::grant::Grant::acquire(pdf_path.clone()).unwrap(),
         pages: 14,
     };
     let index = Index {
@@ -815,7 +825,13 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
     );
 
     // 2. End-to-end Search worker: OCR-text hit, plain hit, mixed hit, and provisional->final order.
-    let (search, mut receiver) = Pool::default().connect(source, "e2e", engine).unwrap();
+    let (search, mut receiver) = Pool::default()
+        .connect(
+            source,
+            &crate::engine::file_revision(&pdf_path).unwrap(),
+            engine,
+        )
+        .unwrap();
 
     // First query triggers cold build -> must emit provisional batches before final indexed window.
     search.query(Request {
@@ -924,7 +940,14 @@ fn worker_answers_windows_from_the_real_engine() {
     let path = std::path::PathBuf::from(std::env::var("M16_PDF").unwrap());
     let pages: u32 = std::env::var("M16_PAGES").unwrap().parse().unwrap();
     let revision = crate::engine::file_revision(&path).unwrap();
-    let (search, mut events) = Search::start(Source::Pdf { path, pages }, &revision).unwrap();
+    let (search, mut events) = Search::start(
+        Source::Pdf {
+            grant: crate::application::grant::Grant::acquire(path).unwrap(),
+            pages,
+        },
+        &revision,
+    )
+    .unwrap();
     let query = Query {
         text: std::env::var("M16_QUERY").unwrap(),
         ..Query::default()
@@ -1266,4 +1289,84 @@ fn long_spaces_are_kept_except_around_a_hyphenated_line_break() {
     let spaces = " ".repeat(100_000);
     let raw = format!("a{spaces}long-{spaces}\r\n{spaces}word");
     assert_eq!(text::normalize(&raw), format!("a{spaces}long\u{ad}word"));
+}
+
+#[test]
+fn a_replaced_pdf_fails_before_the_first_extraction() {
+    use super::*;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.pdf");
+    fs::write(&path, b"original").unwrap();
+    let revision = engine::file_revision(&path).unwrap();
+    let grant = Grant::acquire(path.clone()).unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, b"replaced").unwrap();
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(engine::file_revision(&path).unwrap(), revision);
+    let (search, events) = Search::start(Source::Pdf { grant, pages: 1 }, &revision).unwrap();
+    search.query(Request {
+        generation: 1,
+        query: Query {
+            text: "replacement".into(),
+            ..Query::default()
+        },
+        offset: Offset::At(0),
+    });
+    let (first, _) = recv_within(events, Duration::from_secs(30));
+    assert!(matches!(first, Some(Event::Failed {message, ..}) if message.code == "revision"));
+}
+
+#[test]
+fn cached_djvu_rejects_replaced_book_or_component() {
+    use super::*;
+    for replace_component in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let book = dir.path().join("book.djvu");
+        let part = dir.path().join("part.djvu");
+        fs::write(&book, b"index").unwrap();
+        fs::write(&part, b"page").unwrap();
+        let revision = engine::file_revision(&book).unwrap();
+        let index = Index {
+            source: Source::Djvu {
+                grant: Grant::acquire(book.clone()).unwrap(),
+                revision: revision.clone(),
+                components: vec![(
+                    engine::ComponentGrant {
+                        name: "part.djvu".into(),
+                        path: part.clone(),
+                    },
+                    crate::store::witness::path_fact(&part).unwrap().unwrap(),
+                )]
+                .into(),
+            },
+            revision,
+            scratch: Scratch::create().unwrap(),
+            engine: PathBuf::new(),
+            next_output: AtomicU64::new(0),
+        };
+        index.check_source().unwrap();
+        let replaced = if replace_component { part } else { book };
+        fs::remove_file(&replaced).unwrap();
+        fs::write(&replaced, b"replacement").unwrap();
+        assert!(index.check_source().is_err());
+    }
+}
+
+#[test]
+fn cancelling_during_a_silent_djvu_page_interrupts_the_wait() {
+    use super::*;
+    let stop = AtomicBool::new(false);
+    let (_tx, rx) = mpsc::channel::<()>();
+    let answer = wait_djvu_page(&stop, |timeout| {
+        assert!(timeout <= Duration::from_millis(50));
+        stop.store(true, Ordering::Relaxed);
+        rx.recv_timeout(timeout).ok()
+    });
+    assert!(matches!(answer, Err(error) if error.code == "cancelled"));
 }
