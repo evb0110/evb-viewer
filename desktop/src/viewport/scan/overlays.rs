@@ -1100,7 +1100,9 @@ impl Viewer {
         Some(super::SelectedZone {
             page,
             generation: document.generation,
-            revision: document.scan.prefs_dirty,
+            // Unrelated edits (for example, the ink slider) keep the selection.
+            // A changed count can shift even identical rectangles into this slot.
+            counts: (zones.picture.len(), zones.fill.len()),
             kind,
             index,
             polygon,

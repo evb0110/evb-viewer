@@ -308,7 +308,7 @@ pub(super) enum ZoneDragMode {
 pub(super) struct SelectedZone {
     page: u32,
     generation: u64,
-    revision: u64,
+    counts: (usize, usize),
     kind: ZoneKind,
     index: usize,
     polygon: crate::scan::settings::ZonePolygon,
@@ -3756,6 +3756,49 @@ mod tests {
             reached.extend(name);
         }
         panic!("Tab does not reach {label:?}, only {reached:?}");
+    }
+
+    #[gpui::test]
+    fn changing_the_ink_slider_keeps_the_selected_zone_for_delete(cx: &mut gpui::TestAppContext) {
+        use crate::scan::settings::ZonePolygon;
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-zone-ink", cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1440.), px(2200.)));
+        let first = ZonePolygon::rectangle(0.1, 0.2, 0.15, 0.2, 0);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan.advanced_open = true;
+                viewer.scan.zone_editing = true;
+                viewer.scan.zone_mode = ZoneToolMode::Fill;
+                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                viewer.scan_edit(
+                    |o| {
+                        o.edit_page(1, |page| {
+                            page.manual_zones.fill =
+                                vec![first.clone(), ZonePolygon::rectangle(0.5, 0.3, 0.2, 0.2, 0)];
+                        })
+                    },
+                    cx,
+                );
+                viewer.scan_select_zone(ZoneKind::Fill, 1, cx);
+            });
+        });
+        cx.run_until_parked();
+        let slider = cx.read(|cx| text(cx, "scanCleanup.advanced.bwThreshold.label"));
+        tab_to(&slider, cx);
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).scan_options(cx).thickness), 1);
+        let delete = cx.debug_bounds("scan-zone-delete").unwrap();
+        cx.simulate_click(delete.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).scan_options(cx).page(1).manual_zones.fill),
+            vec![first]
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
