@@ -361,8 +361,6 @@ fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
 fn scan_filter_starts_at_first_finding_and_omits_clean_pages(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("scan-filter", PAGES, cx);
     checked(&view, &dir, cx, &[3, 5]);
-    cx.update(|_, cx| view.update(cx, |v, cx| v.scan_page_to(5, cx)));
-    draw(cx);
     click(cx, "scan-page-filter-1");
     cx.read(|cx| assert_eq!(view.read(cx).scan.page, 3));
     click(cx, "icon-button:scan-last");
@@ -377,6 +375,55 @@ fn scan_filter_starts_at_first_finding_and_omits_clean_pages(cx: &mut TestAppCon
         let scan = &view.read(cx).scan;
         assert_eq!(scan.page, 1);
         assert_eq!(scan.rail.displayed_pages.len(), PAGES);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn review_keys_preserve_later_page_and_cleanup_scope(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-filter-keys", PAGES, cx);
+    checked(&view, &dir, cx, &[3, 5]);
+    click(cx, "scan-page-filter-1");
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan_select_page(
+                5,
+                Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+                cx,
+            );
+        })
+    });
+    draw(cx);
+    for key in ["space", "enter", "left", "right"] {
+        cx.simulate_keystrokes(key);
+        draw(cx);
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.scan.page, 5, "{key}");
+            assert_eq!(v.scan.scope, EditScope::Selected);
+            assert_eq!(v.scan_scope_pages(), [3, 5]);
+            assert_eq!(v.scan.rail.needs_review_only, key != "left");
+        });
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn entering_review_keeps_a_flagged_leader(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-filter-later", PAGES, cx);
+    checked(&view, &dir, cx, &[3, 5]);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.scan_page_to(5, cx)));
+    draw(cx);
+    click(cx, "scan-page-filter-0");
+    cx.simulate_keystrokes("right");
+    draw(cx);
+    cx.read(|cx| {
+        let scan = &view.read(cx).scan;
+        assert!(scan.rail.needs_review_only);
+        assert_eq!(scan.page, 5);
     });
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -403,8 +450,25 @@ fn scan_picture_areas_leave_the_stage_in_place(cx: &mut TestAppContext) {
     draw(cx);
     assert!(sheet(cx).top() > bar.bottom());
     assert_eq!(sheet(cx).size, fit.size);
+    for dy in [12., -12.] {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: stage.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            modifiers: Modifiers {
+                platform: true,
+                ..Default::default()
+            },
+            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        });
+        draw(cx);
+        if dy > 0. {
+            assert!(sheet(cx).size.height > fit.size.height);
+        }
+    }
     click(cx, "icon-button:scan-zone-close");
-    assert_eq!(sheet(cx), fit);
+    assert!((sheet(cx).top() - fit.top()).abs() < px(0.01));
+    assert!((sheet(cx).size.height - fit.size.height).abs() < px(0.01));
     let _ = std::fs::remove_dir_all(dir);
 }
 

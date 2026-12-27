@@ -1317,7 +1317,7 @@ impl Viewer {
             ZoomFocus::Wheel(at) | ZoomFocus::DoubleClick(at) => at,
         };
         let factor = f64::from(next / self.scan.zoom);
-        let (x, y) = preview_pan_ranges(fitted, stage, next);
+        let (x, y) = self.scan_pan_ranges(next);
         let axis = |range: AxisRange, at: f32, middle: f32, length: f32, pan: f32, slack| {
             let (at, pan) = (f64::from((at - middle) / length.max(1.0)), f64::from(pan));
             let half = f64::from(self.scan.zoom) / 2.0;
@@ -1368,16 +1368,21 @@ impl Viewer {
         self.scan.pan_slack = Slack::default();
     }
 
-    fn scan_pan_to(&mut self, pan: (f32, f32), cx: &mut Context<Self>) {
-        self.scan_consume_auto_switch();
+    fn scan_pan_ranges(&self, zoom: f32) -> (AxisRange, AxisRange) {
         let (fitted, stage) = self.scan_fitted();
-        let (x, mut y) = preview_pan_ranges(fitted, stage, self.scan.zoom);
-        // Let the top edge clear the tools on a wheel scroll, even at Fit.
+        let (x, mut y) = preview_pan_ranges(fitted, stage, zoom);
+        // Toolbar clearance is legal pan, never zoom slack.
         if self.scan.zone_editing {
             let covered = self.scan.preview_ui.zone_bottom + px(8.) - fitted.top();
             let extra = f64::from(f32::from(covered) / f32::from(fitted.size.height).max(1.));
             y.max = y.widened(extra.max(0.)).1;
         }
+        (x, y)
+    }
+
+    fn scan_pan_to(&mut self, pan: (f32, f32), cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
+        let (x, y) = self.scan_pan_ranges(self.scan.zoom);
         let (was, slack) = (self.scan.pan, self.scan.pan_slack);
         let (pan_x, slack_x) = x.scroll(was.0.into(), pan.0.into(), slack.x);
         let (pan_y, slack_y) = y.scroll(was.1.into(), pan.1.into(), slack.y);
@@ -2110,9 +2115,7 @@ impl Viewer {
         self.scan.zone_mode = ZoneToolMode::Off;
         self.scan.selected_zone = None;
         self.scan.zone_drag = None;
-        if self.scan.pan_slack.y == 0. {
-            self.scan.pan.1 = self.scan.pan.1.min(preview_pan_limit(self.scan.zoom));
-        }
+        self.scan_rest_pan();
     }
 
     fn scan_zone_editor_bar(
