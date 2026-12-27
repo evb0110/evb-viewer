@@ -977,6 +977,16 @@ fn rejects_unsupported_unreadable_cyclic_and_oversized_payloads() {
             Some(&Object::Boolean(true)),
             "cyclic /Contents display slice must be marked EVBPartial"
         );
+        // Re-slicing an already-partial slice must preserve /EVBPartial true.
+        let p1_resliced =
+            read_viewer_page_slice(p1_slice.as_slice(), p1_slice.len() as u64, 1, 64 * 1024)
+                .unwrap();
+        let p1_resliced_doc = load_slice(&p1_resliced);
+        assert_eq!(
+            slice_page_dict(&p1_resliced_doc).get(b"EVBPartial").ok(),
+            Some(&Object::Boolean(true)),
+            "re-slicing an EVBPartial slice must preserve EVBPartial"
+        );
 
         // Stream admission rejects before reading oversized stream body past the 4 KiB header window!
         let marker_pos = find_subslice(&bytes, b"OVERSIZED_STREAM_BODY_MARKER_").unwrap() as u64;
