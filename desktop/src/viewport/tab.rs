@@ -838,7 +838,7 @@ impl Viewer {
         if self.document.is_none() || self.tab.cold.is_some() || self.is_eviction_protected(cx) {
             return false;
         }
-        let view = self.capture_view(true);
+        let (view, zoom_scale) = self.persisted_view(true);
         let path = self.shared().map_or_else(
             || self.document.as_ref().expect("checked").grant.path.clone(),
             |shared| shared.read(cx).view_path(),
@@ -858,7 +858,6 @@ impl Viewer {
                 revision: doc.revision.to_string(),
             },
         });
-        let (_, zoom_scale) = self.persisted_view();
         let title = self.title(cx);
         let selection = std::mem::take(&mut self.rail.selection);
         self.remember(cx);
@@ -1258,19 +1257,20 @@ impl Viewer {
         view.history.follow(map);
     }
 
-    fn persisted_view(&self) -> (ViewState, f64) {
-        let mut view = self.capture_view(false);
-        if self.displayed_held_view().is_none() && self.geometry.is_none() {
-            view.anchor = None;
-        }
-        let scale = self
-            .displayed_held_view()
-            .map_or_else(|| self.scale(self.viewport), |h| h.zoom_scale);
+    fn persisted_view(&self, history: bool) -> (ViewState, f64) {
+        let mut view = self.capture_view(history);
+        let scale = match self.displayed_held_view() {
+            Some(held) => {
+                held.apply_to(&mut view, self.pages().len());
+                held.zoom_scale
+            }
+            None => self.scale(self.viewport),
+        };
         (view, scale)
     }
 
     pub(super) fn capture_view(&self, history: bool) -> ViewState {
-        let mut view = ViewState {
+        ViewState {
             page: self.page,
             zoom: self.zoom,
             rotation: self.rotation,
@@ -1289,11 +1289,7 @@ impl Viewer {
                 .map(|s| (s.open, s.text.clone(), s.selected, s.panel, s.search_scope)),
             search: None,
             scan: self.scan_open(),
-        };
-        if let Some(held) = self.displayed_held_view() {
-            held.apply_to(&mut view, self.pages().len());
         }
-        view
     }
 
     fn movable(&self) -> bool {
@@ -1361,7 +1357,7 @@ impl Viewer {
         let (path, view) = if let Some(document) = &self.document {
             let path =
                 shared.map_or_else(|| document.grant.path.clone(), SharedDocument::destination);
-            (path, self.capture_view(false))
+            (path, self.persisted_view(false).0)
         } else if let Some(cold) = &self.tab.cold {
             let path = shared.map_or_else(|| cold.path.clone(), SharedDocument::destination);
             (path, cold.view.clone())
@@ -1430,7 +1426,7 @@ impl Viewer {
             generation: Some(self.tab.generation),
             view: Some(ViewState {
                 search: self.search_to_repeat(),
-                ..self.capture_view(history)
+                ..self.persisted_view(history).0
             }),
             note: self.editor.note_draft(cx),
             stand_ins: self.clone_visible_stand_ins(),
@@ -1513,7 +1509,7 @@ impl Viewer {
             };
         };
         let shared = self.shared().map(|shared| shared.read(cx));
-        let (v, zoom_scale) = self.persisted_view();
+        let (v, zoom_scale) = self.persisted_view(false);
         TabState {
             tab_id: tab.to_owned(),
             pane_id: Some(pane.to_owned()),
@@ -1533,7 +1529,9 @@ impl Viewer {
             continuous_scroll: Some(v.continuous),
             view_mode: Some(view_mode_str(v.view_mode).to_owned()),
             view_rotation: Some(v.rotation),
-            anchor: v.anchor,
+            anchor: v
+                .anchor
+                .filter(|_| self.geometry.is_some() || self.displayed_held_view().is_some()),
             surface_mode: self.scan_open().then(|| "scan-cleanup".to_owned()),
             ..TabState::default()
         }
@@ -2173,7 +2171,7 @@ impl Viewer {
         let (Some(path), Some(version)) = (path, version) else {
             return;
         };
-        let (v, zoom_scale) = self.persisted_view();
+        let (v, zoom_scale) = self.persisted_view(false);
         session::remember_view(
             path,
             &version,
@@ -6629,6 +6627,243 @@ pub(super) mod tests {
         assert_eq!(layout_cp.view_mode.as_deref(), Some("facing"));
         assert_eq!(layout_kept.view_mode, "facing");
         assert_eq!(layout_seed.view.unwrap().view_mode, ViewMode::Facing);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn reopen_during_interactive_zoom_or_jump_hold_keeps_wanted_view(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::{HoldKind, tests::deliver_tiles};
+        let (dir, path, viewer, cx) = open_remembering("reopen-during-hold", cx);
+        let page = crate::layout::PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let readers = cx.update(|_, cx| cx.global::<session::Session>().readers.clone());
+        let _keep = readers.inert_pdf_pages(path.clone(), vec![page; 6]);
+        let shared = cx.read(|cx| viewer.read(cx).shared().cloned().unwrap());
+        let mut generation = 2000;
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let settle = |cx: &mut gpui::VisualTestContext, generation: &mut u64| {
+            draw(cx);
+            cx.update(|_, cx| viewer.update(cx, |v, _| deliver_tiles(v, generation)));
+            draw(cx);
+        };
+
+        // 1. Pending zoom (FitWidth -> Manual(3.0)) followed by a Save reopen (Ok(None)):
+        //    reopen must keep the wanted 3.0x zoom, page and scroll, while a split seed
+        //    taken during the hold still chooses the displayed view.
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.continuous = true;
+                v.view_mode = ViewMode::Single;
+                v.rotation = 0;
+                v.zoom = Zoom::FitWidth;
+                v.jump(2);
+                let rect = v.geometry.as_ref().unwrap().page_rects[1];
+                v.scroll.top = rect.top + rect.height * 0.25;
+                cx.notify();
+            });
+        });
+        settle(cx, &mut generation);
+        let zoom_displayed = cx.read(|cx| viewer.read(cx).live_anchor());
+
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.zoom_to(Zoom::Manual(3.0), (420.0, 260.0));
+                cx.notify();
+            });
+        });
+        draw(cx);
+        let (wanted_zoom_scroll, wanted_zoom_anchor, split_during_zoom) = cx.read(|cx| {
+            let v = viewer.read(cx);
+            assert!(v.zoom_hold_before().is_some());
+            assert_eq!(v.zoom, Zoom::Manual(3.0));
+            (
+                v.scroll,
+                v.live_anchor(),
+                v.linked_seed(cx).expect("split seed"),
+            )
+        });
+        assert_eq!(split_during_zoom.view.as_ref().unwrap().page, 2);
+        assert!(
+            (split_during_zoom
+                .view
+                .as_ref()
+                .unwrap()
+                .anchor
+                .unwrap()
+                .page_y_fraction
+                - zoom_displayed.page_y_fraction)
+                .abs()
+                < 1e-2,
+            "split seed must take the displayed anchor during a zoom hold"
+        );
+
+        let cur_gen = cx.read(|cx| viewer.read(cx).shown_generation());
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.reopen(path.clone(), None, cur_gen, Ok(None), cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        cx.read(|cx| {
+            let v = viewer.read(cx);
+            assert!(!v.reopening());
+            assert_eq!(v.page, 2);
+            assert_eq!(
+                v.zoom,
+                Zoom::Manual(3.0),
+                "reopen after Save must preserve the wanted 3.0x zoom"
+            );
+            assert!(
+                (v.scroll.top - wanted_zoom_scroll.top).abs() < 2.0
+                    && (v.scroll.left - wanted_zoom_scroll.left).abs() < 2.0,
+                "reopen scroll {:?} must match wanted {:?}",
+                v.scroll,
+                wanted_zoom_scroll
+            );
+            assert!(
+                (v.live_anchor().page_y_fraction - wanted_zoom_anchor.page_y_fraction).abs() < 0.02,
+                "reopen anchor {:?} must match wanted {:?}",
+                v.live_anchor(),
+                wanted_zoom_anchor
+            );
+        });
+
+        // 2. Pending same-page jump (HoldKind::Turn(true)) followed by a Save reopen and then
+        //    a page-move reopen through SharedDocument::commit_moved -> shared_changed -> reopen.
+        settle(cx, &mut generation);
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.zoom = Zoom::Manual(3.0);
+                v.jump(2);
+                let rect = v.geometry.as_ref().unwrap().page_rects[1];
+                v.scroll.top = rect.top + rect.height * 0.10;
+                cx.notify();
+            });
+        });
+        settle(cx, &mut generation);
+        let jump_displayed = cx.read(|cx| viewer.read(cx).live_anchor());
+        assert!(jump_displayed.page_y_fraction < 0.25);
+
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                let target = v.destination_anchor(2, 0.2, 0.85);
+                v.explicit_anchor(target, None, cx);
+                cx.notify();
+            });
+        });
+        draw(cx);
+        let (wanted_jump_scroll, wanted_jump_anchor, split_during_jump) = cx.read(|cx| {
+            let v = viewer.read(cx);
+            assert!(matches!(
+                v.page_turn_hold.as_ref().map(|h| &h.kind),
+                Some(HoldKind::Turn(true))
+            ));
+            assert!(v.live_anchor().page_y_fraction > 0.65);
+            (
+                v.scroll,
+                v.live_anchor(),
+                v.linked_seed(cx).expect("split seed"),
+            )
+        });
+        assert!(
+            (split_during_jump
+                .view
+                .as_ref()
+                .unwrap()
+                .anchor
+                .unwrap()
+                .page_y_fraction
+                - jump_displayed.page_y_fraction)
+                .abs()
+                < 0.05,
+            "split seed must take the displayed anchor during a same-page jump hold"
+        );
+
+        let cur_gen = cx.read(|cx| viewer.read(cx).shown_generation());
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.reopen(path.clone(), None, cur_gen, Ok(None), cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        cx.read(|cx| {
+            let v = viewer.read(cx);
+            assert!(!v.reopening());
+            assert_eq!(v.page, 2);
+            assert_eq!(v.zoom, Zoom::Manual(3.0));
+            assert!(
+                (v.scroll.top - wanted_jump_scroll.top).abs() < 2.0
+                    && (v.scroll.left - wanted_jump_scroll.left).abs() < 2.0,
+                "save reopen during same-page jump must keep wanted scroll {:?}, got {:?}",
+                wanted_jump_scroll,
+                v.scroll
+            );
+            assert!(
+                (v.live_anchor().page_y_fraction - wanted_jump_anchor.page_y_fraction).abs() < 0.02,
+                "save reopen during same-page jump must keep wanted anchor {:?}, got {:?}",
+                wanted_jump_anchor,
+                v.live_anchor()
+            );
+        });
+
+        // Also test a real SharedDocument page-op reopen while a same-page jump hold is active:
+        // move page 1 to the end so old page 3 becomes page 2, keeping the wanted y~0.85 jump target.
+        settle(cx, &mut generation);
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.jump(3);
+                let rect = v.geometry.as_ref().unwrap().page_rects[2];
+                v.scroll.top = rect.top + rect.height * 0.10;
+                cx.notify();
+            });
+        });
+        settle(cx, &mut generation);
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                let target = v.destination_anchor(3, 0.2, 0.85);
+                v.explicit_anchor(target, None, cx);
+                cx.notify();
+            });
+        });
+        draw(cx);
+        let wanted_moved_anchor = cx.read(|cx| {
+            let v = viewer.read(cx);
+            assert!(matches!(
+                v.page_turn_hold.as_ref().map(|h| &h.kind),
+                Some(HoldKind::Turn(true))
+            ));
+            v.live_anchor()
+        });
+        cx.update(|_, cx| {
+            let moved = crate::history::pages::PageMap::move_pages(6, &[0], 6).unwrap();
+            shared.update(cx, |s, cx| s.commit_moved(moved, cx));
+        });
+        cx.run_until_parked();
+        draw(cx);
+        cx.read(|cx| {
+            let v = viewer.read(cx);
+            assert!(!v.reopening());
+            assert_eq!(v.shown_generation(), shared.read(cx).generation);
+            assert_eq!(v.page, 2, "old page 3 must follow the move to page 2");
+            assert_eq!(v.zoom, Zoom::Manual(3.0));
+            assert!(
+                (v.live_anchor().page_y_fraction - wanted_moved_anchor.page_y_fraction).abs()
+                    < 0.05,
+                "page-op reopen during same-page jump must land at wanted anchor {:?}, got {:?}",
+                wanted_moved_anchor,
+                v.live_anchor()
+            );
+        });
 
         let _ = fs::remove_dir_all(&dir);
     }
