@@ -4826,6 +4826,7 @@ fn a_recovery_that_goes_on_late_leaves_the_work_the_app_uses_now() {
                     found
                 })
                 .unwrap()
+                .unwrap()
         };
         assert!(edits.is_away() && edits.dirty());
         assert_eq!(ended.load(Ordering::SeqCst), 1);
@@ -5142,4 +5143,102 @@ fn edits_differing_only_in_zero_width_space_or_bom_are_kept_and_imported_ones_st
         edit.get(&imported_id).unwrap().fields["contents"],
         "legacy\u{200B}note\u{FEFF}"
     );
+}
+
+#[test]
+fn ordinary_save_in_open_tab_retries_silent_journal_backup_without_manual_clear() {
+    use crate::store::{manifest, reach, reach::drills, replace};
+
+    let root = store::testing::scratch("journal-backup-save");
+    let store = Store::open(&root.join("store")).unwrap();
+    let original = b"%PDF-1.4\n";
+    let edited = b"%PDF-1.4\nan edit\n";
+    let source = root.join("book.pdf");
+    std::fs::write(&source, original).unwrap();
+    let mut directory = DocumentDirectory::create(
+        &store,
+        Name::File("book.pdf"),
+        None,
+        Init::Destination(&source),
+    )
+    .unwrap();
+    directory
+        .mutate(None, Mutation::new(Change::Append(b"an edit\n")))
+        .unwrap();
+    let id = directory.id().to_owned();
+    let source = PathBuf::from(directory.snapshot().destination.clone().unwrap());
+    let manifest_path = directory.path(manifest::MANIFEST_NAME);
+    drop(directory);
+
+    // Simulate an interrupted journaled replacement where `publish_revision` already staged the new
+    // bytes and recorded the staged witness, and the staged file is now at the destination while the
+    // backup and journal still remain beside it.
+    let (backup, journal) = replace::write_cut_01637_replace(&source, original, edited);
+    let staged = source.parent().unwrap().join(".0123456789abcdef.tmp");
+    let staged_witness = store::witness::path_fact(&staged).unwrap();
+    assert!(staged_witness.is_some());
+    std::fs::rename(&staged, &source).unwrap();
+    {
+        let mut stored = manifest::decode_bytes(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        stored.current.as_mut().unwrap().witness = staged_witness.clone();
+        stored.pending_publish = Some(manifest::PendingPublish {
+            destination: source.to_string_lossy().into(),
+            witness: staged_witness,
+            temp: None,
+            baseline: stored.baseline.clone(),
+            extra: Default::default(),
+        });
+        std::fs::write(&manifest_path, manifest::encode_bytes(&stored)).unwrap();
+    }
+
+    // At startup, the destination is readable while the journal backup stalls on read.
+    let drive_backup = drills::Dead::in_reads(&backup);
+    let silent = reach::silent_with_probes([(backup.clone(), reach::Probe::Read)]);
+    assert!(silent.contains(&backup));
+    assert!(!reach::is_known_silent(&source));
+
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    assert!(
+        directory.snapshot().pending_publish.is_some(),
+        "silent journal backup must keep the publication deferred on open"
+    );
+    let (edits, _) =
+        PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None).unwrap();
+    assert!(!edits.is_away());
+
+    // While the backup still stalls, ordinary Save reports a silent drive rather than a conflict.
+    assert_eq!(
+        save_as_it_is(&edits, None),
+        Err("drive-silent".into()),
+        "stalled journal backup must report drive-silent instead of a bogus conflict"
+    );
+
+    // Once the backup answers, ordinary Ctrl+S in the open tab succeeds with no manual ask_again.
+    drive_backup.answer();
+    assert_eq!(
+        save_as_it_is(&edits, None),
+        Ok(()),
+        "ordinary Save must clear and re-probe the document's silent journal backup"
+    );
+    assert!(!journal.exists());
+    assert!(!backup.exists());
+    assert!(
+        edits
+            .document
+            .directory
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .pending_publish
+            .is_none()
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), edited);
+
+    for path in [&source, &backup, &journal] {
+        drills::next_start(path);
+    }
+    drop(edits);
+    std::fs::remove_dir_all(&root).unwrap();
 }

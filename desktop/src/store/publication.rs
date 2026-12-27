@@ -300,93 +300,103 @@ pub fn witness(destination: &Path, content: bool) -> io::Result<Option<String>> 
 /// whether the usual name is too long, as limits differ: such a file gets a short name of its own.
 pub fn displaced_path(destination: &Path) -> PathBuf {
     let [usual, short] = displaced_names(destination);
-    if fsio::entry(&usual).is_err_and(|e| fsio::is_name_refused(&e)) {
-        short
-    } else {
-        usual
+    if fsio::entry(&usual).is_err_and(|error| fsio::is_name_refused(&error)) {
+        return short;
     }
+    usual
 }
 
-pub(super) fn displaced_names(dest: &Path) -> [PathBuf; 2] {
-    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+pub(super) fn displaced_names(destination: &Path) -> [PathBuf; 2] {
+    let name = destination
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
     let digest = witness::hex(&Sha256::digest(name.as_bytes())[..8]);
     [
-        dest.with_file_name(format!(".{name}.evb-replaced")),
-        dest.with_file_name(format!(".{digest}.evb-replaced")),
+        destination.with_file_name(format!(".{name}.evb-replaced")),
+        destination.with_file_name(format!(".{digest}.evb-replaced")),
     ]
 }
 
-pub(super) fn owned_temp<'a>(record: &'a PendingPublish, dest: &Path) -> Option<&'a Path> {
+pub(super) fn owned_temp<'a>(record: &'a PendingPublish, destination: &Path) -> Option<&'a Path> {
     let temp = record.temp.as_deref().map(Path::new)?;
-    let ours = temp.parent() == dest.parent()
-        && temp
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(replace::is_sibling_temp_name);
-    ours.then_some(temp)
+    let name = temp.file_name().and_then(|name| name.to_str());
+    (temp.parent() == destination.parent() && name.is_some_and(replace::is_sibling_temp_name))
+        .then_some(temp)
 }
 
-fn displaced_target(dest: &Path) -> Option<PathBuf> {
-    let d = dest.to_owned();
-    reach::within(dest.parent().unwrap_or(dest), reach::BRIEF, move || {
-        displaced_path(&d)
+fn displaced_target(destination: &Path) -> Option<PathBuf> {
+    let folder = destination.parent().unwrap_or(destination);
+    let target = destination.to_owned();
+    (!reach::is_known_silent(destination))
+        .then(|| reach::within(folder, reach::BRIEF, move || displaced_path(&target)))
+        .flatten()
+}
+
+fn silent_backups(destination: &Path) -> Vec<PathBuf> {
+    reach::silent_matching(|path| {
+        path.to_str()
+            .is_some_and(|text| replace::is_owned_backup(destination, text))
     })
 }
 
 pub(super) fn record_probes(record: &PendingPublish, checks: bool) -> Vec<(PathBuf, reach::Probe)> {
-    use reach::Probe::{Metadata, Read};
-    let dest = Path::new(&record.destination);
-    if !dest.is_absolute() {
+    use reach::Probe::{Metadata, MetadataOnly, Read};
+    let destination = Path::new(&record.destination);
+    if !destination.is_absolute() {
         return Vec::new();
     }
-    let temp = owned_temp(record, dest);
-    let (inst, content) = (record.is_installed(), checks && record.witness.is_some());
-    let dest_read = (inst && temp.is_some()) || content;
-    let mut out = vec![
-        (dest.to_owned(), if dest_read { Read } else { Metadata }),
-        (replace::journal_path(dest), Read),
-        (displaced_names(dest)[0].clone(), Read),
+    let temp = owned_temp(record, destination);
+    let compares = checks && record.witness.is_some();
+    let choose = |read, other| if read { Read } else { other };
+    let dest_read = (record.is_installed() && temp.is_some()) || compares;
+    let mut probes = vec![
+        (destination.to_owned(), choose(dest_read, Metadata)),
+        (replace::journal_path(destination), Read),
+        (displaced_names(destination)[0].clone(), Read),
     ];
-    out.extend(temp.map(|t| (t.to_owned(), if inst || content { Read } else { Metadata })));
-    out
+    if let Some(temp) = temp {
+        let temp_read = record.is_installed() || compares;
+        probes.push((temp.to_owned(), choose(temp_read, MetadataOnly)));
+    }
+    probes
 }
 
 pub(super) fn record_dynamic(record: &PendingPublish) -> Vec<PathBuf> {
-    use reach::is_known_silent as silent;
-    let dest = Path::new(&record.destination);
-    if !dest.is_absolute() {
+    let destination = Path::new(&record.destination);
+    if !destination.is_absolute() {
         return Vec::new();
     }
-    let ([_, short], journal) = (displaced_names(dest), replace::journal_path(dest));
-    let mut out = Vec::new();
-    let picked = (!silent(dest)).then(|| displaced_target(dest)).flatten();
-    if picked.as_ref() == Some(&short) || (picked.is_none() && silent(&short)) {
-        out.push(short);
+    let [_, short] = displaced_names(destination);
+    let mut paths = Vec::new();
+    let picked = displaced_target(destination);
+    if picked.as_ref() == Some(&short) || (picked.is_none() && reach::is_known_silent(&short)) {
+        paths.push(short);
     }
-    if let Some(found) = (!silent(dest) && !silent(&journal))
-        .then(|| replace::journal_backup(dest))
-        .flatten()
-    {
-        out.extend(found.into_iter().flat_map(|b| [dest.to_owned(), b]));
-    } else {
-        out.extend(reach::silent_matching(|p| {
-            replace::is_owned_backup(dest, p)
-        }));
+    match replace::journal_backup(destination) {
+        Some(Ok(Some(backup))) => paths.extend([destination.to_owned(), backup]),
+        Some(Ok(None) | Err(_)) => {}
+        None => paths.extend(silent_backups(destination)),
     }
-    out
+    paths
 }
 
 pub(super) fn is_record_silent(record: &PendingPublish) -> bool {
-    use reach::is_known_silent as silent;
-    let dest = Path::new(&record.destination);
-    dest.is_absolute()
-        && (silent(dest)
-            || silent(&replace::journal_path(dest))
-            || owned_temp(record, dest).is_some_and(silent)
-            || (displaced_names(dest).iter().any(|p| silent(p))
-                && displaced_target(dest).is_none_or(|p| silent(&p)))
-            || (!reach::silent_matching(|p| replace::is_owned_backup(dest, p)).is_empty()
-                && replace::journal_backup(dest).is_none_or(|b| b.is_some_and(|p| silent(&p)))))
+    let destination = Path::new(&record.destination);
+    destination.is_absolute()
+        && (reach::is_known_silent(destination)
+            || reach::is_known_silent(&replace::journal_path(destination))
+            || owned_temp(record, destination).is_some_and(reach::is_known_silent)
+            || (displaced_names(destination)
+                .iter()
+                .any(|path| reach::is_known_silent(path))
+                && displaced_target(destination).is_none_or(|path| reach::is_known_silent(&path)))
+            || (!silent_backups(destination).is_empty()
+                && match replace::journal_backup(destination) {
+                    Some(Ok(Some(backup))) => reach::is_known_silent(&backup),
+                    Some(Ok(None) | Err(_)) => false,
+                    None => true,
+                }))
 }
 
 /// Whether a publish to a place that cannot be told may have left a version of the file under a name that only

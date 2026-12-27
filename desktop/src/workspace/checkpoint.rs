@@ -408,7 +408,7 @@ impl Checkpoints {
                     document.remove().ok()
                 })
             };
-            kept_originals.extend(kept.unwrap_or_default());
+            kept_originals.extend(kept.flatten().unwrap_or_default());
         }
         let unsaved = |dir: &str| uncopied.contains(dir) || waiting.unsaved(root, dir);
         let mut claim = plan(found, &unsaved, |shown| {
@@ -441,7 +441,7 @@ impl Checkpoints {
                     Some(document.take_kept_originals())
                 })
             };
-            kept_originals.extend(kept.unwrap_or_default());
+            kept_originals.extend(kept.flatten().unwrap_or_default());
             discarded.insert(id);
         }
         (discarded, kept_originals)
@@ -634,7 +634,7 @@ impl Checkpoints {
                         Some((kept, Some(settled)))
                     })
                 };
-                match settled {
+                match settled.flatten() {
                     Some((kept, manifest)) => {
                         kept_originals.extend(kept);
                         match manifest {

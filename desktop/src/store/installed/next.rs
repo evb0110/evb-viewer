@@ -327,7 +327,7 @@ fn is_present(root: &Path, dir: &str, name: &str) -> bool {
                 reach::without_silent(&inspection::files_of(&path, true), move || {
                     inspection::document(&path)
                 }),
-                Ok(true)
+                Some(Ok(true))
             )
     } else {
         inspection::window(&path).is_ok()

@@ -353,12 +353,12 @@ impl Store {
 
     /// What `work` finds with the document `id`, which goes on without the drives of its files that do not
     /// answer. The store that `work` gets does not keep the profile, so the next start need not wait for
-    /// a thread that stayed behind.
+    /// a thread that stayed behind. Returns `None` if an outside read times out.
     pub(crate) fn on_drive<T: Send + 'static>(
         &self,
         id: &str,
         work: impl Fn(&Self) -> T + Clone + Send + 'static,
-    ) -> T {
+    ) -> Option<T> {
         let store = Self {
             owner: None,
             ..self.clone()

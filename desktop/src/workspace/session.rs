@@ -3157,7 +3157,7 @@ fn recover_document(
     let kept = Arc::new(Mutex::new(Vec::new()));
     let taken = kept.clone();
     let id = wanted.directory.clone();
-    let mut found = store.on_drive(&id, move |store| {
+    let found = store.on_drive(&id, move |store| {
         if store.waits_for_drive(&wanted.directory) {
             return Err(Unrecovered::Silent);
         }
@@ -3194,6 +3194,7 @@ fn recover_document(
             source,
         })
     });
+    let mut found = found.unwrap_or(Err(Unrecovered::Silent));
     if let Ok(found) = &mut found {
         found.edits.keep_store(store.clone());
     }

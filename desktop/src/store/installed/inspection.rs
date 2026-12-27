@@ -343,35 +343,28 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
 
 pub(super) fn probe_manifest(dir: &Path) -> Option<manifest::Manifest> {
     manifest_of(dir)
-        .map(|a| a.manifest)
+        .map(|adopted| adopted.manifest)
         .ok()
         .or_else(|| manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME)).ok()?).ok())
 }
 
-fn dynamic_files(m: &manifest::Manifest) -> impl Iterator<Item = PathBuf> + '_ {
-    m.pending_publish
+fn dynamic_files(manifest: &manifest::Manifest) -> impl Iterator<Item = PathBuf> + '_ {
+    manifest
+        .pending_publish
         .iter()
-        .chain(m.unsettled.iter().flatten())
+        .chain(manifest.unsettled.iter().flatten())
         .flat_map(publication::record_dynamic)
 }
 
-fn is_dest(m: &manifest::Manifest, path: &Path) -> bool {
-    m.destination.as_deref().map(Path::new) == Some(path)
-        || m.pending_publish
-            .iter()
-            .chain(m.unsettled.iter().flatten())
-            .any(|r| Path::new(&r.destination) == path)
-}
-
-pub(super) fn files_of(dir: &Path, reads_only: bool) -> Vec<PathBuf> {
-    let Some(m) = probe_manifest(dir) else {
+pub(super) fn files_of(dir: &Path, watched_only: bool) -> Vec<PathBuf> {
+    let Some(manifest) = probe_manifest(dir) else {
         return Vec::new();
     };
-    crate::store::directory::recovery_probes(dir, &m)
+    crate::store::directory::recovery_probes(dir, &manifest)
         .into_iter()
-        .filter(|(p, mode)| !reads_only || *mode != reach::Probe::Metadata || is_dest(&m, p))
-        .map(|(p, _)| p)
-        .chain(dynamic_files(&m))
+        .filter(|(_, probe)| !watched_only || *probe != reach::Probe::MetadataOnly)
+        .map(|(path, _)| path)
+        .chain(dynamic_files(&manifest))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
@@ -520,23 +513,24 @@ pub(super) fn inspect(root: &Path) -> Checked {
     for name in strangers {
         checked.left_out.insert(name, Notice::Due);
     }
-    let (mut files, mut manifests, mut probes) = (BTreeMap::new(), Vec::new(), Vec::new());
+    let mut files = BTreeMap::new();
+    let mut manifests = Vec::new();
+    let mut probes = Vec::new();
     for id in &candidates {
         let dir = documents.join(id);
-        let (watched, items) = probe_manifest(&dir).map_or_else(Default::default, |m| {
-            let items = crate::store::directory::recovery_probes(&dir, &m);
-            let watched: Vec<_> = items
-                .iter()
-                .filter(|(p, mode)| *mode != reach::Probe::Metadata || is_dest(&m, p))
-                .map(|(p, _)| p.clone())
-                .collect();
-            if m.pending_publish.is_some() || m.unsettled.is_some() {
-                manifests.push((id.clone(), m));
+        let mut watched = Vec::new();
+        if let Some(manifest) = probe_manifest(&dir) {
+            for (path, probe) in crate::store::directory::recovery_probes(&dir, &manifest) {
+                if probe != reach::Probe::MetadataOnly {
+                    watched.push(path.clone());
+                }
+                probes.push((path, probe));
             }
-            (watched, items)
-        });
+            if manifest.pending_publish.is_some() || manifest.unsettled.is_some() {
+                manifests.push((id.clone(), manifest));
+            }
+        }
         files.insert(id.clone(), watched);
-        probes.extend(items);
     }
     // All of them at once, with those that the tabs only show: they share the time that the start waits
     // for silent drives.
@@ -544,11 +538,11 @@ pub(super) fn inspect(root: &Path) -> Checked {
         .iter()
         .filter_map(|name| window(&root.join(WORKSPACES_DIR).join(name)).ok())
         .flat_map(|(stored, _)| stored.sources())
-        .map(|p| (p, reach::Probe::Metadata));
+        .map(|path| (path, reach::Probe::Metadata));
     reach::silent_with_probes(probes.into_iter().chain(shown));
     let mut extra = Vec::new();
-    for (id, m) in manifests {
-        for path in dynamic_files(&m) {
+    for (id, manifest) in manifests {
+        for path in dynamic_files(&manifest) {
             files.entry(id.clone()).or_default().push(path.clone());
             extra.push((path, reach::Probe::Read));
         }
@@ -567,11 +561,11 @@ pub(super) fn inspect(root: &Path) -> Checked {
             reach::without_silent(&files[&id], move || document(&dir))
         };
         match found {
-            Ok(true) => {}
-            Ok(false) => {
+            Some(Ok(true)) | None => {}
+            Some(Ok(false)) => {
                 checked.changed.insert(id.clone());
             }
-            Err(error) => {
+            Some(Err(error)) => {
                 stderr_line!("evb-viewer-next: recovery leaves document {id} as it is: {error}");
                 checked.refused.insert(id.clone());
             }

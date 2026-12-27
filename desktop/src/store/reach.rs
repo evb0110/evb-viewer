@@ -205,6 +205,7 @@ pub(crate) fn still_wanted() -> io::Result<()> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Probe {
+    MetadataOnly,
     Metadata,
     ReadIfLinked,
     Read,
@@ -224,8 +225,10 @@ pub(crate) fn silent_with_probes(
         let entry = modes.entry(file).or_insert(probe);
         *entry = (*entry).max(probe);
     }
-    let (mut silent, ask): (BTreeSet<_>, BTreeSet<_>) =
-        modes.keys().cloned().partition(|f| is_known_silent(f));
+    let (mut silent, ask): (BTreeSet<_>, BTreeSet<_>) = modes
+        .keys()
+        .cloned()
+        .partition(|file| is_known_silent(file));
     if ask.is_empty() {
         return silent;
     }
@@ -253,7 +256,7 @@ pub(crate) fn is_known_silent(file: &Path) -> bool {
 }
 
 pub(crate) fn silent_matching(keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-    lock().keys().filter(|p| keep(p)).cloned().collect()
+    lock().keys().filter(|path| keep(path)).cloned().collect()
 }
 
 /// Whether `file` can still come, though the start did not wait for it: a file of the cloud on its way to this
@@ -315,21 +318,22 @@ pub(crate) fn work<T: Send + 'static>(
         .ok()
 }
 
-/// What `work` finds without the drives that do not answer: it is run again when one of them stops to.
-/// `work` asks `is_known_silent` before it uses one of `files`.
+/// What `work` finds without the drives that do not answer: it is run again when one of `files`
+/// stops answering. Returns `None` if a read outside `files` times out, rather than retrying
+/// unboundedly.
 pub(crate) fn without_silent<T: Send + 'static>(
     files: &[PathBuf],
     work: impl Fn() -> T + Clone + Send + 'static,
-) -> T {
+) -> Option<T> {
     loop {
         // Each round that finds nothing has found one more silent drive.
         let mut asked = files.to_vec();
         asked.retain(|file| !is_known_silent(file));
         if let Some(found) = self::work(&asked, work.clone()) {
-            return found;
+            return Some(found);
         }
         if !asked.iter().any(|file| is_known_silent(file)) {
-            return work();
+            return None;
         }
     }
 }
@@ -584,6 +588,8 @@ fn is_answer(error: &io::Error) -> bool {
 
 /// Opens `file` for reading and fetches nothing from the cloud.
 fn open(file: &Path) -> io::Result<std::fs::File> {
+    #[cfg(test)]
+    drills::open(file);
     let mut open = std::fs::File::options();
     open.read(true);
     #[cfg(windows)]
@@ -673,7 +679,7 @@ fn look_file(file: &Path, probe: Probe, progress: &dyn Fn()) {
     let is_file = std::fs::metadata(file).is_ok_and(|meta| meta.is_file());
     progress();
     // The open of a pipe or a device could wait for something else than a drive.
-    if !is_file {
+    if !is_file || probe == Probe::MetadataOnly {
         return;
     }
     let target = (probe == Probe::ReadIfLinked && fsio::assert_no_symlink(file).is_err())
@@ -692,10 +698,11 @@ fn look_file(file: &Path, probe: Probe, progress: &dyn Fn()) {
     }
     progress();
     #[cfg(test)]
-    drills::read(target);
-    #[cfg(test)]
-    if target != file {
-        drills::read(file);
+    {
+        drills::read(target);
+        if target != file {
+            drills::read(file);
+        }
     }
     let _ = opened.read(&mut [0; PIECE as usize]);
 }
@@ -915,6 +922,7 @@ pub(crate) mod drills {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     enum Step {
         Look,
+        Open,
         Read,
         Copy,
     }
@@ -944,6 +952,10 @@ pub(crate) mod drills {
         wait_for(Step::Look, file);
     }
 
+    pub(super) fn open(file: &Path) {
+        wait_for(Step::Open, file);
+    }
+
     pub(super) fn read(file: &Path) {
         wait_for(Step::Read, file);
     }
@@ -958,6 +970,11 @@ pub(crate) mod drills {
     impl Dead {
         pub(crate) fn new(file: &Path) -> Self {
             Self::at(Step::Look, file)
+        }
+
+        /// Metadata succeeds, and opening the file for reading never ends.
+        pub(crate) fn in_opens(file: &Path) -> Self {
+            Self::at(Step::Open, file)
         }
 
         /// The file is there and opens, and no read of it ever ends.
@@ -1384,12 +1401,12 @@ mod tests {
         let found = without_silent(&files, move || {
             known.each_ref().map(|file| is_known_silent(file))
         });
-        assert_eq!(found, [true, false, true]);
+        assert_eq!(found, Some([true, false, true]));
         drop(drives);
     }
 
     #[test]
-    fn without_silent_stops_retrying_when_silent_path_is_outside_files() {
+    fn without_silent_returns_none_in_bounded_time_when_outside_read_stays_stalled() {
         use std::sync::atomic::AtomicUsize;
         let dir = tempfile::tempdir().unwrap();
         let inside = dir.path().join("inside.pdf");
@@ -1398,19 +1415,18 @@ mod tests {
         std::fs::write(&outside, b"outside").unwrap();
         let drive = drills::Dead::in_reads(&outside);
         let calls = Arc::new(AtomicUsize::new(0));
-        let (calls_run, outside_run) = (calls.clone(), outside.clone());
-        let final_was_watched = without_silent(std::slice::from_ref(&inside), move || {
-            let n = calls_run.fetch_add(1, Ordering::SeqCst);
-            if n == 0 {
-                let _reading = reading(&outside_run);
-            }
-            WANTED.with_borrow(Option::is_some)
+        let calls_run = calls.clone();
+        let outside_run = outside.clone();
+        let since = Instant::now();
+        let found = without_silent(std::slice::from_ref(&inside), move || {
+            calls_run.fetch_add(1, Ordering::SeqCst);
+            let _reading = reading(&outside_run);
+            true
         });
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert!(
-            !final_was_watched,
-            "without_silent must exit the watched retry loop when the named silent path is not in files"
-        );
+        // chance-ok: bounded return when the stalled path outside `files` never answers
+        assert!(since.elapsed() < Duration::from_secs(6));
+        assert_eq!(found, None);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(is_known_silent(&outside));
         assert!(!is_known_silent(&inside));
         drive.answer();
@@ -1683,6 +1699,13 @@ mod tests {
         let unlinked = folders[0].join("unlinked.pdf");
         std::fs::write(&unlinked, b"%PDF-1.4 plain\n").unwrap();
         drives.push(drills::Dead::in_reads(&unlinked));
+        // Metadata keeps the open check for destinations; MetadataOnly stops after metadata.
+        let open_stalls_dest = folders[0].join("open-stalls-dest.pdf");
+        std::fs::write(&open_stalls_dest, b"%PDF-1.4 dest\n").unwrap();
+        drives.push(drills::Dead::in_opens(&open_stalls_dest));
+        let open_stalls_hidden = folders[0].join("open-stalls-hidden.tmp");
+        std::fs::write(&open_stalls_hidden, b"hidden staging").unwrap();
+        drives.push(drills::Dead::in_opens(&open_stalls_hidden));
 
         let probes: Vec<_> = dead_files
             .iter()
@@ -1692,6 +1715,8 @@ mod tests {
             .chain([
                 (metadata_only.clone(), Probe::Metadata),
                 (unlinked.clone(), Probe::ReadIfLinked),
+                (open_stalls_dest.clone(), Probe::Metadata),
+                (open_stalls_hidden.clone(), Probe::MetadataOnly),
             ])
             .collect();
         let since = Instant::now();
@@ -1704,20 +1729,30 @@ mod tests {
             elapsed < Duration::from_secs(8),
             "parallel sample-read probe should cost one wait, took {elapsed:?}"
         );
-        let expected: BTreeSet<_> = dead_files.iter().cloned().collect();
+        let expected: BTreeSet<_> = dead_files
+            .iter()
+            .cloned()
+            .chain([open_stalls_dest.clone()])
+            .collect();
         assert_eq!(found, expected);
         assert!(!is_known_silent(&slow));
         assert!(!is_known_silent(&cloud));
         assert!(!is_known_silent(&metadata_only));
         assert!(!is_known_silent(&unlinked));
+        assert!(is_known_silent(&open_stalls_dest));
+        assert!(!is_known_silent(&open_stalls_hidden));
 
         for drive in drives {
             drive.answer();
         }
-        for file in dead_files
-            .iter()
-            .chain([&slow, &cloud, &metadata_only, &unlinked])
-        {
+        for file in dead_files.iter().chain([
+            &slow,
+            &cloud,
+            &metadata_only,
+            &unlinked,
+            &open_stalls_dest,
+            &open_stalls_hidden,
+        ]) {
             drills::next_start(file);
         }
     }

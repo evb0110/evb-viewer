@@ -1462,6 +1462,10 @@ impl DocumentDirectory {
         destination.is_some_and(|path| reach::is_known_silent(Path::new(path)))
     }
 
+    pub(crate) fn unsettled_files(&self) -> Vec<PathBuf> {
+        super::installed::files_of(&self.dir, false)
+    }
+
     fn is_destination(&self, path: &Path) -> bool {
         self.manifest
             .destination
@@ -2448,18 +2452,33 @@ impl DocumentDirectory {
             return Ok(());
         }
         let pending_witness = pending.as_ref().and_then(|pending| pending.witness.clone());
-        let expected_rev = pending
-            .as_ref()
-            .and_then(|p| revision_for(&manifest, p.witness.as_deref()))
-            .cloned();
         let current_matches_pending = pending.is_some()
             && manifest.current.as_ref().is_some_and(|current| {
                 witness::same(current.witness.as_deref(), pending_witness.as_deref())
             });
-        let history_pending = expected_rev.clone().filter(|_| !current_matches_pending);
+        let history_pending = (!current_matches_pending && pending.is_some())
+            .then(|| {
+                manifest
+                    .history
+                    .iter()
+                    .filter_map(HistoryRevision::as_file)
+                    .find(|revision| {
+                        witness::same(revision.witness.as_deref(), pending_witness.as_deref())
+                    })
+                    .cloned()
+            })
+            .flatten();
         // The bytes the publish was to install. Equal metadata does not prove that the destination has them.
-        let expected_source = expected_rev
-            .as_ref()
+        let expected_source = pending
+            .is_some()
+            .then(|| {
+                if current_matches_pending {
+                    manifest.current.clone()
+                } else {
+                    history_pending.clone()
+                }
+            })
+            .flatten()
             .map(|revision| (self.dir.join(&revision.file), revision.length));
         let cached: RefCell<Option<io::Result<String>>> = RefCell::new(None);
         let expected_content = || -> io::Result<String> {
@@ -2963,43 +2982,49 @@ fn copy_then_append(from: &Path, length: u64, bytes: &[u8], target: &mut File) -
     target.write_all(bytes)
 }
 
-fn revision_for<'a>(m: &'a Manifest, w: Option<&str>) -> Option<&'a Revision> {
-    let hist = m.history.iter().filter_map(HistoryRevision::as_file);
-    m.current
+fn revision_for<'a>(manifest: &'a Manifest, expected: Option<&str>) -> Option<&'a Revision> {
+    let history = manifest.history.iter().filter_map(HistoryRevision::as_file);
+    manifest
+        .current
         .iter()
-        .chain(hist)
-        .find(|r| witness::same(r.witness.as_deref(), w))
+        .chain(history)
+        .find(|revision| witness::same(revision.witness.as_deref(), expected))
 }
 
 /// Single recovery-owned selector of external files and probe strengths for startup recovery.
-pub(crate) fn recovery_probes(dir: &Path, m: &Manifest) -> Vec<(PathBuf, reach::Probe)> {
-    let mut out: Vec<_> = m
-        .pending_publish
-        .iter()
-        .map(|r| (r, revision_for(m, r.witness.as_deref()).is_some()))
-        .chain(m.unsettled.iter().flatten().map(|r| (r, false)))
-        .flat_map(|(r, c)| publication::record_probes(r, c))
-        .collect();
-    let dest = Path::new(m.destination.as_deref().unwrap_or(""));
-    if !dest.is_absolute() {
-        return out;
+pub(crate) fn recovery_probes(dir: &Path, manifest: &Manifest) -> Vec<(PathBuf, reach::Probe)> {
+    let mut probes = Vec::new();
+    if let Some(record) = &manifest.pending_publish {
+        let checks = revision_for(manifest, record.witness.as_deref()).is_some();
+        probes.extend(publication::record_probes(record, checks));
     }
-    let taken = m.being_taken().filter(|(_, o)| *o).is_some_and(|(c, _)| {
-        m.taken_file()
-            .and_then(|f| dir.join(f).symlink_metadata().ok())
-            .is_some_and(|s| s.is_file() && c.starts_with(&format!("content-v2:{}:", s.len())))
-    });
-    let base = m.baseline.as_deref();
-    let known = base.and_then(witness::content_fact).is_some()
-        || m.opened_content().is_some()
-        || revision_for(m, base).is_some();
-    let mode = if m.current.is_none() && m.drafts.is_some() && !taken {
-        reach::Probe::Read
-    } else if m.pending_publish.is_none() && known {
-        reach::Probe::ReadIfLinked
-    } else {
-        reach::Probe::Metadata
-    };
-    out.push((dest.to_owned(), mode));
-    out
+    for record in manifest.unsettled.iter().flatten() {
+        probes.extend(publication::record_probes(record, false));
+    }
+    if let Some(destination) = manifest.destination.as_deref().map(Path::new)
+        && destination.is_absolute()
+    {
+        let has_taken = manifest.being_taken().is_some_and(|(content, opened)| {
+            opened
+                && manifest.taken_file().is_some_and(|file| {
+                    dir.join(file).symlink_metadata().is_ok_and(|meta| {
+                        meta.is_file()
+                            && content.starts_with(&format!("content-v2:{}:", meta.len()))
+                    })
+                })
+        });
+        let baseline = manifest.baseline.as_deref();
+        let known = baseline.and_then(witness::content_fact).is_some()
+            || manifest.opened_content().is_some()
+            || revision_for(manifest, baseline).is_some();
+        let mode = if manifest.current.is_none() && manifest.drafts.is_some() && !has_taken {
+            reach::Probe::Read
+        } else if manifest.pending_publish.is_none() && known {
+            reach::Probe::ReadIfLinked
+        } else {
+            reach::Probe::Metadata
+        };
+        probes.push((destination.to_owned(), mode));
+    }
+    probes
 }

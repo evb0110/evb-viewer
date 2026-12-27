@@ -4022,12 +4022,26 @@ fn publish(
     {
         return (Outcome::Unwritten, Err(write_error("", &error)), Vec::new());
     }
-    if let Some(target) = target
-        && reach::is_known_silent(&target)
-        && (!reach::ask_again(std::slice::from_ref(&target)) || reach::is_silent(&target))
-    {
-        let error = Error::new("drive-silent", "The drive of this file does not answer.");
-        return (Outcome::Unwritten, Err(error), Vec::new());
+    if let Some(target) = target {
+        let mut retry = Vec::new();
+        if reach::is_known_silent(&target) {
+            retry.push((target.clone(), reach::Probe::Metadata));
+        }
+        if !document.snapshot().is_settled() {
+            let folder = target.parent().map(lease::lookup_key);
+            for path in document.unsettled_files() {
+                if reach::is_known_silent(&path) && path.parent().map(lease::lookup_key) == folder {
+                    retry.push((path, reach::Probe::Read));
+                }
+            }
+        }
+        let paths: Vec<_> = retry.iter().map(|(path, _)| path.clone()).collect();
+        if !paths.is_empty()
+            && (!reach::ask_again(&paths) || !reach::silent_with_probes(retry).is_empty())
+        {
+            let error = Error::new("drive-silent", "The drive of this file does not answer.");
+            return (Outcome::Unwritten, Err(error), Vec::new());
+        }
     }
     // A Save As away from a drive that went silent does without the old file. `document.is_away` knows then.
     if let (Some(target), Some(own)) = (save_as, document.state().destination)

@@ -228,6 +228,7 @@ impl Takeover<'_> {
         let name = id.to_owned();
         self.store
             .on_drive(id, move |store| DocumentDirectory::open(store, &name))
+            .unwrap_or_else(|| Err(StoreError::Io(std::io::ErrorKind::TimedOut.into())))
     }
 
     /// Without the old file there is nothing to wait for.

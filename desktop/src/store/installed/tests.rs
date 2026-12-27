@@ -1945,7 +1945,7 @@ fn metadata_only_staging_cleanup_and_unused_displaced_name_do_not_defer_recovery
     }
 
     copy.window("one", &["meta-staging", "norm-displaced", "long-displaced"]);
-    let drive_meta = Dead::in_reads(&staging_meta);
+    let drive_meta = Dead::in_opens(&staging_meta);
     let drive_unused_short = Dead::in_reads(&short_norm);
     let drive_active_short = Dead::in_reads(&short_long);
 
@@ -1953,7 +1953,7 @@ fn metadata_only_staging_cleanup_and_unused_displaced_name_do_not_defer_recovery
     assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
     assert!(
         !crate::store::reach::is_known_silent(&staging_meta),
-        "metadata-only staging cleanup must not sample staging bytes"
+        "metadata-only staging cleanup must not open or sample staging bytes"
     );
     assert!(
         !crate::store::reach::is_known_silent(&short_norm),
@@ -1975,6 +1975,7 @@ fn metadata_only_staging_cleanup_and_unused_displaced_name_do_not_defer_recovery
         .on_drive("meta-staging", |s| {
             DocumentDirectory::open(s, "meta-staging")
         })
+        .unwrap()
         .unwrap();
     assert!(doc_meta.snapshot().pending_publish.is_none());
     assert!(!staging_meta.exists());
@@ -1983,6 +1984,7 @@ fn metadata_only_staging_cleanup_and_unused_displaced_name_do_not_defer_recovery
         .on_drive("norm-displaced", |s| {
             DocumentDirectory::open(s, "norm-displaced")
         })
+        .unwrap()
         .unwrap();
     assert!(doc_norm.snapshot().pending_publish.is_none());
     assert!(!usual_norm.exists());
@@ -1993,6 +1995,7 @@ fn metadata_only_staging_cleanup_and_unused_displaced_name_do_not_defer_recovery
         .on_drive("long-displaced", |s| {
             DocumentDirectory::open(s, "long-displaced")
         })
+        .unwrap()
         .unwrap();
     assert!(doc_long.snapshot().pending_publish.is_some());
     assert!(short_long.exists());
@@ -2008,6 +2011,7 @@ fn metadata_only_staging_cleanup_and_unused_displaced_name_do_not_defer_recovery
         .on_drive("long-displaced", |s| {
             DocumentDirectory::open(s, "long-displaced")
         })
+        .unwrap()
         .unwrap();
     assert!(doc_long.snapshot().pending_publish.is_none());
     assert!(!short_long.exists());
@@ -2123,6 +2127,7 @@ fn silent_journal_backup_defers_publication_and_retries_in_same_session() {
     };
     let doc = store
         .on_drive("journal-doc", |s| DocumentDirectory::open(s, "journal-doc"))
+        .unwrap()
         .unwrap();
     assert!(doc.snapshot().pending_publish.is_some());
     assert!(replace::journal_path(&dest).exists());
@@ -2144,6 +2149,7 @@ fn silent_journal_backup_defers_publication_and_retries_in_same_session() {
     crate::store::reach::give_up(&stray);
     let doc = store
         .on_drive("journal-doc", |s| DocumentDirectory::open(s, "journal-doc"))
+        .unwrap()
         .unwrap();
     assert!(
         doc.snapshot().pending_publish.is_none(),
