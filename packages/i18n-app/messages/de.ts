@@ -1593,6 +1593,9 @@ export default {
         pageInteractionFailed: 'Links und Annotationsfunktionen auf Seite {page} konnten nicht geladen werden.',
     },
     print: {
+        previewFailed: 'Vorschau konnte nicht geladen werden.',
+        djvuNote: 'Bei der Konvertierung können Text oder Lesezeichen verloren gehen.',
+        composedNote: 'Markierungen und Feldwerte werden Teil der Seite und können nicht mehr bearbeitet werden.',
         exportPdf: 'PDF exportieren…',
         printLayout: 'Dieses Layout drucken…',
         ownSize: 'Originalgröße',

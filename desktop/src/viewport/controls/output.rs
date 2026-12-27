@@ -876,12 +876,20 @@ impl Viewer {
                 }
                 .preview_pdf(&source, layout, sheet, &stop)
             },
-            move |v, _, result, _| {
-                (generation == v.shown_generation()).then(|| {
-                    result
-                        .map(|(n, p, size, img)| (n, p, size, super::optimize::image_of(img)))
-                        .map_err(|e| e.message)
-                })
+            move |v, _, result, cx| {
+                (generation == v.shown_generation() && v.targets_current(generation, cx)).then(
+                    || {
+                        result
+                            .map(|(n, p, size, img)| (n, p, size, super::optimize::image_of(img)))
+                            .map_err(|_| {
+                                cx.global::<Settings>()
+                                    .active
+                                    .strings
+                                    .text("print.previewFailed")
+                                    .to_owned()
+                            })
+                    },
+                )
             },
         );
     }
@@ -1297,12 +1305,18 @@ impl Viewer {
                     let (target, bookmarks) = (d.target, d.bookmarks && d.has_bookmarks);
                     let generation = d.generation;
                     if target == Target::File(Format::Pdf) {
-                        if !matches!(d.picture.current(), Some(Ok(_)))
-                            || !conversion_allowed && d.djvu
-                        {
+                        let Some(((shown, _, _, _), Ok((total, _, _, _)))) =
+                            d.picture.current_entry()
+                        else {
+                            return;
+                        };
+                        if shown != &pages || (!conversion_allowed && d.djvu) {
                             return;
                         }
-                        let layout = d.layout;
+                        let layout = crate::output::PdfLayout {
+                            expected: Some(*total),
+                            ..d.layout
+                        };
                         let mut request = Export {
                             format: Format::Pdf,
                             pages,
@@ -1446,8 +1460,12 @@ impl Viewer {
             djvu_source.is_none_or(|source| djvu_convert::preset_allowed(source, d.conversion));
         let djvu_ready = !djvu || d.djvu_info.current().is_some_and(Result::is_ok);
         let can_apply = selected_pages.is_some() && conversion_allowed && djvu_ready;
-        let show_range_error = d.range_has_syntax_error(cx)
-            && (!print || d.range_touched || !d.field.focus_handle(cx).is_focused(window));
+        let show_range_error = if pdf {
+            selected_pages.is_none()
+        } else {
+            d.range_has_syntax_error(cx)
+                && (!print || d.range_touched || !d.field.focus_handle(cx).is_focused(window))
+        };
 
         let scale = settings.active.scale();
         let pad = |value: f32| px(value * scale);
@@ -1691,12 +1709,21 @@ impl Viewer {
                 "output-error",
                 Voice::Alert,
                 theme.error,
-                s.text(if print {
-                    "print.invalidRange"
+                if pdf {
+                    s.text(if d.scope == Row::Range {
+                        "crop.invalidRange"
+                    } else {
+                        "export.selectionTooLarge"
+                    })
+                    .replace("{total}", &d.total.to_string())
                 } else {
-                    "export.invalidRange"
-                })
-                .to_owned(),
+                    s.text(if print {
+                        "print.invalidRange"
+                    } else {
+                        "export.invalidRange"
+                    })
+                    .to_owned()
+                },
             )
         } else if let Target::Print(options) = d.target {
             (
@@ -2003,7 +2030,7 @@ impl Viewer {
             }));
         }
 
-        let ready = matches!(d.picture.current(), Some(Ok(_)));
+        let ready = matches!(d.picture.current_entry(), Some(((pages,_,_,_),Ok(_))) if Some(pages)==selected_pages.as_ref());
         let body = if pdf {
             let handle = cx.entity();
             let control = |row: Row| {
@@ -2046,6 +2073,7 @@ impl Viewer {
                     let viewer = handle.clone();
                     body = body.child(
                         div()
+                            .id(("pdf-extra-row", row as usize))
                             .control_states(theme.raised, active_row == Some(row))
                             .child(
                                 Checkbox::new(("pdf-extras", row as usize), omit)
@@ -2065,6 +2093,11 @@ impl Viewer {
                     .child(s.text("print.printable").to_owned())
                     .child(s.text("print.layers").to_owned());
             }
+            if d.djvu {
+                body = body.child(s.text("print.djvuNote").to_owned())
+            } else if d.layout.imposed() || d.layout.marks {
+                body = body.child(s.text("print.composedNote").to_owned())
+            }
             let mut preview = div()
                 .flex()
                 .flex_col()
@@ -2072,7 +2105,7 @@ impl Viewer {
                 .min_w_0()
                 .gap(pad(tokens::SPACE_MD));
             let mut canvas = div()
-                .h(pad(300.))
+                .h(pad(300.).min(window.viewport_size().height * 0.42))
                 .w_full()
                 .bg(theme.raised.on)
                 .flex()
@@ -2107,11 +2140,15 @@ impl Viewer {
                             size[0],
                             size[1],
                             s.text("print.sourcePages"),
-                            pages
-                                .iter()
-                                .map(u32::to_string)
-                                .collect::<Vec<_>>()
-                                .join(" | ")
+                            if let [left, right] = pages.as_slice() {
+                                format!(
+                                    "{} {left} · {} {right}",
+                                    s.text("scanCleanup.margins.left"),
+                                    s.text("scanCleanup.margins.right")
+                                )
+                            } else {
+                                pages[0].to_string()
+                            }
                         ))
                         .child(
                             s.text("scanCleanup.summary")
@@ -2136,7 +2173,9 @@ impl Viewer {
                 .gap(pad(tokens::SPACE_12XL))
                 .when(narrow, |el| el.flex_col())
                 .child(body.when(!narrow, |el| el.w(pad(370.))))
-                .child(preview.child(s.text("print.allHint").to_owned()))
+                .child(preview.when(cfg!(target_os = "linux"), |el| {
+                    el.child(s.text("print.allHint").to_owned())
+                }))
                 .into_any_element()
         } else {
             body.into_any_element()
@@ -2182,6 +2221,7 @@ impl Viewer {
         let mut modal = ui::Dialog::new(&dialog.focus, title)
             .width(target_width)
             .keyboard(false)
+            .body_scroll(&dialog.scroll)
             .selected(footer_selected)
             .close_ring(active_row == Some(Row::Close))
             .on_dismiss(s.text("common.close").to_owned(), move |window, cx| {

@@ -1583,6 +1583,9 @@ export default {
         pageInteractionFailed: 'No se pudieron cargar los enlaces y las interacciones con las anotaciones de la página {page}.',
     },
     print: {
+        previewFailed: 'No se pudo cargar la vista previa.',
+        djvuNote: 'La conversión puede perder texto o marcadores.',
+        composedNote: 'Las marcas y los valores de los campos pasan a formar parte de la página y ya no se pueden editar.',
         exportPdf: 'Exportar PDF…',
         printLayout: 'Imprimir este diseño…',
         ownSize: 'Tamaño original',

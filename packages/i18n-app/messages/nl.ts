@@ -1586,6 +1586,9 @@ export default {
         pageInteractionFailed: 'Links en interacties met annotaties op pagina {page} konden niet worden geladen.',
     },
     print: {
+        previewFailed: 'Het voorbeeld kon niet worden geladen.',
+        djvuNote: 'Bij de conversie kunnen tekst of bladwijzers verloren gaan.',
+        composedNote: 'Markeringen en veldwaarden worden deel van de pagina en zijn niet meer te bewerken.',
         exportPdf: 'PDF exporteren…',
         printLayout: 'Deze indeling afdrukken…',
         ownSize: 'Oorspronkelijk formaat',

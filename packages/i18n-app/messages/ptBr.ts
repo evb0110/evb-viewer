@@ -1585,6 +1585,9 @@ export default {
         pageInteractionFailed: 'Não foi possível carregar os links e as interações com as anotações da página {page}.',
     },
     print: {
+        previewFailed: 'Não foi possível carregar a prévia.',
+        djvuNote: 'A conversão pode causar perda de texto ou favoritos.',
+        composedNote: 'As anotações e os valores dos campos passam a fazer parte da página e não podem mais ser editados.',
         exportPdf: 'Exportar PDF…',
         printLayout: 'Imprimir este layout…',
         ownSize: 'Tamanho original',

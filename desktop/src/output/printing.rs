@@ -209,6 +209,7 @@ pub struct PdfLayout {
     pub paper: usize,
     pub marks: bool,
     pub extras: super::ExtractOptions,
+    pub expected: Option<u32>,
 }
 
 impl PdfLayout {
@@ -233,6 +234,8 @@ impl PdfLayout {
     }
 }
 
+type PreviewPage = (u32, Vec<u32>, [f64; 2], image::RgbaImage);
+
 impl Export {
     pub fn preview_pdf(
         mut self,
@@ -240,7 +243,7 @@ impl Export {
         layout: PdfLayout,
         number: u32,
         stop: &Stop,
-    ) -> Result<(u32, Vec<u32>, [f64; 2], image::RgbaImage), Error> {
+    ) -> Result<PreviewPage, Error> {
         let count = self.pages.len();
         let job = json!({"kind":"pdf-operation","options":{"operation":"printLayoutFile","payload":{
             "resolveCount":count,"viewMode":layout.print.names().0,"number":number}}});
@@ -350,6 +353,9 @@ impl Export {
             json!("single auto")
         };
         let (mut prepared, _) = pdf.compose(source, &self.pages, payload, stop, progress)?;
+        if layout.expected.is_some_and(|n| n != prepared.sheets) {
+            return Err(Error::new("protocol", "Unexpected output count"));
+        }
         prepared.layout = true;
         if prepared.omitted > 0 {
             return Err(Error::new(
@@ -373,7 +379,14 @@ impl Export {
             let pdf = if layout.imposed() || layout.marks {
                 self.prepare_layout(layout, source, stop, progress)?.pdf
             } else {
-                self.layout_source(layout, source, stop, progress)?
+                let file = self.layout_source(layout, source, stop, progress)?;
+                let count = engine::read_page_sizes_cancellable(file.path(), &|| stop.stopped())?
+                    .page_count;
+                if count as usize != self.pages.len() || layout.expected.is_some_and(|n| n != count)
+                {
+                    return Err(Error::new("protocol", "Unexpected output count"));
+                }
+                file
             };
             copy.write_unless(stop, pdf.path(), strings)
         })();

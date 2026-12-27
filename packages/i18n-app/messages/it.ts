@@ -1587,6 +1587,9 @@ export default {
         pageInteractionFailed: 'Impossibile caricare i collegamenti e le interazioni con le annotazioni della pagina {page}.',
     },
     print: {
+        previewFailed: 'Impossibile caricare l’anteprima.',
+        djvuNote: 'Durante la conversione si possono perdere testo o segnalibri.',
+        composedNote: 'Le annotazioni e i valori dei campi diventano parte della pagina e non sono più modificabili.',
         exportPdf: 'Esporta PDF…',
         printLayout: 'Stampa questa impaginazione…',
         ownSize: 'Dimensioni originali',

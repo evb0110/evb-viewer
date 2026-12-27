@@ -1182,8 +1182,22 @@ impl Viewer {
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy();
-        let stem = if layout.is_some() {
-            format!("{stem} - PDF")
+        let stem = if let Some(layout) = layout
+            && (source.components.is_none() || layout.imposed())
+        {
+            let key = if layout.print.layout != crate::layout::ViewMode::Single {
+                "print.layoutFacing"
+            } else if layout.imposed() || layout.marks {
+                "print.layoutLabel"
+            } else if request.pages.len() < source.total as usize {
+                "menu.pages"
+            } else {
+                "menu.copy"
+            };
+            format!(
+                "{stem} - {}",
+                cx.global::<Settings>().active.strings.text(key)
+            )
         } else {
             stem.into_owned()
         };

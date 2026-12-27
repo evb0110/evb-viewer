@@ -1568,6 +1568,9 @@ export default {
         pageInteractionFailed: 'Page {page} links and annotation interactions could not be loaded.',
     },
     print: {
+        previewFailed: 'Couldn’t load the preview.',
+        djvuNote: 'Some text or bookmarks may be lost during conversion.',
+        composedNote: 'Marks and field values become part of the page. They can no longer be edited.',
         exportPdf: 'Export PDF…',
         printLayout: 'Print this layout…',
         ownSize: 'Original size',

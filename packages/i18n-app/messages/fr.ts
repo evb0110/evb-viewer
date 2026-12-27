@@ -1592,6 +1592,9 @@ export default {
         pageInteractionFailed: 'Les liens et les interactions avec les annotations de la page {page} n’ont pas pu être chargés.',
     },
     print: {
+        previewFailed: 'Impossible de charger l’aperçu.',
+        djvuNote: 'Du texte ou des signets peuvent être perdus lors de la conversion.',
+        composedNote: 'Les annotations et les valeurs des champs sont intégrées à la page et ne sont plus modifiables.',
         exportPdf: 'Exporter en PDF…',
         printLayout: 'Imprimer cette mise en page…',
         ownSize: 'Taille d’origine',
