@@ -2,9 +2,7 @@
 //! findings cards, and mixed-scope edits.
 
 use super::super::{Viewer, unit::Unit};
-use super::{
-    EditScope, PreviewViewMode, SettingsTab, Side, ZoneToolMode, overlays::FIXED_ALIGNMENTS, text,
-};
+use super::{EditScope, PreviewViewMode, SettingsTab, Side, overlays::FIXED_ALIGNMENTS, text};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     ocr::session::fill,
@@ -121,6 +119,7 @@ impl DocOutputChoice {
 
 /// Settings-panel-private GPUI control entities owned by `controls.rs`.
 pub(super) struct ScanControlsUi {
+    pub(super) page_number: Entity<NumberField>,
     scroll: ScrollHandle,
     // Document controls
     pub(super) doc_output: Entity<Select<DocOutputChoice>>,
@@ -2058,7 +2057,22 @@ impl Viewer {
             ] {
                 subs.push(cx.subscribe(field, |_, _, _: &NumberChanged, cx| cx.notify()));
             }
+            let page_number = NumberField::new(
+                NumberFieldConfig::range(1., self.scan_page_count().into(), 1.),
+                Some(self.scan.page.into()),
+                strings.text("scanCleanup.pages.title"),
+                cx,
+            );
+            subs.push(cx.subscribe(
+                &page_number,
+                |viewer, _, NumberCommitted(value): &NumberCommitted, cx| {
+                    if let Some(page) = value {
+                        viewer.scan_page_to(*page as u32, cx);
+                    }
+                },
+            ));
             let ui = ScanControlsUi {
+                page_number,
                 scroll: ScrollHandle::new(),
                 doc_output,
                 doc_layout,
@@ -2133,10 +2147,21 @@ impl Viewer {
             }
         }
 
+        let total = self.scan_page_count();
         let Some(ui) = self.scan.controls_ui.as_mut() else {
             unreachable!("controls_ui initialized above");
         };
 
+        if ui.page_number.read(cx).config().max != Some(total.into()) {
+            ui.page_number.update(cx, |field, cx| {
+                field.set_config(NumberFieldConfig::range(1., total.into(), 1.), None, cx)
+            });
+        }
+        if ui.synced_page_key.0 != self.scan.page {
+            ui.page_number.update(cx, |field, cx| {
+                field.set_value(Some(self.scan.page.into()), None, cx)
+            });
+        }
         let lang_changed = ui.synced_language != lang;
         let next_doc_output = DocOutputChoice::from_options(&options);
         let doc_output_changed = ui.synced_doc_output != next_doc_output;
@@ -2614,10 +2639,7 @@ impl Viewer {
                 // The box is shown and changed on the source page.
                 self.scan_consume_auto_switch();
                 self.scan.preview_view_mode = PreviewViewMode::Original;
-                self.scan.zone_editing = false;
-                self.scan.zone_mode = ZoneToolMode::Off;
-                self.scan.zone_drag = None;
-                self.scan.selected_zone = None;
+                self.scan_close_zones();
                 self.scan.compare_original_held = false;
                 self.scan.crop_focus = Some(half);
                 if let Some(focus) = self.scan.focus.clone() {
@@ -2702,8 +2724,9 @@ impl Viewer {
         let viewer_tab = cx.entity();
         let column = self.settings_column(scale);
         let tab_bar = column
-            .element()
+            .toolbar(theme)
             .id("scan-settings-tab-bar")
+            .min_h(s(tokens::SCAN_HEADER_HEIGHT))
             .debug_selector(|| "scan-settings-tab-bar".into())
             .flex()
             .flex_none()
@@ -5240,7 +5263,8 @@ mod tests {
         };
 
         // End + Enter must not reset page 1's override behind the Document tab.
-        assert!(!press("end", cx));
+        assert!(press("end", cx));
+        cx.read(|cx| assert_eq!(view.read(cx).scan.page, 4));
         assert!(!press("enter", cx));
         cx.read(|cx| {
             let opts = view.read(cx).scan_options(cx);
@@ -5249,9 +5273,14 @@ mod tests {
         });
 
         // Home + Enter must not invoke a hidden Back action.
-        assert!(!press("home", cx));
+        assert!(press("home", cx));
+        cx.read(|cx| assert_eq!(view.read(cx).scan.page, 1));
         assert!(!press("enter", cx));
-        cx.read(|cx| assert!(view.read(cx).scan_open()));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.scan_open());
+            assert_eq!(viewer.scan_options(cx).page(1).rotation_degrees, 90);
+        });
 
         let _ = std::fs::remove_dir_all(dir);
     }

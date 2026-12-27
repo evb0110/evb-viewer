@@ -311,7 +311,8 @@ impl Viewer {
                     .child(size_text),
             );
             has_metric = true;
-
+        }
+        if has_metric && !self.scan_open() {
             let pending = self.pending_zoom_percents();
             let shown = pending.map_or_else(|| self.zoom_percent(), |(s, _)| s);
             let mut zoom_text = strings
