@@ -1377,8 +1377,6 @@ impl Viewer {
             }
             self.stretched.clear();
             retired.extend(self.stretched.left.drain(..).map(|(_, i)| i));
-            self.quiet.shown.clear();
-            retired.extend(self.quiet.shown.left.drain(..).map(|(_, i)| i));
             freed = freed.saturating_add(self.scan_clear_loading_original());
         }
         self.rail.stretched.clear();

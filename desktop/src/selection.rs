@@ -526,14 +526,19 @@ impl Inventory {
         &self.text
     }
 
+    fn marked_bytes(&self, rects: &[[f64; 4]]) -> Vec<Range<usize>> {
+        let mut covered = Vec::new();
+        for run in &self.runs {
+            run.bytes_in(&self.text, rects, &mut covered);
+        }
+        covered.sort_by_key(|bytes| bytes.start);
+        covered.dedup();
+        covered
+    }
+
     /// The words inside PDF rectangles, in the order of the text.
     fn words_in(&self, rects: &[[f64; 4]]) -> String {
-        let mut covered: Vec<_> = self
-            .runs
-            .iter()
-            .flat_map(|run| run.bytes_in(rects))
-            .collect();
-        covered.sort_by_key(|bytes| bytes.start);
+        let covered = self.marked_bytes(rects);
         let mut words = String::new();
         let mut end = None;
         for bytes in covered {

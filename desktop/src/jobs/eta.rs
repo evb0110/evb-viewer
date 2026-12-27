@@ -10,7 +10,7 @@ use std::{
 const MIN_PAGES: u32 = 5;
 const MIN_TIME: Duration = Duration::from_secs(10);
 /// The speed is that of the last pages, since pages of one book differ.
-const RECENT_PAGES: u32 = 20;
+const RECENT_PAGES: u32 = 48;
 const MINUTE: u64 = 60;
 const STEP: u64 = 10;
 
@@ -20,7 +20,9 @@ pub struct Estimate {
     started: Option<(Instant, u32)>,
     /// Pages finished by a moment: the last `RECENT_PAGES`, oldest first.
     recent: VecDeque<(Instant, u32)>,
-    shown: Option<u64>,
+    activity: Option<Instant>,
+    shown: Option<f64>,
+    higher: Option<(Instant, u32)>,
 }
 
 impl Estimate {
@@ -37,10 +39,11 @@ impl Estimate {
                 total,
                 started: Some((now, done)),
                 recent: VecDeque::from([(now, done)]),
-                shown: None,
+                ..Self::default()
             };
             return;
         }
+        self.activity = Some(now);
         if last == Some(done) {
             return;
         }
@@ -61,13 +64,22 @@ impl Estimate {
         }
         let page = now.duration_since(*from).as_secs_f64() / f64::from(done - before);
         let left = page * f64::from(total.saturating_sub(done));
-        // The number stays until it is wrong by more than a tenth, so it does not flicker.
-        let moved = self
-            .shown
-            .is_none_or(|shown| (left - shown as f64).abs() > shown as f64 / 10.0);
-        if moved {
-            self.shown = Some(rounded(left));
-        }
+        let elapsed = now
+            .duration_since(self.recent[self.recent.len() - 2].0)
+            .as_secs_f64();
+        let countdown = self.shown.map_or(left, |last| (last - elapsed).max(0.));
+        self.shown = Some(if left > countdown * 1.25 {
+            let (since, count) = *self.higher.get_or_insert((now, done));
+            if done - count >= 2 || now.duration_since(since) >= MIN_TIME {
+                self.higher = None;
+                left
+            } else {
+                countdown
+            }
+        } else {
+            self.higher = None;
+            countdown.min(left)
+        });
     }
 
     fn finished(&self) -> bool {
@@ -88,15 +100,45 @@ impl Estimate {
         if let Some((started, _)) = &mut self.started {
             *started += pause;
         }
+        if let Some(active) = &mut self.activity {
+            *active += pause;
+        }
+        if let Some((since, _)) = &mut self.higher {
+            *since += pause;
+        }
         for (at, _) in &mut self.recent {
             *at += pause;
         }
     }
 
-    /// Seconds left as they are shown: whole minutes, or steps of ten seconds under a minute.
+    /// Zero means waiting for progress. Finished jobs have no estimate.
     pub fn left(&self) -> Option<u64> {
-        let done = self.recent.back()?.1;
-        self.shown.filter(|_| done < self.total)
+        self.left_at(Instant::now())
+    }
+
+    fn left_at(&self, now: Instant) -> Option<u64> {
+        let &(last, done) = self.recent.back()?;
+        if done >= self.total {
+            return None;
+        }
+        let shown = self.shown?;
+        let idle = now.saturating_duration_since(last).as_secs_f64();
+        let (from, before) = *self.recent.front()?;
+        let page = last.duration_since(from).as_secs_f64() / f64::from(done - before);
+        let stall = (3. * page).max(10.);
+        let quiet = now
+            .saturating_duration_since(self.activity.unwrap_or(last))
+            .as_secs_f64();
+        Some(if quiet >= stall * 3. {
+            0
+        } else if quiet >= stall {
+            rounded(shown + quiet)
+        } else if idle >= stall {
+            // Frames keep arriving, but the number of whole files no longer predicts the time.
+            return None;
+        } else {
+            rounded(shown - idle)
+        })
     }
 
     /// `text` with the time left after it, once that is known.
@@ -133,18 +175,31 @@ impl Turns {
     /// Seconds left of both steps, once the speed of each one that has pages left is known. The
     /// first step may not take part at all.
     pub fn left(&self) -> Option<u64> {
-        let [first, second] = &self.steps;
+        let [first, _] = &self.steps;
+        let read = |index: usize| {
+            let job = &self.steps[index];
+            if index == self.step {
+                job.left()
+            } else {
+                job.left_at(job.recent.back()?.0)
+            }
+        };
         let first = if first.total == 0 || first.finished() {
             0
         } else {
-            first.left()?
+            match read(0)? {
+                0 => return Some(0),
+                n => n,
+            }
         };
-        Some(first + second.left()?)
+        read(1).map(|n| if n == 0 { 0 } else { first + n })
     }
 }
 
 fn rounded(left: f64) -> u64 {
-    let step = if left > (MINUTE - STEP) as f64 {
+    let step = if left > 1800. {
+        300
+    } else if left > (MINUTE - STEP) as f64 {
         MINUTE
     } else {
         STEP
@@ -154,7 +209,9 @@ fn rounded(left: f64) -> u64 {
 
 /// "about 12 min left".
 pub fn phrase(left: u64, strings: &Strings) -> String {
-    if left >= MINUTE {
+    if left == 0 {
+        strings.text("scanCleanup.activity.etaWaiting").to_owned()
+    } else if left >= MINUTE {
         fill(
             strings.text("scanCleanup.activity.etaMinutes"),
             &[("minutes", strings.format_uint(left.div_ceil(MINUTE)))],
@@ -210,12 +267,12 @@ mod tests {
         let mut estimate = Estimate::default();
         estimate.observe_at(0, 200, now);
         run(&mut estimate, &mut now, 1, 50, 200, 1.0);
-        run(&mut estimate, &mut now, 51, 80, 200, 10.0);
-        assert_eq!(estimate.left(), Some(1200), "120 pages at 10 s");
+        run(&mut estimate, &mut now, 51, 110, 200, 10.0);
+        assert_eq!(estimate.left(), Some(900), "90 pages at 10 s");
     }
 
     #[test]
-    fn the_number_stays_until_it_is_wrong_by_a_tenth_and_counts_in_tens_at_the_end() {
+    fn the_time_counts_in_tens_at_the_end() {
         let mut now = Instant::now();
         let mut estimate = Estimate::default();
         estimate.observe_at(0, 120, now);
@@ -227,6 +284,39 @@ mod tests {
         assert_eq!(estimate.left(), Some(40));
         run(&mut estimate, &mut now, 115, 120, 120, 6.0);
         assert_eq!(estimate.left(), None, "a finished job has no time left");
+    }
+
+    #[test]
+    fn mixed_pages_count_down_and_a_stall_eventually_waits() {
+        let mut now = Instant::now();
+        let mut estimate = Estimate::default();
+        estimate.observe_at(0, 160, now);
+        let mut times = Vec::new();
+        for done in 1..=120 {
+            let seconds = [1.8, 0.2, 1.5, 0.5][(done - 1) as usize % 4];
+            run(&mut estimate, &mut now, done, done, 160, seconds);
+            times.extend(estimate.left_at(now));
+        }
+        assert!(times.windows(2).filter(|pair| pair[1] > pair[0]).count() <= 1);
+        assert!(times.last().unwrap().abs_diff(40) < 8);
+        assert!(estimate.left_at(now + Duration::from_secs(12)) > estimate.left_at(now));
+        assert_eq!(estimate.left_at(now + Duration::from_secs(31)), Some(0));
+    }
+
+    #[test]
+    fn tiff_frames_show_activity_without_completing_an_input() {
+        let mut now = Instant::now();
+        let mut estimate = Estimate::default();
+        estimate.observe_at(0, 50, now);
+        run(&mut estimate, &mut now, 1, 10, 50, 1.);
+        for frame in 1..=60 {
+            now += Duration::from_secs(1);
+            estimate.observe_at(10, 50, now);
+            if frame >= 10 {
+                assert_eq!(estimate.left_at(now), None);
+            }
+        }
+        assert_eq!(estimate.left_at(now + Duration::from_secs(31)), Some(0));
     }
 
     #[test]
