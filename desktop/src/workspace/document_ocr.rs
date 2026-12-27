@@ -379,6 +379,24 @@ impl SharedDocument {
         cx.notify();
     }
 
+    /// Atomically revokes any queued OCR adoption before a confirmed close is allowed.
+    /// Returns `false` if a worker already admitted the write, so the normal `Applying` block holds.
+    pub fn claim_ocr_for_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.ocr.applying() {
+            return true;
+        }
+        if !super::cancel_queued(&mut self.ocr_adopt) {
+            return false;
+        }
+        self.ocr.cancel();
+        if let Some(pending) = self.ocr_adopt_pending.take() {
+            let run = pending.run.clone();
+            drop(pending);
+            self.finish_ocr(&run, Outcome::Cancelled, cx);
+        }
+        true
+    }
+
     pub fn cancel_correction(&mut self, cx: &mut Context<Self>) -> bool {
         let cancelled = super::cancel_queued(&mut self.correction);
         if cancelled {

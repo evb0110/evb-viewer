@@ -2692,6 +2692,18 @@ fn settle_quit_preservation(
         cx.defer(continue_quit);
         return QuitPreserve::Reconfirm;
     }
+    for handle in workspaces(cx) {
+        let claimed = handle.update(cx, |workspace, _, cx| {
+            workspace.claim_queued_ocr_for_close(Scope::Quit, cx)
+        });
+        if !matches!(claimed, Ok(true)) {
+            quit_stopped(cx);
+            let _ = handle.update(cx, |workspace, window, cx| {
+                workspace.present_blocked_close(Scope::Quit, window, cx);
+            });
+            return QuitPreserve::Reconfirm;
+        }
+    }
     cx.global_mut::<Session>().quitting = Some(quitting);
     QuitPreserve::Ready { clean: written }
 }

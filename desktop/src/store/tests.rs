@@ -4898,3 +4898,161 @@ fn remove_on_drive_refuses_a_folder_while_remove_cleans_the_store() {
     fsio::remove(&own).unwrap();
     assert!(!own.exists());
 }
+
+#[test]
+fn failed_pre_commit_mutations_remove_own_drafts_file_and_retry_applies_once() {
+    let fixture = Fixture::new("pre-commit-drafts-cleanup");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let candidate = fixture.file("ocr-candidate.pdf", &concat(&[ORIGINAL, EDIT_A, EDIT_B]));
+    let mut doc = fixture.open_from(&book);
+
+    let initial_draft = json!({"notes": [{"id": "n0", "text": "kept before retry"}]});
+    assert!(matches!(
+        doc.set_drafts(None, Some(initial_draft.clone()), DraftGuard::default())
+            .unwrap(),
+        DraftResult::Stored(_)
+    ));
+    assert!(doc.holds_unsaved_work());
+
+    let dir_inventory = || -> (Vec<String>, u64) {
+        let mut names = fsio::list(&fixture.doc_dir()).unwrap();
+        names.sort();
+        let bytes = names
+            .iter()
+            .map(|name| fs::metadata(fixture.doc_dir().join(name)).unwrap().len())
+            .sum();
+        (names, bytes)
+    };
+    let manifest_path = fixture.doc_dir().join("manifest.json");
+    let manifest_before = fs::read(&manifest_path).unwrap();
+    let (files_before, bytes_before) = dir_inventory();
+
+    let retry_draft = json!({
+        "notes": [{"id": "n1", "text": "large annotation and review draft"}],
+        "review": {"page": 1, "padding": "x".repeat(4096)},
+    });
+
+    // Each attempt writes its new drafts file first, then fails during revision creation
+    // (both before and after the revision file is created on disk).
+    for (label, point) in [
+        ("copy-new-checked", "copy-new-checked"),
+        ("revision-directory-sync", "revision-directory-sync"),
+    ] {
+        hooks::on(point, || Err(io::Error::from(io::ErrorKind::StorageFull)));
+        for attempt in 0..3 {
+            let err = doc
+                .mutate(
+                    None,
+                    Mutation {
+                        change: Change::Rewrite {
+                            source: Source::Path(&candidate),
+                            imported: false,
+                            open_only: false,
+                            destination: None,
+                        },
+                        drafts: DraftsAfter::Replace(retry_draft.clone()),
+                        inherit_text_identity: false,
+                    },
+                )
+                .expect_err("revision copy must fail with app disk full");
+            assert!(
+                matches!(err, StoreError::Io(ref io) if io.kind() == io::ErrorKind::StorageFull),
+                "{label} attempt {attempt}: expected StorageFull, got {err:?}"
+            );
+            let (files_now, bytes_now) = dir_inventory();
+            assert_eq!(
+                files_now, files_before,
+                "{label} attempt {attempt}: failed pre-commit mutation must not leave orphan drafts or revisions"
+            );
+            assert_eq!(
+                bytes_now, bytes_before,
+                "{label} attempt {attempt}: store size must stay flat across retries"
+            );
+            assert_eq!(
+                fs::read(&manifest_path).unwrap(),
+                manifest_before,
+                "{label} attempt {attempt}: manifest must remain unchanged"
+            );
+            assert!(
+                doc.holds_unsaved_work(),
+                "{label} attempt {attempt}: previous committed draft must remain proven"
+            );
+        }
+        hooks::clear();
+    }
+
+    // Once space returns, the next attempt commits once with the new draft intact.
+    let committed = doc
+        .mutate(
+            None,
+            Mutation {
+                change: Change::Rewrite {
+                    source: Source::Path(&candidate),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                },
+                drafts: DraftsAfter::Replace(retry_draft.clone()),
+                inherit_text_identity: false,
+            },
+        )
+        .unwrap();
+    let MutationResult::Committed(revision) = committed else {
+        panic!("expected Committed after space returned, got {committed:?}");
+    };
+    let committed_id = revision.id;
+    assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A, EDIT_B]));
+    assert_eq!(doc.drafts().unwrap(), Some(retry_draft.clone()));
+    assert!(doc.holds_unsaved_work());
+
+    let reopened = fixture.reopen();
+    assert_eq!(reopened.state().current.unwrap().id, committed_id);
+    assert_eq!(
+        current_bytes(&reopened),
+        concat(&[ORIGINAL, EDIT_A, EDIT_B])
+    );
+    assert_eq!(reopened.drafts().unwrap(), Some(retry_draft));
+    let draft_files: Vec<_> = dir_inventory()
+        .0
+        .into_iter()
+        .filter(|name| name.starts_with("drafts-"))
+        .collect();
+    assert_eq!(
+        draft_files.len(),
+        1,
+        "only the committed drafts file remains"
+    );
+
+    // A commit that already replaced the manifest before a directory-sync error keeps its drafts file.
+    let after_sync_draft = json!({"notes": [{"id": "n2", "text": "must survive sync error"}]});
+    let mut sync_hits = 0u32;
+    hooks::on("atomic-directory-sync", move || {
+        sync_hits += 1;
+        // Hit 1 is write_drafts(); hit 2 is manifest.json replacement in commit_with().
+        if sync_hits == 2 {
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        } else {
+            Ok(())
+        }
+    });
+    let sync_commit = doc
+        .mutate(
+            Some(committed_id),
+            Mutation {
+                change: Change::Rewrite {
+                    source: Source::Path(&candidate),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                },
+                drafts: DraftsAfter::Replace(after_sync_draft.clone()),
+                inherit_text_identity: false,
+            },
+        )
+        .unwrap();
+    hooks::clear();
+    assert!(matches!(sync_commit, MutationResult::Committed(_)));
+    assert_eq!(doc.drafts().unwrap(), Some(after_sync_draft.clone()));
+    let reopened = fixture.reopen();
+    assert_eq!(reopened.drafts().unwrap(), Some(after_sync_draft));
+}

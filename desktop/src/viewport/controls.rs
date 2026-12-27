@@ -1216,6 +1216,13 @@ impl Viewer {
                 .collect(),
         };
         if answers.covers(&changes) {
+            if scope == Scope::Tab
+                && !survives
+                && let Some(shared) = self.shared().cloned()
+                && !shared.update(cx, |doc, cx| doc.claim_ocr_for_close(cx))
+            {
+                return Decision::Blocked;
+            }
             return Decision::Ready;
         }
         // ED-34 (C9), R02.3, A36.01: a whiteboard the app manages saves on close without prompting.

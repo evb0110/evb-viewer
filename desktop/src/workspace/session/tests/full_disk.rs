@@ -940,6 +940,321 @@ fn ocr_cancel_of_queued_adoption_ends_run_frees_candidate_and_never_runs_later(
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[gpui::test]
+fn ocr_close_atomically_revokes_queued_adoption_after_answers_and_blocks_if_worker_won(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::workspace::close::{Changes, Confirmations, Decision, Scope};
+
+    cx.executor().allow_parking();
+    let root = crate::store::testing::scratch("full-disk-ocr-close-race");
+    let pdf = root.join("book.pdf");
+    let pdf2 = root.join("second.pdf");
+    std::fs::write(&pdf, blank_pdf()).unwrap();
+    std::fs::write(&pdf2, blank_pdf()).unwrap();
+    let (store, options) = open_profile(&root, cx);
+
+    // Open one window with two tabs so we can test both Scope::Tab and multi-tab Scope::Window.
+    let (shared, second_doc) = cx.update(|cx| {
+        let rev1 = crate::engine::file_revision(&pdf).unwrap();
+        let mut edits1 = PilotEdit::new(pdf.clone(), Some(store.clone()));
+        edits1.import(vec![], &rev1).unwrap();
+        let doc1 = cx.new(|cx| SharedDocument::new(pdf.clone(), rev1, Some(edits1), cx));
+        register(&doc1, cx);
+        let opened1 = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(pdf.clone(), PAGE);
+        let mut seed1 = Seed::opened(Ok(opened1));
+        seed1.tab.shared = Some(doc1.clone());
+
+        let rev2 = crate::engine::file_revision(&pdf2).unwrap();
+        let mut edits2 = PilotEdit::new(pdf2.clone(), Some(store.clone()));
+        edits2.import(vec![], &rev2).unwrap();
+        let doc2 = cx.new(|cx| SharedDocument::new(pdf2.clone(), rev2, Some(edits2), cx));
+        register(&doc2, cx);
+        let opened2 = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(pdf2.clone(), PAGE);
+        let mut seed2 = Seed::opened(Ok(opened2));
+        seed2.tab.shared = Some(doc2.clone());
+
+        window::open(options.clone(), vec![seed1, seed2], None, cx);
+        (doc1, doc2)
+    });
+    cx.run_until_parked();
+
+    let (handle, _, viewer) = first_tab(cx);
+    let basis =
+        Arc::new(cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().ocr_basis().unwrap()));
+    let bytes_before = cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().bytes());
+
+    let jobs_of = |doc: &Entity<SharedDocument>, cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            doc.read(cx)
+                .running_jobs()
+                .into_iter()
+                .map(|(job, _)| job)
+                .collect::<Vec<_>>()
+        })
+    };
+
+    let mut lanes = crate::jobs::files::testing::Guard::new(4, Duration::from_secs(3600));
+
+    // --- Part 1: Scope::Tab does not revoke to show a question, but revokes atomically before Ready ---
+    for n in 1..=3 {
+        lanes.hold(root.join(format!("race-tab-{n}.pdf")));
+    }
+    let output1 = make_output_pdf(&root, b"OCR_CLOSE_RACE_TAB");
+    let candidate_path1 = output1.path.clone();
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
+            doc.adopt_ocr_candidate(
+                Candidate { output: output1 },
+                basis.clone(),
+                Outline::default(),
+                run,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.read(|cx| shared.read(cx).ocr_adopt_queued()));
+
+    // First pass with empty answers: must Prompt and must NOT revoke the queued adoption.
+    let first = handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |v, cx| {
+                v.may_close(Scope::Tab, false, &Confirmations::default(), window, cx)
+            })
+        })
+        .unwrap();
+    assert_eq!(first, Decision::Prompted);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert!(
+            doc.ocr_adopt_queued(),
+            "prompting must never revoke queued OCR"
+        );
+        assert!(candidate_path1.exists());
+    });
+    // Cancel the dialog with Escape; OCR stays queued.
+    cx.simulate_keystrokes(handle.window(), "escape");
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| viewer.read(cx).dialog_kind()), None);
+    assert!(cx.read(|cx| shared.read(cx).ocr_adopt_queued()));
+
+    // Final pass with confirmed answers: must atomically revoke BEFORE returning Ready.
+    let mut answers1 = Confirmations::default();
+    answers1.record(&Changes {
+        jobs: jobs_of(&shared, cx),
+        ..Default::default()
+    });
+    let ready = handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |v, cx| {
+                v.may_close(Scope::Tab, false, &answers1, window, cx)
+            })
+        })
+        .unwrap();
+    assert_eq!(ready, Decision::Ready);
+
+    // Release the held folder lane BEFORE detach: the revoked entry must NEVER run or commit!
+    lanes.release();
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert_eq!(doc.ocr.status, Status::Finished(Outcome::Cancelled));
+        assert!(!doc.ocr_adopt_queued());
+        assert_eq!(
+            doc.edits.as_ref().unwrap().bytes(),
+            bytes_before,
+            "releasing lane between final check and detach must never commit revoked OCR"
+        );
+    });
+    wait_until(|| !candidate_path1.exists());
+
+    // --- Part 2: Scope::Window with 2 tabs revokes ONLY after ALL tabs' questions are answered ---
+    // Put an active OCR run on Tab 2 so Scope::Window must ask about Tab 2 too.
+    let tab2_run = cx.update(|cx| {
+        second_doc.update(cx, |doc, _| doc.admit_ocr_for_test(Pages::All { count: 1 }))
+    });
+    for n in 1..=3 {
+        lanes.hold(root.join(format!("race-win-{n}.pdf")));
+    }
+    let output2 = make_output_pdf(&root, b"OCR_CLOSE_RACE_WIN");
+    let candidate_path2 = output2.path.clone();
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
+            doc.adopt_ocr_candidate(
+                Candidate { output: output2 },
+                basis.clone(),
+                Outline::default(),
+                run,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.read(|cx| shared.read(cx).ocr_adopt_queued()));
+
+    // Answers cover Tab 1's OCR, but NOT Tab 2 -> must Prompt and NOT revoke Tab 1!
+    let mut partial_answers = Confirmations::default();
+    partial_answers.record(&Changes {
+        jobs: jobs_of(&shared, cx),
+        ..Default::default()
+    });
+    let partial = handle
+        .update(cx, |workspace, window, cx| {
+            workspace.prepare_close(Scope::Window, &partial_answers, window, cx)
+        })
+        .unwrap();
+    assert_eq!(partial, Decision::Prompted);
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| shared.read(cx).ocr_adopt_queued()),
+        "window close must not revoke Tab 1 while Tab 2 still needs a question"
+    );
+    assert!(candidate_path2.exists());
+
+    // Cancel Tab 2's prompt with Escape, then supply answers covering BOTH tabs -> revokes Tab 1 before Ready!
+    cx.simulate_keystrokes(handle.window(), "escape");
+    cx.run_until_parked();
+    let mut full_answers = partial_answers;
+    full_answers.record(&Changes {
+        jobs: jobs_of(&second_doc, cx),
+        ..Default::default()
+    });
+    let win_ready = handle
+        .update(cx, |workspace, window, cx| {
+            workspace.prepare_close(Scope::Window, &full_answers, window, cx)
+        })
+        .unwrap();
+    assert_eq!(win_ready, Decision::Ready);
+
+    // Release lane BEFORE finish_close: revoked Tab 1 OCR must never commit.
+    lanes.release();
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert_eq!(doc.ocr.status, Status::Finished(Outcome::Cancelled));
+        assert_eq!(doc.edits.as_ref().unwrap().bytes(), bytes_before);
+    });
+    wait_until(|| !candidate_path2.exists());
+    cx.update(|cx| {
+        second_doc.update(cx, |doc, _| doc.ocr.end(&tab2_run, Outcome::Cancelled));
+    });
+
+    // --- Part 3: Worker wins admission before final check -> Blocked, commit lands, next close asks ---
+    let (enter_tx, enter_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let enter_tx = Arc::new(std::sync::Mutex::new(Some(enter_tx)));
+    let release_rx = Arc::new(std::sync::Mutex::new(Some(release_rx)));
+    cx.update(|cx| {
+        shared.update(cx, |doc, _| {
+            doc.set_adopt_test_hook(move || {
+                let enter_tx = enter_tx.clone();
+                let release_rx = release_rx.clone();
+                drill::on("s2-revision-written", move || {
+                    if let Some(tx) = enter_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = release_rx.lock().unwrap().take() {
+                        let _ = rx.recv_timeout(Duration::from_secs(10));
+                    }
+                    Ok(())
+                });
+            });
+        });
+    });
+
+    for n in 1..=3 {
+        lanes.hold(root.join(format!("race-won-{n}.pdf")));
+    }
+    let output3 = make_output_pdf(&root, b"OCR_CLOSE_RACE_WORKER_WON");
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
+            doc.adopt_ocr_candidate(
+                Candidate { output: output3 },
+                basis,
+                Outline::default(),
+                run,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.read(|cx| shared.read(cx).ocr_adopt_queued()));
+
+    // User already answered the initial question for run3, then the folder lane unblocks and the
+    // worker claims admission BEFORE the final close check runs.
+    let mut answers3 = Confirmations::default();
+    answers3.record(&Changes {
+        jobs: jobs_of(&shared, cx),
+        ..Default::default()
+    });
+    lanes.release();
+    enter_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker must claim queued adoption and reach s2-revision-written");
+
+    // Final close check must see worker won -> Decision::Blocked, OCR NOT cancelled.
+    let blocked = handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |v, cx| {
+                v.may_close(Scope::Tab, false, &answers3, window, cx)
+            })
+        })
+        .unwrap();
+    assert_eq!(
+        blocked,
+        Decision::Blocked,
+        "once worker won admission, close must stay blocked under normal Applying rule"
+    );
+    assert!(cx.read(|cx| shared.read(cx).ocr.applying()));
+
+    // Release the live commit; it finishes and commits once.
+    let _ = release_tx.send(());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cx.read(|cx| shared.read(cx).ocr.active()) {
+        assert!(Instant::now() < deadline, "live OCR commit did not settle");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert!(matches!(
+            doc.ocr.status,
+            Status::Finished(Outcome::Applied { .. })
+        ));
+        assert!(doc.edits.as_ref().unwrap().dirty());
+    });
+
+    // Now closing again asks about the newly committed unsaved document rather than discarding it.
+    let reask = handle
+        .update(cx, |_, window, cx| {
+            viewer.update(cx, |v, cx| {
+                v.may_close(Scope::Tab, false, &answers3, window, cx)
+            })
+        })
+        .unwrap();
+    assert_eq!(
+        reask,
+        Decision::Prompted,
+        "after a raced commit finishes, closing must ask again about the committed document"
+    );
+
+    drop(lanes);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 fn open_combine_window(
     options: &Options,
     cx: &mut gpui::TestAppContext,

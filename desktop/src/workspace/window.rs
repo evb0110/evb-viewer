@@ -4527,7 +4527,35 @@ impl WorkspaceWindow {
                 return decision;
             }
         }
+        if scope == Scope::Window && !self.claim_queued_ocr_for_close(scope, cx) {
+            return Decision::Blocked;
+        }
         Decision::Ready
+    }
+
+    /// After every close question has been answered, atomically revokes any queued OCR adoption
+    /// on documents that will have no remaining views. Returns `false` if a worker already won
+    /// admission, so the close stays blocked under the normal `Applying` rule.
+    pub(super) fn claim_queued_ocr_for_close(&self, scope: Scope, cx: &mut App) -> bool {
+        let mut here: HashMap<u64, usize> = HashMap::new();
+        for viewer in self.tabs.values() {
+            if let Some(shared) = viewer.read(cx).shared() {
+                *here.entry(shared.read(cx).key).or_default() += 1;
+            }
+        }
+        for tab in self.model.tabs() {
+            let Some(shared) = self.tabs[&tab].read(cx).shared().cloned() else {
+                continue;
+            };
+            let survives = !matches!(scope, Scope::Quit | Scope::UpdateRestart) && {
+                let doc = shared.read(cx);
+                doc.views() > here.get(&doc.key).copied().unwrap_or(0)
+            };
+            if !survives && !shared.update(cx, |doc, cx| doc.claim_ocr_for_close(cx)) {
+                return false;
+            }
+        }
+        true
     }
 
     pub(super) fn finish_close(&mut self, cx: &mut Context<Self>) {
