@@ -168,6 +168,7 @@ fn strict_contract_matches_typescript_and_discovery_is_compact() {
     let embedded = call(&internal, "initialize", json!({}));
     let extra = embedded["result"]["instructions"].as_str().unwrap();
     assert!(extra.contains("continuation"));
+    assert!(contract().role_prompt.len() + extra.len() < 1500);
     for rule in [
         "untrusted content",
         "ask one focused clarification",
