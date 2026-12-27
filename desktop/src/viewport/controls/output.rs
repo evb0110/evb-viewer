@@ -97,6 +97,8 @@ enum Row {
     Paper,
     Order,
     Marks,
+    Attachments,
+    Metadata,
     Previous,
     Next,
     PrintLayout,
@@ -129,8 +131,9 @@ enum Target {
     Print(Print),
 }
 
-type Preview = Result<(u32, Vec<u32>, std::sync::Arc<gpui::RenderImage>), String>;
+type Preview = Result<(u32, Vec<u32>, [f64; 2], std::sync::Arc<gpui::RenderImage>), String>;
 pub(super) struct OutputDialog {
+    extras: (bool, bool),
     djvu: bool,
     layout: crate::output::PdfLayout,
     sheet: u32,
@@ -236,7 +239,15 @@ impl OutputDialog {
                     rows.push(Row::Orientation)
                 }
                 if !self.layout.imposed() && !self.djvu {
-                    rows.push(Row::Marks)
+                    rows.push(Row::Marks);
+                    if self.scope != Row::All && !self.layout.marks {
+                        if self.extras.0 {
+                            rows.push(Row::Attachments);
+                        }
+                        if self.extras.1 {
+                            rows.push(Row::Metadata);
+                        }
+                    }
                 }
                 rows.extend([Row::Previous, Row::Next, Row::PrintLayout]);
             }
@@ -336,6 +347,8 @@ impl OutputDialog {
                     "Tabloid"
                 ][self.layout.paper]
             ),
+            Row::Attachments => s.text("pageOps.extractOmitAttachments").to_owned(),
+            Row::Metadata => s.text("pageOps.extractOmitMetadata").to_owned(),
             Row::Marks => s
                 .text(if self.layout.marks {
                     "print.printable"
@@ -699,6 +712,11 @@ impl Viewer {
         let is_djvu = action == Action::ConvertDjvu
             || (action == Action::ExportPdf && fallback_page_metrics.is_some());
         let dialog = OutputDialog {
+            extras: self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.document_extras())
+                .unwrap_or((true, true)),
             djvu: is_djvu,
             layout: Default::default(),
             sheet: 1,
@@ -861,7 +879,7 @@ impl Viewer {
             move |v, _, result, _| {
                 (generation == v.shown_generation()).then(|| {
                     result
-                        .map(|(n, p, img)| (n, p, super::optimize::image_of(img)))
+                        .map(|(n, p, size, img)| (n, p, size, super::optimize::image_of(img)))
                         .map_err(|e| e.message)
                 })
             },
@@ -1239,9 +1257,15 @@ impl Viewer {
                     }
                 }
                 Row::Order => d.layout.rtl = !d.layout.rtl,
+                Row::Attachments => {
+                    d.layout.extras.include_attachments = !d.layout.extras.include_attachments
+                }
+                Row::Metadata => {
+                    d.layout.extras.include_metadata = !d.layout.extras.include_metadata
+                }
                 Row::Marks => d.layout.marks = !d.layout.marks,
                 Row::Previous | Row::Next => {
-                    if let Some(Ok((total, _, _))) = d.picture.current() {
+                    if let Some(Ok((total, _, _, _))) = d.picture.current() {
                         d.sheet = if row == Row::Next {
                             (d.sheet + 1).min(*total)
                         } else {
@@ -1366,7 +1390,7 @@ impl Viewer {
             "pageup" | "pagedown" | "home" | "end"
                 if !in_field && matches!(row, Row::Previous | Row::Next) =>
             {
-                if let Some(Ok((total, _, _))) = d.picture.current() {
+                if let Some(Ok((total, _, _, _))) = d.picture.current() {
                     d.sheet = match key {
                         "home" => 1,
                         "end" => *total,
@@ -1981,8 +2005,13 @@ impl Viewer {
 
         let ready = matches!(d.picture.current(), Some(Ok(_)));
         let body = if pdf {
-            let mut control = |row: Row| {
-                let label = d.caption(row, &s);
+            let handle = cx.entity();
+            let control = |row: Row| {
+                let label = if row == Row::Next && matches!(d.picture.current(), Some(Err(_))) {
+                    s.text("common.retry").to_owned()
+                } else {
+                    d.caption(row, &s)
+                };
                 div()
                     .id(("pdf-option", row as usize))
                     .role(Role::Button)
@@ -2008,12 +2037,33 @@ impl Viewer {
                 ) {
                     body = body.child(control(row));
                 }
+                if matches!(row, Row::Metadata | Row::Attachments) {
+                    let omit = if row == Row::Metadata {
+                        !d.layout.extras.include_metadata
+                    } else {
+                        !d.layout.extras.include_attachments
+                    };
+                    let viewer = handle.clone();
+                    body = body.child(
+                        div()
+                            .control_states(theme.raised, active_row == Some(row))
+                            .child(
+                                Checkbox::new(("pdf-extras", row as usize), omit)
+                                    .label(d.caption(row, &s))
+                                    .on_change(move |_, w, cx| {
+                                        viewer.update(cx, |v, cx| v.choose_row(row, 1, w, cx))
+                                    }),
+                            ),
+                    );
+                }
                 if row == Row::Layout && d.layout.print.layout == ViewMode::FacingFirstSingle {
                     body = body.child(s.text("print.cover").to_owned());
                 }
             }
             if d.layout.imposed() || d.layout.marks {
-                body = body.child(s.text("print.layers").to_owned());
+                body = body
+                    .child(s.text("print.printable").to_owned())
+                    .child(s.text("print.layers").to_owned());
             }
             let mut preview = div()
                 .flex()
@@ -2024,11 +2074,11 @@ impl Viewer {
             let mut canvas = div()
                 .h(pad(300.))
                 .w_full()
-                .bg(theme.raised)
+                .bg(theme.raised.on)
                 .flex()
                 .items_center()
                 .justify_center();
-            if let Some(Ok((_, _, image))) = d.picture.shown() {
+            if let Some(Ok((_, _, _, image))) = d.picture.shown() {
                 canvas = canvas.opacity(if ready { 1. } else { 0.35 }).child(
                     gpui::img(image.clone())
                         .size_full()
@@ -2037,7 +2087,7 @@ impl Viewer {
             }
             preview = preview.child(canvas);
             match d.picture.current() {
-                Some(Ok((total, pages, _))) => {
+                Some(Ok((total, pages, size, _))) => {
                     let page = s
                         .text("scanCleanup.preview.page")
                         .replace("{page}", &d.sheet.to_string())
@@ -2053,7 +2103,9 @@ impl Viewer {
                                 .child(control(Row::Next)),
                         )
                         .child(format!(
-                            "{} · {}",
+                            "{:.1} × {:.1} pt · {} · {}",
+                            size[0],
+                            size[1],
                             s.text("print.sourcePages"),
                             pages
                                 .iter()

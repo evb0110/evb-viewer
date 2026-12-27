@@ -83,7 +83,7 @@ impl Source {
     }
 
     /// A PDF of `pages`, in order and without repeats, in the engine's scratch folder.
-    fn selected(
+    pub(super) fn selected(
         &self,
         pages: Vec<u32>,
         options: ExtractOptions,

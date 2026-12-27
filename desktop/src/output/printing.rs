@@ -208,6 +208,7 @@ pub struct PdfLayout {
     pub rtl: bool,
     pub paper: usize,
     pub marks: bool,
+    pub extras: super::ExtractOptions,
 }
 
 impl PdfLayout {
@@ -239,7 +240,7 @@ impl Export {
         layout: PdfLayout,
         number: u32,
         stop: &Stop,
-    ) -> Result<(u32, Vec<u32>, image::RgbaImage), Error> {
+    ) -> Result<(u32, Vec<u32>, [f64; 2], image::RgbaImage), Error> {
         let count = self.pages.len();
         let job = json!({"kind":"pdf-operation","options":{"operation":"printLayoutFile","payload":{
             "resolveCount":count,"viewMode":layout.print.names().0,"number":number}}});
@@ -279,7 +280,14 @@ impl Export {
             if raster.partial {
                 return Err(invalid());
             }
-            return Ok((total, self.pages, raster.image));
+            let mut size = [
+                page.width_points * page.user_unit,
+                page.height_points * page.user_unit,
+            ];
+            if page.rotation.rem_euclid(180) == 90 {
+                size.swap(0, 1);
+            }
+            return Ok((total, self.pages, size, raster.image));
         }
         let mut plan = layout.payload();
         plan["previewCount"] = count.into();
@@ -297,8 +305,35 @@ impl Export {
                 .iter()
                 .map(|p| self.pages[p.page as usize - 1])
                 .collect(),
+            [sheet.width, sheet.height],
             image,
         ))
+    }
+
+    fn layout_source(
+        &self,
+        layout: PdfLayout,
+        source: &Source,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<Pdf, Error> {
+        if !layout.imposed()
+            && !layout.marks
+            && source.components.is_none()
+            && self.pages.len() < source.total as usize
+        {
+            if !valid_pages(&self.pages, source.total) {
+                return Err(Error::new("pages", "Invalid PDF selection"));
+            }
+            return source
+                .selected(
+                    self.pages.iter().map(|p| p - 1).collect(),
+                    layout.extras,
+                    stop,
+                )
+                .map(Pdf::Generated);
+        }
+        self.selected_pdf(source, stop, progress)
     }
 
     pub fn prepare_layout(
@@ -308,7 +343,7 @@ impl Export {
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<Prepared, Error> {
-        let pdf = self.selected_pdf(source, stop, progress)?;
+        let pdf = self.layout_source(layout, source, stop, progress)?;
         let payload = if layout.imposed() || layout.marks {
             layout.payload()
         } else {
@@ -338,7 +373,7 @@ impl Export {
             let pdf = if layout.imposed() || layout.marks {
                 self.prepare_layout(layout, source, stop, progress)?.pdf
             } else {
-                self.selected_pdf(source, stop, progress)?
+                self.layout_source(layout, source, stop, progress)?
             };
             copy.write_unless(stop, pdf.path(), strings)
         })();
@@ -348,7 +383,7 @@ impl Export {
                 text_lost: vec![],
                 dpi_clamped: None,
             },
-            Err(e) if e.code == "cancelled" => super::Outcome::Cancelled,
+            Err(e) if stop.stopped() || e.code == "cancelled" => super::Outcome::Cancelled,
             Err(e) => super::Outcome::Warning(super::OutputNotice::plain(if e.code == "omitted" {
                 strings.text("print.missing").replace("{page}", &e.message)
             } else {
@@ -474,7 +509,7 @@ mod tests {
         let mut layout = PdfLayout::default();
         layout.print.layout = ViewMode::Facing;
         layout.rtl = true;
-        let (count, pages, image) = request()
+        let (count, pages, _, image) = request()
             .preview_pdf(&source, layout, 1, &Stop::default())
             .unwrap();
         assert_eq!((count, pages), (1, vec![2, 1]));
