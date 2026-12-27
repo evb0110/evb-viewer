@@ -1195,7 +1195,7 @@ impl Viewer {
         (w.max(1.0) as f32, h.max(1.0) as f32)
     }
 
-    /// The shown preview when it is of the page and document generation the workspace shows.
+    /// A finished picture and its editable geometry must describe the same page, bytes and page box.
     pub(super) fn scan_current_preview(&self, cx: &gpui::App) -> Option<&Rendered> {
         let doc = self.shared()?.read(cx);
         let shown = self.scan.shown_rendered()?.as_ref();
@@ -2503,8 +2503,8 @@ impl Viewer {
             .into_any_element()
     }
 
-    /// The source page while detection still has to find out how it is cut: faded, with a word
-    /// about it, so it does not pass for a cleaned page.
+    /// Show the unmasked source while detection decides how to cut it. The stage
+    /// reports progress in the reserved space above the picture.
     fn scan_detecting_stage(&self, shown: &Rendered, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity();
         let image = shown.original.clone();
