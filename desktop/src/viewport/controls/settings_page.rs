@@ -803,6 +803,7 @@ impl Viewer {
     pub(super) fn close_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_settings_inline_editors(window, cx);
         if self.controls.settings_page.take().is_some() {
+            crate::assistant::runtime::recheck_on_return(cx);
             window.focus(&self.focus, cx);
             self.record(serde_json::json!({"event": "settings-page", "open": false}));
             cx.notify();
