@@ -5158,44 +5158,38 @@ mod save_as_optimize_tests {
     use crate::jobs::HostTier;
 
     #[test]
-    fn save_as_optimization_policy_matches_stable_on_and_off() {
+    fn smaller_copy_is_opt_in_and_skips_large_files_on_slow_hosts() {
         let min = LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES;
-        // Setting ON forces lossless optimization regardless of size or host tier.
-        assert!(should_optimize_save_as(true, HostTier::Low, 1024, min));
-        assert!(should_optimize_save_as(true, HostTier::High, 1024, min));
-
-        // Setting OFF still runs for large PDFs on non-Low hosts, and skips on Low or small files.
-        assert!(!should_optimize_save_as(false, HostTier::Low, min * 2, min));
-        assert!(!should_optimize_save_as(
-            false,
-            HostTier::Medium,
-            min - 1,
-            min
-        ));
-        assert!(should_optimize_save_as(false, HostTier::Medium, min, min));
-        assert!(should_optimize_save_as(false, HostTier::High, min * 2, min));
+        for tier in [HostTier::Low, HostTier::Medium, HostTier::High] {
+            assert!(!should_optimize_save_as(false, tier, min * 2, min));
+            assert!(should_optimize_save_as(true, tier, min - 1, min));
+            assert_eq!(
+                should_optimize_save_as(true, tier, min, min),
+                tier != HostTier::Low
+            );
+        }
     }
 
     #[test]
-    fn save_as_conformance_preflight_skips_signed_encrypted_xfa_and_pdfa() {
-        assert!(conformance_allows_lossless_save_as(&json!({
-            "isSigned": false,
-            "isEncrypted": false,
-            "hasXfa": false,
-            "pdfaLevel": null
-        })));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"isSigned": true})
-        ));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"isEncrypted": true})
-        ));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"hasXfa": true})
-        ));
-        assert!(!conformance_allows_lossless_save_as(
-            &json!({"pdfaLevel": "PDF/A-2b"})
-        ));
+    fn smaller_copy_needs_positive_evidence_that_the_pdf_is_plain() {
+        let facts = json!({
+            "isSigned": false, "isEncrypted": false, "hasXfa": false,
+            "hasAcroForm": false, "hasAcroFormFields": false,
+            "pdfaLevel": null, "pdfaMetadataReason": "absent"
+        });
+        assert!(conformance_allows_lossless_save_as(&facts));
+        for (key, value) in facts.as_object().unwrap() {
+            let mut incomplete = facts.clone();
+            incomplete.as_object_mut().unwrap().remove(key);
+            assert!(!conformance_allows_lossless_save_as(&incomplete), "{key}");
+            let mut excluded = facts.clone();
+            excluded[key] = if value.is_boolean() {
+                json!(true)
+            } else {
+                json!("PDF/A-2b")
+            };
+            assert!(!conformance_allows_lossless_save_as(&excluded), "{key}");
+        }
     }
 
     #[test]
