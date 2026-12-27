@@ -1286,11 +1286,14 @@ mod tests {
                 sidebar.focuses.scroll.offset().y
             })
         };
-        // Measure both neighborhoods before comparing display scales.
-        select(3000, cx);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        select(0, cx);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // Every hit in this fixture has identical text. Hold its measured
+        // height constant so lazy measurement cannot mask a scale change.
+        view.update(cx, |viewer, _| {
+            let found = viewer.found_mut().unwrap();
+            let lines = found.excerpt_lines[0];
+            assert!(lines > 0);
+            found.excerpt_lines.fill(lines);
+        });
         let own = select(3000, cx);
         assert!(own < px(-1000.));
         select(0, cx);
