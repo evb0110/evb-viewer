@@ -543,14 +543,7 @@ impl Viewer {
             }),
             plain(reader(Command::SaveAs), "toolbar.saveAs"),
         ]);
-        let djvu_convert = if !focus.pdf {
-            set(vec![icon(
-                plain(Action::ConvertDjvu, "menu.convertToPdf"),
-                "ph:arrows-clockwise",
-            )])
-        } else {
-            Vec::new()
-        };
+        let djvu_convert = set(vec![plain(Action::ExportPdf, "print.exportPdf")]);
         let sidebar = set(vec![check(
             reader(Command::ToggleSidebar),
             if compact {

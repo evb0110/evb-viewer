@@ -11,6 +11,8 @@ pub(super) struct ExportPlan {
     pub(super) preview_page: Option<u32>,
     #[serde(default)]
     pub(super) render_preview: bool,
+    /// The PDF contains just the resolved group of an already selected book.
+    pub(super) preview_count: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +38,11 @@ pub(super) enum Target {
 
 impl ExportPlan {
     pub(super) fn validate(&self, total: usize) -> Result<()> {
+        if self.preview_count.is_some()
+            && (!self.render_preview || !matches!(self.choice, Choice::All))
+        {
+            return Err("Expected a local preview group".into());
+        }
         if self.render_preview && self.preview_page.is_none() {
             return Err("Rendered preview requires an output page".into());
         }
@@ -55,12 +62,12 @@ impl ExportPlan {
         }
         match self.target {
             Target::Natural if self.orientation != PrintOrientation::Auto => {
-                return Err("Natural size requires auto orientation".into())
+                return Err("Natural size requires auto orientation".into());
             }
             Target::Fixed { width, height }
                 if !(width > 0. && width <= height && height.is_finite()) =>
             {
-                return Err("Expected positive portrait paper dimensions".into())
+                return Err("Expected positive portrait paper dimensions".into());
             }
             _ => (),
         }
@@ -69,7 +76,8 @@ impl ExportPlan {
 
     pub(super) fn groups(&self, total: usize) -> Groups {
         Groups::new(
-            self.choice.count(total),
+            self.preview_count
+                .map_or_else(|| self.choice.count(total), |n| n as usize),
             self.view_mode,
             matches!(self.direction, Direction::Rtl),
         )

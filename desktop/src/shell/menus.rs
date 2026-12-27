@@ -139,6 +139,12 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         );
         file_items.push(MenuItem::separator());
     }
+    if open {
+        file_items.push(
+            MenuItem::action(label("print.exportPdf"), commands::ExportPdf)
+                .disabled(!enabled(Action::ExportPdf)),
+        );
+    }
     if focus.pdf {
         let export_label = if focus.exporting_docx {
             label("toolbar.cancelDocxExport")
@@ -159,12 +165,6 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
                     .disabled(!enabled(Action::ExportTiff)),
             ]),
         ));
-        if !focus.pdf {
-            file_items.push(
-                MenuItem::action(label("menu.convertToPdf"), commands::ConvertDjvu)
-                    .disabled(!enabled(Action::ConvertDjvu)),
-            );
-        }
     }
     file_items.push(
         MenuItem::action(label("menu.combineFiles"), commands::CombineFiles)

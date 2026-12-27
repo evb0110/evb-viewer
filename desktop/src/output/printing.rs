@@ -138,7 +138,7 @@ impl Prepared {
 }
 
 impl Print {
-    fn payload(self) -> String {
+    fn names(self) -> (&'static str, &'static str) {
         let layout = match self.layout {
             ViewMode::Single => "single",
             ViewMode::Facing => "facing",
@@ -149,6 +149,10 @@ impl Print {
             Orientation::Portrait => "portrait",
             Orientation::Landscape => "landscape",
         };
+        (layout, orientation)
+    }
+    fn payload(self) -> String {
+        let (layout, orientation) = self.names();
         format!("{layout} {orientation}")
     }
 
@@ -195,6 +199,162 @@ impl Export {
             return Err(Error::new("pages", "Incomplete PDF selection"));
         }
         Ok(Pdf::Generated(output))
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct PdfLayout {
+    pub print: Print,
+    pub rtl: bool,
+    pub paper: usize,
+    pub marks: bool,
+}
+
+impl PdfLayout {
+    pub fn imposed(self) -> bool {
+        self.print.layout != ViewMode::Single || self.paper != 0
+    }
+    fn payload(self) -> Value {
+        let (mode, orientation) = self.print.names();
+        let target = match self.paper {
+            0 => json!("natural"),
+            n => {
+                let (w, h) = [
+                    (210. * 72. / 25.4, 297. * 72. / 25.4),
+                    (297. * 72. / 25.4, 420. * 72. / 25.4),
+                    (612., 792.),
+                    (792., 1224.),
+                ][n - 1];
+                json!({"fixed":{"width":w,"height":h}})
+            }
+        };
+        json!({"choice":"all","viewMode":mode,"direction":if self.rtl{"rtl"}else{"ltr"},"orientation":orientation,"target":target})
+    }
+}
+
+impl Export {
+    pub fn preview_pdf(
+        mut self,
+        source: &Source,
+        layout: PdfLayout,
+        number: u32,
+        stop: &Stop,
+    ) -> Result<(u32, Vec<u32>, image::RgbaImage), Error> {
+        let count = self.pages.len();
+        let job = json!({"kind":"pdf-operation","options":{"operation":"printLayoutFile","payload":{
+            "resolveCount":count,"viewMode":layout.print.names().0,"number":number}}});
+        let result = engine::run_cancellable(
+            &[&source.grant.path],
+            &engine::Scratch::create()?,
+            job,
+            &|| stop.stopped(),
+            |_, _| {},
+        )?;
+        let invalid = || Error::new("preview", "Invalid page plan");
+        let total = result.report["pageCount"]
+            .as_u64()
+            .filter(|n| *n >= number as u64 && *n <= count as u64)
+            .ok_or_else(invalid)? as u32;
+        let slots: Vec<u32> =
+            serde_json::from_value(result.report["data"].clone()).map_err(|_| invalid())?;
+        if !(1..=2).contains(&slots.len()) {
+            return Err(invalid());
+        }
+        self.pages = slots
+            .iter()
+            .map(|n| {
+                self.pages
+                    .get(n.wrapping_sub(1) as usize)
+                    .copied()
+                    .ok_or_else(invalid)
+            })
+            .collect::<Result<_, _>>()?;
+        let pdf = self.selected_pdf(source, stop, &mut |_, _| {})?;
+        if !layout.imposed() && !layout.marks {
+            let sizes = engine::read_page_sizes_cancellable(pdf.path(), &|| stop.stopped())?;
+            let page = sizes.pages.first().ok_or_else(invalid)?;
+            let raster = crate::pilot_edit::optimize::render_preview(pdf.path(), 1, page, &|| {
+                stop.stopped()
+            })?;
+            if raster.partial {
+                return Err(invalid());
+            }
+            return Ok((total, self.pages, raster.image));
+        }
+        let mut plan = layout.payload();
+        plan["previewCount"] = count.into();
+        plan["previewPage"] = number.into();
+        plan["renderPreview"] = true.into();
+        let (_, preview) = pdf.compose(source, &self.pages, plan, stop, &mut |_, _| {})?;
+        let (sheet, image) = preview.ok_or_else(invalid)?;
+        if sheet.output_count != total {
+            return Err(invalid());
+        }
+        Ok((
+            total,
+            sheet
+                .placements
+                .iter()
+                .map(|p| self.pages[p.page as usize - 1])
+                .collect(),
+            image,
+        ))
+    }
+
+    pub fn prepare_layout(
+        &self,
+        layout: PdfLayout,
+        source: &Source,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<Prepared, Error> {
+        let pdf = self.selected_pdf(source, stop, progress)?;
+        let payload = if layout.imposed() || layout.marks {
+            layout.payload()
+        } else {
+            json!("single auto")
+        };
+        let (mut prepared, _) = pdf.compose(source, &self.pages, payload, stop, progress)?;
+        prepared.layout = true;
+        if prepared.omitted > 0 {
+            return Err(Error::new(
+                "omitted",
+                prepared.warnings.first().map_or(0, |w| w.page),
+            ));
+        }
+        Ok(prepared)
+    }
+
+    pub(super) fn save_layout(
+        &self,
+        layout: PdfLayout,
+        source: &Source,
+        copy: super::pdf_copy::PdfCopy,
+        stop: &Stop,
+        strings: &crate::shell::catalog::Strings,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> super::Outcome {
+        let result = (|| {
+            let pdf = if layout.imposed() || layout.marks {
+                self.prepare_layout(layout, source, stop, progress)?.pdf
+            } else {
+                self.selected_pdf(source, stop, progress)?
+            };
+            copy.write_unless(stop, pdf.path(), strings)
+        })();
+        match result {
+            Ok(file) => super::Outcome::Saved {
+                paths: vec![file.path],
+                text_lost: vec![],
+                dpi_clamped: None,
+            },
+            Err(e) if e.code == "cancelled" => super::Outcome::Cancelled,
+            Err(e) => super::Outcome::Warning(super::OutputNotice::plain(if e.code == "omitted" {
+                strings.text("print.missing").replace("{page}", &e.message)
+            } else {
+                e.message
+            })),
+        }
     }
 }
 

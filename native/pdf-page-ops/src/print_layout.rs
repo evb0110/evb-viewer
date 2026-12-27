@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog::{merge_optional_content, OptionalContentMode, OptionalContentSource};
+use crate::catalog::{OptionalContentMode, OptionalContentSource, merge_optional_content};
 use crate::split_pages::PdfMatrix;
 use serde::Serialize;
 #[path = "print_plan.rs"]
@@ -997,6 +997,18 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
         if !pages.is_empty() {
             return Err("Export choice cannot be combined with legacy pages".into());
         }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Lookup {
+            resolve_count: u32,
+            view_mode: PrintViewMode,
+            number: u32,
+        }
+        if let Ok(lookup) = serde_json::from_str::<Lookup>(options) {
+            let groups = Groups::new(lookup.resolve_count as usize, lookup.view_mode, false);
+            let group = groups.resolve(lookup.number, &Choice::All)?;
+            return Ok((groups.len as u32, false, serde_json::to_vec(&group.pages)?));
+        }
         let plan: ExportPlan = serde_json::from_str(options)?;
         let (count, data) = compose(
             source,
@@ -1123,10 +1135,20 @@ fn build_print_layout_with_spellings(
     if groups.len == 0 {
         return Err("PDF print layout produced no pages".into());
     }
-    let preview = export
+    let mut preview = export
         .and_then(|p| p.preview_page)
         .map(|n| groups.resolve(n, choice).map(|group| (n, group)))
         .transpose()?;
+    if export.is_some_and(|plan| plan.preview_count.is_some()) {
+        let (_, group) = preview.as_mut().ok_or("Missing preview page")?;
+        if group.pages.len() != page_ids.len() {
+            return Err("Incomplete preview group".into());
+        }
+        let first = *group.pages.iter().min().ok_or("Empty preview")?;
+        for page in &mut group.pages {
+            *page = *page - first + 1;
+        }
+    }
     let mut placed = Vec::with_capacity(preview.as_ref().map_or_else(
         || choice.count(page_ids.len()),
         |(_, group)| group.pages.len(),
@@ -1829,7 +1851,9 @@ mod tests {
         assert!(text_content.contains(
             "/ActualText <FEFF0046006F0072006500690067006E002000460072006500650054006500780074>"
         ));
-        assert!(text_content.contains("/ActualText <FEFF041F044004380432043504420020043C04380440>"));
+        assert!(
+            text_content.contains("/ActualText <FEFF041F044004380432043504420020043C04380440>")
+        );
         assert!(sheet.get(b"Annots").is_err());
     }
 
@@ -1917,9 +1941,11 @@ mod tests {
     #[test]
     fn optional_page_annots_reader_handles_missing_null_dangling_and_propagates_errors() {
         let missing = Dictionary::new();
-        assert!(read_optional_page_annots_with(&missing, |_| unreachable!())
-            .unwrap()
-            .is_none());
+        assert!(
+            read_optional_page_annots_with(&missing, |_| unreachable!())
+                .unwrap()
+                .is_none()
+        );
 
         let direct_null = dictionary! { "Annots" => Object::Null };
         assert!(

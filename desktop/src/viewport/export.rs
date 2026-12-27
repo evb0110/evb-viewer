@@ -1158,6 +1158,17 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.choose_layout(request, None, generation, window, cx)
+    }
+
+    pub(super) fn choose_layout(
+        &mut self,
+        request: output::Export,
+        layout: Option<output::PdfLayout>,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.targets_current(generation, cx) {
             return;
         }
@@ -1171,6 +1182,11 @@ impl Viewer {
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy();
+        let stem = if layout.is_some() {
+            format!("{stem} - PDF")
+        } else {
+            stem.into_owned()
+        };
         let suffix = request.format.suffix();
         let name = crate::store::publication::name_with_suffix(&format!("{stem}.{suffix}"), "")
             .unwrap_or_else(|_| format!("document.{suffix}"));
@@ -1187,10 +1203,17 @@ impl Viewer {
                 Ok(Ok(Some(path))) => {
                     // The drive can take its time to tell what is there.
                     let chosen = files::run(path.clone(), cx.background_executor(), move || {
-                        let chosen = request.choose(&source, &path, &strings);
-                        let chosen = chosen.and_then(|chosen| {
-                            output::in_time(&path, closed, &strings).map(|()| chosen)
-                        });
+                        let chosen = if let Some(layout) = layout {
+                            source
+                                .choose_copy(closed, path, &strings)
+                                .map(|copy| output::Chosen::Layout(copy, layout))
+                                .map_err(|e| output::OutputNotice::diagnostic(e.message.clone(), e))
+                        } else {
+                            let chosen = request.choose(&source, &path, &strings);
+                            chosen.and_then(|chosen| {
+                                output::in_time(&path, closed, &strings).map(|()| chosen)
+                            })
+                        };
                         (chosen, source, request)
                     });
                     let (chosen, source, request) = chosen.await;
@@ -1215,6 +1238,9 @@ impl Viewer {
                         // reader has moved elsewhere while choosing.
                         if request.format == output::Format::Pdf && window.focused(cx) == previous {
                             window.focus(&viewer.focus, cx);
+                        }
+                        if layout.is_some() {
+                            viewer.dismiss(window, cx);
                         }
                         viewer.run_output(source, request, chosen, cx);
                     }
@@ -1259,6 +1285,7 @@ impl Viewer {
                 source.destination.clone(),
                 cx.background_executor(),
                 move || {
+                    let open_conversion = !matches!(&chosen, Ok(output::Chosen::Layout(..)));
                     let result = match chosen {
                         Ok(chosen) => {
                             request.run(&source, chosen, &stop, &strings, &mut |done, total| {
@@ -1269,7 +1296,9 @@ impl Viewer {
                     };
                     drop(tx);
                     let opened = match &result {
-                        output::Outcome::Saved { paths, .. } if format == output::Format::Pdf => {
+                        output::Outcome::Saved { paths, .. }
+                            if format == output::Format::Pdf && open_conversion =>
+                        {
                             Some(
                                 super::Opened::open(paths[0].clone(), None, readers, None)
                                     .map_err(|_| paths[0].clone()),
@@ -1401,7 +1430,7 @@ impl Viewer {
         );
     }
 
-    fn prepare_print(
+    pub(super) fn prepare_print(
         &mut self,
         pages: Vec<u32>,
         generation: u64,
@@ -1571,6 +1600,9 @@ impl Viewer {
         let strings = &cx.global::<Settings>().active.strings;
         let message = match error.code.as_str() {
             "no-service" => strings.text("print.noService").to_owned(),
+            "omitted" => strings
+                .text("print.missing")
+                .replace("{page}", &error.message),
             "denied" => strings.text("print.denied").to_owned(),
             _ => strings.text("print.failed").to_owned(),
         };

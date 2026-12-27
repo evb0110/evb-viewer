@@ -1593,6 +1593,18 @@ export default {
         pageInteractionFailed: 'Links und Annotationsfunktionen auf Seite {page} konnten nicht geladen werden.',
     },
     print: {
+        exportPdf: 'PDF exportieren…',
+        printLayout: 'Dieses Layout drucken…',
+        ownSize: 'Originalgröße',
+        size: 'Seitengröße',
+        editable: 'Bearbeitbar lassen',
+        printable: 'Druckbare Markierungen und Feldwerte verwenden',
+        layers: 'Für Ebenen gelten die Druckeinstellungen. Verborgene Inhalte können erhalten bleiben.',
+        cover: 'Die erste ausgewählte Seite steht allein.',
+        missing:
+            'Auf Seite {page} kann ein Feld oder eine Markierung nicht angezeigt werden. Lassen Sie die Datei bearbeitbar oder wählen Sie andere Seiten.',
+        allHint: 'Wählen Sie alle Seiten und eine Seite pro Blatt.',
+        sourcePages: 'Quellseiten',
         title: 'Drucken',
         dialogDescription:
             'Wählen Sie aus, welche Seiten und welches Layout gedruckt werden sollen, bevor der Systemdruckdialog geöffnet wird.',

@@ -11,7 +11,7 @@ mod printing;
 mod publication;
 #[cfg(test)]
 pub use printing::Warning;
-pub use printing::{Orientation, Prepared, Print};
+pub use printing::{Orientation, PdfLayout, Prepared, Print};
 #[cfg(test)]
 pub(crate) use publication::tests::{Cut, Interrupted};
 pub(crate) use publication::{Recovered, recover};
@@ -218,9 +218,9 @@ pub struct Export {
 }
 
 /// The file an `Export` may write, and the format its extension names.
-pub struct Chosen {
-    destination: Destination,
-    format: Format,
+pub enum Chosen {
+    File(Destination, Format),
+    Layout(pdf_copy::PdfCopy, PdfLayout),
 }
 
 pub enum Outcome {
@@ -417,10 +417,7 @@ impl Export {
             )
         })?;
         Destination::select(path, &source.protected(), source.store.root())
-            .map(|destination| Chosen {
-                destination,
-                format,
-            })
+            .map(|destination| Chosen::File(destination, format))
             .map_err(|error| OutputNotice::selection_failure(path, error, strings))
     }
 
@@ -453,10 +450,12 @@ impl Export {
         strings: &Strings,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Outcome {
-        let Chosen {
-            destination,
-            format,
-        } = chosen;
+        let (destination, format) = match chosen {
+            Chosen::File(destination, format) => (destination, format),
+            Chosen::Layout(copy, layout) => {
+                return self.save_layout(layout, source, copy, stop, strings, progress);
+            }
+        };
         let prepared = (|| -> Result<_, Error> {
             let djvu = source.components.is_some();
             if !valid_pages(&self.pages, source.total) || (format == Format::Pdf && !djvu) {

@@ -254,7 +254,7 @@ fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
-fn image_of(rgba: image::RgbaImage) -> Arc<RenderImage> {
+pub(super) fn image_of(rgba: image::RgbaImage) -> Arc<RenderImage> {
     let mut rgba = rgba;
     super::super::rgba_to_bgra(&mut rgba);
     Arc::new(RenderImage::new([image::Frame::new(rgba)]))

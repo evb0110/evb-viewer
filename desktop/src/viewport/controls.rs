@@ -3038,7 +3038,7 @@ impl Viewer {
                 }
             }
             Reader(CaptureRegion) => self.arm_capture(window, cx),
-            Reader(Print) | ExportImages | ExportTiff | ConvertDjvu => {
+            Reader(Print) | ExportPdf | ExportImages | ExportTiff | ConvertDjvu => {
                 self.open_output_on(action, pages, window, cx)
             }
             Reader(PrintCurrentPage) => self.start_print(

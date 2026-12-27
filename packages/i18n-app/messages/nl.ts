@@ -1586,6 +1586,17 @@ export default {
         pageInteractionFailed: 'Links en interacties met annotaties op pagina {page} konden niet worden geladen.',
     },
     print: {
+        exportPdf: 'PDF exporteren…',
+        printLayout: 'Deze indeling afdrukken…',
+        ownSize: 'Oorspronkelijk formaat',
+        size: 'Paginaformaat',
+        editable: 'Bewerkbaar houden',
+        printable: 'Afdrukbare markeringen en veldwaarden gebruiken',
+        layers: 'Lagen volgen de afdrukinstellingen. Verborgen inhoud kan behouden blijven.',
+        cover: 'De eerste gekozen pagina staat apart.',
+        missing: 'Een veld of markering op pagina {page} kan niet worden weergegeven. Houd de PDF bewerkbaar of kies andere pagina’s.',
+        allHint: 'Selecteer alle pagina’s en één pagina per vel.',
+        sourcePages: 'Bronpagina’s',
         title: 'Afdrukken',
         dialogDescription:
             'Kies welke pagina’s en welke indeling worden afgedrukt voordat het systeemvenster voor afdrukken wordt geopend.',

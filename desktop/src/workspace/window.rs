@@ -6761,6 +6761,7 @@ impl Render for WorkspaceWindow {
             commands::Print => Action::Reader(Command::Print),
             commands::PrintCurrentPage => Action::Reader(Command::PrintCurrentPage),
             commands::ExportDocx => Action::Reader(Command::ExportDocx),
+            commands::ExportPdf => Action::ExportPdf,
             commands::ExportImages => Action::ExportImages,
             commands::ExportTiff => Action::ExportTiff,
             commands::ConvertDjvu => Action::ConvertDjvu,

@@ -45,6 +45,7 @@ actions!(
         Print,
         PrintCurrentPage,
         ExportDocx,
+        ExportPdf,
         ExportImages,
         ExportTiff,
         ConvertDjvu,
@@ -188,6 +189,7 @@ pub enum Action {
     RotatePagesCounterclockwise,
     DeletePages,
     ExtractPages,
+    ExportPdf,
     ExportImages,
     ExportTiff,
     ConvertDjvu,
@@ -420,6 +422,7 @@ impl Action {
                 "ph:arrow-counter-clockwise",
             ),
             Self::DeletePages => ("delete-pages", "pageOps.deletePages", "ph:trash"),
+            Self::ExportPdf => ("export-pdf", "print.exportPdf", "ph:file-pdf"),
             Self::ExportImages => ("export-images", "menu.exportImages", "ph:images"),
             Self::ExportTiff => (
                 "export-multi-page-tiff",
@@ -712,6 +715,7 @@ impl Action {
                 | RotatePagesCounterclockwise
                 | DeletePages
                 | ExtractPages
+                | ExportPdf
                 | ExportImages
                 | ExportTiff
                 | ConvertDjvu
@@ -883,7 +887,11 @@ impl Action {
                 focus.pdf,
                 !composing && !focus.saving && (!focus.exporting || focus.exporting_docx),
             ),
-            Reader(Print | PrintCurrentPage) | ExportImages | ExportTiff | ConvertDjvu => (
+            Reader(Print | PrintCurrentPage)
+            | ExportPdf
+            | ExportImages
+            | ExportTiff
+            | ConvertDjvu => (
                 open && (self != ConvertDjvu || !focus.pdf),
                 !composing && !focus.exporting && !focus.saving,
             ),
@@ -990,6 +998,7 @@ impl Action {
             Self::RotatePagesCounterclockwise => Box::new(RotatePagesCounterclockwise),
             Self::DeletePages => Box::new(DeletePages),
             Self::ExtractPages => Box::new(ExtractPages),
+            Self::ExportPdf => Box::new(ExportPdf),
             Self::ExportImages => Box::new(ExportImages),
             Self::ExportTiff => Box::new(ExportTiff),
             Self::ConvertDjvu => Box::new(ConvertDjvu),
@@ -1168,6 +1177,8 @@ impl Action {
             Some(Self::DeletePages)
         } else if any.is::<ExtractPages>() {
             Some(Self::ExtractPages)
+        } else if any.is::<ExportPdf>() {
+            Some(Self::ExportPdf)
         } else if any.is::<ExportImages>() {
             Some(Self::ExportImages)
         } else if any.is::<ExportTiff>() {
@@ -1712,6 +1723,7 @@ mod tests {
             Reader(OptimizePdfForInteraction),
             Reader(Print),
             Reader(PrintCurrentPage),
+            ExportPdf,
             ExportImages,
             ExportTiff,
             Reader(ExportDocx),
@@ -2218,6 +2230,7 @@ mod tests {
             RotatePagesCounterclockwise,
             DeletePages,
             ExtractPages,
+            ExportPdf,
             ExportImages,
             ExportTiff,
             ConvertDjvu,
@@ -2293,6 +2306,7 @@ mod tests {
                 | RotatePagesCounterclockwise
                 | DeletePages
                 | ExtractPages
+                | ExportPdf
                 | ExportImages
                 | ExportTiff
                 | ConvertDjvu
