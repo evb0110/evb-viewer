@@ -1626,6 +1626,7 @@ export default {
         preparing: 'Preparando impressão...',
         waitingForSystem: 'Aguardando o serviço de impressão…',
         submitted: 'Trabalho de impressão enviado.',
+        reducedResolution: 'Folhas com resolução reduzida: {count}. Resolução mínima: {dpi} dpi.',
         unconfirmed: 'O serviço de impressão não confirmou o recebimento do trabalho. Confira a fila antes de tentar de novo.',
         cancelled: 'Impressão cancelada.',
         noService: 'Nenhuma caixa de diálogo de impressão ou impressora disponível.',
