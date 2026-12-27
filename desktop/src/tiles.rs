@@ -398,9 +398,12 @@ pub struct Tiles<I> {
     base_plan: Vec<TileKey>,
     /// Failed optional work must not repeatedly ask or refuse the real page.
     base_failures: std::collections::HashSet<TileKey>,
-    /// Paged mode reserves up to two complete adjacent rows (`2x` viewport, 64 MiB cap)
-    /// atomically; continuous mode keeps leading-edge read-ahead within `48 MiB`.
-    two_neighbour_ahead: bool,
+    /// Paged read-ahead mode: `None` in continuous mode; `Some(Some(len))` when
+    /// the caller carries the exact coming-row tile boundary `ahead[..len]` so
+    /// a cover-to-spread or spread-to-single transition reserves the whole
+    /// coming row atomically as one group; `Some(None)` in unit tests that
+    /// group by raster.
+    paged_ahead: Option<Option<usize>>,
     frame: u64,
     pub counts: Counts,
 }
@@ -424,7 +427,7 @@ impl<I> Default for Tiles<I> {
             ahead: Vec::new(),
             base_plan: Vec::new(),
             base_failures: Default::default(),
-            two_neighbour_ahead: false,
+            paged_ahead: None,
             frame: 1,
             counts: Counts::default(),
         }
@@ -432,10 +435,16 @@ impl<I> Default for Tiles<I> {
 }
 
 impl<I> Tiles<I> {
-    /// Configures whether read-ahead reserves up to two complete neighbour pages
-    /// atomically (paged mode) or uses continuous-mode leading-edge admission.
+    /// Configures paged read-ahead with the exact tile count of the coming row
+    /// (`Some(primary_len)`), or continuous-mode leading-edge admission (`None`).
+    pub fn set_paged_ahead(&mut self, primary_len: Option<usize>) {
+        self.paged_ahead = primary_len.map(Some);
+    }
+
+    /// Configures paged mode in unit tests that group `ahead` by page raster.
+    #[cfg(test)]
     pub fn set_two_neighbour_ahead(&mut self, enabled: bool) {
-        self.two_neighbour_ahead = enabled;
+        self.paged_ahead = enabled.then_some(None);
     }
     /// Sets the tiles the viewport wants, most urgent first. Tiles already
     /// held are reused, others are reserved while the ledger has room,
@@ -489,7 +498,14 @@ impl<I> Tiles<I> {
     ) {
         self.replan = false;
         self.ahead_deferred = false;
+        let mut primary_len = self.paged_ahead.flatten().map(|n| n.min(ahead.len()));
         if !self.refusals.is_empty() {
+            if let Some(len) = &mut primary_len {
+                *len = ahead[..*len]
+                    .iter()
+                    .filter(|key| !self.refused(key))
+                    .count();
+            }
             for keys in [
                 &mut wanted,
                 &mut rail_visible,
@@ -679,15 +695,23 @@ impl<I> Tiles<I> {
             let needed = key.bytes().saturating_mul(2).saturating_add(visible_gpu);
             self.shed(needed, &wanted, true, ledger);
             if !Self::base_fits(needed, ledger) {
-                let primary_ahead = self.two_neighbour_ahead.then(|| ahead.first()).flatten();
                 let speculative: Vec<_> = self
                     .entries
                     .iter()
                     .filter(|(entry_key, entry)| {
+                        let protects_primary = match self.paged_ahead {
+                            Some(Some(_)) => {
+                                primary_len.is_some_and(|len| ahead[..len].contains(*entry_key))
+                            }
+                            Some(None) => ahead
+                                .first()
+                                .is_some_and(|first| entry_key.same_raster(first)),
+                            None => false,
+                        };
                         entry.ahead
                             && !entry.base
                             && matches!(entry.state, State::Reserved)
-                            && !primary_ahead.is_some_and(|first| entry_key.same_raster(first))
+                            && !protects_primary
                     })
                     .map(|(key, _)| key.clone())
                     .collect();
@@ -816,8 +840,8 @@ impl<I> Tiles<I> {
             true,
             ledger,
         );
-        if self.two_neighbour_ahead {
-            self.plan_paged_ahead(&viewport_plan, &ahead, visible_gpu, ledger);
+        if self.paged_ahead.is_some() {
+            self.plan_paged_ahead(&viewport_plan, &ahead, primary_len, visible_gpu, ledger);
         } else {
             let ahead_cap_cpu = headroom_cpu
                 .saturating_mul(ledger.policy().read_ahead_views() as u64)
@@ -861,34 +885,40 @@ impl<I> Tiles<I> {
         self.ahead = ahead;
     }
 
-    /// Paged mode: admit read-ahead whole-page atomically in strict direction
-    /// order. The coming view is always first when the window share allows it;
-    /// underlays do not count against this cap, and behind/underlay entries
-    /// give way instead of blocking the next page.
+    /// Paged mode: admit read-ahead whole-row atomically in strict direction
+    /// order. The coming view is always one primary group when the window share
+    /// allows it; underlays do not count against this cap, and behind/underlay
+    /// entries give way instead of blocking the coming row.
     fn plan_paged_ahead(
         &mut self,
         viewport_plan: &[TileKey],
         ahead: &[TileKey],
+        primary_len: Option<usize>,
         visible_gpu: u64,
         ledger: &mut Ledger,
     ) {
         let viewport_cpu: u64 = viewport_plan.iter().map(TileKey::bytes).sum();
-        let ahead_views = ledger.policy().read_ahead_views() as u64;
+        let ahead_views = ledger.policy().read_ahead_views();
         let ahead_cap_cpu = viewport_cpu
-            .saturating_mul(ahead_views)
+            .saturating_mul(ahead_views as u64)
             .saturating_add(viewport_cpu / 4);
-        let primary_groups = viewport_plan
-            .iter()
-            .enumerate()
-            .filter(|(i, k)| !viewport_plan[..*i].iter().any(|seen| seen.same_raster(k)))
-            .count()
-            .max(1);
-        let mut groups: Vec<Vec<&TileKey>> = Vec::new();
-        for key in ahead {
-            if let Some(group) = groups.iter_mut().find(|g| g[0].same_raster(key)) {
-                group.push(key);
-            } else {
-                groups.push(vec![key]);
+        let mut groups: Vec<(Vec<&TileKey>, bool)> = Vec::new();
+        if let Some(len) = primary_len {
+            let len = len.min(ahead.len());
+            if len > 0 {
+                groups.push((ahead[..len].iter().collect(), true));
+            }
+            if len < ahead.len() {
+                groups.push((ahead[len..].iter().collect(), false));
+            }
+        } else {
+            for key in ahead {
+                if let Some((group, _)) = groups.iter_mut().find(|(g, _)| g[0].same_raster(key)) {
+                    group.push(key);
+                } else {
+                    let is_primary = groups.is_empty();
+                    groups.push((vec![key], is_primary));
+                }
             }
         }
         let pending_gpu = |tiles: &Self, keys: &[&TileKey]| -> u64 {
@@ -898,11 +928,11 @@ impl<I> Tiles<I> {
                 .sum()
         };
         let (mut admitted_cpu, mut admitted_gpu, mut admitted_groups) = (0u64, 0u64, 0usize);
-        for (group_index, group) in groups.iter().enumerate() {
-            if ahead_views == 0 {
+        for (group, is_primary) in &groups {
+            if admitted_groups >= ahead_views {
                 break;
             }
-            let is_primary = group_index < primary_groups;
+            let is_primary = *is_primary;
             let group_cpu: u64 = group.iter().map(|k| k.bytes()).sum();
             if !is_primary && admitted_cpu.saturating_add(group_cpu) > ahead_cap_cpu {
                 break;
@@ -924,7 +954,11 @@ impl<I> Tiles<I> {
                     .saturating_add(missing_combined);
                 let needed_now = |t: &Self| base_need.saturating_add(t.base_gpu_pending());
                 if is_primary && !Self::base_fits(needed_now(self), ledger) {
-                    for &key in groups.get(primary_groups..).unwrap_or(&[]).iter().flatten() {
+                    for &key in groups
+                        .iter()
+                        .filter(|(_, primary)| !*primary)
+                        .flat_map(|(keys, _)| keys.iter())
+                    {
                         if !viewport_plan.contains(key)
                             && let Some(entry) = self.entries.get_mut(key)
                         {
@@ -938,15 +972,7 @@ impl<I> Tiles<I> {
                     }
                     let needed = needed_now(self);
                     if !Self::base_fits(needed, ledger) {
-                        if group_index == 0 {
-                            self.shed(needed, viewport_plan, true, ledger);
-                        } else {
-                            let mut protected = viewport_plan.to_vec();
-                            protected.extend(
-                                groups[..group_index].iter().flatten().map(|k| (*k).clone()),
-                            );
-                            self.shed(needed, &protected, true, ledger);
-                        }
+                        self.shed(needed, viewport_plan, true, ledger);
                     }
                     if !Self::base_fits(needed_now(self), ledger) {
                         let drop_painted = self.all_ready(viewport_plan);
@@ -1010,7 +1036,10 @@ impl<I> Tiles<I> {
             admitted_gpu = admitted_gpu.saturating_add(pending_gpu(self, group));
             admitted_groups += 1;
         }
-        for &key in groups[admitted_groups..].iter().flatten() {
+        for &key in groups[admitted_groups..]
+            .iter()
+            .flat_map(|(keys, _)| keys.iter())
+        {
             if !viewport_plan.contains(key)
                 && let Some(entry) = self.entries.get_mut(key)
             {
@@ -1318,9 +1347,11 @@ impl<I> Tiles<I> {
         }
     }
 
-    /// The next visible viewport tile request to send, if the policy allows one more in flight.
+    /// The next visible viewport tile request to send, if the policy allows one more
+    /// wanted visible tile in flight. Abandoned tiles stay in `in_flight` with their
+    /// memory leases charged until their reply arrives, without blocking visible work.
     pub fn next_visible_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
-        if self.in_flight.len() >= ledger.policy().in_flight {
+        if self.visible_in_flight_len() >= ledger.policy().in_flight {
             return None;
         }
         let key = self.plan[..self.viewport_plan_len]
@@ -1642,6 +1673,41 @@ impl<I> Tiles<I> {
         self.replan
     }
 
+    /// Invalidates the current plan immediately on a paged turn so stale
+    /// replies cannot dispatch work for the previous row before the next
+    /// `prepare()`, while preserving ready or in-flight tiles of `keep_pages`
+    /// and rail thumbnails. Returns the keys the reader should keep active.
+    pub fn invalidate_for_turn(
+        &mut self,
+        keep_pages: std::ops::RangeInclusive<u32>,
+        ledger: &mut Ledger,
+    ) -> Vec<TileKey> {
+        self.replan = true;
+        let mut retire_reserved = Vec::new();
+        let mut keep = Vec::new();
+        for (key, entry) in &mut self.entries {
+            if entry.thumbnail || keep_pages.contains(&key.page) {
+                if !self.refusals.contains_key(&key.page) {
+                    keep.push(key.clone());
+                }
+                continue;
+            }
+            entry.wanted = false;
+            entry.ahead = false;
+            match std::mem::replace(&mut entry.state, State::Reserved) {
+                State::Reserved => retire_reserved.push(key.clone()),
+                State::Visible(image) | State::UploadPending(image) => {
+                    entry.state = State::Retained(image);
+                }
+                other => entry.state = other,
+            }
+        }
+        for key in retire_reserved {
+            let _ = self.retire(&key, ledger);
+        }
+        keep
+    }
+
     /// Explicit Retry affects only this page, including its rail preview.
     pub fn retry_page(&mut self, page: u32) {
         self.refusals.remove(&page);
@@ -1704,16 +1770,20 @@ impl<I> Tiles<I> {
         cancelled: bool,
         ledger: &mut Ledger,
     ) -> Delivery {
-        // Retire older unwanted entries only within the lane that answered:
-        // visible viewport work may jump ahead of queued rail thumbnails, so a
-        // viewport reply must not prematurely evict a still-answering thumbnail.
+        // Retire older unwanted entries only within the lane that answered, and
+        // only on an engine reply (`!cancelled`): visible viewport work may jump
+        // ahead of queued rail thumbnails, and `Queue::withdraw` can cancel a
+        // newer pending request out of order while an older abandoned decode is
+        // still running in the engine and must keep its CPU lease.
         if self.in_flight.iter().any(|(_, sent)| *sent == generation) {
-            while self.in_flight.front().is_some_and(|(key, sent)| {
-                *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
-            }) {
-                let (key, _) = self.in_flight.pop_front().expect("front");
-                self.counts.stale += 1;
-                let _ = self.retire(&key, ledger);
+            if !cancelled {
+                while self.in_flight.front().is_some_and(|(key, sent)| {
+                    *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
+                }) {
+                    let (key, _) = self.in_flight.pop_front().expect("front");
+                    self.counts.stale += 1;
+                    let _ = self.retire(&key, ledger);
+                }
             }
             let position = self
                 .in_flight
@@ -1738,12 +1808,14 @@ impl<I> Tiles<I> {
         {
             return Delivery::Unexpected;
         }
-        while self.rail_in_flight.front().is_some_and(|(key, sent, _)| {
-            *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
-        }) {
-            let (key, _, _) = self.rail_in_flight.pop_front().expect("front");
-            self.counts.stale += 1;
-            let _ = self.retire(&key, ledger);
+        if !cancelled {
+            while self.rail_in_flight.front().is_some_and(|(key, sent, _)| {
+                *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
+            }) {
+                let (key, _, _) = self.rail_in_flight.pop_front().expect("front");
+                self.counts.stale += 1;
+                let _ = self.retire(&key, ledger);
+            }
         }
         let position = self
             .rail_in_flight
@@ -2886,16 +2958,29 @@ impl<I> Tiles<I> {
         })
     }
 
-    /// Requests in flight for tiles the view needs now, read-ahead and rail overscan aside.
-    pub fn wanted_in_flight(&self) -> usize {
+    /// Requests in flight for visible viewport tiles the view currently wants.
+    pub fn visible_in_flight_len(&self) -> usize {
         self.in_flight
             .iter()
-            .filter(|(key, _)| !self.entries.get(key).is_some_and(|entry| entry.ahead))
+            .filter(|(key, _)| {
+                self.entries
+                    .get(key)
+                    .is_some_and(|entry| entry.wanted && !entry.ahead)
+            })
             .count()
+    }
+
+    /// Requests in flight for tiles the view needs now, read-ahead and rail overscan aside.
+    pub fn wanted_in_flight(&self) -> usize {
+        self.visible_in_flight_len()
             + self
                 .rail_in_flight
                 .iter()
-                .filter(|(key, _, _)| !self.entries.get(key).is_some_and(|entry| entry.ahead))
+                .filter(|(key, _, _)| {
+                    self.entries
+                        .get(key)
+                        .is_some_and(|entry| entry.wanted && !entry.ahead)
+                })
                 .count()
     }
 
@@ -5347,6 +5432,146 @@ mod tests {
     }
 
     #[test]
+    fn paged_cover_to_spread_and_spread_to_single_last_page_reserve_coming_row_atomically() {
+        // 20 full 512x512 tiles per page = 20 MiB CPU / 40 MiB combined.
+        let page_tiles = |page: u32| -> Vec<TileKey> {
+            grid(2048, 2560, [0, 0, 2048, 2560], 512)
+                .into_iter()
+                .map(|rect| TileKey {
+                    document: 1,
+                    revision: Arc::from("r1"),
+                    appearance: 0,
+                    page,
+                    rotation: 0,
+                    scale: 2048,
+                    raster: (2048, 2560),
+                    rect,
+                })
+                .collect()
+        };
+        let p1 = page_tiles(1);
+        let p2 = page_tiles(2);
+        let p3 = page_tiles(3);
+        let p4 = page_tiles(4);
+        assert_eq!(p1.len(), 20);
+
+        // 1a. Single cover page -> coming 2-page spread on 4 GiB tier (192 MiB share,
+        // ahead_views == 1): viewport_cpu is only 20 MiB (ahead_cap_cpu = 25 MiB),
+        // yet the whole coming spread (p2 + p3 = 40 MiB CPU / 80 MiB combined) must
+        // be admitted together as one primary group inside 192 MiB.
+        let mut small = Ledger::new(Policy::for_memory(Some(4 * 1024 * 1024 * 1024)));
+        let mut tiles = Tiles::<u32>::default();
+        let mut spread_ahead = p2.clone();
+        spread_ahead.extend(p3.iter().cloned());
+        tiles.set_paged_ahead(Some(spread_ahead.len()));
+        tiles.plan_ahead(p1.clone(), spread_ahead.clone(), &mut small);
+        assert_eq!(
+            p2.iter().filter(|k| tiles.entries.contains_key(*k)).count(),
+            p2.len(),
+            "left page of coming spread after single cover must be admitted whole"
+        );
+        assert_eq!(
+            p3.iter().filter(|k| tiles.entries.contains_key(*k)).count(),
+            p3.len(),
+            "right page of coming spread after single cover must be admitted whole"
+        );
+        assert!(small.used() <= small.share());
+        tiles.close(&mut small);
+        tiles.frame_painted(&mut small);
+        tiles.frame_painted(&mut small);
+        assert!(small.is_empty());
+
+        // 1b. Cover -> coming 2-page spread when only half the spread fits in share
+        // (2 windows sharing 4 GiB pool -> 96 MiB share; cover=40 MiB, p2=40 MiB fits,
+        // p2+p3=80 MiB exceeds 96 MiB): must reserve atomically as one group (0 tiles,
+        // never half a spread).
+        let pool = crate::ledger::Pool::new(Policy::for_memory(Some(4 * 1024 * 1024 * 1024)));
+        let mut tight = pool.join();
+        let _other = pool.join();
+        assert_eq!(tight.share(), 96 << 20);
+        let mut tight_tiles = Tiles::<u32>::default();
+        tight_tiles.set_paged_ahead(Some(spread_ahead.len()));
+        tight_tiles.plan_ahead(p1.clone(), spread_ahead, &mut tight);
+        assert_eq!(
+            p2.iter()
+                .filter(|k| tight_tiles.entries.contains_key(*k))
+                .count(),
+            0,
+            "must not admit left half of a coming spread when the full spread does not fit"
+        );
+        assert_eq!(
+            p3.iter()
+                .filter(|k| tight_tiles.entries.contains_key(*k))
+                .count(),
+            0
+        );
+        tight_tiles.close(&mut tight);
+        tight_tiles.frame_painted(&mut tight);
+        tight_tiles.frame_painted(&mut tight);
+        assert!(tight.is_empty());
+
+        // 2. Two-page spread (p2, p3) -> single last page (p4) with cover (p1) behind:
+        // on 4 GiB tier (ahead_views == 1), only the single coming page (p4) is primary
+        // and admitted; the behind page (p1) must not inherit primary status from the
+        // 2-page current view.
+        let mut spread_view = p2.clone();
+        spread_view.extend(p3.iter().cloned());
+        let mut last_then_cover = p4.clone();
+        last_then_cover.extend(p1.iter().cloned());
+
+        let mut small_spread = Ledger::new(Policy::for_memory(Some(4 * 1024 * 1024 * 1024)));
+        let mut spread_tiles = Tiles::<u32>::default();
+        spread_tiles.set_paged_ahead(Some(p4.len()));
+        spread_tiles.plan_ahead(
+            spread_view.clone(),
+            last_then_cover.clone(),
+            &mut small_spread,
+        );
+        assert_eq!(
+            p4.iter()
+                .filter(|k| spread_tiles.entries.contains_key(*k))
+                .count(),
+            p4.len(),
+            "single last page after a spread must be admitted whole"
+        );
+        assert_eq!(
+            p1.iter()
+                .filter(|k| spread_tiles.entries.contains_key(*k))
+                .count(),
+            0,
+            "behind cover must not be treated as primary when current view is a 2-page spread"
+        );
+        assert!(small_spread.used() <= small_spread.share());
+        spread_tiles.close(&mut small_spread);
+        spread_tiles.frame_painted(&mut small_spread);
+        spread_tiles.frame_painted(&mut small_spread);
+        assert!(small_spread.is_empty());
+
+        // On Large tier (ahead_views == 2), spread -> single last page admits coming p4
+        // as primary and behind p1 as the second row.
+        let mut large = Ledger::new(Policy::for_memory(Some(16 * 1024 * 1024 * 1024)));
+        let mut large_tiles = Tiles::<u32>::default();
+        large_tiles.set_paged_ahead(Some(p4.len()));
+        large_tiles.plan_ahead(spread_view, last_then_cover, &mut large);
+        assert_eq!(
+            p4.iter()
+                .filter(|k| large_tiles.entries.contains_key(*k))
+                .count(),
+            p4.len()
+        );
+        assert_eq!(
+            p1.iter()
+                .filter(|k| large_tiles.entries.contains_key(*k))
+                .count(),
+            p1.len()
+        );
+        large_tiles.close(&mut large);
+        large_tiles.frame_painted(&mut large);
+        large_tiles.frame_painted(&mut large);
+        assert!(large.is_empty());
+    }
+
+    #[test]
     fn incoming_row_reveals_as_soon_as_its_row_is_complete_without_waiting_for_later_rows() {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 * 1024 * 1024 * 1024)));
         let mut tiles = Tiles::<u32>::default();
@@ -6745,5 +6970,153 @@ mod tests {
             ),
             "incomplete visible page keeps its active stand-in"
         );
+    }
+
+    #[test]
+    fn abandoned_in_flight_tiles_keep_leases_without_blocking_visible_requests() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(8 << 30)));
+        let max_in_flight = ledger.policy().in_flight;
+        assert_eq!(max_in_flight, 2);
+        let mut tiles = Tiles::<u32>::default();
+        let p6: Vec<_> = (0..2).map(|i| key(1, 6, 1.0, i)).collect();
+        let p7: Vec<_> = (0..3).map(|i| key(1, 7, 1.0, i)).collect();
+        let p8 = vec![key(1, 8, 1.0, 0)];
+
+        tiles.plan(p6.clone(), &mut ledger);
+        assert_eq!(tiles.next_visible_request(1, &ledger), Some(p6[0].clone()));
+        assert_eq!(tiles.next_visible_request(2, &ledger), Some(p6[1].clone()));
+        assert_eq!(tiles.visible_in_flight_len(), 2);
+        let p6_bytes = ledger.cpu();
+
+        // Turning to page 7 immediately invalidates page 6 without releasing its
+        // in-flight leases until their replies arrive.
+        let keep = tiles.invalidate_for_turn(7..=7, &mut ledger);
+        assert!(keep.is_empty());
+        assert!(tiles.needs_plan());
+        assert_eq!(tiles.visible_in_flight_len(), 0);
+        assert_eq!(tiles.wanted_in_flight(), 0);
+        assert_eq!(tiles.in_flight_len(), 2);
+        assert_eq!(ledger.cpu(), p6_bytes, "abandoned leases stay charged");
+
+        // Planning page 7 admits visible tiles despite the 2 abandoned tiles in flight,
+        // while speculative read-ahead still waits for total in_flight to drop.
+        tiles.plan_with_bases(
+            p7.clone(),
+            Vec::new(),
+            Vec::new(),
+            p8.clone(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert!(!tiles.needs_plan());
+        assert_eq!(tiles.next_visible_request(3, &ledger), Some(p7[0].clone()));
+        assert_eq!(tiles.next_visible_request(4, &ledger), Some(p7[1].clone()));
+        assert_eq!(
+            tiles.next_visible_request(5, &ledger),
+            None,
+            "wanted visible requests remain capped at policy.in_flight"
+        );
+        assert_eq!(tiles.visible_in_flight_len(), 2);
+        assert_eq!(tiles.in_flight_len(), 4);
+        assert_eq!(
+            ledger.cpu(),
+            p6_bytes + p7.iter().map(TileKey::bytes).sum::<u64>() + p8[0].bytes()
+        );
+
+        // Once page 7 finishes, read-ahead still waits while page 6's abandoned tiles drain.
+        for (generation, tile) in [(3, &p7[0]), (4, &p7[1])] {
+            assert_eq!(
+                tiles.delivered(generation, true, &mut ledger),
+                Delivery::Ready(tile.clone())
+            );
+            tiles.uploaded(tile, generation as u32, &mut ledger);
+        }
+        assert_eq!(tiles.next_visible_request(6, &ledger), Some(p7[2].clone()));
+        assert_eq!(
+            tiles.delivered(6, true, &mut ledger),
+            Delivery::Ready(p7[2].clone())
+        );
+        tiles.uploaded(&p7[2], 6, &mut ledger);
+        assert_eq!(tiles.visible_in_flight_len(), 0);
+        // `deliver` for gen 3 retired older unwanted gens 1 and 2, freeing their leases.
+        assert_eq!(tiles.in_flight_len(), 0);
+        assert_eq!(
+            ledger.cpu(),
+            p7.iter().map(TileKey::bytes).sum::<u64>() + p8[0].bytes()
+        );
+        assert_eq!(tiles.next_ahead_request(7, &ledger), Some(p8[0].clone()));
+        assert_eq!(
+            tiles.delivered(7, true, &mut ledger),
+            Delivery::Ready(p8[0].clone())
+        );
+        tiles.uploaded(&p8[0], 7, &mut ledger);
+
+        // Verify next_ahead_request waits while an abandoned tile is still in flight.
+        let p9 = [key(1, 9, 1.0, 0)];
+        let p10 = [key(1, 10, 1.0, 0)];
+        let p11 = vec![key(1, 11, 1.0, 0)];
+        tiles.plan_with_bases(
+            vec![p9[0].clone(), p10[0].clone()],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert_eq!(tiles.next_visible_request(8, &ledger), Some(p9[0].clone()));
+        assert_eq!(tiles.next_visible_request(9, &ledger), Some(p10[0].clone()));
+        // Out-of-order cancellation of a newer pending request (from `Queue::withdraw`)
+        // must not retire older active abandoned requests or free their CPU leases early.
+        let p12 = vec![key(1, 12, 1.0, 0)];
+        let keep = tiles.invalidate_for_turn(12..=12, &mut ledger);
+        assert!(keep.is_empty());
+        tiles.plan_with_bases(
+            p12.clone(),
+            Vec::new(),
+            Vec::new(),
+            p11.clone(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert_eq!(
+            tiles.next_visible_request(10, &ledger),
+            Some(p12[0].clone())
+        );
+        assert_eq!(tiles.in_flight_len(), 3);
+        let cpu_with_three = ledger.cpu();
+        let _ = tiles.invalidate_for_turn(11..=11, &mut ledger);
+        assert_eq!(tiles.cancelled(10, &mut ledger), Delivery::Stale);
+        assert_eq!(
+            tiles.in_flight_len(),
+            2,
+            "older abandoned active requests stay in flight after newer pending cancel"
+        );
+        assert_eq!(
+            ledger.cpu(),
+            cpu_with_three - p12[0].bytes(),
+            "older abandoned leases remain charged"
+        );
+        tiles.plan_with_bases(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            p11.clone(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert_eq!(
+            tiles.next_ahead_request(11, &ledger),
+            None,
+            "read-ahead must not pile onto abandoned in-flight tiles"
+        );
+        assert_eq!(tiles.cancelled(8, &mut ledger), Delivery::Stale);
+        assert_eq!(tiles.cancelled(9, &mut ledger), Delivery::Stale);
+        assert_eq!(tiles.in_flight_len(), 0);
+        assert_eq!(tiles.next_ahead_request(12, &ledger), Some(p11[0].clone()));
+
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
     }
 }

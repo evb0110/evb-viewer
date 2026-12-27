@@ -2,11 +2,15 @@
 //! `evb-engine view` process serving it. Cancelling work in flight kills that
 //! process and starts a fresh one at the same revision. A reply from an
 //! earlier process or for an older view generation never reaches the caller.
-use crate::engine::{ComponentGrant, Error, Reply, Request, ViewProcess};
+use crate::engine::{ComponentGrant, Error, Replies, Reply, ReplyEvent, Request, ViewProcess};
 use serde_json::Value;
 use std::{
     path::PathBuf,
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -43,6 +47,21 @@ pub struct DjvuTileRequest {
     pub rect: [u32; 4],
 }
 
+/// Coalesced waker for a thread blocked in `Session::next_or_wake`.
+#[derive(Clone)]
+pub struct SessionWake {
+    pending: Arc<AtomicBool>,
+    sender: Replies,
+}
+
+impl SessionWake {
+    pub fn wake(&self) {
+        if !self.pending.swap(true, Ordering::SeqCst) {
+            let _ = self.sender.send(ReplyEvent::Wake);
+        }
+    }
+}
+
 pub struct Session {
     path: PathBuf,
     revision: String,
@@ -55,8 +74,9 @@ pub struct Session {
     generation: u64,
     /// The FreeText previews this process holds, by digest. Never send a PDF once per tile.
     appearances: Vec<(String, Intern)>,
-    sender: mpsc::Sender<(u64, Result<Reply, Error>)>,
-    replies: mpsc::Receiver<(u64, Result<Reply, Error>)>,
+    sender: Replies,
+    replies: mpsc::Receiver<ReplyEvent>,
+    wake_pending: Arc<AtomicBool>,
     /// How many of the next starts the system refuses.
     #[cfg(test)]
     refused_starts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -93,6 +113,7 @@ impl Session {
             appearances: Vec::new(),
             sender,
             replies,
+            wake_pending: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             refused_starts: Default::default(),
             #[cfg(test)]
@@ -102,11 +123,18 @@ impl Session {
         Ok(session)
     }
 
+    pub fn waker(&self) -> SessionWake {
+        SessionWake {
+            pending: self.wake_pending.clone(),
+            sender: self.sender.clone(),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn from_replies(replies_in: Vec<Result<Reply, Error>>) -> Self {
         let (sender, replies) = mpsc::channel();
         for reply in replies_in {
-            let _ = sender.send((1, reply));
+            let _ = sender.send(ReplyEvent::Reply(1, reply));
         }
         Self {
             path: "unused.pdf".into(),
@@ -118,6 +146,7 @@ impl Session {
             appearances: Vec::new(),
             sender,
             replies,
+            wake_pending: Arc::new(AtomicBool::new(false)),
             refused_starts: Default::default(),
             on_cancel: None,
         }
@@ -374,15 +403,59 @@ impl Session {
         self.send(generation, &request)
     }
 
+    /// Returns the next already-queued reply the session still wants without blocking.
+    pub fn try_next(&mut self) -> Option<Result<Reply, Error>> {
+        loop {
+            match self.replies.try_recv() {
+                Ok(ReplyEvent::Wake) => {
+                    self.wake_pending.store(false, Ordering::SeqCst);
+                }
+                Ok(ReplyEvent::Reply(epoch, reply)) => {
+                    if let Some(reply) = self.accept(epoch, reply) {
+                        return Some(reply);
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
     /// Waits up to `timeout` for the next reply the session still wants. An
     /// error means the process ended or broke the protocol, and it is gone.
+    /// Ignores `SessionWake` notices so full waits run to completion.
     pub fn next(&mut self, timeout: Duration) -> Option<Result<Reply, Error>> {
         let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let (epoch, reply) = self.replies.recv_timeout(left).ok()?;
-            if let Some(reply) = self.accept(epoch, reply) {
-                return Some(reply);
+            match self.replies.recv_timeout(left).ok()? {
+                ReplyEvent::Wake => {
+                    self.wake_pending.store(false, Ordering::SeqCst);
+                }
+                ReplyEvent::Reply(epoch, reply) => {
+                    if let Some(reply) = self.accept(epoch, reply) {
+                        return Some(reply);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Waits up to `timeout` for the next reply the session still wants,
+    /// returning `None` early when woken through `SessionWake`.
+    pub fn next_or_wake(&mut self, timeout: Duration) -> Option<Result<Reply, Error>> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.replies.recv_timeout(left).ok()? {
+                ReplyEvent::Wake => {
+                    self.wake_pending.store(false, Ordering::SeqCst);
+                    return None;
+                }
+                ReplyEvent::Reply(epoch, reply) => {
+                    if let Some(reply) = self.accept(epoch, reply) {
+                        return Some(reply);
+                    }
+                }
             }
         }
     }
@@ -518,6 +591,7 @@ mod tests {
             appearances: vec![("note".into(), Intern::Pending)],
             sender,
             replies,
+            wake_pending: Arc::new(AtomicBool::new(false)),
             refused_starts: Default::default(),
             on_cancel: None,
         }
@@ -558,5 +632,24 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "protocol");
         assert_eq!(session.rejected_appearance(), Some("note"));
+    }
+
+    #[test]
+    fn session_waker_coalesces_repeated_wakes_and_next_keeps_waiting() {
+        let mut session = Session::from_replies(Vec::new());
+        let waker = session.waker();
+        waker.wake();
+        waker.wake();
+        waker.wake();
+        assert!(session.next_or_wake(Duration::from_secs(5)).is_none());
+        // Coalesced into a single wake event, so no stale wake remains queued.
+        assert!(session.try_next().is_none());
+
+        // `next()` ignores wake notices and still receives a real reply.
+        let sender = session.replies_for_test();
+        waker.wake();
+        sender.send(ReplyEvent::Reply(1, tile(1))).unwrap();
+        let reply = session.next(Duration::from_secs(5)).unwrap().unwrap();
+        assert!(matches!(reply, Reply::Tile(t) if t.generation == 1));
     }
 }
