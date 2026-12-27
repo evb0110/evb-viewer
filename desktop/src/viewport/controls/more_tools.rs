@@ -345,7 +345,7 @@ fn menu_entries_from_sets(sets: Vec<Vec<Tool>>) -> Vec<ui::MenuEntry<Choice>> {
 struct MoreToolsCatalog {
     workspace: Vec<Tool>,
     save: Vec<Tool>,
-    djvu_convert: Vec<Tool>,
+    pdf_export: Vec<Tool>,
     sidebar: Vec<Tool>,
     scan: Vec<Tool>,
     file: Vec<Tool>,
@@ -524,7 +524,7 @@ impl Viewer {
             return MoreToolsCatalog {
                 workspace,
                 save: Vec::new(),
-                djvu_convert: Vec::new(),
+                pdf_export: Vec::new(),
                 sidebar: Vec::new(),
                 scan: Vec::new(),
                 file: Vec::new(),
@@ -543,7 +543,7 @@ impl Viewer {
             }),
             plain(reader(Command::SaveAs), "toolbar.saveAs"),
         ]);
-        let djvu_convert = set(vec![plain(Action::ExportPdf, "print.exportPdf")]);
+        let pdf_export = set(vec![plain(Action::ExportPdf, "print.exportPdf")]);
         let sidebar = set(vec![check(
             reader(Command::ToggleSidebar),
             if compact {
@@ -688,7 +688,7 @@ impl Viewer {
         MoreToolsCatalog {
             workspace,
             save,
-            djvu_convert,
+            pdf_export,
             sidebar,
             scan,
             file,
@@ -712,7 +712,7 @@ impl Viewer {
             tools,
         };
         let mut file = catalog.save.clone();
-        file.extend(catalog.djvu_convert.iter().cloned());
+        file.extend(catalog.pdf_export.iter().cloned());
         file.extend(catalog.file.iter().cloned());
         vec![
             SearchGroup {
@@ -775,7 +775,7 @@ impl Viewer {
 
         let mut top_group = Vec::new();
         top_group.extend(workspace_top);
-        top_group.extend(keep(catalog.djvu_convert));
+        top_group.extend(keep(catalog.pdf_export));
         top_group.extend(keep(catalog.save));
         top_group.extend(keep(catalog.sidebar));
 
@@ -870,7 +870,7 @@ impl Viewer {
         }
 
         let mut save = catalog.save;
-        save.extend(catalog.djvu_convert);
+        save.extend(catalog.pdf_export);
         let section = |label: &'static str, icon, rows: Vec<Node>| {
             (!rows.is_empty()).then(|| Node::Section {
                 label: text(cx, label),
@@ -1895,6 +1895,7 @@ mod tests {
                 vec![
                     "Open File...",
                     "Combine Files to PDF...",
+                    "Export PDF…",
                     "File >",
                     "Pages >",
                     "View >",
@@ -2106,7 +2107,7 @@ mod tests {
         cx.simulate_keystrokes("escape escape");
         cx.run_until_parked();
 
-        // 2. DjVu document: includes Convert to PDF…, File >, View >; omits Pages > and Edit >.
+        // 2. DjVu document: includes Export PDF…, File >, View >; omits Pages > and Edit >.
         let (dir_djvu, view_djvu, cx) =
             crate::viewport::tab::tests::uneditable_tab("more-tools-djvu", cx);
         cx.simulate_resize(gpui::size(px(1440.), px(900.)));
@@ -2132,7 +2133,7 @@ mod tests {
                 vec![
                     "Open File...",
                     "Combine Files to PDF...",
-                    "Convert to PDF...",
+                    "Export PDF…",
                     "File >",
                     "View >",
                 ],

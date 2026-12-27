@@ -3084,8 +3084,8 @@ mod tests {
         cx.simulate_resize(size(px(960.), px(460.)));
         cx.run_until_parked();
         let low_header = cx.debug_bounds("dialog-header").expect("low header");
-        let low_cancel = cx.debug_bounds("dialog-button-0").expect("low cancel");
-        let low_apply = cx.debug_bounds("dialog-button-1").expect("low apply");
+        let low_cancel = cx.debug_bounds("dialog-button-1").expect("low cancel");
+        let low_apply = cx.debug_bounds("dialog-button-2").expect("low apply");
         assert!(low_header.top() >= px(32.), "low window header top margin");
         assert!(
             low_cancel.bottom() <= px(460. - 12.),
@@ -3111,10 +3111,10 @@ mod tests {
             });
             cx.run_until_parked();
             let footer_cancel = cx
-                .debug_bounds("dialog-button-0")
+                .debug_bounds("dialog-button-1")
                 .expect("footer cancel visible on narrow 125%");
             let footer_apply = cx
-                .debug_bounds("dialog-button-1")
+                .debug_bounds("dialog-button-2")
                 .expect("footer convert visible on narrow 125%");
             assert!(
                 footer_cancel.bottom() <= px(640. - 12.),

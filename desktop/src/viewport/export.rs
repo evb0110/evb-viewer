@@ -1391,7 +1391,7 @@ impl Viewer {
                         ));
                         detail = message.detail;
                         let retry = match format {
-                            output::Format::Pdf => Action::ConvertDjvu,
+                            output::Format::Pdf => Action::ExportPdf,
                             output::Format::MultipageTiff => Action::ExportTiff,
                             _ => Action::ExportImages,
                         };
