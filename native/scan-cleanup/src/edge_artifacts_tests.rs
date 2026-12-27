@@ -375,7 +375,7 @@ fn drop_acquisition_owned_components_keeps_light_plate_touching_halo() {
             acq_dilated.set(x, y, true);
         }
     }
-    let retained = drop_acquisition_owned_components(&mask, &raw, &acq_dilated);
+    let retained = drop_acquisition_owned_components(&mask, &raw, &acq_dilated, false);
     assert!(
         retained.get(80, 60),
         "light plate with zero below-Otsu dark pixels touching the halo must be retained"
@@ -540,4 +540,140 @@ fn horizontal_edge_rails_spares_inset_rules_and_edge_frames_with_legs() {
         !rails.get(400, 1098),
         "flush frame rule backed by perpendicular legs must remain untouched"
     );
+}
+
+#[test]
+fn acquisition_halo_does_not_follow_grain_into_print() {
+    for scale in [1, 2, 4] {
+        let size = 480 * scale;
+        for side in 0..4 {
+            let point = |x: usize, y: usize| match side {
+                0 => (x, y),
+                1 => (size - 1 - x, y),
+                2 => (y, x),
+                _ => (y, size - 1 - x),
+            };
+            let mut bar = BinaryImage::new(size, size);
+            let mut ink = BinaryImage::new(size, size);
+            let mut print = BinaryImage::new(size, size);
+            for y in 0..size {
+                for x in 0..8 * scale {
+                    let (u, v) = point(x, y);
+                    bar.set(u, v, true);
+                    ink.set(u, v, true);
+                }
+            }
+            // A one-letter word, the end or start of a longer word, and
+            // a printed rule. A single-pixel bridge joins each to the rail.
+            for (line, count) in [(32, 1), (90, 10), (185, 1)] {
+                let y = line * scale;
+                for x in 8 * scale..11 * scale {
+                    let (u, v) = point(x, y);
+                    ink.set(u, v, true);
+                }
+                for i in 0..count {
+                    let (width, height) = if line == 185 { (28, 1) } else { (9, 16) };
+                    for dx in 0..width * scale {
+                        for dy in 0..height * scale {
+                            if dx >= 2 * scale && dx < 7 * scale && dy >= 2 * scale && line != 185 {
+                                continue;
+                            }
+                            let (u, v) = point((11 + i * 13) * scale + dx, y + dy);
+                            ink.set(u, v, true);
+                            print.set(u, v, true);
+                        }
+                    }
+                }
+            }
+            let (removed, background) =
+                remove_acquisition_edge_bars(&ink, &bar, None, 150. * scale as f64, 150.);
+            assert_eq!(bar.subtract(&removed).count_black(), 0);
+            assert_eq!(print.and(&removed).count_black(), 0, "{side} {scale}");
+            assert_eq!(print.and(&background).count_black(), 0);
+            let halo = dilate(&bar, scale, scale);
+            let raw = GrayImage::new(size, size, 255);
+            let tones = drop_acquisition_owned_components(&ink, &raw, &halo, false);
+            assert_eq!(
+                print.subtract(&tones).count_black(),
+                0,
+                "tone {side} {scale}"
+            );
+        }
+    }
+}
+
+#[test]
+fn acquisition_halo_covers_resampled_frames_but_respects_manual_ink() {
+    for scale in [1, 2, 4] {
+        let w = 240 * scale;
+        let frame = |n: usize| {
+            BinaryImage::from_fn_parallel(w, w, |x, y| x.min(y).min(w - x - 1).min(w - y - 1) < n)
+        };
+        let mask = frame(6 * scale);
+        let ink = frame(7 * scale);
+        let (removed, bg) =
+            remove_acquisition_edge_bars(&ink, &mask, None, 150. * scale as f64, 150.);
+        assert_eq!(ink.subtract(&removed).count_black(), 0);
+        assert_eq!(ink.subtract(&bg).count_black(), 0);
+        let mut keep = BinaryImage::new(w, w);
+        keep.set(2, w / 2, true);
+        let (removed, bg) =
+            remove_acquisition_edge_bars(&ink, &mask, Some(&keep), 150. * scale as f64, 150.);
+        assert!(!removed.get(2, w / 2) && !bg.get(2, w / 2));
+    }
+}
+
+#[test]
+fn acquisition_halo_stops_on_diagonal_spurs() {
+    let (w, h) = (180, 160);
+    let mut binary = BinaryImage::new(w, h);
+    let mut acq = BinaryImage::new(w, h);
+    let mut protected = BinaryImage::new(w, h);
+
+    // Edge bar along left edge with a diagonal 8-connected spur extending out of footprint.
+    for y in 10..40 {
+        for x in 0..4 {
+            binary.set(x, y, true);
+            acq.set(x, y, true);
+        }
+    }
+    for step in 0..6 {
+        binary.set(4 + step, 25 + step, true);
+    }
+
+    // Diagonal snake reaching into interior (must NOT be removed as whole component).
+    for step in 0..30 {
+        binary.set(1 + step, 60 + step, true);
+    }
+    acq.set(1, 60, true);
+    acq.set(2, 61, true);
+
+    // Component touching manual_protected (must NOT be removed as whole component).
+    for y in 110..122 {
+        for x in 0..6 {
+            binary.set(x, y, true);
+        }
+        for x in 0..4 {
+            acq.set(x, y, true);
+        }
+    }
+    protected.set(5, 115, true);
+
+    // Unrelated interior glyphs.
+    for y in 40..120 {
+        for x in 50..140 {
+            if (x * 7 + y * 11) % 13 == 0 {
+                binary.set(x, y, true);
+            }
+        }
+    }
+
+    for prot in [None, Some(&protected)] {
+        let (removed, bg) = remove_acquisition_edge_bars(&binary, &acq, prot, 300., 150.);
+        for (x, y) in [(6, 27), (9, 30), (30, 89), (50, 40)] {
+            assert!(!removed.get(x, y) && !bg.get(x, y));
+        }
+        assert!(removed.get(5, 26));
+        assert_eq!(removed.get(5, 115), prot.is_none());
+    }
 }
