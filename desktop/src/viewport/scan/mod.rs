@@ -4834,8 +4834,8 @@ mod tests {
             );
             // Leader page 1 carries the 2 px primary outline; multi-selected page 2 has
             // theme.bar.on fill without the leader outline.
-            let outline1 = item1.dilate(px(2.0)).scale(scale);
-            let outline2 = item2.dilate(px(2.0)).scale(scale);
+            let outline1 = card_bounds(item1).scale(scale);
+            let outline2 = card_bounds(item2).scale(scale);
             let card2 = card_bounds(item2).scale(scale);
             assert!(
                 quads.iter().any(|q| {

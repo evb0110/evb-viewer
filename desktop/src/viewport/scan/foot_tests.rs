@@ -365,14 +365,14 @@ fn scan_filter_starts_at_first_finding_and_omits_clean_pages(cx: &mut TestAppCon
     draw(cx);
     click(cx, "scan-page-filter-1");
     cx.read(|cx| assert_eq!(view.read(cx).scan.page, 3));
-    click(cx, "scan-last");
+    click(cx, "icon-button:scan-last");
     cx.read(|cx| {
         let scan = &view.read(cx).scan;
         assert_eq!(scan.page, PAGES as u32);
         assert_eq!(scan.rail.displayed_pages, [3, 5]);
     });
     click(cx, "scan-page-filter-0");
-    click(cx, "scan-first");
+    click(cx, "icon-button:scan-first");
     cx.read(|cx| {
         let scan = &view.read(cx).scan;
         assert_eq!(scan.page, 1);

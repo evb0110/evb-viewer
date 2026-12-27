@@ -5268,7 +5268,8 @@ mod tests {
         };
 
         // End + Enter must not reset page 1's override behind the Document tab.
-        assert!(!press("end", cx));
+        assert!(press("end", cx));
+        cx.read(|cx| assert_eq!(view.read(cx).scan.page, 4));
         assert!(!press("enter", cx));
         cx.read(|cx| {
             let opts = view.read(cx).scan_options(cx);
@@ -5277,9 +5278,14 @@ mod tests {
         });
 
         // Home + Enter must not invoke a hidden Back action.
-        assert!(!press("home", cx));
+        assert!(press("home", cx));
+        cx.read(|cx| assert_eq!(view.read(cx).scan.page, 1));
         assert!(!press("enter", cx));
-        cx.read(|cx| assert!(view.read(cx).scan_open()));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.scan_open());
+            assert_eq!(viewer.scan_options(cx).page(1).rotation_degrees, 90);
+        });
 
         let _ = std::fs::remove_dir_all(dir);
     }
