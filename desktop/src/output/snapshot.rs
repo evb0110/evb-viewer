@@ -14,6 +14,8 @@ use std::{
 };
 
 pub struct Source {
+    /// A protected original may have moved since unlock. A missing version is inconclusive.
+    pub protected_version: Option<Option<String>>,
     pub grant: Grant,
     pub destination: PathBuf,
     pub lease: Option<Arc<ReadLease>>,

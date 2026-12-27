@@ -1130,6 +1130,9 @@ impl Viewer {
             super::Source::Djvu(djvu) => Some(djvu.components.clone()),
         };
         Some(output::Source {
+            protected_version: shared
+                .protected
+                .then(|| shared.version().map(str::to_owned)),
             grant,
             destination: shared.destination(),
             lease,

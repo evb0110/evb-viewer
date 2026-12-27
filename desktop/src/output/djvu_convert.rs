@@ -1242,6 +1242,7 @@ mod tests {
 
         let make_source = |fact_p1: &str| {
             let mut source = Source {
+                protected_version: None,
                 grant: base.grant.clone(),
                 destination: base.destination.clone(),
                 lease: None,
