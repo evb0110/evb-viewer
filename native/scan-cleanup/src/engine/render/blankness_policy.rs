@@ -96,6 +96,11 @@ pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind 
         .iter()
         .sum::<usize>();
     if uniform && low > 0 && low <= data.len() / 200 {
+        // The median may be the interior of a pale plate. Let the existing
+        // photo fallback preserve its tones before treating it as paper.
+        if has_pale_tonal_structure(raw) {
+            return LeafKind::Ordinary;
+        }
         let grain = rank(data.len() * 9 / 10) - rank(data.len() / 10);
         if explained_residue(raw, dpi, paper, grain, paper - rank(0)) {
             return if candidate && !unexplained_mark_on_leaf(raw, dpi) {
