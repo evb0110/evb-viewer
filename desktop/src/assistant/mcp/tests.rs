@@ -1192,19 +1192,6 @@ fn search_uses_stable_hit_fields_regex_and_25_100_result_limits() {
     );
     let body = &default_res["structuredContent"];
     assert_eq!(body["returnedResults"], 25);
-    assert!(
-        body["navigation"]
-            .as_str()
-            .unwrap()
-            .contains("view.go_to_page")
-    );
-    let empty = tool(
-        &cx,
-        "evb_search_document",
-        json!({"query":"absent","pages":[1]}),
-    );
-    assert_eq!(empty["structuredContent"]["returnedResults"], 0);
-    assert!(empty["structuredContent"].get("navigation").is_none());
     assert_eq!(body["totalAvailableResults"], 120);
     assert_eq!(body["truncated"], true);
     assert_eq!(body["toolTruncated"], true);

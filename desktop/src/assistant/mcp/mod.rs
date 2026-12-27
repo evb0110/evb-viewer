@@ -858,10 +858,6 @@ impl Context<'_> {
             "searchTruncated": window.truncated,
             "toolTruncated": tool_truncated,
         });
-        if !results.is_empty() {
-            response["navigation"] =
-                "To show a hit to the reader, call view.go_to_page with its page.".into();
-        }
         if let Some(coverage) = &window.coverage {
             response["textStatus"] = search_text_status(coverage);
         }
