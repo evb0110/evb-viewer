@@ -2688,10 +2688,17 @@ impl Viewer {
         self.position_anchor(Anchor::page_start(page.clamp(1, count)));
     }
 
+    fn set_current_page(&mut self, page: usize) {
+        if self.page != page {
+            self.clear_active_bookmark();
+            self.page = page;
+        }
+    }
+
     fn position_anchor(&mut self, anchor: Anchor) {
         let previous = self.page;
         self.hold_for_jump(anchor.page);
-        self.page = anchor.page;
+        self.set_current_page(anchor.page);
         self.land(&anchor);
         self.spread_landing =
             (self.continuous && self.view_mode != layout::ViewMode::Single).then_some(self.scroll);
@@ -2771,7 +2778,7 @@ impl Viewer {
         }
         let previous = self.page;
         self.hold_for_jump(target);
-        self.page = target;
+        self.set_current_page(target);
         let fraction = fraction.clamp(0., 1.);
         let anchor = if fraction > 0.0 {
             Anchor {
@@ -3518,7 +3525,7 @@ impl Viewer {
             self.spread_landing = None;
         }
         if self.continuous {
-            self.page = self.indicated_page(&geometry, self.scroll);
+            self.set_current_page(self.indicated_page(&geometry, self.scroll));
         }
         geometry
     }
@@ -3542,7 +3549,7 @@ impl Viewer {
             && let Some(geometry) = &self.geometry
         {
             // A fling passes several pages in a frame, so last frame's number is already wrong.
-            self.page = self.indicated_page(geometry, geometry.settled(self.scroll));
+            self.set_current_page(self.indicated_page(geometry, geometry.settled(self.scroll)));
         }
     }
 

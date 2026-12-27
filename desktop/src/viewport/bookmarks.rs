@@ -1503,6 +1503,12 @@ impl Viewer {
         }
     }
 
+    pub(super) fn clear_active_bookmark(&mut self) {
+        if let Some(outline) = self.outline() {
+            outline.active = None;
+        }
+    }
+
     fn outline(&mut self) -> Option<&mut Outline> {
         self.tab
             .sidebar
@@ -3275,14 +3281,14 @@ impl Viewer {
 
     fn go_to_bookmark(&mut self, row: &Row, cx: &mut Context<Self>) {
         if let Some(page) = row.page {
-            if let Some(outline) = self.outline() {
-                outline.active = Some(row.path.clone());
-            }
             match row.page_y_ratio {
                 Some(ratio) if ratio > 0.0 => {
                     self.jump_to_page_fraction(page as usize + 1, ratio, cx)
                 }
                 _ => self.sidebar_jump(page as usize + 1, cx),
+            }
+            if let Some(outline) = self.outline() {
+                outline.active = Some(row.path.clone());
             }
             self.record(json!({
                 "event": "bookmark-followed",
@@ -6784,6 +6790,13 @@ mod tests {
                 viewer.scroll.top = rect.top + rect.height * 0.45;
                 viewer.scroll
             })
+        });
+        click(&view, "B", gpui::Modifiers::none(), cx);
+        assert_eq!(cx.read(|cx| view.read(cx).scroll), before);
+        view.update(cx, |viewer, _| {
+            viewer.jump(3);
+            viewer.jump(2);
+            viewer.scroll = before;
         });
         click(&view, "B", gpui::Modifiers::none(), cx);
         assert_eq!(cx.read(|cx| view.read(cx).scroll), before);
