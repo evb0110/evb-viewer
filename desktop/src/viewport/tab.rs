@@ -2239,8 +2239,9 @@ impl Viewer {
         let Some(target) = self.tab.history.step(key, step, live, rows) else {
             return;
         };
+        self.clear_quiet();
         self.wheel.fence();
-        self.position_anchor(target);
+        self.position_anchor(target, None);
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
             "pageY": target.page_y_fraction}),
@@ -2288,25 +2289,51 @@ impl Viewer {
     }
 
     pub(super) fn sidebar_jump(&mut self, page: usize, cx: &mut Context<Self>) {
-        self.jump_from_sidebar(page, History::explicit_jump, cx);
-    }
-
-    pub(super) fn jump_from_sidebar(
-        &mut self,
-        page: usize,
-        record: fn(&mut History, u64, Anchor, navigation::Rows),
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(key) = self.history_key(cx) {
-            let live = self.live_anchor();
-            let rows = self.navigation_rows();
-            record(&mut self.tab.history, key, live, rows);
-        }
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.selected = page;
         }
         self.input("sidebar", json!({"page": page}));
-        self.jump(page);
+        self.explicit_jump(page, cx);
+        cx.notify();
+    }
+
+    pub(super) fn search_jump(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.clear_quiet();
+        self.wheel.fence();
+        if let Some(key) = self.history_key(cx) {
+            let live = self.live_anchor();
+            self.tab
+                .history
+                .search_jump(key, live, self.navigation_rows());
+        }
+        if let Some(sidebar) = &mut self.tab.sidebar {
+            sidebar.selected = page;
+        }
+        // Text can still be placed on the held picture from the previous jump.
+        let current_row = self.continuous || self.navigation_rows().same(self.page, page);
+        let local = self.geometry_page(page).saturating_sub(1);
+        let visible = current_row
+            && self.geometry.as_ref().is_some_and(|g| {
+                g.page_rects
+                    .get(local)
+                    .is_some_and(|r| g.visible_area(r, self.scroll, 0.) > 0.)
+            });
+        if !current_row
+            && self
+                .document
+                .as_ref()
+                .and_then(|d| d.text.placement(page))
+                .is_some()
+        {
+            // A → B → A before paint: A still owns the last prepared scroll.
+            self.hold_for_jump(page);
+            self.land(page, |v| {
+                v.geometry = Some(v.layout(v.viewport, v.scale_factor));
+                v.scroll = v.last_scroll;
+            });
+        } else if !visible {
+            self.position_page(page);
+        }
         cx.notify();
     }
 
@@ -2318,12 +2345,10 @@ impl Viewer {
 
     /// A jump to the top of `page` that Back returns from.
     pub(super) fn explicit_jump(&mut self, page: usize, cx: &gpui::App) {
-        if let Some(key) = self.history_key(cx) {
-            let live = self.live_anchor();
-            let rows = self.navigation_rows();
-            self.tab.history.explicit_jump(key, live, rows);
+        let count = self.pages().len();
+        if count > 0 {
+            self.explicit_anchor(Anchor::page_start(page.clamp(1, count)), None, cx);
         }
-        self.jump(page);
     }
 
     /// Number of pages in the open document, or 0 when none is loaded.
@@ -5104,6 +5129,55 @@ pub(super) mod tests {
             })
         });
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn agent_rotation_previews_and_dispatches_the_same_named_pages(cx: &mut TestAppContext) {
+        let (linked, cx) = linked(cx, "agent-named-rotation");
+        let (view, log, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.log.clone(), linked.dir.clone())
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page = 4;
+                viewer.rail.selection.click(2, toggle());
+                let id = "page_ops.rotate_ccw_selected";
+                let input = json!({"range":"1,3"});
+                let input = input.as_object().unwrap();
+                let preview = viewer.agent_action(id, input, true, window, cx).unwrap();
+                let crate::viewport::agent::Run::Done(reply) = preview else {
+                    panic!("expected preview")
+                };
+                assert_eq!(reply["selectedPages"], json!([1, 3]));
+                assert_eq!(reply["clockwiseDegrees"], 270);
+                let legacy = viewer
+                    .agent_action(id, &serde_json::Map::new(), true, window, cx)
+                    .unwrap();
+                let crate::viewport::agent::Run::Done(reply) = legacy else {
+                    panic!("expected preview")
+                };
+                assert_eq!(reply["selectedPages"], json!([2]));
+                assert!(
+                    viewer
+                        .agent_action(
+                            id,
+                            json!({"pages":[1,1]}).as_object().unwrap(),
+                            false,
+                            window,
+                            cx
+                        )
+                        .is_err()
+                );
+                assert!(operated(&log, "tab-a").is_empty());
+                let _ = viewer.agent_action(id, input, false, window, cx).unwrap();
+                assert_eq!(viewer.page, 4);
+            });
+        });
+        assert_eq!(operated(&log, "tab-a"), [json!([1, 3])]);
+        assert_eq!(selected(&view, cx), [2]);
+        cx.run_until_parked();
         let _ = fs::remove_dir_all(dir);
     }
 
