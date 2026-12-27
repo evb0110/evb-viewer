@@ -998,13 +998,23 @@ fn prepare_order(profile: &Path, previous: ReadingOrder) -> std::io::Result<()> 
     let _write = gate::write()?;
     for index in 0..8 {
         let copy = profile.join(format!("{ORDER_FILE}.corrupt.{index}"));
-        match std::fs::File::create_new(copy) {
+        match std::fs::File::create_new(&copy) {
             Ok(mut file) => {
-                file.write_all(&bytes)?;
-                fsio::sync_file(&file)?;
+                let written = file.write_all(&bytes).and_then(|()| fsio::sync_file(&file));
+                drop(file);
+                if let Err(error) = written {
+                    let _ = std::fs::remove_file(copy);
+                    return Err(error);
+                }
                 return fsio::sync_dir(profile);
             }
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                if std::fs::symlink_metadata(&copy)?.is_file()
+                    && std::fs::read(&copy).is_ok_and(|kept| kept == bytes)
+                {
+                    return fsio::sync_dir(profile);
+                }
+            }
             Err(error) => return Err(error),
         }
     }
@@ -1349,6 +1359,42 @@ mod tests {
             std::fs::read_to_string(root.join(format!("{ORDER_FILE}.corrupt.0"))).unwrap(),
             "{"
         );
+    }
+
+    #[test]
+    fn repeated_full_disk_retries_keep_one_damaged_order_copy() {
+        use crate::store::drill::testing as hooks;
+        use ReadingOrder::{Auto, Rtl};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        choose_order(root, Rtl);
+        let file = root.join(ORDER_FILE);
+        std::fs::write(&file, b"{").unwrap();
+        let mut edit = load(root, 1.).unwrap().preferences;
+        edit.reading_order = Auto;
+        hooks::on("manifest-temp-written", || {
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        for _ in 0..9 {
+            let error = update(root, &edit, 2.).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+            assert_eq!(std::fs::read(&file).unwrap(), b"{");
+        }
+        hooks::clear();
+        update(root, &edit, 3.).unwrap();
+        assert_eq!(load(root, 4.).unwrap().preferences.reading_order, Auto);
+        let copies: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(&format!("{ORDER_FILE}.corrupt."))
+            })
+            .collect();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(std::fs::read(&copies[0]).unwrap(), b"{");
     }
 
     #[test]
