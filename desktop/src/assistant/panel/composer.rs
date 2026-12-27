@@ -320,6 +320,8 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
             }
             if let Some(handle) = chooser_focus {
                 window.focus(&handle, cx);
+            } else if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
+                panel.focus_chooser = true;
             }
             (None, Default::default())
         }

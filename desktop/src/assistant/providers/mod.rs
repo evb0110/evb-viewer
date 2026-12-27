@@ -275,28 +275,42 @@ pub fn maker_label(instance: &Instance) -> String {
 }
 
 /// Disambiguated name across `pool`: adds maker when `with_maker` or another shares the label,
-/// and appends known account email only if two would still look the same.
+/// appends known account email when maker + name still collide, and appends the stable non-secret
+/// instance id if two labels would still be identical (including before account checks finish).
 pub fn clear_label(
     instance: &Instance,
     pool: &[Instance],
     statuses: &std::collections::HashMap<String, account::Status>,
     with_maker: bool,
 ) -> String {
-    let dup = |f: fn(&Instance) -> String, s: &str| {
-        pool.iter()
-            .any(|o| o.id != instance.id && f(o).eq_ignore_ascii_case(s))
-    };
     let label = instance.label();
-    if !with_maker && !dup(Instance::label, &label) {
+    let dup_label = pool
+        .iter()
+        .any(|o| o.id != instance.id && o.label().eq_ignore_ascii_case(&label));
+    if !with_maker && !dup_label {
         return label;
     }
-    let base = maker_label(instance);
-    match statuses
-        .get(&instance.id)
-        .and_then(account::Status::account_email)
-    {
-        Some(email) if dup(maker_label, &base) => format!("{base} · {email}"),
-        _ => base,
+    let maker_email = |inst: &Instance| {
+        let base = maker_label(inst);
+        let dup_base = pool
+            .iter()
+            .any(|o| o.id != inst.id && maker_label(o).eq_ignore_ascii_case(&base));
+        match statuses
+            .get(&inst.id)
+            .and_then(account::Status::account_email)
+        {
+            Some(email) if dup_base => format!("{base} · {email}"),
+            _ => base,
+        }
+    };
+    let candidate = maker_email(instance);
+    let still_dup = pool
+        .iter()
+        .any(|o| o.id != instance.id && maker_email(o).eq_ignore_ascii_case(&candidate));
+    if still_dup {
+        format!("{candidate} · {}", instance.id)
+    } else {
+        candidate
     }
 }
 

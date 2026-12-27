@@ -63,8 +63,9 @@ pub struct Panel {
     pub buttons: Vec<FocusHandle>,
     /// Focus handles for inline provider chooser buttons.
     pub chooser_focus: Vec<FocusHandle>,
-    /// True once the hinted legacy chooser button received initial focus.
-    pub chooser_hint_focused: bool,
+    /// Focus the first chooser button on the next draw (only set when the user opens the panel
+    /// with a hinted provider or presses Send while awaiting a choice; never on draw alone).
+    pub focus_chooser: bool,
     /// Cancels a pending composer send when the field text changes.
     pub _field_watch: gpui::Subscription,
     /// Images pasted into this composer, not yet sent.
@@ -1202,12 +1203,21 @@ pub fn selected_for(owner: &DocumentTab, cx: &App) -> Option<String> {
     match assistant.panels.get(owner) {
         Some(panel) if panel.choose_again => None,
         Some(panel) if panel.instance.is_some() => panel.instance.clone(),
+        Some(panel)
+            if panel
+                .pending_send
+                .as_ref()
+                .is_some_and(|p| p.instance.is_none()) =>
+        {
+            None
+        }
         _ => assistant.default_instance(),
     }
 }
 
 /// Chooses one tab's instance; other open tabs keep the one they showed,
-/// while tabs still awaiting an initial choice take the new selection.
+/// while tabs still awaiting an initial choice take the new selection unless
+/// they already have their own unbound pending question.
 pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
     let prior = assistant.default_instance();
@@ -1220,11 +1230,16 @@ pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
             panel.choose_again = false;
             panel.pending_send = None;
             panel.checking_requested = false;
-            panel.chooser_hint_focused = false;
-        } else if panel.instance.is_none() {
+            panel.focus_chooser = false;
+        } else if panel.instance.is_none()
+            && !panel
+                .pending_send
+                .as_ref()
+                .is_some_and(|p| p.instance.is_none())
+        {
             if prior.is_none() {
                 panel.choose_again = false;
-                panel.chooser_hint_focused = false;
+                panel.focus_chooser = false;
             } else {
                 panel.instance = prior.clone();
             }
@@ -1616,7 +1631,7 @@ pub fn load_instances(cx: &mut App) {
                     .map(|(_, t)| t)
                     .collect();
                 if !targets.is_empty() {
-                    if instances.iter().any(|i| i.id == sel && i.customized) {
+                    if instances.iter().any(|i| i.id == sel) {
                         targets.push(sel.clone());
                     }
                     if targets.len() == 1 {
