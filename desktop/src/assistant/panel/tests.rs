@@ -673,6 +673,7 @@ fn closed_panel_mounts_no_strip_and_toggle_updates_open_state_and_focus(
         }
     });
 
+    visual.simulate_accessibility_activation();
     visual.update(|window, cx| {
         let viewer = host.read(cx).viewer.clone();
         window.draw(cx).clear(cx);
@@ -694,6 +695,11 @@ fn closed_panel_mounts_no_strip_and_toggle_updates_open_state_and_focus(
             .last_mounted_width
             .expect("open panel must mount");
         assert!(width >= px(ASSISTANT_WIDTH_MIN as f32));
+
+        let label = text(cx, "assistant.workspacePlaceholder");
+        assert!(crate::ui::a11y_nodes(window).values().any(|node| {
+            node["aria"]["role"] == "MultilineTextInput" && node["aria"]["label"] == label
+        }));
 
         // Toggling again closes the panel, mounts nothing, and returns focus to the viewer.
         toggle(
@@ -2249,6 +2255,228 @@ fn focused_composer_paste_keeps_cell_text_and_offers_explicit_image_paste(
             "explicit PasteImage over limit must report refusal"
         );
     });
+}
+
+fn open_test_picker(owner: &DocumentTab, visual: &mut gpui::VisualTestContext, enabled: bool) {
+    use crate::assistant::{
+        providers::{Driver, Instance},
+        runtime::Catalog,
+    };
+    visual.simulate_accessibility_activation();
+    visual.update(|window, cx| {
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.profile = None;
+        let mut instance = Instance::slot(Driver::Codex, "codex");
+        instance.enabled = enabled;
+        assistant.instances = Some(vec![instance]);
+        let models = models::codex(&serde_json::json!({"data":[
+            {"id":"first", "displayName":"First", "isDefault":true, "defaultReasoningEffort":"high",
+             "supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"custom","label":"From provider"}]},
+            {"id":"second","displayName":"Second"}
+        ]})).unwrap();
+        assistant.catalogs.insert("codex".into(), Catalog::Ready(models));
+        window.draw(cx).clear(cx);
+        let trigger = cx.global::<Assistant>().panels[owner].picker_state.trigger_focus.clone();
+        window.focus(&trigger, cx);
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(
+            cx.global::<Assistant>().panels[owner]
+                .picker_search
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+    });
+}
+
+#[gpui::test]
+fn chooser_without_providers_can_leave_search(cx: &mut gpui::TestAppContext) {
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "empty-rail");
+    open_test_picker(&owner, visual, false);
+    visual.simulate_keystrokes("left");
+    visual.update(|window, cx| {
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .picker_search
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+    });
+    visual.simulate_keystrokes("shift-tab");
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        let panel = &cx.global::<Assistant>().panels[&owner];
+        assert!(panel.picker_state.trigger_focus.is_focused(window));
+        assert!(!panel.popover.read(cx).is_open());
+    });
+}
+
+#[gpui::test]
+fn chooser_arrows_announce_the_model_enter_will_pick(cx: &mut gpui::TestAppContext) {
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "spoken-model");
+    visual.update(|window, cx| {
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "unsent draft", window, cx)
+        });
+    });
+    open_test_picker(&owner, visual, true);
+    visual.simulate_keystrokes("down");
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let tree: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        let id = tree["active_descendant_focus"]
+            .as_str()
+            .expect("highlighted option");
+        assert!(
+            tree["nodes"][id]["aria"]["label"]
+                .as_str()
+                .unwrap()
+                .starts_with("Second,")
+        );
+        assert_ne!(
+            runtime::choice_for(&owner, "codex", cx).model.as_deref(),
+            Some("second")
+        );
+    });
+    visual.simulate_keystrokes("enter");
+    visual.update(|_, cx| {
+        assert_eq!(
+            cx.global::<Assistant>().panels[&owner]
+                .field
+                .read(cx)
+                .text(),
+            "unsent draft"
+        );
+        assert_eq!(
+            runtime::choice_for(&owner, "codex", cx).model.as_deref(),
+            Some("second")
+        )
+    });
+}
+
+#[gpui::test]
+fn chooser_tab_paints_the_unhighlighted_favorite_button(cx: &mut gpui::TestAppContext) {
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "visible-star");
+    open_test_picker(&owner, visual, true);
+    visual.simulate_keystrokes("tab tab");
+    visual.run_until_parked();
+    let bounds = visual.debug_bounds("assistant-picker-star-1").unwrap();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let rect = bounds.scale(window.scale_factor());
+        assert!(
+            window
+                .painted_quads()
+                .iter()
+                .any(|q| q.bounds == rect && q.background.as_solid().is_some_and(|c| c.a > 0.))
+        );
+    });
+    visual.simulate_keystrokes("space");
+    visual.update(|_, cx| assert!(runtime::is_favorite("codex", "second", cx)));
+}
+
+#[gpui::test]
+fn chooser_paste_leaves_the_draft_alone(cx: &mut gpui::TestAppContext) {
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "picker-paste");
+    open_test_picker(&owner, visual, true);
+    visual.update(|_, cx| {
+        let mut png = Vec::new();
+        image::RgbImage::new(2, 2)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            png,
+        )));
+    });
+    let paste = if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    };
+    visual.simulate_keystrokes(paste);
+    visual.update(|_, cx| {
+        assert!(
+            cx.global::<Assistant>().panels[&owner].images.is_empty(),
+            "search pasted into message"
+        )
+    });
+    visual.update(|window, cx| {
+        picker::close_picker(&owner, true, window, cx);
+        focus_composer(&owner, window, cx);
+        window.draw(cx).clear(cx);
+    });
+    visual.simulate_keystrokes(paste);
+    visual.update(|_, cx| assert_eq!(cx.global::<Assistant>().panels[&owner].images.len(), 1));
+}
+
+#[gpui::test]
+fn chooser_search_name_tracks_the_current_language(cx: &mut gpui::TestAppContext) {
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "picker-name");
+    visual.update(|_, cx| {
+        Settings::set_preference(
+            PreferenceEdit::Locale(crate::shell::catalog::language("ru")),
+            cx,
+        )
+    });
+    open_test_picker(&owner, visual, true);
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let nodes = crate::ui::a11y_nodes(window);
+        assert!(
+            nodes
+                .values()
+                .any(|n| n["aria"]["role"] == "TextInput" && n["aria"]["label"] == "Поиск моделей")
+        );
+    });
+}
+
+#[gpui::test]
+fn chooser_localizes_effort_and_keeps_the_wire_value(cx: &mut gpui::TestAppContext) {
+    let (_dir, owner, _, _host, visual) = setup_send_harness(cx, "picker-effort");
+    open_test_picker(&owner, visual, true);
+    for (lang, high) in [
+        ("en", "High"),
+        ("de", "Hoch"),
+        ("es", "Alto"),
+        ("fr", "Élevé"),
+        ("it", "Alto"),
+        ("nl", "Hoog"),
+        ("pt", "Alto"),
+        ("pt-BR", "Alto"),
+        ("ru", "Высокий"),
+    ] {
+        visual.update(|window, cx| {
+            Settings::set_preference(
+                PreferenceEdit::Locale(crate::shell::catalog::language(lang)),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            let nodes = crate::ui::a11y_nodes(window);
+            for expected in [high, "From provider"] {
+                assert!(
+                    nodes
+                        .values()
+                        .any(|n| n["aria"]["role"] == "RadioButton"
+                            && n["aria"]["label"] == expected),
+                    "{lang}: {expected}"
+                );
+            }
+            let inst = selected_instance(&owner, cx).unwrap();
+            assert_eq!(
+                runtime::settings_for(&owner, &inst, cx).effort.as_deref(),
+                Some("high")
+            );
+        });
+    }
 }
 
 fn setup_send_harness<'a>(
