@@ -1074,11 +1074,7 @@ impl Area {
 impl Viewer {
     /// The detection record of the shown page.
     pub(super) fn scan_page_record(&self, cx: &App) -> Option<job::PageRecord> {
-        let doc = self.shared()?.read(cx);
-        doc.scan
-            .current(doc.generation)
-            .and_then(|records| records.page(self.scan.page))
-            .cloned()
+        self.scan_preview_records(cx)?.page(self.scan.page).cloned()
     }
 
     fn scan_zone_at(&self, kind: ZoneKind, index: usize, cx: &App) -> Option<super::SelectedZone> {
@@ -1880,7 +1876,9 @@ impl Viewer {
         if drag.now != drag.from && !self.scan_stage_held(cx) {
             self.scan_commit_box(drag.half, drag.now, cx);
         }
-        self.scan.drag = None;
+        if let Some(drag) = self.scan.drag.take() {
+            self.scan_retire_rendered([drag.source]);
+        }
         cx.notify();
     }
 
@@ -2010,6 +2008,7 @@ impl Viewer {
         {
             self.scan_commit_cutter(cutter.now_x, cutter.rotation, cx);
         }
+        self.scan_retire_rendered(cutter.source);
         cx.notify();
         true
     }

@@ -432,12 +432,22 @@ impl Viewer {
         let shared = self.shared()?;
         let document = shared.read(cx);
         let key = PreviewPlanKey::new(shared.entity_id(), document);
-        if let Some(plan) = &self.scan.toolbar_cache.preview_plan
+        let records = if let Some(plan) = &self.scan.toolbar_cache.preview_plan
             && plan.key == key
         {
-            return plan.records.clone();
-        }
-        document.scan.current(key.generation).cloned()
+            plan.records.as_ref()
+        } else {
+            document.scan.current(key.generation)
+        };
+        let basis = self
+            .scan
+            .preview_ui
+            .latest_raw_basis
+            .as_ref()
+            .filter(|b| b.generation == key.generation);
+        records
+            .filter(|r| basis.is_none_or(|b| r.basis.same_bytes(b)))
+            .cloned()
     }
 
     /// Cached `(current_records, engine_settings_json, check_failed)` keyed by document
