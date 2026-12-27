@@ -96,24 +96,50 @@ pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind 
         .iter()
         .sum::<usize>();
     if uniform && low <= data.len() / 200 {
-        // Light ink would saturate along with the lifted paper. Look for
-        // bright strokes away from the bright ringing of dark JPEG edges.
-        let high = histogram[(usize::from(paper) + 10).min(256)..]
-            .iter()
-            .sum::<usize>();
-        if high > 0
-            && high <= data.len() / 200
-            && (0..raw.height()).any(|y| {
-                raw.row(y).iter().enumerate().any(|(x, &v)| {
-                    v.saturating_sub(paper) >= 10
-                        && (y.saturating_sub(7)..(y + 8).min(raw.height())).all(|row| {
-                            raw.row(row)[x.saturating_sub(7)..(x + 8).min(raw.width())]
-                                .iter()
-                                .all(|&p| paper.saturating_sub(p) <= 10)
-                        })
+        // A paper lift clips light strokes regardless of their area. JPEG
+        // edges can have bright spikes, but a sustained plateau is evidence
+        // even beside dark ink. Require longer runs for weaker contrast.
+        let bright = rank(data.len() * 9 / 10).max(paper.saturating_add(5));
+        // Keep thin strokes on the pixel grid and probe beyond wider
+        // pencil marks at the same physical distances on denser scans.
+        let radius = |mm: f64| (mm * dpi / 25.4).round().max(3.) as isize;
+        let distances = [3, radius(0.5), radius(1.2)];
+        let stroke = |(i, &v): (usize, &u8)| {
+            if v <= bright {
+                return false;
+            }
+            let (x, y) = (i % raw.width(), i / raw.width());
+            let sample = |dx, dy| {
+                let xx = x.wrapping_add_signed(dx);
+                let yy = y.wrapping_add_signed(dy);
+                (xx < raw.width() && yy < raw.height()).then(|| raw.get(xx, yy))
+            };
+            let (length, contrast) = if v - paper >= 10 { (3, 10) } else { (7, 6) };
+            [(1, 0), (0, 1), (1, 1), (-1, 1)]
+                .into_iter()
+                .any(|(dx, dy)| {
+                    let mut lo = v;
+                    let mut hi = v;
+                    (0..length).all(|k| {
+                        let Some(p) = sample(k * dx, k * dy) else {
+                            return false;
+                        };
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                        // A soft scanner gradient can run along an entire edge.
+                        // Ink rises above the paper on both sides of the run.
+                        lo > bright
+                            && hi - lo <= 2
+                            && distances.into_iter().any(|r| {
+                                [-r, r].into_iter().all(|offset| {
+                                    sample(k * dx - offset * dy, k * dy + offset * dx)
+                                        .is_some_and(|side| p.saturating_sub(side) >= contrast)
+                                })
+                            })
+                    })
                 })
-            })
-        {
+        };
+        if rank(data.len() - 1) > bright && data.iter().enumerate().any(stroke) {
             return LeafKind::Sparse(None);
         }
     }

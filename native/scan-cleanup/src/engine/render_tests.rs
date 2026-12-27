@@ -3397,6 +3397,200 @@ mod tests {
     }
 
     #[test]
+    fn soft_scanner_light_on_dusty_paper_stays_white() {
+        let mut failures = Vec::new();
+        for dpi in [150., 300., 600.] {
+            for case in ["corner", "jpeg", "band", "strong band"] {
+                let mut page = GrayImage::new(300, 400, 230);
+                for y in 0..400 {
+                    for x in 0..300 {
+                        let distance = if case.ends_with("band") {
+                            let mm = if case == "strong band" { 3. } else { 5.4 };
+                            x as f64 / (mm * dpi / 25.4)
+                        } else {
+                            ((x as f64).hypot(y as f64) - 100.).max(0.) / 32.
+                        };
+                        let gain = if case == "strong band" { 10. } else { 8. };
+                        page.set(x, y, 230 + (gain * (1. - distance)).round() as u8);
+                    }
+                }
+                for (x, y) in [(150, 200), (240, 310)] {
+                    for dy in 0..3 {
+                        page.row_mut(y + dy)[x..x + 3].fill(224);
+                    }
+                }
+                if case == "jpeg" {
+                    page = jpeg_luma_roundtrip(&page, 60);
+                }
+                let out = clean_page_on_own_grid(
+                    &page,
+                    &CleanupOptions {
+                        dpi,
+                        output_mode: OutputMode::Bw,
+                        layout: crate::LayoutMode::Single,
+                        crop_content: false,
+                        match_page_size: false,
+                        ..CleanupOptions::default()
+                    },
+                );
+                let gray = out.image.to_gray();
+                let nonwhite = gray.data().iter().filter(|&&v| v != 255).count();
+                if nonwhite != 0 {
+                    failures.push((dpi, case, nonwhite, gray.get(0, 0), gray.get(150, 200)));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn pale_strokes_keep_physical_width_across_resolutions() {
+        let mut failures = Vec::new();
+        for dpi in [150., 300., 600.] {
+            for mm in [0.3, 0.6, 1.0] {
+                let width = (mm * dpi / 25.4_f64).round() as usize;
+                for tone in [240, 237] {
+                    let mut page = GrayImage::new(600, 800, 230);
+                    for y in 200..280 {
+                        // Soft ends prevent a sharp corner from appearing as a
+                        // short diagonal stroke across a wide vertical mark.
+                        let fade = 200usize.abs_diff(y).min(279 - y).min(10) as u8;
+                        page.row_mut(y)[60..60 + width].fill(230 + (tone - 230) * fade / 10);
+                    }
+                    page.row_mut(450)[200..203].fill(90);
+                    let out = clean_page_on_own_grid(
+                        &page,
+                        &CleanupOptions {
+                            dpi,
+                            output_mode: OutputMode::Bw,
+                            layout: crate::LayoutMode::Single,
+                            crop_content: false,
+                            match_page_size: false,
+                            ..CleanupOptions::default()
+                        },
+                    );
+                    let gray = out.image.to_gray();
+                    if gray.row(240)[60..60 + width].iter().any(|&p| p != tone)
+                        || gray.get(100, 240) != 230
+                    {
+                        failures.push((dpi, mm, tone, gray.get(60, 240), gray.get(100, 240)));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn light_strokes_survive_large_coverage_and_nearby_dark_ink() {
+        for (length, tone) in [(300, 240), (5, 240), (20, 237)] {
+            let mut page = GrayImage::new(300, 400, 230);
+            for y in 60..60 + length {
+                page.row_mut(y)[10..13].fill(tone);
+            }
+            page.row_mut(62)[14..17].fill(90);
+            let options = CleanupOptions {
+                dpi: 150.,
+                output_mode: OutputMode::Bw,
+                layout: crate::LayoutMode::Single,
+                crop_content: false,
+                match_page_size: false,
+                ..CleanupOptions::default()
+            };
+            let out = clean_page_on_own_grid(&page, &options);
+            let gray = out.image.to_gray();
+            assert_eq!(
+                (gray.get(11, 62), gray.get(24, 62)),
+                (tone, 230),
+                "{length}"
+            );
+        }
+    }
+
+    #[test]
+    fn detail_replays_retained_light_ink_and_blank_paper() {
+        for (blank, output_mode) in [
+            (true, OutputMode::Grayscale),
+            (false, OutputMode::Bw),
+            (false, OutputMode::Grayscale),
+        ] {
+            let mut source = GrayImage::new(300, 400, 230);
+            if !blank {
+                for y in 80..100 {
+                    source.row_mut(y)[40..43].fill(240);
+                }
+                source.row_mut(120)[74..77].fill(140);
+            }
+            let options = CleanupOptions {
+                dpi: 150.,
+                output_mode,
+                layout: crate::LayoutMode::Single,
+                crop_content: false,
+                match_page_size: false,
+                manual_skew_degrees: Some(0.),
+                ..CleanupOptions::default()
+            };
+            let base = clean_page_on_own_grid(&source, &options);
+            let gray = base.image.to_gray();
+            assert_eq!(base.effectively_blank, blank);
+            assert_eq!(gray.get(41, 90), if blank { 255 } else { 240 });
+            for size in [100, 180] {
+                let region = crate::protocol::manifest_v3::DetailPixelRect {
+                    x_px: 40.,
+                    y_px: 120.,
+                    width_px: size as f64,
+                    height_px: size as f64,
+                };
+                let mut crop = GrayImage::new(size, size, 230);
+                for y in 0..size {
+                    for x in 0..size {
+                        crop.set(x, y, source.get(20 + x / 2, 60 + y / 2));
+                    }
+                }
+                let tile = clean_detail_page_with_color(
+                    DetailRenderSources {
+                        source_crop: &crop,
+                        color_source_crop: None,
+                        base_source: &source,
+                        base_color_source: None,
+                        base_cleaned: Some((&gray, None)),
+                    },
+                    &CleanupOptions {
+                        dpi: 300.,
+                        output_mode: base.metadata.output_mode,
+                        ..options.clone()
+                    },
+                    0,
+                    &DetailRenderGeometry {
+                        source_crop: region.clone(),
+                        full_source_width_px: 600,
+                        full_source_height_px: 800,
+                        scale: 2.,
+                        render_region: region.clone(),
+                        sampled_region: region,
+                    },
+                    &base.metadata,
+                    &mut PageStageTimings::default(),
+                )
+                .unwrap();
+                let detail = tile.outputs[0].image.to_gray();
+                if blank {
+                    assert!(detail.data().iter().all(|&p| p == 255));
+                } else {
+                    assert_eq!(
+                        (detail.get(42, 60), detail.get(60, 60)),
+                        (240, 230),
+                        "{size}"
+                    );
+                    if size == 180 {
+                        assert_eq!(detail.get(110, 120), 140);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pale_plate_detail_replays_the_base_tones_once() {
         let mut source = pale_photo_plate_fixture();
         for y in 500..505 {
