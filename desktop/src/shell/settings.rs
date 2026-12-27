@@ -1819,6 +1819,100 @@ impl Settings {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn settings_retry_includes_edits_queued_during_the_failed_flush(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        testing::on("atomic-directory-sync", || {
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        let mut first = cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            Settings::change(1, 1, cx);
+            Settings::change(3, 1, cx);
+            Settings::drain(cx)
+        });
+        cx.run_until_parked();
+        testing::clear();
+        assert_eq!(first.try_recv().unwrap(), Some(false));
+        cx.update(Settings::reload);
+        let mut retry = cx.update(Settings::drain);
+        cx.run_until_parked();
+        assert_eq!(retry.try_recv().unwrap(), Some(true));
+        let reloaded = Settings::load(Some(dir.path()));
+        assert!(reloaded.active.dark);
+        assert_eq!(reloaded.data["defaultZoomPreset"], "fit-height");
+    }
+
+    #[gpui::test]
+    fn settings_retry_holds_refusals_until_the_folder_syncs(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        for choice in ["reports", "usage", "mcp"] {
+            for external in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("settings.json");
+                fs::write(
+                    &file,
+                    r#"{"clientDiagnosticsPreference":"denied","usageCountEnabled":false}"#,
+                )
+                .unwrap();
+                let set = |yes, cx: &mut App| match choice {
+                    "reports" => Settings::set_preference(
+                        PreferenceEdit::ErrorReports(if yes {
+                            Consent::Granted
+                        } else {
+                            Consent::Denied
+                        }),
+                        cx,
+                    ),
+                    "usage" => Settings::set_preference(PreferenceEdit::UsageCount(yes), cx),
+                    _ => Settings::set_agent_mcp(yes, cx),
+                };
+                testing::on("atomic-directory-sync", || {
+                    Err(io::ErrorKind::StorageFull.into())
+                });
+                cx.update(|cx| {
+                    cx.set_global(Settings::load(Some(dir.path())));
+                    set(true, cx);
+                    set(false, cx);
+                });
+                cx.run_until_parked();
+                assert!(
+                    cx.read(|cx| cx.global::<Settings>().refusal_unsaved()),
+                    "{choice}"
+                );
+                if external {
+                    let mut data: Value =
+                        serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+                    data["theme"] = "dark".into();
+                    fs::write(&file, data.to_string()).unwrap();
+                    let mut drain = cx.update(Settings::drain);
+                    cx.run_until_parked();
+                    assert_eq!(drain.try_recv().unwrap(), Some(false));
+                }
+                cx.update(Settings::reload);
+                cx.run_until_parked();
+                assert!(
+                    cx.read(|cx| cx.global::<Settings>().refusal_unsaved()),
+                    "second failure: {choice}"
+                );
+                testing::clear();
+                // There is still no space for a new temporary file.
+                testing::on("manifest-temp-written", || {
+                    Err(io::ErrorKind::StorageFull.into())
+                });
+                cx.update(Settings::reload);
+                cx.run_until_parked();
+                testing::clear();
+                assert!(!cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
+                let active = Settings::load(Some(dir.path())).active;
+                assert!(!active.usage_count && !active.agent_mcp);
+                assert_eq!(active.error_reports, Consent::Denied);
+                assert_eq!(active.dark, external);
+            }
+        }
+    }
+
     #[test]
     fn skipping_a_next_version_preserves_unrelated_settings() {
         let dir = crate::store::testing::scratch("update-channel");
