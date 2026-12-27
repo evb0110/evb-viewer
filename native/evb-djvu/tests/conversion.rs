@@ -162,6 +162,72 @@ fn direct_export_preserves_physical_sizes_and_reports_only_selected_text() {
 }
 
 #[test]
+fn compact_preserves_white_lettering_on_black() {
+    let mut mask = djvu_rs::Bitmap::new(384, 384);
+    for y in 64..320 {
+        for x in 96..288 {
+            if !(136..248).contains(&x) || (172..212).contains(&y) {
+                mask.set(x, y, true);
+            }
+        }
+        // Vary the margin so the encoded mask exceeds the compact cutoff.
+        for x in 0..32 {
+            mask.set(x, y, (x * 37 + y * 53 + x * y) % 101 < 47);
+        }
+    }
+    let sjbz = djvu_rs::jb2::encode::encode_jb2(&mask);
+    assert!(sjbz.len() >= 128);
+    let mut form = b"DJVU".to_vec();
+    let mut chunk = |tag: &[u8; 4], data: &[u8]| {
+        if !form.len().is_multiple_of(2) {
+            form.push(0);
+        }
+        form.extend_from_slice(tag);
+        form.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        form.extend_from_slice(data);
+    };
+    chunk(b"INFO", &[1, 128, 1, 128, 26, 0, 150, 0, 22, 1]);
+    chunk(b"Sjbz", &sjbz);
+    for (tag, tone) in [(b"BGjp", 0), (b"FGjp", 255)] {
+        let mut jpeg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut jpeg, 95)
+            .encode(&[tone; 32 * 32 * 3], 32, 32, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+        chunk(tag, &jpeg);
+    }
+    let mut input = b"AT&TFORM".to_vec();
+    input.extend_from_slice(&(form.len() as u32).to_be_bytes());
+    input.extend(form);
+    let check = |rgb: &[u8]| {
+        assert_eq!(rgb.len(), 384 * 384 * 3);
+        let pixel = |x: usize, y: usize| rgb[(384 * y + x) * 3];
+        assert!(pixel(112, 112) > 220 && pixel(192, 192) > 220);
+        assert!(pixel(192, 112) < 35 && pixel(320, 192) < 35);
+    };
+    let mut doc = evb_djvu::Document::open(&input).unwrap();
+    let page = doc.page(1, |_| unreachable!()).unwrap();
+    check(
+        &render(page, &RenderOptions::default())
+            .unwrap()
+            .unwrap()
+            .bytes,
+    );
+    for subsample in [1, 2, 4] {
+        let options = ConversionOptions {
+            subsample,
+            ..compact()
+        };
+        let pdf = read(&convert(&input, &options, |_, _| true).unwrap().pdf);
+        let streams = images(&pdf, 1);
+        assert_eq!(streams.len(), 1, "unexpected black stencil at {subsample}");
+        let mut decoder = zune_jpeg::JpegDecoder::new(
+            zune_jpeg::zune_core::bytestream::ZCursor::new(&streams[0].content),
+        );
+        check(&decoder.decode().unwrap());
+    }
+}
+
+#[test]
 fn compact_preserves_masks_and_selects_background_or_photo() {
     for (input, n, layers, mask) in [
         (MIXED, 2, 1, true),
