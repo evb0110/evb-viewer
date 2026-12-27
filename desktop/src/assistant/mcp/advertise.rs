@@ -74,6 +74,7 @@ pub(super) fn line(cap: &Value) -> String {
             "ranges replace ALL numbering; segments change only named inclusive spans by default"
         }
         "page_labels.set_ranges" => "Replace ALL page-label ranges",
+        "bookmarks.set_style" => "Path and range selectors require revision from bookmarks.read",
         "bookmarks.apply_plan" | "bookmarks.set_tree" => "Replace ALL bookmarks",
         "bookmarks.add" | "bookmarks.add_batch" | "bookmarks.update" => "Keep other bookmarks",
         "annotation.create_text_markup" => {

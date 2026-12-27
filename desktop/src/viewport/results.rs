@@ -746,6 +746,19 @@ impl Viewer {
         {
             scrolled += top * scale - previous;
         }
+        // The first layout after a jump builds the destination rows. On the
+        // next layout their actual heights can push the match below the fold.
+        // A wheel or thumb move cancels the correction immediately.
+        if found.match_offset.take() == Some(offset) {
+            if found.top_row.get().is_none() {
+                found.match_offset.set(Some(offset));
+            } else if let Some(index) = found.current
+                && let Some(&(row, top)) = rows.iter().find(|(row, _)| *row == Row::Hit(index))
+            {
+                let bottom = (top + row.height(&found.excerpt_lines)) * scale;
+                scrolled = scrolled.max(bottom - height).min(top * scale);
+            }
+        }
         scrolled = scrolled.clamp(0., (total * scale - height).max(0.));
         if scrolled != offset {
             handle.set_offset(gpui::point(px(0.), px(-scrolled)));
@@ -1056,7 +1069,12 @@ impl Viewer {
         } else {
             return;
         };
-        handle.set_offset(gpui::point(px(0.), px(-to.max(0.))));
+        let to = to.max(0.);
+        found.top_row.set(None);
+        found
+            .match_offset
+            .set(matches!(first, Row::Hit(_)).then_some(to));
+        handle.set_offset(gpui::point(px(0.), px(-to)));
     }
 }
 
@@ -1270,6 +1288,63 @@ mod tests {
             wheel(px(25.), cx);
             assert!((y(cx) - before - px(25.)).abs() <= px(1.));
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_distant_match_stays_visible_when_narrower_rows_grow(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-narrow", cx);
+        cx.simulate_resize(gpui::size(px(2000.), px(850.)));
+        cx.update(|_, cx| cx.global_mut::<Settings>().active.sidebar_width = 1000.);
+        panel(&view, cx);
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        view.update(cx, |viewer, cx| {
+            for hit in &mut viewer.found_mut().unwrap().results {
+                hit.excerpt.before = "the river runs along the edge of the valley ".into();
+            }
+            viewer.select_match(120, cx);
+        });
+        for _ in 0..4 {
+            draw(cx);
+        }
+        let wide = cx.debug_bounds("search-hit-120").unwrap();
+        view.update(cx, |viewer, cx| viewer.select_match(0, cx));
+        draw(cx);
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.sidebar_width = 260.;
+            window.refresh();
+        });
+        draw(cx);
+        view.update(cx, |viewer, cx| viewer.select_match(120, cx));
+        for _ in 0..4 {
+            draw(cx);
+        }
+        let list = cx.debug_bounds("search-results-rows").unwrap();
+        let hit = cx.debug_bounds("search-hit-120").expect("selected match");
+        assert!(hit.size.height > wide.size.height, "{hit:?} vs {wide:?}");
+        assert!(
+            hit.top() >= list.top() - px(1.) && hit.bottom() <= list.bottom() + px(1.),
+            "{hit:?} outside {list:?}"
+        );
+
+        // Scroll back by hand while the jump is still settling.
+        view.update(cx, |viewer, cx| viewer.select_match(0, cx));
+        draw(cx);
+        view.update(cx, |viewer, cx| viewer.select_match(120, cx));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(140.))),
+            ..Default::default()
+        });
+        draw(cx);
+        draw(cx);
+        assert!(
+            cx.debug_bounds("search-hit-120")
+                .is_none_or(|h| h.top() > list.bottom())
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

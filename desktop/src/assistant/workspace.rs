@@ -512,14 +512,14 @@ pub mod double {
             if let Some(guard) = &guard {
                 guard.check(target.as_deref().and_then(|id| view.tab(id)), &command)?;
             }
-            self.applied.lock().unwrap().push(command.clone());
+            let applied = command.clone();
             let id = target.ok_or("No active tab is available.")?;
             let tab = view
                 .tabs
                 .iter_mut()
                 .find(|t| t.tab_id == id)
                 .ok_or_else(|| format!("Tab {id} is not open."))?;
-            Ok(match command {
+            let outcome = match command {
                 Command::ActivateTab { .. } => {
                     view.active_tab = Some(id.clone());
                     Outcome {
@@ -580,7 +580,9 @@ pub mod double {
                         successor: writes.then(|| tab.guard()),
                     }
                 }
-            })
+            };
+            self.applied.lock().unwrap().push(applied);
+            Ok(outcome)
         }
 
         fn read_pages(
