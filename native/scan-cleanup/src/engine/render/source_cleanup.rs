@@ -47,6 +47,7 @@ pub(super) struct Input<'a> {
 pub(super) struct Output {
     /// Owned vertical acquisition support on the analysis grid.
     pub ownership_mask: Option<Arc<BinaryImage>>,
+    pub fold_print: Option<Arc<BinaryImage>>,
     pub geometry: Option<SourceCleanupGeometry>,
 }
 
@@ -87,6 +88,7 @@ pub(super) fn resolve(
     let Some(threshold) = threshold.filter(|_| !options.ocr_mode && width > 0 && height > 0) else {
         return Output {
             ownership_mask: None,
+            fold_print: None,
             geometry: None,
         };
     };
@@ -103,6 +105,66 @@ pub(super) fn resolve(
                     ..
                 }
             );
+    let fold_print = options.manual_split_x.and_then(|_| {
+        let fold = split.physical_fold?;
+        let cut = split.cutter_x? * scale_x;
+        let axis = fold.cutter_x * scale_x;
+        // A word can displace the observed axis to either side of the fold.
+        // Use the binding search corridor, but never let ink across the
+        // divider corroborate a mark on the other leaf.
+        let reach = crate::edge_artifacts::vertical_tracks::binding_reach(width, effective_dpi);
+        let left = (cut.min(axis) - reach).max(0.0) as usize;
+        let right = ((cut.max(axis) + reach).ceil() as usize).min(width);
+        let dark = crate::split::cutter_safety::fold_ink(rotated, &ink.ink, left..right);
+        let map = scan_primitives::ComponentMap::from_binary(&dark);
+        let nominal = calibration.small_mark_text_height();
+        let mut glyphs: Vec<_> = map
+            .components()
+            .iter()
+            .filter(|c| {
+                c.left > left
+                    && c.right + 1 < right
+                    && crate::content::is_glyph_sized(c, nominal)
+                    && (c.right + 1 - c.left) as f64 <= 2.0 * nominal
+            })
+            .collect();
+        glyphs.sort_unstable_by_key(|c| (c.top, c.left));
+        let mut keep = vec![false; map.components().len() + 1];
+        let cut = cut.round() as usize;
+        let gap = nominal.ceil() as usize;
+        // Group components on the same baseline into short, close runs.
+        // A loose fragment on a frame or spine must not extend the crop.
+        let mut rest = glyphs.as_mut_slice();
+        while let Some(first) = rest.first() {
+            let end = rest.partition_point(|c| c.top <= first.top + gap / 3);
+            let (row, tail) = rest.split_at_mut(end);
+            rest = tail;
+            row.sort_unstable_by_key(|c| c.left);
+            for run in row.chunk_by(|a, b| {
+                a.right < b.left
+                    && b.left <= a.right + 1 + gap
+                    && (b.right < cut || a.left >= cut)
+                    && a.bottom.abs_diff(b.bottom) <= gap / 2
+            }) {
+                if run.len() >= 3 {
+                    for c in run {
+                        keep[c.label as usize] = true;
+                    }
+                }
+            }
+        }
+        keep.contains(&true)
+            .then(|| Arc::new(map.retain(|c| keep[c.label as usize])))
+    });
+    // Protect this ink before tracing the binding. Otherwise the ribbon
+    // can claim a word that crosses the dark trough as part of the spine.
+    let combined = manual_protected
+        .zip(fold_print.as_deref())
+        .map(|(manual, print)| manual.or(print));
+    let manual_protected = combined
+        .as_ref()
+        .or(manual_protected)
+        .or(fold_print.as_deref());
     let ownership = match options
         .source_cleanup_geometry
         .as_ref()
@@ -123,17 +185,35 @@ pub(super) fn resolve(
                     && split.decision_basis != LayoutDecisionBasis::AbstentionFallback)
                     || unseeded_keep_half_spread
                     || (split.classification == LayoutClassification::PageWithOffcut
-                        && !matches!(
-                            split.decision_basis,
-                            LayoutDecisionBasis::AbstentionFallback
-                                | LayoutDecisionBasis::ExplicitOverride
-                        )),
+                        && (split.physical_fold.is_some()
+                            || !matches!(
+                                split.decision_basis,
+                                LayoutDecisionBasis::AbstentionFallback
+                                    | LayoutDecisionBasis::ExplicitOverride
+                            ))),
                 outer_sides: [true, true],
                 manual_protected,
                 x_height_px: x_height,
             })
         }
     };
+    let manual_physical_fold = options
+        .manual_split_x
+        .is_some()
+        .then(|| {
+            split
+                .physical_fold
+                .filter(|fold| fold.fold_band.has_suppression(fold.cutter_x))
+        })
+        .flatten();
+    // An offset shadow can be measured all the way back to the divider.
+    // Only inset a manual leaf when the cut actually runs through the fold.
+    if let (Some(fold), Some(cut)) = (manual_physical_fold, split.cutter_x) {
+        let (left, right) = fold.fold_band.edges(fold.cutter_x, full_width);
+        if !(left..=right).contains(&cut) {
+            split.collapse_fold_band(full_width, full_height);
+        }
+    }
     let ownership_mask = (!ownership.is_empty()).then(|| Arc::new(ownership.mask(width, height)));
     let automatic_offcut = split.classification == LayoutClassification::PageWithOffcut
         && options.manual_split_x.is_none()
@@ -159,7 +239,19 @@ pub(super) fn resolve(
                 rotated,
                 (
                     cut_columns(left * scale_x),
-                    (cut_columns((right * scale_x).ceil())).min(width),
+                    cut_columns((right * scale_x).ceil()).min(width),
+                ),
+                effective_dpi,
+            );
+        }
+        if let Some(physical) = manual_physical_fold {
+            let (left, right) = physical.fold_band.edges(physical.cutter_x, full_width);
+            own_tonal_fold(
+                &mut cutter_owned,
+                rotated,
+                (
+                    cut_columns(left * scale_x),
+                    cut_columns((right * scale_x).ceil()).min(width),
                 ),
                 effective_dpi,
             );
@@ -174,6 +266,27 @@ pub(super) fn resolve(
             })
         };
         let support = measure_support(&cutter_owned);
+        let scanner_support = || {
+            let mut frame = scanner_frame_support(
+                rotated,
+                &binary,
+                document_prior.is_some_and(|prior| prior.cutter_corridor.is_some()),
+            );
+            if let Some(protected) = manual_protected {
+                frame = frame.subtract(protected);
+            }
+            if let Some(color) = color {
+                let color_model = PaperColorModel::estimate(rotated, color);
+                for y in 0..height {
+                    for x in 0..width {
+                        if frame.get(x, y) && color_model.is_chromatic(color.get(x, y)) {
+                            frame.set(x, y, false);
+                        }
+                    }
+                }
+            }
+            (frame.count_black() != 0).then(|| measure_support(&cutter_owned.or(&frame)))
+        };
         if automatic_offcut {
             let cutter = split.cutter_x.expect("an offcut has a cutter").round() * scale_x;
             // A populated offcut is a fragment of the adjacent leaf. Its own
@@ -201,31 +314,13 @@ pub(super) fn resolve(
                 split.withdraw_offcut();
             }
             None
-        } else {
+        } else if split.classification == LayoutClassification::TwoPageSpread
+            || unseeded_keep_half_spread
+        {
             certify_cut(
                 split,
                 &support,
-                || {
-                    let mut frame = scanner_frame_support(
-                        rotated,
-                        &binary,
-                        document_prior.is_some_and(|prior| prior.cutter_corridor.is_some()),
-                    );
-                    if let Some(protected) = manual_protected {
-                        frame = frame.subtract(protected);
-                    }
-                    if let Some(color) = color {
-                        let color_model = PaperColorModel::estimate(rotated, color);
-                        for y in 0..height {
-                            for x in 0..width {
-                                if frame.get(x, y) && color_model.is_chromatic(color.get(x, y)) {
-                                    frame.set(x, y, false);
-                                }
-                            }
-                        }
-                    }
-                    (frame.count_black() != 0).then(|| measure_support(&cutter_owned.or(&frame)))
-                },
+                scanner_support,
                 CertifyContext {
                     options,
                     document_prior,
@@ -236,11 +331,14 @@ pub(super) fn resolve(
                     unseeded_keep_half_spread,
                 },
             )
+        } else {
+            None
         }
     } else {
         None
     };
     Output {
+        fold_print,
         ownership_mask,
         geometry: Some(SourceCleanupGeometry {
             schema_version: SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
@@ -270,6 +368,7 @@ fn binding_hints(
     let diag = &split.diagnostics;
     [
         split.cutter_x.map(|cutter| cutter * scale_x),
+        split.physical_fold.map(|fold| fold.cutter_x * scale_x),
         (diag.decision_x > 0.0).then_some(diag.decision_x),
         (diag.whitespace_x > 0.0).then_some(diag.whitespace_x),
         (diag.fold_score > 0.0).then_some(diag.fold_x),

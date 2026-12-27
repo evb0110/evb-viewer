@@ -1202,7 +1202,6 @@ fn transform_single_annotation(
     matrix: [f64; 6],
     plan: PageTransformPlan,
 ) -> Result<()> {
-    let has_evb_editor = crate::text_box_font::editor_geometry(annotation).is_some();
     transform_annotation_geometry_preserving_invalid_appearances(
         target,
         annotation,
@@ -1272,7 +1271,8 @@ fn transform_single_annotation(
             }
         }
     }
-    if !has_evb_editor {
+    // The editor's own boxes were rescaled with their private geometry.
+    if crate::text_box_font::editor_geometry(annotation).is_none() {
         scale_default_appearance_font_size(&source, annotation, scale);
     }
     Ok(())

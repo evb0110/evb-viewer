@@ -221,6 +221,12 @@ fn detect_content_at_analysis_scale(
         });
     let filtered_picture_mask = picture_mask
         .zip(effective_acquisition.as_ref())
+        .filter(|(mask, acq)| {
+            mask.words()
+                .iter()
+                .zip(acq.words())
+                .any(|(&mw, &aw)| (mw & aw) != 0)
+        })
         .map(|(mask, acq)| mask.subtract(acq));
     let effective_picture_mask = filtered_picture_mask.as_ref().or(picture_mask);
     // Paint bright white-canvas acquisition borders (e.g. 255 surround around 233 paper)
@@ -447,9 +453,8 @@ fn detect_content_at_analysis_scale(
         } => effective_picture_mask.map(|mask| {
             let mut qualification = qualify_picture_mask_for_crop_with_authority(
                 mask,
+                filtered_picture_mask.as_ref().and(picture_mask),
                 manual_picture_authority,
-                0,
-                calibration,
             );
             // A vetted owner can contain a detached text-shaped island inside
             // a rejected frame rail. Keep that island out of picture bounds,
@@ -512,6 +517,12 @@ fn detect_content_at_analysis_scale(
                 calibration.content_despeckle_dpi(),
                 false,
             );
+            // Rescue reads the raw page, so it also finds the marks beside the
+            // leaf again. Those are the scan's, never the page's print.
+            let rescued = match effective_acquisition.as_ref() {
+                Some(acquisition) => rescued.subtract(acquisition),
+                None => rescued,
+            };
             // Rescue restores faint words and small print that despeckling
             // dropped, but it can also re-select isolated margin specks. Ink
             // surviving despeckling stays directly; thresholded ink that failed
@@ -586,12 +597,23 @@ fn detect_content_at_analysis_scale(
             picture_mask_overlap_pixels,
         });
     }
+    let acquisition_evidence = crop_artifacts.as_ref().unwrap_or(&borders);
+    let acquisition_owned = (acquisition_evidence.count_black() > 0).then(|| {
+        let owned_reach = dilate(acquisition_evidence, 1, 1);
+        map.mask_counts_by_component(&owned_reach)
+            .into_iter()
+            .map(|count| count > 0)
+            .collect::<Vec<_>>()
+    });
     let clustered = cluster_content_blocks(
         &map,
         &candidates,
         analysis_picture_mask,
+        acquisition_owned.as_deref(),
         &distance_peaks,
         calibration,
+        matches!(purpose, ContentAnalysisPurpose::Crop { .. })
+            && calibration.tells_print_from_dust(),
     );
     let mut retained = clustered.retained;
     let all_candidates_retained = clustered.all_candidates_retained;
@@ -740,14 +762,17 @@ fn detect_content_at_analysis_scale(
     {
         bounds = None;
     }
-    if let Some(picture_bounds) = effective_picture_mask.and_then(|mask| {
-        crop_qualified_picture_bounds_with_authority(
-            mask,
-            manual_picture_authority,
-            clustered.crop_artifact_sides,
-            calibration,
-        )
-    }) {
+    if let Some(picture_bounds) = early_picture_qualification
+        .as_ref()
+        .and_then(|qualification| {
+            qualification.bounds_for_artifact_sides(
+                clustered.crop_artifact_sides,
+                working.width(),
+                working.height(),
+                calibration,
+            )
+        })
+    {
         bounds = union_crop_bounds(bounds, picture_bounds, trim_authority);
     }
     // The kept-ink census owns this extent. Accepted edge trims still
@@ -1148,12 +1173,28 @@ fn cluster_content_blocks(
     map: &ComponentMap,
     candidates: &[ContentCandidate<'_>],
     picture_mask: Option<&BinaryImage>,
+    acquisition_owned: Option<&[bool]>,
     distance_peaks: &[(usize, usize)],
     calibration: PageCalibration,
+    judge_marks: bool,
 ) -> ClusteredContent {
+    let print = judge_marks
+        .then(|| PagePrint::read(map, candidates, calibration))
+        .flatten();
+    let loose = match (&print, acquisition_owned) {
+        (Some(print), Some(owned)) => {
+            let mut marks = loose_marks(map, print, calibration);
+            for (label, flag) in marks.iter_mut().enumerate() {
+                *flag &= owned.get(label).copied().unwrap_or(false);
+            }
+            marks
+        }
+        _ => vec![false; map.components().len() + 1],
+    };
     let mut candidate_labels = vec![false; map.components().len() + 1];
     for candidate in candidates {
-        candidate_labels[candidate.component.label as usize] = true;
+        let label = candidate.component.label as usize;
+        candidate_labels[label] = !loose[label];
     }
     let candidate_image = map.retain(|component| candidate_labels[component.label as usize]);
     let (dilation_x, dilation_y) = calibration.content_dilation();
@@ -1162,6 +1203,9 @@ fn cluster_content_blocks(
     let mut component_blocks = vec![0usize; map.components().len() + 1];
     for candidate in candidates {
         let component = candidate.component;
+        if loose[component.label as usize] {
+            continue;
+        }
         let block_label = content_block_label(map, component, &block_map);
         component_blocks[component.label as usize] = block_label;
         let block = &mut blocks[block_label];
@@ -1251,33 +1295,70 @@ fn cluster_content_blocks(
         .filter(|block| block.initialized)
         .max_by_key(|block| block.ink_area);
     let frame_band_bottom = block_map.height() / 20;
+    let mark_kinds = match &print {
+        Some(print) => classify_block_marks(
+            map,
+            print,
+            &component_blocks,
+            &blocks,
+            acquisition_owned,
+            (block_map.width(), block_map.height()),
+            calibration,
+        ),
+        None => vec![BlockMarks::Ordinary; blocks.len()],
+    };
+    let mut kept_blocks = blocks
+        .iter()
+        .enumerate()
+        .map(|(label, block)| {
+            let top_furniture = primary_block.is_some_and(|primary| {
+                block.bottom < primary.top
+                    && block.bottom >= frame_band_bottom
+                    && axis_gap(block.left, block.right, primary.left, primary.right) == 0
+                    && block.width().saturating_mul(2) >= primary.width()
+            });
+            block.initialized
+                && fragmented_edge_continuations[label] == 0
+                && mark_kinds[label] != BlockMarks::RasterEnd
+                && (dominant[label] || top_furniture)
+        })
+        .collect::<Vec<_>>();
+    // Pale print breaks into one small block per line, so a headline may stand
+    // within reach of the next line only, not of a dominant block. A kept line
+    // of print supports its neighbors in turn; loose marks never do.
+    let mut supporters = (0..blocks.len())
+        .filter(|&label| {
+            kept_blocks[label] && (dominant[label] || mark_kinds[label] == BlockMarks::PrintedLine)
+        })
+        .collect::<Vec<_>>();
+    while let Some(supporter) = supporters.pop() {
+        for (label, block) in blocks.iter().enumerate() {
+            if kept_blocks[label]
+                || !block.initialized
+                || block.ink_area < 4
+                || fragmented_edge_continuations[label] != 0
+                || mark_kinds[label] == BlockMarks::RasterEnd
+                || !block_is_supported_outlier(
+                    block,
+                    &blocks[supporter],
+                    mark_kinds[label],
+                    calibration,
+                )
+            {
+                continue;
+            }
+            kept_blocks[label] = true;
+            if mark_kinds[label] == BlockMarks::PrintedLine {
+                supporters.push(label);
+            }
+        }
+    }
     let mut retained = vec![false; map.components().len() + 1];
     let mut all_candidates_retained = true;
     for candidate in candidates {
-        let component = candidate.component;
-        let block_label = component_blocks[component.label as usize];
-        if block_label == 0 {
-            all_candidates_retained = false;
-            continue;
-        }
-        let block = &blocks[block_label];
-        let supported_marginalia = block.ink_area >= 4
-            && blocks.iter().enumerate().any(|(other_label, other)| {
-                dominant.get(other_label).copied().unwrap_or(false)
-                    && block_is_supported_outlier(block, other, calibration)
-            });
-        let top_furniture = primary_block.is_some_and(|primary| {
-            block.bottom < primary.top
-                && block.bottom >= frame_band_bottom
-                && axis_gap(block.left, block.right, primary.left, primary.right) == 0
-                && block.width().saturating_mul(2) >= primary.width()
-        });
-        let keep = fragmented_edge_continuations[block_label] == 0
-            && (dominant[block_label]
-                || block.protected(calibration)
-                || supported_marginalia
-                || top_furniture);
-        retained[component.label as usize] = keep;
+        let label = candidate.component.label as usize;
+        let keep = kept_blocks[component_blocks[label]];
+        retained[label] = keep;
         all_candidates_retained &= keep;
     }
     let crop_artifact_sides = fragmented_edge_continuations
@@ -1293,6 +1374,379 @@ fn cluster_content_blocks(
         candidate_image,
         text_lines,
     }
+}
+
+/// What a content block can vouch for, judged by the size of its marks against
+/// the page's own print.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BlockMarks {
+    /// Several glyph-sized marks. Such a line vouches for the line beside it.
+    PrintedLine,
+    /// It may be print, but it vouches for nothing: a folio, a rule, a word.
+    Ordinary,
+    /// Off the lines of print, and less ink than the stem of a letter, or one or
+    /// two marks below a letter's height. Print of that size, a signature or a note sign, stands close to
+    /// its text.
+    Small,
+    /// A dark strip or corner at the end of the raster.
+    RasterEnd,
+}
+
+pub(crate) fn is_glyph_sized(component: &Component, nominal_height: f64) -> bool {
+    let width = (component.right - component.left + 1) as f64;
+    let height = (component.bottom - component.top + 1) as f64;
+    height >= 0.6 * nominal_height && height <= 4.0 * nominal_height && width <= 4.0 * height
+}
+
+fn classify_block_marks(
+    map: &ComponentMap,
+    print: &PagePrint,
+    component_blocks: &[usize],
+    blocks: &[BlockStats],
+    acquisition_owned: Option<&[bool]>,
+    (page_width, page_height): (usize, usize),
+    calibration: PageCalibration,
+) -> Vec<BlockMarks> {
+    const PRINTED_LINE_GLYPHS: usize = 5;
+    let nominal = calibration.small_mark_text_height();
+    let edge_strip = (1.25 * nominal).round() as usize;
+    let mut glyphs = vec![0usize; blocks.len()];
+    let mut on_a_line = vec![false; blocks.len()];
+    for component in map.components() {
+        let block = component_blocks[component.label as usize];
+        glyphs[block] += usize::from(is_glyph_sized(component, nominal));
+        on_a_line[block] |= print.is_level_with_a_line(component);
+    }
+    let block_acquisition_owned = |block: &BlockStats| {
+        acquisition_owned.is_some_and(|owned| {
+            !block.labels.is_empty()
+                && block
+                    .labels
+                    .iter()
+                    .all(|&label| owned.get(label as usize).copied().unwrap_or(false))
+        })
+    };
+    blocks
+        .iter()
+        .zip(glyphs)
+        .zip(on_a_line)
+        .map(|((block, glyphs), on_a_line)| {
+            if !block.initialized || block.picture_mask_overlap_pixels > 0 {
+                return BlockMarks::Ordinary;
+            }
+            let (width, height) = (block.width(), block.height());
+            let above_or_below = block.bottom < edge_strip || block.top + edge_strip >= page_height;
+            let beside = block.right < edge_strip || block.left + edge_strip >= page_width;
+            let strip = (above_or_below && width >= 4 * height) || (beside && height >= 4 * width);
+            // A bar along the whole edge is left to the artifact trim, which
+            // also keeps pictures from bringing that side back.
+            let short = 2 * width < page_width && 2 * height < page_height;
+            let reaches_corner = (block.top < edge_strip
+                || block.bottom + edge_strip >= page_height)
+                && block.bottom.min(page_height - 1 - block.top) < page_height / 12;
+            let dark_corner =
+                reaches_corner && glyphs <= 1 && width.max(height) as f64 >= 2.0 * nominal;
+            let thin_strip = strip && (width.min(height) as f64) < 0.85 * nominal && glyphs < 3;
+            if short && (thin_strip || dark_corner) && block_acquisition_owned(block) {
+                BlockMarks::RasterEnd
+            } else if glyphs >= PRINTED_LINE_GLYPHS {
+                BlockMarks::PrintedLine
+            } else if !on_a_line
+                && ((block.ink_area as f64) < nominal * calibration.stroke_width_px
+                    || (block.component_count <= 2 && (width.max(height) as f64) < 0.85 * nominal))
+            {
+                BlockMarks::Small
+            } else {
+                BlockMarks::Ordinary
+            }
+        })
+        .collect()
+}
+
+/// Dots that run level across the page join an entry to its page number.
+fn dot_leader_rows(
+    map: &ComponentMap,
+    detached: &BinaryImage,
+    marks: &[(&Component, usize)],
+    nominal_height: f64,
+) -> Vec<bool> {
+    const FEWEST_DOTS: usize = 5;
+    let rows = ComponentMap::from_binary(&dilate(
+        detached,
+        (1.5 * nominal_height).round() as usize,
+        0,
+    ));
+    let row_of = |component: &Component| content_block_label(map, component, &rows);
+    let mut dots = vec![0usize; rows.components().len() + 1];
+    for &(component, _) in marks {
+        dots[row_of(component)] += 1;
+    }
+    let mut leaders = vec![false; map.components().len() + 1];
+    for &(component, _) in marks {
+        let row = row_of(component);
+        let extent = &rows.components()[row - 1];
+        leaders[component.label as usize] = dots[row] >= FEWEST_DOTS
+            && (extent.bottom - extent.top + 1) as f64 <= 0.6 * nominal_height;
+    }
+    leaders
+}
+
+/// The broken hairline a scanner leaves along the edge of a leaf: fragments on
+/// one upright line down the page. Small signs in a margin can stand like that
+/// too, but level with the lines of print. An edge runs on between the lines.
+struct LeafEdges {
+    fragment_columns: Vec<Option<LeafEdgeColumn>>,
+    widest: usize,
+    minimum_extent: f64,
+}
+
+#[derive(Clone, Copy)]
+struct LeafEdgeColumn {
+    fragments: usize,
+    between_rows: usize,
+    top: usize,
+    bottom: usize,
+    right: usize,
+}
+
+impl LeafEdges {
+    fn build<'a>(
+        hairlines: impl Iterator<Item = &'a Component>,
+        ink_on_lines: &[usize],
+        width: usize,
+        nominal_height: f64,
+    ) -> Self {
+        let mut fragment_columns = vec![None; width];
+        let mut widest = 0;
+        for component in hairlines {
+            widest = widest.max(component.right - component.left + 1);
+            let column = fragment_columns[component.left].get_or_insert(LeafEdgeColumn {
+                fragments: 0,
+                between_rows: 0,
+                top: component.top,
+                bottom: component.bottom,
+                right: component.right,
+            });
+            let ink_between_rows = component.area - ink_on_lines[component.label as usize];
+            column.fragments += 1;
+            column.between_rows += usize::from(4 * ink_between_rows >= component.area);
+            column.top = column.top.min(component.top);
+            column.bottom = column.bottom.max(component.bottom);
+            column.right = column.right.max(component.right);
+        }
+        Self {
+            fragment_columns,
+            widest,
+            minimum_extent: 4.0 * nominal_height,
+        }
+    }
+
+    fn owns(&self, left: usize, right: usize) -> bool {
+        let first = left.saturating_sub(self.widest + 1);
+        let last = (right + 2).min(self.fragment_columns.len() - 1);
+        let columns = self.fragment_columns[first..=last]
+            .iter()
+            .flatten()
+            .filter(|column| column.right + 2 >= left);
+        let (mut fragments, mut between_rows, mut top, mut bottom) = (0, 0, usize::MAX, 0);
+        for column in columns {
+            fragments += column.fragments;
+            between_rows += column.between_rows;
+            top = top.min(column.top);
+            bottom = bottom.max(column.bottom);
+        }
+        fragments >= 3
+            && between_rows >= 2
+            && 2 * between_rows >= fragments
+            && bottom.saturating_sub(top) as f64 + 1.0 >= self.minimum_extent
+    }
+}
+
+fn is_hairline(component: &Component, nominal_height: f64) -> bool {
+    (component.right - component.left + 1) as f64 <= 0.35 * nominal_height
+}
+
+/// The least ink a letter leaves: a stem 0.6 of its height.
+fn letter_stem_area(calibration: PageCalibration) -> f64 {
+    0.6 * calibration.small_mark_text_height() * calibration.stroke_width_px
+}
+
+/// The page's own print, which tells where a lone mark may be print too.
+struct PagePrint {
+    letters: Vec<bool>,
+    /// Specks and hairlines, which are no letters by themselves.
+    small: Vec<bool>,
+    /// Pixels of each mark that lie on a line of print, or beside one.
+    ink_on_lines: Vec<usize>,
+}
+
+impl PagePrint {
+    fn read(
+        map: &ComponentMap,
+        candidates: &[ContentCandidate<'_>],
+        calibration: PageCalibration,
+    ) -> Option<Self> {
+        const FEWEST_LETTERS_OF_A_WORD: usize = 3;
+        let nominal = calibration.small_mark_text_height();
+        let stem_area = letter_stem_area(calibration);
+        let mut letters = vec![false; map.components().len() + 1];
+        let mut small = vec![false; map.components().len() + 1];
+        for candidate in candidates {
+            let component = candidate.component;
+            if candidate.picture_mask_overlap_pixels > 0 {
+                continue;
+            }
+            let side =
+                (component.right - component.left + 1).max(component.bottom - component.top + 1);
+            let speck = (side as f64) < 0.6 * nominal || (component.area as f64) < stem_area;
+            let is_small = speck || is_hairline(component, nominal);
+            letters[component.label as usize] = !is_small;
+            small[component.label as usize] = is_small;
+        }
+        // A line of print holds words. A blot or a bar down the page makes none,
+        // and neither does the edge of a leaf. Thin strokes side by side do.
+        let may_be_letter = |component: &Component| {
+            let label = component.label as usize;
+            let height = (component.bottom - component.top + 1) as f64;
+            let width = (component.right - component.left + 1) as f64;
+            // A letter of a large headline is broad, a bar is not.
+            let of_a_headline = height <= 3.0 * width && height <= map.height() as f64 / 8.0;
+            (height <= 4.0 * nominal || of_a_headline)
+                && (letters[label]
+                    || (small[label]
+                        && height >= 0.6 * nominal
+                        && component.area as f64 >= stem_area))
+        };
+        let reach = (1.25 * nominal).round() as usize;
+        let words = ComponentMap::from_binary(&dilate(&map.retain(may_be_letter), reach, 0));
+        let word_marks = map
+            .components()
+            .iter()
+            .filter(|component| may_be_letter(component))
+            .map(|component| (component.label, content_block_label(map, component, &words)))
+            .collect::<Vec<_>>();
+        let mut letters_in_word = vec![0usize; words.components().len() + 1];
+        for &(_, word) in &word_marks {
+            letters_in_word[word] += 1;
+        }
+        let mut in_word = vec![false; map.components().len() + 1];
+        for (label, word) in word_marks {
+            let extent = &words.components()[word - 1];
+            let width = (extent.right - extent.left + 1).saturating_sub(2 * reach);
+            if letters_in_word[word] >= FEWEST_LETTERS_OF_A_WORD && width as f64 >= nominal {
+                in_word[label as usize] = true;
+                letters[label as usize] = true;
+                small[label as usize] = false;
+            }
+        }
+        let line_letters = map.retain(|component| in_word[component.label as usize]);
+        // Without a line of print there is nothing to judge a mark against.
+        if line_letters.count_black() == 0 {
+            return None;
+        }
+        // The lines reach on into the margins, and a large headline to the
+        // accents over and under its letters.
+        let height = |component: &Component| component.bottom - component.top + 1;
+        let headlines = map.retain(|component| {
+            in_word[component.label as usize] && height(component) as f64 > 4.0 * nominal
+        });
+        let tallest = map
+            .components()
+            .iter()
+            .filter(|component| in_word[component.label as usize])
+            .map(height)
+            .max()
+            .unwrap_or(0);
+        let lines =
+            dilate(&line_letters, map.width() / 4, 0).or(&dilate(&headlines, 0, tallest / 2));
+        Some(Self {
+            letters,
+            small,
+            ink_on_lines: map.mask_counts_by_component(&lines),
+        })
+    }
+
+    fn is_level_with_a_line(&self, component: &Component) -> bool {
+        self.ink_on_lines[component.label as usize] > 0
+    }
+}
+
+/// Marks that stand away from every letter and show that they are no print: lone
+/// specks and sparse dust off the lines, and the broken hairline a scanner leaves
+/// along the edge of a leaf. The clustering below joins ink up to 6 mm apart, so
+/// one of these would otherwise move the edge of a text block. In doubt a mark is
+/// print: one level with a line always stays, as do an accent or a dot leader
+/// beside its letters, and the dense fragments of a pale word that broke up.
+fn loose_marks(map: &ComponentMap, print: &PagePrint, calibration: PageCalibration) -> Vec<bool> {
+    const FEWEST_FRAGMENTS_OF_A_WORD: usize = 6;
+    const FEWEST_PEN_STROKES: usize = 4;
+    let nominal = calibration.small_mark_text_height();
+    let stem_area = letter_stem_area(calibration);
+    let hairline = |component: &Component| is_hairline(component, nominal);
+    let small = &print.small;
+    let reach = (1.25 * nominal).round() as usize;
+    let near_letters = map.mask_counts_by_component(&dilate(
+        &map.retain(|component| print.letters[component.label as usize]),
+        reach,
+        reach,
+    ));
+    let stands_alone = |component: &Component| {
+        let label = component.label as usize;
+        small[label] && near_letters[label] == 0
+    };
+    let detached = map.retain(stands_alone);
+    let mut loose = vec![false; map.components().len() + 1];
+    if detached.count_black() == 0 {
+        return loose;
+    }
+    let groups = ComponentMap::from_binary(&dilate(&detached, reach, reach));
+    let marks = map
+        .components()
+        .iter()
+        .filter(|component| stands_alone(component))
+        .map(|component| (component, content_block_label(map, component, &groups)))
+        .collect::<Vec<_>>();
+    let leaders = dot_leader_rows(map, &detached, &marks, nominal);
+    let mut group_stats = vec![(0usize, 0usize, 0usize, false); groups.components().len() + 1];
+    for &(component, group) in &marks {
+        let (count, area, strokes, upright) = &mut group_stats[group];
+        let side = (component.right - component.left).max(component.bottom - component.top) + 1;
+        *count += 1;
+        *area += component.area;
+        *strokes += usize::from(side as f64 >= 0.6 * nominal);
+        *upright |= hairline(component)
+            && (component.bottom - component.top + 1) as f64 >= 0.6 * nominal
+            && component.area as f64 >= stem_area;
+    }
+    let leaf_edges = LeafEdges::build(
+        marks
+            .iter()
+            .map(|&(component, _)| component)
+            .filter(|component| hairline(component)),
+        &print.ink_on_lines,
+        map.width(),
+        nominal,
+    );
+    for &(component, group) in &marks {
+        let (count, area, strokes, upright) = group_stats[group];
+        let extent = &groups.components()[group - 1];
+        let box_area = (extent.right - extent.left + 1)
+            .saturating_sub(2 * reach)
+            .max(1)
+            * (extent.bottom - extent.top + 1)
+                .saturating_sub(2 * reach)
+                .max(1);
+        // A pencilled note is as thin as dust, but its strokes are letter-tall.
+        let scattered = !upright
+            && strokes < FEWEST_PEN_STROKES
+            && (count < FEWEST_FRAGMENTS_OF_A_WORD || area * 20 < box_area);
+        let on_leaf_edge = hairline(component) && leaf_edges.owns(component.left, component.right);
+        // Level with a line, a lone mark may be a sign or a full stop.
+        let off_rows = !print.is_level_with_a_line(component);
+        loose[component.label as usize] =
+            !leaders[component.label as usize] && ((scattered && off_rows) || on_leaf_edge);
+    }
+    loose
 }
 
 struct ClusteredContent {
@@ -1355,21 +1809,9 @@ fn fragmented_edge_continuation_sides(
     sides
 }
 
-fn crop_qualified_picture_bounds_with_authority(
-    picture_mask: &BinaryImage,
-    crop_authoritative_picture_mask: Option<&BinaryImage>,
-    crop_artifact_sides: u8,
-    calibration: PageCalibration,
-) -> Option<PixelBounds> {
-    binary_bounds(
-        &qualify_picture_mask_for_crop_with_authority(
-            picture_mask,
-            crop_authoritative_picture_mask,
-            crop_artifact_sides,
-            calibration,
-        )
-        .included,
-    )
+struct RetainedCropPicture {
+    bounds: PixelBounds,
+    manually_authoritative: bool,
 }
 
 struct CropPictureQualification {
@@ -1377,32 +1819,53 @@ struct CropPictureQualification {
     excluded: BinaryImage,
     structured_text: BinaryImage,
     structured_text_edge_sides: u8,
+    retained: Vec<RetainedCropPicture>,
+}
+
+impl CropPictureQualification {
+    fn bounds_for_artifact_sides(
+        &self,
+        crop_artifact_sides: u8,
+        width: usize,
+        height: usize,
+        calibration: PageCalibration,
+    ) -> Option<PixelBounds> {
+        let nominal_height = calibration.nominal_text_height();
+        // Picture masks deliberately grow around tonal regions. Once
+        // independent fragmented-frame evidence has identified a contaminated
+        // side, qualify crop bounds against a corridor widened by three
+        // x-heights so the grown gutter component cannot escape the stricter
+        // 1/8 block gate by a few pixels. Components reaching farther into the
+        // page (including full-bleed photos and maps) remain authoritative.
+        let picture_growth = (3.0 * nominal_height).round() as usize;
+        let horizontal_corridor = width.div_ceil(8).saturating_add(picture_growth).max(1);
+        let vertical_corridor = height.div_ceil(8).saturating_add(picture_growth).max(1);
+        self.retained
+            .iter()
+            .filter(|piece| {
+                if piece.manually_authoritative {
+                    return true;
+                }
+                let contaminated_side = (crop_artifact_sides & CROP_ARTIFACT_LEFT != 0
+                    && piece.bounds.right < horizontal_corridor)
+                    || (crop_artifact_sides & CROP_ARTIFACT_TOP != 0
+                        && piece.bounds.bottom < vertical_corridor)
+                    || (crop_artifact_sides & CROP_ARTIFACT_RIGHT != 0
+                        && piece.bounds.left.saturating_add(horizontal_corridor) >= width)
+                    || (crop_artifact_sides & CROP_ARTIFACT_BOTTOM != 0
+                        && piece.bounds.top.saturating_add(vertical_corridor) >= height);
+                !contaminated_side
+            })
+            .map(|piece| piece.bounds)
+            .reduce(PixelBounds::union)
+    }
 }
 
 fn qualify_picture_mask_for_crop_with_authority(
     picture_mask: &BinaryImage,
+    raw_picture_mask: Option<&BinaryImage>,
     crop_authoritative_picture_mask: Option<&BinaryImage>,
-    crop_artifact_sides: u8,
-    calibration: PageCalibration,
 ) -> CropPictureQualification {
-    let nominal_height = calibration.nominal_text_height();
-    // Picture masks deliberately grow around tonal regions. Once independent
-    // fragmented-frame evidence has identified a contaminated side, qualify
-    // crop bounds against a corridor widened by three x-heights so the grown
-    // gutter component cannot escape the stricter 1/8 block gate by a few
-    // pixels. Components reaching farther into the page (including full-bleed
-    // photos and maps) remain authoritative.
-    let picture_growth = (3.0 * nominal_height).round() as usize;
-    let horizontal_corridor = picture_mask
-        .width()
-        .div_ceil(8)
-        .saturating_add(picture_growth)
-        .max(1);
-    let vertical_corridor = picture_mask
-        .height()
-        .div_ceil(8)
-        .saturating_add(picture_growth)
-        .max(1);
     let frame_horizontal_corridor = picture_mask.width().div_ceil(8).max(1);
     let frame_vertical_corridor = picture_mask.height().div_ceil(8).max(1);
     let map = ComponentMap::from_binary(picture_mask);
@@ -1422,49 +1885,94 @@ fn qualify_picture_mask_for_crop_with_authority(
         }
         sides
     };
-    // One attached owner fragment establishes that the narrow side corridor
-    // is a scanner rail. Qualify its detached tiles the same way: the soft-gutter
-    // gutter is interrupted vertically, but all tiles belong to one visual
-    // frame and otherwise the detached pieces still pin the crop.
-    let picture_frame_sides = map.components().iter().fold(0, |sides, component| {
-        let attached = component.left == 0
+    let is_frame_attached = |mask: &BinaryImage, component: &Component| {
+        component.left == 0
             || component.top == 0
-            || component.right + 1 == picture_mask.width()
-            || component.bottom + 1 == picture_mask.height();
-        if attached {
+            || component.right + 1 == mask.width()
+            || component.bottom + 1 == mask.height()
+    };
+    // One attached owner fragment in the post-acquisition mask establishes that
+    // the narrow side corridor is a scanner rail. Qualify its detached tiles
+    // the same way: the soft-gutter shadow is interrupted vertically, yet all
+    // tiles belong to one visual frame.
+    let picture_frame_sides = map.components().iter().fold(0u8, |sides, component| {
+        if is_frame_attached(picture_mask, component) {
             sides | corridor_sides(component)
         } else {
             sides
         }
     });
-    let included = map.retain(|component| {
+    // Carving owned gutter ribbons out of a frame-attached shadow can detach
+    // its leftover halo from the page edge without leaving any remaining
+    // component touching the frame. Attribute each remaining fragment strictly
+    // to its own pre-acquisition connected component so a removed rail never
+    // disqualifies a separate marginal illustration on the same side.
+    let mut raw_rail_sides = vec![0u8; map.components().len() + 1];
+    let needs_raw_rail_check = map
+        .components()
+        .iter()
+        .any(|component| (corridor_sides(component) & !picture_frame_sides) != 0);
+    if needs_raw_rail_check {
+        if let Some(raw_mask) = raw_picture_mask {
+            let raw_map = ComponentMap::from_binary(raw_mask);
+            let mut raw_component_sides = vec![0u8; raw_map.components().len() + 1];
+            for raw_component in raw_map.components() {
+                if is_frame_attached(raw_mask, raw_component) {
+                    raw_component_sides[raw_component.label as usize] =
+                        corridor_sides(raw_component);
+                }
+            }
+            let mut resolved = vec![false; map.components().len() + 1];
+            map.for_each_run(|y, start, _end, label| {
+                let slot = label as usize;
+                if !resolved[slot] {
+                    let raw_label = raw_map.label_at(start, y);
+                    if raw_label != 0 {
+                        raw_rail_sides[slot] = raw_component_sides[raw_label as usize];
+                        resolved[slot] = true;
+                    }
+                }
+            });
+        }
+    }
+    let mut keep_by_label = vec![false; map.components().len() + 1];
+    let mut retained = Vec::new();
+    for component in map.components() {
         // Picture ownership is semantic/render state and remains untouched.
         // Crop geometry applies one additional trust check: a component wholly
-        // inside an outer 1/8 corridor whose picture fragments reach the page
-        // frame is scanner gutter/frame tone, even when the grayscale content
-        // pass found no fragmented-ink corroboration. A genuine marginal photo
-        // floats clear of that frame or leaves the corridor; a full-bleed photo
-        // necessarily leaves every corridor.
-        let frame_attached_rail = picture_frame_sides & corridor_sides(component) != 0;
+        // inside an outer 1/8 corridor whose remaining picture fragments reach
+        // the page frame (or whose own pre-acquisition connected component
+        // reached the frame within that corridor) is scanner gutter/frame tone,
+        // even when the grayscale content pass found no fragmented-ink
+        // corroboration. A genuine marginal photo floats clear of that frame or
+        // leaves the corridor; a full-bleed photo necessarily leaves every
+        // corridor.
+        let attached_sides = picture_frame_sides | raw_rail_sides[component.label as usize];
+        let frame_attached_rail = attached_sides & corridor_sides(component) != 0;
         let manually_authoritative = crop_authoritative_picture_mask
             .is_some_and(|mask| component_mask_overlap(&map, component, Some(mask)) > 0);
-        let contaminated_side = (crop_artifact_sides & CROP_ARTIFACT_LEFT != 0
-            && component.right < horizontal_corridor)
-            || (crop_artifact_sides & CROP_ARTIFACT_TOP != 0
-                && component.bottom < vertical_corridor)
-            || (crop_artifact_sides & CROP_ARTIFACT_RIGHT != 0
-                && component.left.saturating_add(horizontal_corridor) >= picture_mask.width())
-            || (crop_artifact_sides & CROP_ARTIFACT_BOTTOM != 0
-                && component.top.saturating_add(vertical_corridor) >= picture_mask.height());
-        let excluded = !manually_authoritative && (frame_attached_rail || contaminated_side);
-        !excluded
-    });
+        let keep = manually_authoritative || !frame_attached_rail;
+        keep_by_label[component.label as usize] = keep;
+        if keep {
+            retained.push(RetainedCropPicture {
+                bounds: PixelBounds {
+                    left: component.left,
+                    top: component.top,
+                    right: component.right,
+                    bottom: component.bottom,
+                },
+                manually_authoritative,
+            });
+        }
+    }
+    let included = map.retain(|component| keep_by_label[component.label as usize]);
     let excluded = picture_mask.subtract(&included);
     CropPictureQualification {
         included,
         excluded,
         structured_text: BinaryImage::new(picture_mask.width(), picture_mask.height()),
         structured_text_edge_sides: 0,
+        retained,
     }
 }
 
@@ -2842,14 +3350,26 @@ fn binary_bounds(image: &BinaryImage) -> Option<PixelBounds> {
 fn block_is_supported_outlier(
     block: &BlockStats,
     dominant: &BlockStats,
+    marks: BlockMarks,
     calibration: PageCalibration,
 ) -> bool {
     let x_gap = axis_gap(block.left, block.right, dominant.left, dominant.right);
     let y_gap = axis_gap(block.top, block.bottom, dominant.top, dominant.bottom);
-    let x_overlaps = x_gap == 0;
-    let y_overlaps = y_gap == 0;
     let (vertical_gap, horizontal_gap) = calibration.content_block_gaps();
-    (x_overlaps && y_gap <= vertical_gap) || (y_overlaps && x_gap <= horizontal_gap)
+    match marks {
+        // All of a small mark lies close to the print, not only its near side.
+        BlockMarks::Small => {
+            (x_gap == 0 && y_gap + block.height() <= vertical_gap / 3)
+                || (y_gap == 0 && x_gap + block.width() <= horizontal_gap / 3)
+        }
+        // A headline may stand farther from its text than a stray mark may.
+        BlockMarks::PrintedLine => {
+            (x_gap == 0 && y_gap <= vertical_gap * 3 / 2) || (y_gap == 0 && x_gap <= horizontal_gap)
+        }
+        BlockMarks::Ordinary | BlockMarks::RasterEnd => {
+            (x_gap == 0 && y_gap <= vertical_gap) || (y_gap == 0 && x_gap <= horizontal_gap)
+        }
+    }
 }
 
 fn axis_gap(first_start: usize, first_end: usize, second_start: usize, second_end: usize) -> usize {
@@ -3979,8 +4499,7 @@ mod tests {
             valid: true,
             config: CalibrationConfig::default(),
         };
-        let qualification =
-            qualify_picture_mask_for_crop_with_authority(&picture, None, 0, calibration);
+        let qualification = qualify_picture_mask_for_crop_with_authority(&picture, None, None);
         assert_eq!(binary_bounds(&qualification.included), None);
         assert!(
             qualification.excluded.get(5, 300),
@@ -4031,6 +4550,255 @@ mod tests {
             "the numeric margin was cropped with the rejected rail: {bounds:?}"
         );
         assert!(bounds.right() >= 335.0, "body text was cropped: {bounds:?}");
+    }
+
+    #[test]
+    fn acquisition_carved_gutter_picture_halo_stays_excluded_from_crop() {
+        let mut image = GrayImage::new(600, 800, 246);
+        for row in 0..6 {
+            draw_glyph_line(&mut image, 100, 60 + row * 34, 18, 7, 18, 14);
+        }
+        // Frame-attached gutter shadow in the right 1/8 corridor whose outer
+        // columns are covered by an owned acquisition ribbon.
+        let mut picture = BinaryImage::new(600, 800);
+        for y in 640..796 {
+            for x in 550..600 {
+                picture.set(x, y, true);
+            }
+        }
+        let mut acquisition = BinaryImage::new(600, 800);
+        for y in 620..800 {
+            for x in 572..600 {
+                acquisition.set(x, y, true);
+            }
+        }
+        let calibration = PageCalibration {
+            effective_dpi: 150.0,
+            stroke_width_px: 3.0,
+            x_height_px: 14.0,
+            valid: true,
+            config: CalibrationConfig::default(),
+        };
+        let cropped = detect_content_and_margins_calibrated_with_crop_authority(
+            &image,
+            Some(&picture),
+            None,
+            [None, None],
+            Some(&acquisition),
+            150.0,
+            None,
+            Some([0.0; 4]),
+            calibration,
+        )
+        .content
+        .expect("upper body text is content");
+        assert!(
+            cropped.bottom() < 340.0 && cropped.right() < 480.0,
+            "acquisition-carved gutter halo must not expand crop: {cropped:?}"
+        );
+
+        // A genuine interior picture remains included alongside the excluded gutter rail.
+        for y in 500..650 {
+            for x in 180..320 {
+                picture.set(x, y, true);
+            }
+        }
+        let with_interior = detect_content_and_margins_calibrated_with_crop_authority(
+            &image,
+            Some(&picture),
+            None,
+            [None, None],
+            Some(&acquisition),
+            150.0,
+            None,
+            Some([0.0; 4]),
+            calibration,
+        )
+        .content
+        .expect("body text and interior picture are content");
+        assert!(
+            with_interior.bottom() >= 640.0 && with_interior.right() < 480.0,
+            "interior picture must stay while gutter halo stays excluded: {with_interior:?}"
+        );
+    }
+
+    #[test]
+    fn removed_scanner_rail_preserves_separate_marginal_illustration_on_both_sides_and_rotations() {
+        let rotate_gray_cw = |src: &GrayImage| {
+            let mut dst = GrayImage::new(src.height(), src.width(), 246);
+            for y in 0..src.height() {
+                for x in 0..src.width() {
+                    dst.set(src.height() - 1 - y, x, src.get(x, y));
+                }
+            }
+            dst
+        };
+        let rotate_binary_cw = |src: &BinaryImage| {
+            let mut dst = BinaryImage::new(src.height(), src.width());
+            for y in 0..src.height() {
+                for x in 0..src.width() {
+                    if src.get(x, y) {
+                        dst.set(src.height() - 1 - y, x, true);
+                    }
+                }
+            }
+            dst
+        };
+        let rotate_rect_cw = |rect: (usize, usize, usize, usize), width: usize, height: usize| {
+            let (x0, y0, x1, y1) = rect;
+            let _ = width;
+            // Exclusive [x0, x1) x [y0, y1) -> CW: x' = height - y1..height - y0, y' = x0..x1
+            (height - y1, x0, height - y0, x1)
+        };
+        let calibration = PageCalibration {
+            effective_dpi: 150.0,
+            stroke_width_px: 3.0,
+            x_height_px: 14.0,
+            valid: true,
+            config: CalibrationConfig::default(),
+        };
+
+        for on_left in [false, true] {
+            let (width, height) = (600usize, 800usize);
+            let mut image = GrayImage::new(width, height, 246);
+            for row in 0..10 {
+                draw_glyph_line(&mut image, 160, 140 + row * 40, 12, 7, 18, 14);
+            }
+            // Narrow pale marginal illustration (no independently qualifying dark
+            // text; relies on its picture mask) wholly inside the outer 1/8
+            // corridor (75 px wide), floating clear of the page frame.
+            let illus = if on_left {
+                (32usize, 220usize, 66usize, 360usize)
+            } else {
+                (534usize, 220usize, 568usize, 360usize)
+            };
+            for y in illus.1..illus.3 {
+                for x in illus.0..illus.2 {
+                    image.set(x, y, 226);
+                }
+            }
+            // Separate frame-attached scanner rail on the SAME side (wider than
+            // the 1/40 thin side-edge rail zone so picture qualification owns it),
+            // completely removed by acquisition cleanup, plus a partial-carve
+            // case that leaves a detached halo from the rail.
+            let rail = if on_left {
+                (0usize, 560usize, 28usize, 780usize)
+            } else {
+                (572usize, 560usize, 600usize, 780usize)
+            };
+            let mut picture = BinaryImage::new(width, height);
+            for y in illus.1..illus.3 {
+                for x in illus.0..illus.2 {
+                    picture.set(x, y, true);
+                }
+            }
+            for y in rail.1..rail.3 {
+                for x in rail.0..rail.2 {
+                    picture.set(x, y, true);
+                }
+            }
+            // Complete removal of the rail by acquisition cleanup.
+            let mut acquisition = BinaryImage::new(width, height);
+            for y in rail.1..rail.3 {
+                for x in rail.0..rail.2 {
+                    acquisition.set(x, y, true);
+                }
+            }
+
+            let mut cur_image = image.clone();
+            let mut cur_picture = picture.clone();
+            let mut cur_acquisition = acquisition.clone();
+            let mut cur_illus = illus;
+            for turns in 0..4 {
+                let bounds = detect_content_and_margins_calibrated_with_crop_authority(
+                    &cur_image,
+                    Some(&cur_picture),
+                    None,
+                    [None, None],
+                    Some(&cur_acquisition),
+                    150.0,
+                    None,
+                    Some([0.0; 4]),
+                    calibration,
+                )
+                .content
+                .expect("body text and marginal illustration are content");
+                assert!(
+                    bounds.x <= cur_illus.0 as f64 + 1.0
+                        && bounds.y <= cur_illus.1 as f64 + 1.0
+                        && bounds.right() >= cur_illus.2 as f64 - 1.0
+                        && bounds.bottom() >= cur_illus.3 as f64 - 1.0,
+                    "on_left={on_left}, turns={turns}: marginal illustration {cur_illus:?} was cropped out of {bounds:?}"
+                );
+                let (w, h) = (cur_image.width(), cur_image.height());
+                cur_image = rotate_gray_cw(&cur_image);
+                cur_picture = rotate_binary_cw(&cur_picture);
+                cur_acquisition = rotate_binary_cw(&cur_acquisition);
+                cur_illus = rotate_rect_cw(cur_illus, w, h);
+            }
+
+            // Partial removal leaving a detached 10 px halo from the rail
+            // alongside the separate marginal illustration: halo is excluded by
+            // its own raw component, while the separate illustration stays.
+            let mut partial_acq = BinaryImage::new(width, height);
+            let carved = if on_left {
+                (0usize, 560usize, 18usize, 780usize)
+            } else {
+                (582usize, 560usize, 600usize, 780usize)
+            };
+            for y in carved.1..carved.3 {
+                for x in carved.0..carved.2 {
+                    partial_acq.set(x, y, true);
+                }
+            }
+            let partial_bounds = detect_content_and_margins_calibrated_with_crop_authority(
+                &image,
+                Some(&picture),
+                None,
+                [None, None],
+                Some(&partial_acq),
+                150.0,
+                None,
+                Some([0.0; 4]),
+                calibration,
+            )
+            .content
+            .expect("body text and marginal illustration are content");
+            assert!(
+                partial_bounds.x <= illus.0 as f64 + 1.0
+                    && partial_bounds.right() >= illus.2 as f64 - 1.0,
+                "on_left={on_left}: marginal illustration must stay when rail halo is carved: {partial_bounds:?}"
+            );
+            assert!(
+                partial_bounds.bottom() < 550.0,
+                "on_left={on_left}: carved rail halo must stay excluded: {partial_bounds:?}"
+            );
+
+            // Manual picture authority still overrides a frame-attached rail.
+            let mut manual = BinaryImage::new(width, height);
+            for y in rail.1..rail.3 {
+                for x in rail.0..rail.2 {
+                    manual.set(x, y, true);
+                }
+            }
+            let manual_qual = qualify_picture_mask_for_crop_with_authority(
+                &picture.subtract(&partial_acq),
+                Some(&picture),
+                Some(&manual),
+            );
+            let manual_bounds = manual_qual
+                .bounds_for_artifact_sides(
+                    CROP_ARTIFACT_LEFT | CROP_ARTIFACT_RIGHT,
+                    width,
+                    height,
+                    calibration,
+                )
+                .expect("manual authority keeps carved rail component");
+            assert!(
+                manual_bounds.bottom >= rail.3 - 1,
+                "on_left={on_left}: manual picture authority must override rail/contaminated exclusion: {manual_bounds:?}"
+            );
+        }
     }
 
     #[test]
@@ -4723,6 +5491,299 @@ mod tests {
         let stray = [(60, 1555, 3, 15), (63, 1555, 4, 3)];
         assert_eq!(crop_of(&two_column_page(&dot)), bare, "dot");
         assert_eq!(crop_of(&two_column_page(&stray)), bare, "stray");
+    }
+
+    /// The page with `marks` on it has the box of the page without them.
+    fn assert_marks_set_no_edge(name: &str, marks: &[(usize, usize, usize, usize)]) {
+        assert_eq!(
+            crop_of(&two_column_page(marks)),
+            crop_of(&two_column_page(&[])),
+            "{name}"
+        );
+    }
+
+    fn crop_of_with_acquisition(page: &GrayImage, acquisition: &BinaryImage) -> Rect {
+        let calibration = PageCalibration::estimate(page, 150.0, CalibrationConfig::default());
+        match detect_content_at_analysis_scale(
+            page,
+            None,
+            ContentAnalysisPurpose::Crop {
+                manual_picture_authority: None,
+                faint_stroke_masks: [None, None],
+                acquisition_artifacts: Some(acquisition),
+            },
+            calibration,
+            None,
+        ) {
+            ContentScan::Crop(Some(bounds), _) => bounds,
+            ContentScan::Crop(None, _) => panic!("a page of text establishes a crop"),
+            ContentScan::Semantic(_) => unreachable!(),
+        }
+    }
+
+    fn acquisition_bordering(
+        (width, height): (usize, usize),
+        rects: &[(usize, usize, usize, usize)],
+    ) -> BinaryImage {
+        let mut mask = BinaryImage::new(width, height);
+        for &(left, top, w, h) in rects {
+            for y in top..(top + h).min(height) {
+                for x in left..(left + w).min(width) {
+                    mask.set(x, y, true);
+                }
+            }
+        }
+        mask
+    }
+
+    #[test]
+    fn loose_specks_beside_the_text_set_no_edge() {
+        // 4 mm, 9 mm and 15 mm from the text. Unowned specks stay out via
+        // despeckling/outlier distance, while a thin upright mark right beside
+        // the text stays unless positive acquisition evidence owns it.
+        assert_marks_set_no_edge("one speck", &[(1143, 700, 3, 3)]);
+        assert_marks_set_no_edge("far blot", &[(1210, 900, 5, 9)]);
+        assert_marks_set_no_edge(
+            "sparse dust between the lines",
+            &[
+                (60, 406, 2, 2),
+                (72, 412, 2, 3),
+                (58, 436, 3, 2),
+                (75, 445, 2, 2),
+                (63, 465, 2, 2),
+                (70, 475, 3, 2),
+                (59, 494, 2, 2),
+            ],
+        );
+        let thin_page = two_column_page(&[(1144, 700, 2, 9)]);
+        let bare = crop_of(&two_column_page(&[]));
+        assert!(
+            crop_of(&thin_page).right() >= 1146.0,
+            "uncertain thin mark without acquisition ownership must stay"
+        );
+        let owned = acquisition_bordering((1240, 1650), &[(1146, 700, 2, 9)]);
+        assert_eq!(crop_of_with_acquisition(&thin_page, &owned), bare);
+    }
+
+    #[test]
+    fn the_broken_edge_of_a_leaf_sets_no_edge() {
+        let fragments = [
+            (1172, 200, 2, 20),
+            (1172, 231, 2, 4),
+            (1173, 262, 2, 52),
+            (1172, 340, 2, 5),
+            (1172, 520, 2, 14),
+        ];
+        let page = two_column_page(&fragments);
+        let bare = crop_of(&two_column_page(&[]));
+        assert!(
+            crop_of(&page).right() >= 1174.0,
+            "unowned broken vertical marks must not be dropped without acquisition evidence"
+        );
+        let owned = acquisition_bordering(
+            (1240, 1650),
+            &[
+                (1175, 200, 1, 20),
+                (1175, 231, 1, 4),
+                (1176, 262, 1, 52),
+                (1175, 340, 1, 5),
+                (1175, 520, 1, 14),
+            ],
+        );
+        assert_eq!(crop_of_with_acquisition(&page, &owned), bare);
+        // One unbroken bar of the same length is a change bar.
+        let bar = crop_of(&two_column_page(&[(1172, 200, 3, 150)]));
+        assert!(bar.right() >= 1175.0, "{bar:?}");
+    }
+
+    #[test]
+    fn a_dark_strip_at_the_end_of_the_sheet_sets_no_edge() {
+        let bare = crop_of(&two_column_page(&[]));
+        // A solid isolated dirt square is already rejected by inscribed-radius
+        // dirt filtering; a short dark top rule or thin corner rule stays in
+        // the crop unless positive acquisition evidence owns it.
+        assert_marks_set_no_edge("corner", &[(1080, 6, 28, 26)]);
+        for (name, marks, acq) in [
+            ("strip", &[(700, 6, 90, 3)][..], &[(700, 0, 90, 5)][..]),
+            (
+                "thin leaf corner",
+                &[(20, 1556, 4, 88), (20, 1640, 150, 4)],
+                &[(20, 1645, 150, 5)],
+            ),
+        ] {
+            let page = two_column_page(marks);
+            let unowned = crop_of(&page);
+            assert_ne!(
+                unowned, bare,
+                "{name} without acquisition ownership must stay in the crop"
+            );
+            let owned = acquisition_bordering((1240, 1650), acq);
+            assert_eq!(
+                crop_of_with_acquisition(&page, &owned),
+                bare,
+                "{name} owned by acquisition evidence should be excluded"
+            );
+        }
+    }
+
+    #[test]
+    fn unowned_header_rule_and_ornament_stay_in_crop_without_acquisition_evidence() {
+        // Short dark header rule (> half body column width, < half sheet width)
+        // printed close to the top and separated from the first text line:
+        // previously matched RasterEnd before dominant/top-furniture checks.
+        let mut page = GrayImage::new(1240, 1650, 255);
+        let mut fill = |left: usize, top: usize, width: usize, height: usize| {
+            for y in top..top + height {
+                for x in left..left + width {
+                    page.set(x, y, 0);
+                }
+            }
+        };
+        // Body column spans x=260..980 (width 720), starting at y=180.
+        for top in (180..1500).step_by(29) {
+            for letter in 0..45 {
+                let left = 260 + letter * 16;
+                fill(left, top, 3, 14);
+                fill(left + 9, top, 3, 14);
+                fill(left, top, 12, 3);
+            }
+        }
+        // Header rule: width 460 (> 360 = half body, < 620 = half sheet), y=10..13.
+        fill(390, 10, 460, 3);
+        let crop = crop_of(&page);
+        assert!(
+            crop.y <= 12.0,
+            "unowned short dark header rule near the top must stay in the crop: {crop:?}"
+        );
+        // When positive acquisition evidence owns that top strip, RasterEnd excludes it.
+        let owned = acquisition_bordering((1240, 1650), &[(390, 0, 460, 9)]);
+        let owned_crop = crop_of_with_acquisition(&page, &owned);
+        assert!(
+            owned_crop.y >= 175.0,
+            "acquisition-owned top raster-end strip should be excluded: {owned_crop:?}"
+        );
+    }
+
+    #[test]
+    fn small_print_beside_the_text_keeps_its_edge() {
+        // A note sign near the column, a verse number in the margin, a full stop
+        // after the last word and a vowel point below the last line.
+        let note = crop_of(&two_column_page(&[(1138, 700, 9, 9)]));
+        assert!(note.right() >= 1147.0, "{note:?}");
+        let mut verse = one(1190, 700).to_vec();
+        verse.extend([(1200, 700, 3, 14), (1209, 700, 3, 14), (1200, 700, 12, 3)]);
+        let verse = crop_of(&two_column_page(&verse));
+        assert!(verse.right() >= 1212.0, "{verse:?}");
+        // A thin numeral a word space from the end of its line.
+        let numeral = crop_of(&two_column_page(&[(1138, 700, 2, 14)]));
+        assert!(numeral.right() >= 1140.0, "{numeral:?}");
+        let stop = crop_of(&two_column_page(&[(1123, 709, 4, 4)]));
+        assert!(stop.right() >= 1127.0, "{stop:?}");
+        let vowel = crop_of(&two_column_page(&[(1110, 1513, 7, 4)]));
+        assert!(vowel.bottom() >= 1517.0, "{vowel:?}");
+    }
+
+    #[test]
+    fn small_signs_level_with_the_lines_are_print_and_not_a_leaf_edge() {
+        // An "i" beside three lines, all on one upright line in the margin.
+        let signs = [245, 535, 825]
+            .into_iter()
+            .flat_map(|top| [(1165, top, 3, 3), (1165, top + 5, 3, 9)])
+            .collect::<Vec<_>>();
+        let content = crop_of(&two_column_page(&signs));
+        assert!(content.right() >= 1168.0, "{content:?}");
+        // The same signs as bare stems, one of them broken.
+        let stems = [(1165, 245, 3, 14), (1165, 535, 3, 6), (1165, 825, 3, 14)];
+        let content = crop_of(&two_column_page(&stems));
+        assert!(content.right() >= 1168.0, "{content:?}");
+    }
+
+    #[test]
+    fn closing_punctuation_away_from_its_line_is_print() {
+        // Rows of print are 14 px high; this one starts at 535.
+        for (name, mark) in [
+            ("full stop", &[(1155, 545, 4, 4)][..]),
+            ("comma", &[(1156, 546, 3, 7)]),
+            ("closing quote", &[(1151, 535, 3, 5), (1156, 535, 3, 5)]),
+        ] {
+            let content = crop_of(&two_column_page(mark));
+            assert!(content.right() >= 1159.0, "{name}: {content:?}");
+        }
+        let every_line = (100..1500)
+            .step_by(29)
+            .map(|top| (1155, top + 10, 4, 4))
+            .collect::<Vec<_>>();
+        let content = crop_of(&two_column_page(&every_line));
+        assert!(content.right() >= 1159.0, "{content:?}");
+    }
+
+    #[test]
+    fn a_small_sign_beside_a_large_headline_is_print() {
+        for (name, scale) in [
+            ("7 mm letters", 3),
+            ("9 mm letters", 4),
+            ("14 mm letters", 6),
+        ] {
+            let beside = (1000 + 10 * scale, 200 + 7 * scale);
+            // An accent 2 mm above the third letter.
+            let above = (1000 - 40 * scale, 184);
+            for ((left, top), width, height) in [(beside, 4, 4), (beside, 3, 9), (above, 4, 4)] {
+                let mut page = GrayImage::new(1240, 1650, 255);
+                let mut fill = |left: usize, top: usize, width: usize, height: usize| {
+                    for y in top..top + height {
+                        for x in left..left + width {
+                            page.set(x, y, 0);
+                        }
+                    }
+                };
+                let letters = (0..36 * 36)
+                    .map(|at| (120 + at % 36 * 16, 400 + at / 36 * 29, 1))
+                    .chain((0..5).map(|at| (1000 - (5 - at) * 16 * scale, 200, scale)));
+                // Each letter is an "n": two stems and a bar.
+                for (left, top, scale) in letters {
+                    fill(left, top, 3 * scale, 14 * scale);
+                    fill(left + 9 * scale, top, 3 * scale, 14 * scale);
+                    fill(left, top, 12 * scale, 3 * scale);
+                }
+                fill(left, top, width, height);
+                let content = crop_of(&page);
+                assert!(
+                    content.right() >= (left + width) as f64 && content.y <= top as f64,
+                    "{name}, sign {width} by {height} at {left}, {top}: {content:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_headline_joined_to_its_text_by_light_lines_stays_in_the_crop() {
+        // Headline, two short entries, then the body. Only the entries stand
+        // within reach of the headline, and only the second within the body's.
+        let mut page = GrayImage::new(1240, 1650, 255);
+        let mut line = |left: usize, top: usize, letters: usize| {
+            for letter in 0..letters {
+                draw_glyph_line(&mut page, left + letter * 16, top, 1, 12, 14, 0);
+            }
+        };
+        line(500, 300, 8);
+        line(480, 400, 9);
+        line(470, 500, 9);
+        for row in 0..30 {
+            line(120, 600 + row * 29, 60);
+        }
+        let content = crop_of(&page);
+        assert!(content.y <= 300.0, "{content:?}");
+    }
+
+    #[test]
+    fn a_dot_leader_is_print_and_not_dust() {
+        let dots = (0..24)
+            .map(|dot| (200 + dot * 30, 1550, 3, 3))
+            .collect::<Vec<_>>();
+        let mut entry = dots.clone();
+        entry.extend(one(950, 1537));
+        let content = crop_of(&two_column_page(&entry));
+        assert!(content.bottom() >= 1553.0, "{content:?}");
     }
 
     #[test]

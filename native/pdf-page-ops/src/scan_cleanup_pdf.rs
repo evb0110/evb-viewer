@@ -1354,8 +1354,6 @@ where
         page: &'a Dictionary,
         page_scope: &ResourceScope<'a>,
     ) -> Result<()> {
-        const HIDDEN: i64 = 2;
-        const NO_VIEW: i64 = 32;
         let document = self.document;
         let annotations = crate::page_annotation_array(document, page)?;
         if annotations.len() > MAX_ANNOTATIONS_PER_PAGE {
@@ -1365,8 +1363,7 @@ where
             let Some(annotation) = resolved_dictionary(document, annotation) else {
                 continue;
             };
-            let flags = annotation.get(b"F").and_then(Object::as_i64).unwrap_or(0);
-            if flags & (HIDDEN | NO_VIEW) != 0 {
+            if annotation_hidden(annotation) {
                 continue;
             }
             if let Ok(layer) = annotation.get(b"OC") {
@@ -1605,6 +1602,34 @@ fn page_has_annotations(document: &Document, page_id: ObjectId) -> Result<bool> 
     Ok(!crate::page_annotation_array(document, document.get_dictionary(page_id)?)?.is_empty())
 }
 
+fn annotation_hidden(annotation: &Dictionary) -> bool {
+    const HIDDEN: i64 = 2;
+    const NO_VIEW: i64 = 32;
+    annotation.get(b"F").and_then(Object::as_i64).unwrap_or(0) & (HIDDEN | NO_VIEW) != 0
+}
+
+/// Where a reader sees something somebody added to the page. A link, a form
+/// field and a pop-up belong to the page or to another annotation.
+fn marked_annotation_rects(document: &Document, annotations: &[Object]) -> Vec<[f64; 4]> {
+    annotations
+        .iter()
+        .take(MAX_ANNOTATIONS_PER_PAGE)
+        .filter_map(|annotation| resolved_dictionary(document, annotation))
+        .filter(|annotation| {
+            !annotation_hidden(annotation)
+                && !matches!(
+                    crate::annotation_parse::annotation_subtype_name(document, annotation).as_str(),
+                    "" | "Link" | "Widget" | "Popup"
+                )
+        })
+        .filter_map(|annotation| {
+            crate::annotation_parse::read_annotation_rect(document, annotation).ok()
+        })
+        .map(|rect| [rect.x1, rect.y1, rect.x2, rect.y2])
+        .filter(|[x1, y1, x2, y2]| x2 > x1 && y2 > y1)
+        .collect()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InspectedPage {
@@ -1615,6 +1640,9 @@ struct InspectedPage {
     #[serde(skip_serializing_if = "Option::is_none")]
     raster_inventory_incomplete_reason: Option<&'static str>,
     has_annotations: bool,
+    /// `[x1, y1, x2, y2]` of each annotation that `marked_annotation_rects` reports.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    annotation_rects: Vec<[f64; 4]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     has_visible_text_outside_images: bool,
 }
@@ -1658,6 +1686,8 @@ pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) 
             borrowed_inventory_stream,
             in_memory_stream_length,
         )?;
+        let annotations =
+            crate::page_annotation_array(&document, document.get_dictionary(page_id)?)?;
         Ok::<_, Box<dyn std::error::Error>>(InspectedPage {
             entry: page_size_entry(
                 &document,
@@ -1671,7 +1701,8 @@ pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) 
             raster_uses: inventory.uses,
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
-            has_annotations: page_has_annotations(&document, page_id)?,
+            has_annotations: !annotations.is_empty(),
+            annotation_rects: marked_annotation_rects(&document, annotations),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         })
     };
@@ -1731,6 +1762,8 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
                     .or_else(|| in_memory_stream_length(id, stream))
             },
         )?;
+        let annotations =
+            crate::page_annotation_array(document, document.get_dictionary(page_id)?)?;
         pages.push(InspectedPage {
             entry: page_size_entry(
                 source,
@@ -1744,7 +1777,8 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
             raster_uses: inventory.uses,
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
-            has_annotations: page_has_annotations(document, page_id)?,
+            has_annotations: !annotations.is_empty(),
+            annotation_rects: marked_annotation_rects(document, annotations),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         });
     }
@@ -9868,6 +9902,28 @@ impl ByteSource for ScratchSource<'_> {
     }
 }
 
+fn outline_source<S: ByteSource>(
+    source: &crate::SourcePdf<S>,
+    count: u32,
+) -> Result<Vec<serde_json::Value>> {
+    let resolver = crate::PageTreeResolver::new(&source.document)?;
+    (1..=count)
+        .map(|number| {
+            let (page_id, ancestors) = resolver.page_id_with_ancestors(&source.document, number)?;
+            let ancestors = ancestors.as_deref();
+            Ok(serde_json::to_value(page_size_entry(
+                source,
+                number,
+                page_id,
+                resolve_page_rotation_with_ancestors(source, page_id, ancestors)?,
+                crate::resolve_poppler_page_rotation(source, page_id, ancestors),
+                resolve_page_view(source, page_id)?,
+                None,
+            )?)?)
+        })
+        .collect()
+}
+
 /// A scan job owns one range-backed index across inspection, analysis and export.
 pub struct ScanSource<'a> {
     data: ScanInput<'a>,
@@ -9900,24 +9956,7 @@ impl<'a> ScanSource<'a> {
     /// Every page as `inspect` describes its boxes and rotation, from the page tree
     /// that is already open. What a page paints takes `inspect`, which parses its content.
     pub fn outline(&self) -> Result<Vec<serde_json::Value>> {
-        let source = self.session.source();
-        let resolver = crate::PageTreeResolver::new(&source.document)?;
-        (1..=self.page_count())
-            .map(|number| {
-                let (page_id, ancestors) =
-                    resolver.page_id_with_ancestors(&source.document, number)?;
-                let ancestors = ancestors.as_deref();
-                Ok(serde_json::to_value(page_size_entry(
-                    source,
-                    number,
-                    page_id,
-                    resolve_page_rotation_with_ancestors(source, page_id, ancestors)?,
-                    crate::resolve_poppler_page_rotation(source, page_id, ancestors),
-                    resolve_page_view(source, page_id)?,
-                    None,
-                )?)?)
-            })
-            .collect()
+        outline_source(self.session.source(), self.page_count())
     }
     /// Whether `raster` can answer at all: a catalog output intent rules out every page.
     /// A page cut out of the file no longer carries the intent, so ask the file.
@@ -10075,6 +10114,18 @@ impl<'a> ScanSource<'a> {
         })?;
         let pdf = crate::SourcePdf::open_plaintext(ScratchSource { host, name }, len)?;
         Ok(crate::page_tree_ops::page_count(&pdf.document))
+    }
+    /// Reads each page's boxes and rotation from a scratch PDF without reading its streams into RAM.
+    pub fn scratch_outline(
+        host: &dyn evb_native_support::job::Host,
+        name: &str,
+    ) -> Result<Vec<serde_json::Value>> {
+        let len = host.scratch_len(name)?.ok_or_else(|| {
+            domain_error(NativeErrorCode::Io, format!("Missing scratch file {name}"))
+        })?;
+        let pdf = crate::SourcePdf::open_plaintext(ScratchSource { host, name }, len)?;
+        let count = crate::page_tree_ops::page_count(&pdf.document);
+        outline_source(&pdf, count)
     }
     /// Streams `split-pages` directly into scratch file `output_name`.
     pub fn split_to_scratch(
