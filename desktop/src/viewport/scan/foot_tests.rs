@@ -1164,7 +1164,12 @@ fn tab_order_follows_back_switch_button_rail_stage_panel(cx: &mut TestAppContext
         .iter()
         .position(|l| l.contains("Zoom in") || l.contains("Fit"))
         .unwrap_or_else(|| panic!("missing stage control in tab order: {order:#?}"));
-    let panel = pos("All pages");
+    let filter = pos("All pages · 6");
+    let panel = order
+        .iter()
+        .position(|label| label == "All pages")
+        .expect("settings scope");
+    assert!(button < filter && filter < stage, "{order:#?}");
 
     assert!(
         back < switch && switch < button && button < rail && rail < stage && stage < panel,
