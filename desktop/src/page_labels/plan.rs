@@ -204,20 +204,13 @@ fn sparse(
     updates: impl IntoIterator<Item = (u32, String)>,
 ) -> Vec<LabelRange> {
     let current = metadata::normalize(ranges, total);
-    let mut literals: Vec<(u32, String)> = Vec::new();
-    for (page, label) in updates {
-        let known = literals.iter().position(|(p, _)| *p == page);
-        let owner = range_for(&current, page);
-        if known.is_some() || !segment(&owner).matches(page as usize, &label, false) {
-            match known {
-                Some(index) => literals[index].1 = label,
-                None => literals.push((page, label)),
-            }
-        }
-    }
-    let edits: Vec<_> = literals
+    let edits: Vec<_> = updates
         .into_iter()
-        .map(|(page, label)| (page, page, range(page, None, &label, 1)))
+        .filter_map(|(page, label)| {
+            let owner = range_for(&current, page);
+            (!segment(&owner).matches(page as usize, &label, false))
+                .then(|| (page, page, range(page, None, &label, 1)))
+        })
         .collect();
     replace_many(total, &current, &edits)
 }
@@ -311,13 +304,6 @@ fn derive(labels: &[String], total: u32) -> Vec<LabelRange> {
     metadata::normalize(&ranges, total)
 }
 
-fn labels_of(value: &[Value]) -> Vec<String> {
-    value
-        .iter()
-        .map(|label| label.as_str().unwrap_or_default().to_owned())
-        .collect()
-}
-
 fn page_update(input: &Map<String, Value>, total: u32, id: &str) -> Result<(u32, String), String> {
     let page = page_number(number(input, &["page", "pageNumber"])?, total, id)?;
     let label = raw_string(input, "label")
@@ -325,53 +311,80 @@ fn page_update(input: &Map<String, Value>, total: u32, id: &str) -> Result<(u32,
     Ok((page, label.to_owned()))
 }
 
-fn page_updates(updates: &[Value], total: u32, id: &str) -> Result<Vec<(u32, String)>, String> {
-    updates
-        .iter()
-        .map(|update| {
-            page_update(
-                update.as_object().ok_or("Expected a page label update.")?,
-                total,
-                id,
-            )
-        })
-        .collect()
-}
-
-/// `applyExplicitLabelsToRanges`.
-fn explicit(
-    ranges: Vec<LabelRange>,
+/// Collect all explicit sources before changing any label. Equal assignments are idempotent.
+fn assignments(
     input: &Map<String, Value>,
     total: u32,
     id: &str,
-) -> Result<Vec<LabelRange>, String> {
-    let mut ranges = ranges;
-    let labels = input.get("labels").and_then(Value::as_array);
-    if let Some(labels) = labels {
-        let start = page_number(
-            number(input, &["startPage", "page"])?.or(Some(1.)),
-            total,
-            id,
-        )?;
+) -> Result<Vec<(u32, String)>, String> {
+    require_pages(total, id)?;
+    let mut values = Vec::new();
+    let array_origin = id != "page_labels.set_labels"
+        && input.contains_key("labels")
+        && !input.contains_key("label");
+    let single = input.contains_key("label")
+        || input.contains_key("pageNumber")
+        || (input.contains_key("page") && !array_origin);
+    if let Some(Value::Array(labels)) = input.get("labels") {
+        // Older plans also used page as the array origin when there was no single label.
+        let start = if array_origin {
+            number(input, &["startPage", "page"])?
+        } else {
+            number(input, &["startPage"])?
+        };
+        let start = page_number(start.or(Some(1.)), total, id)?;
         if labels.len() > (total - start + 1) as usize {
             return Err(format!("{id} labels extend past the document."));
         }
-        let updates = labels.iter().enumerate().map(|(i, label)| {
-            (
-                start + i as u32,
-                label.as_str().unwrap_or_default().to_owned(),
-            )
-        });
-        ranges = sparse(total, &ranges, updates.collect::<Vec<_>>());
+        for (index, label) in labels.iter().enumerate() {
+            values.push((
+                start + index as u32,
+                label
+                    .as_str()
+                    .ok_or("Expected a page label string.")?
+                    .to_owned(),
+            ));
+        }
     }
-    let updates = input.get("updates").and_then(Value::as_array);
-    if let Some(updates) = updates {
-        ranges = sparse(total, &ranges, page_updates(updates, total, id)?);
+    if let Some(Value::Array(updates)) = input.get("updates") {
+        for update in updates {
+            values.push(page_update(
+                update.as_object().ok_or("Expected a page label update.")?,
+                total,
+                id,
+            )?);
+        }
     }
-    if labels.is_none() && updates.is_none() && input.contains_key("label") {
-        ranges = sparse(total, &ranges, [page_update(input, total, id)?]);
+    if single || (!input.contains_key("labels") && !input.contains_key("updates")) {
+        values.push(page_update(input, total, id)?);
     }
-    Ok(ranges)
+    values.sort_by_key(|(page, _)| *page);
+    values.dedup();
+    if let Some(pair) = values.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+        return Err(format!(
+            "{id} has conflicting labels for page {}.",
+            pair[0].0
+        ));
+    }
+    Ok(values)
+}
+
+fn explicit(
+    input: &Map<String, Value>,
+    total: u32,
+    current: &[LabelRange],
+    id: &str,
+) -> Result<Vec<LabelRange>, String> {
+    let values = assignments(input, total, id)?;
+    if input
+        .get("labels")
+        .and_then(Value::as_array)
+        .is_some_and(|labels| labels.len() == total as usize)
+    {
+        let labels: Vec<_> = values.into_iter().map(|(_, label)| label).collect();
+        return Ok(derive(&labels, total));
+    }
+    Ok(sparse(total, current, values))
 }
 
 fn base(input: &Map<String, Value>, total: u32, current: &[LabelRange]) -> Vec<LabelRange> {
@@ -393,53 +406,40 @@ fn proposal(
     current: &[LabelRange],
     id: &str,
 ) -> Result<(&'static str, Vec<LabelRange>), String> {
-    if ["ranges", "segments", "labels", "updates", "label"]
+    let explicit_mode = ["labels", "updates", "label", "page", "pageNumber"]
         .iter()
-        .filter(|k| input.contains_key(**k))
-        .count()
-        > 1
-    {
-        return Err(format!("{id} requires exactly one page-label plan mode."));
-    }
-    if let Some(Value::Array(ranges)) = input.get("ranges") {
-        let ranges = ranges_input(ranges, total, id)?;
-        return Ok(("ranges", metadata::normalize(&ranges, total)));
-    }
-    if let Some(Value::Array(segments)) = input.get("segments") {
-        let mut edits = segments
-            .iter()
-            .filter_map(Value::as_object)
-            .map(|s| {
-                let replacement = range_input(s, total, id)?;
-                let end = end_input(s, replacement.start_page, total, id)?;
-                Ok((replacement.start_page, end, replacement))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        edits.sort_unstable_by_key(|edit| edit.0);
-        if edits.windows(2).any(|pair| pair[0].1 >= pair[1].0) {
-            return Err(format!("{id} segments must not overlap."));
+        .any(|key| input.contains_key(*key));
+    match (input.get("ranges"), input.get("segments"), explicit_mode) {
+        (Some(Value::Array(ranges)), None, false) => {
+            let ranges = ranges_input(ranges, total, id)?;
+            Ok(("ranges", metadata::normalize(&ranges, total)))
         }
-        let ranges = base(input, total, current);
-        return Ok(("segments", replace_many(total, &ranges, &edits)));
-    }
-    let labels = input.get("labels").and_then(Value::as_array);
-    if labels.is_some()
-        || input.get("updates").is_some_and(Value::is_array)
-        || input.contains_key("label")
-    {
-        let mut ranges = base(input, total, current);
-        let start = number(input, &["startPage", "page"])?.unwrap_or(1.);
-        match labels {
-            Some(labels) if start == 1.0 && labels.len() == total as usize => {
-                ranges = derive(&labels_of(labels), total);
+        (None, Some(Value::Array(segments)), false) => {
+            let mut edits = segments
+                .iter()
+                .filter_map(Value::as_object)
+                .map(|s| {
+                    let replacement = range_input(s, total, id)?;
+                    let end = end_input(s, replacement.start_page, total, id)?;
+                    Ok((replacement.start_page, end, replacement))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            edits.sort_unstable_by_key(|edit| edit.0);
+            if edits.windows(2).any(|pair| pair[0].1 >= pair[1].0) {
+                return Err(format!("{id} segments must not overlap."));
             }
-            _ => ranges = explicit(ranges, input, total, id)?,
+            let ranges = base(input, total, current);
+            Ok(("segments", replace_many(total, &ranges, &edits)))
         }
-        return Ok(("labels", metadata::normalize(&ranges, total)));
+        (None, None, true) => Ok((
+            "labels",
+            explicit(input, total, &base(input, total, current), id)?,
+        )),
+        (None, None, false) => Err(format!(
+            "{id} requires input.ranges, input.segments, input.labels, input.updates, or input.label."
+        )),
+        _ => Err(format!("{id} requires exactly one page-label plan mode.")),
     }
-    Err(format!(
-        "{id} requires input.ranges, input.segments, input.labels, input.updates, or input.label."
-    ))
 }
 
 fn snapshot(ranges: &[LabelRange], total: u32, dirty: bool) -> Value {
@@ -570,11 +570,7 @@ pub fn parse(id: &str, input: &Map<String, Value>, total: u32) -> Result<(), Str
             apply_range(input, total, &[], id)?;
         }
         "page_labels.set_labels" => {
-            if let Some(Value::Array(updates)) = input.get("updates") {
-                page_updates(updates, total, id)?;
-            } else if !input.get("labels").is_some_and(Value::is_array) {
-                page_update(input, total, id)?;
-            }
+            assignments(input, total, id)?;
         }
         _ => {}
     }
@@ -627,35 +623,7 @@ pub fn write(
             metadata::normalize(&ranges, total)
         }
         "page_labels.apply_range" => apply_range(input, total, &current, id)?,
-        "page_labels.set_labels" => {
-            require_pages(total, id)?;
-            let mut ranges = current.clone();
-            let labels_input = input.get("labels").and_then(Value::as_array);
-            if let Some(raw) = labels_input {
-                if raw.len() > total as usize {
-                    return Err(format!("{id} labels extend past the document."));
-                }
-                ranges = if raw.len() == total as usize {
-                    derive(&labels_of(raw), total)
-                } else {
-                    let updates = raw.iter().enumerate().map(|(i, label)| {
-                        (
-                            (i + 1) as u32,
-                            label.as_str().unwrap_or_default().to_owned(),
-                        )
-                    });
-                    sparse(total, &ranges, updates.collect::<Vec<_>>())
-                };
-            }
-            let updates = input.get("updates").and_then(Value::as_array);
-            if let Some(updates) = updates {
-                ranges = sparse(total, &ranges, page_updates(updates, total, id)?);
-            }
-            if labels_input.is_none() && updates.is_none() {
-                ranges = sparse(total, &ranges, [page_update(input, total, id)?]);
-            }
-            ranges
-        }
+        "page_labels.set_labels" => explicit(input, total, &current, id)?,
         "page_labels.clear" => default_ranges(total),
         _ => return Err(format!("Unsupported EVB agent action: {id}")),
     };
@@ -794,6 +762,56 @@ mod tests {
         let read = read(&cleared, 8, true);
         assert_eq!(read["isDefault"], true);
         assert_eq!(read["dirty"], true);
+    }
+
+    #[test]
+    fn disjoint_and_equal_assignments_agree_across_label_routes() {
+        let current = default_ranges(5);
+        let labels = Labels {
+            ranges: &current,
+            total: 5,
+            dirty: false,
+        };
+        let input = object(
+            json!({"labels":["Cover","ii"],"updates":[{"page":2,"label":"ii"},{"page":4,"label":"D"}],"page":5,"label":"End"}),
+        );
+        for id in ["page_labels.set_labels", "page_labels.apply_plan"] {
+            parse(id, &input, 5).unwrap();
+            let (next, _) = write(&labels, id, &input).unwrap();
+            assert_eq!(labels_after(&next, 5), ["Cover", "ii", "3", "D", "End"]);
+        }
+        let (next, _) = preview(&labels, &input, "page_labels.preview").unwrap();
+        assert_eq!(labels_after(&next, 5), ["Cover", "ii", "3", "D", "End"]);
+        let offset = object(json!({"startPage":3,"labels":["iii"],"pageNumber":1,"label":"Title"}));
+        let (next, _) = preview(&labels, &offset, "page_labels.preview").unwrap();
+        assert_eq!(labels_after(&next, 5), ["Title", "2", "iii", "4", "5"]);
+    }
+
+    #[test]
+    fn conflicting_assignments_name_the_page_before_any_change() {
+        let current = default_ranges(3);
+        let labels = Labels {
+            ranges: &current,
+            total: 3,
+            dirty: false,
+        };
+        let before = read(&current, 3, false);
+        for input in [
+            json!({"labels":["A","B"],"page":2,"label":"C"}),
+            json!({"labels":["A","B","C"],"updates":[{"page":2,"label":"X"}]}),
+            json!({"updates":[{"page":2,"label":"B"},{"pageNumber":2,"label":"X"}]}),
+        ] {
+            let input = object(input);
+            for error in [
+                parse("page_labels.set_labels", &input, 3).unwrap_err(),
+                write(&labels, "page_labels.set_labels", &input).unwrap_err(),
+                write(&labels, "page_labels.apply_plan", &input).unwrap_err(),
+                preview(&labels, &input, "page_labels.preview").unwrap_err(),
+            ] {
+                assert!(error.contains("page 2"), "{error}");
+            }
+            assert_eq!(read(labels.ranges, 3, labels.dirty), before);
+        }
     }
 
     #[test]
