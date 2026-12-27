@@ -4117,6 +4117,146 @@ fn obstructed_visible_name_on_owed_receipt_opens_document_and_defers_receipt() {
         assert_eq!(said[0].kept, kept, "case={label}");
         assert_eq!(said[0].cause, KeptCause::FailedSave, "case={label}");
     }
+
+    // Real checkpoint claim and leftover clean-up on a CLEAN saved document whose owed visible
+    // recovery name is obstructed by a folder: Start 1 keeps the directory and hidden version
+    // without offering a tab while removing an ordinary clean settled directory; after the folder
+    // is removed, Start 2 recovers and announces the version and removes the directory.
+    {
+        let copy = Copy::new();
+        fs::create_dir_all(copy.root.join("documents")).unwrap();
+        let files = copy.base.join("files");
+        fs::create_dir_all(&files).unwrap();
+        let book = fsio::resolve_destination(&files.join("Book.pdf")).unwrap();
+        let other = fsio::resolve_destination(&files.join("Other.pdf")).unwrap();
+        fs::write(&book, original_bytes).unwrap();
+        fs::write(&other, original_bytes).unwrap();
+        let kept = book.with_file_name("Book (original).pdf");
+        let displaced = book.with_file_name(".0123456789abcdef.tmp");
+
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let mut doc = DocumentDirectory::create(
+            &store,
+            Name::File("Book.pdf"),
+            Some("book".into()),
+            Init::Destination(&book),
+        )
+        .unwrap();
+        let expected = doc.state().current.map(|current| current.id);
+        let saved = doc
+            .save(SaveOptions {
+                expected,
+                commit: Some(Mutation::new(Change::Append(edit_a))),
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        assert!(matches!(saved, SaveResult::Saved { .. }), "{saved:?}");
+        assert!(!doc.state().dirty);
+        drop(doc);
+
+        let mut clean = DocumentDirectory::create(
+            &store,
+            Name::File("Other.pdf"),
+            Some("clean".into()),
+            Init::Destination(&other),
+        )
+        .unwrap();
+        let expected = clean.state().current.map(|current| current.id);
+        let saved = clean
+            .save(SaveOptions {
+                expected,
+                commit: Some(Mutation::new(Change::Append(edit_a))),
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        assert!(matches!(saved, SaveResult::Saved { .. }), "{saved:?}");
+        assert!(!clean.state().dirty);
+        drop(clean);
+
+        fs::write(&displaced, earlier_bytes).unwrap();
+        let from_witness = witness::file_witness(&displaced, true).unwrap().unwrap();
+        let record_path = copy.root.join("documents/book/manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record_path).unwrap()).unwrap();
+        manifest.unsettled = Some(vec![PendingPublish::owed(
+            book.to_string_lossy().into_owned(),
+            &kept,
+            KeptCause::FailedSave,
+            Some((&displaced, &from_witness)),
+        )]);
+        assert!(!manifest.is_dirty(), "owed receipt must not make doc dirty");
+        assert!(!manifest.is_settled());
+        fs::write(&record_path, manifest::encode_bytes(&manifest)).unwrap();
+        assert!(
+            !crate::workspace::checkpoint::holds_unsaved_work(&copy.root, "book"),
+            "clean document with owed receipt must not count as unsaved work"
+        );
+
+        let sentinel = kept.join("keep.txt");
+        fs::create_dir(&kept).unwrap();
+        fs::write(&sentinel, sentinel_bytes).unwrap();
+
+        kept_notices::begin(&copy.profile);
+        {
+            let prepared = copy.prepare(None).unwrap();
+            assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+            let cps = checkpoints(&copy, prepared.refused);
+            let claim = cps.plan_claim().unwrap();
+            cps.remove_leftovers();
+            assert!(claim.windows.is_empty(), "clean doc must not open a tab");
+            assert!(claim.kept_originals.is_empty());
+            assert!(kept_notices::find(&copy.profile, &book).is_empty());
+            assert!(
+                record_path.is_file(),
+                "clean unsettled directory must survive startup cleanup"
+            );
+            assert!(
+                !copy.root.join("documents/clean").exists(),
+                "ordinary clean settled directory must still be removed"
+            );
+            DocumentDirectory::remove_leftover(&cps.store, "book").unwrap();
+            assert!(record_path.is_file());
+            assert_eq!(fs::read(&displaced).unwrap(), earlier_bytes);
+            assert!(kept.symlink_metadata().unwrap().is_dir());
+            assert_eq!(fs::read(&sentinel).unwrap(), sentinel_bytes);
+        }
+
+        fs::remove_dir_all(&kept).unwrap();
+        {
+            let prepared = copy.prepare(None).unwrap();
+            assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+            let cps = checkpoints(&copy, prepared.refused);
+            let claim = cps.plan_claim().unwrap();
+            cps.remove_leftovers();
+            assert!(claim.windows.is_empty(), "clean doc must not open a tab");
+            assert!(
+                !copy.root.join("documents/book").exists(),
+                "settled clean directory must be removed once owed receipt settles"
+            );
+            assert!(!displaced.exists());
+            assert_eq!(fs::read(&kept).unwrap(), earlier_bytes);
+            assert_eq!(
+                fs::read(&book).unwrap(),
+                [original_bytes.as_slice(), edit_a].concat()
+            );
+            assert_eq!(claim.kept_originals.len(), 1, "{:?}", claim.kept_originals);
+            assert_eq!(claim.kept_originals[0].kept, kept);
+            assert_eq!(claim.kept_originals[0].cause, KeptCause::FailedSave);
+            let listed = kept_notices::find(&copy.profile, &book);
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_eq!(listed[0].kept, kept);
+            assert_eq!(listed[0].cause, KeptCause::FailedSave);
+        }
+
+        // Unreadable manifest must also stay under `remove_leftover` even without `leaves_alone`.
+        fs::create_dir_all(copy.root.join("documents/corrupt")).unwrap();
+        fs::write(copy.root.join("documents/corrupt/manifest.json"), b"{").unwrap();
+        DocumentDirectory::remove_leftover(&store, "corrupt").unwrap();
+        assert!(copy.root.join("documents/corrupt/manifest.json").is_file());
+    }
 }
 
 /// When an owed hidden source stalls while the document's destination answers, startup finishes in

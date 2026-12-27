@@ -1636,7 +1636,7 @@ impl DocumentDirectory {
 
     /// `clean_up` for a directory no view holds, without settling or checking it first.
     /// A refused directory stays, however little its manifest says it holds, and so does one with work
-    /// whose manifest is not there.
+    /// whose manifest is not there, or whose manifest cannot be read or is not settled.
     pub fn remove_leftover(store: &Store, id: &str) -> Result<(), StoreError> {
         if store.leaves_alone(id) {
             return Ok(());
@@ -1650,7 +1650,13 @@ impl DocumentDirectory {
         if inspection::is_unproved(&dir) {
             return Ok(());
         }
-        if dir.join(MANIFEST_NAME).is_file() {
+        if manifest::is_in(&dir).unwrap_or(true) {
+            let manifest = dir.join(MANIFEST_NAME);
+            if !manifest.symlink_metadata().is_ok_and(|meta| meta.is_file())
+                || !meanwhile::read_manifest(&dir).is_ok_and(|manifest| manifest.is_settled())
+            {
+                return Ok(());
+            }
             next::clean_up(store.root(), id);
         }
         fsio::remove(&dir)?;
