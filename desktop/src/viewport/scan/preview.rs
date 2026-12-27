@@ -861,8 +861,7 @@ impl Viewer {
         let Some(held) = self.scan.preview_ui.loading_original.take() else {
             return 0;
         };
-        let owners = 1 + usize::from(self.painted_scan_originals.contains_key(&held.image.id));
-        if Arc::strong_count(&held.image) == owners {
+        if Arc::strong_count(&held.image) == 1 {
             image_bytes(&held.image)
         } else {
             0
@@ -915,7 +914,7 @@ impl Viewer {
         if replaced {
             self.scan_drop_gestures();
             let _ = self.scan.preview.take_shown();
-            let _ = self.scan.clear_caches(false);
+            let _ = self.scan.clear_caches(false, |_| false);
             let _ = self.scan_clear_loading_original();
         } else if let Some(held) = self.scan.preview_ui.loading_original.as_mut() {
             if held.key.generation != basis.generation {
@@ -1744,7 +1743,10 @@ impl Viewer {
             }
             let _ = completion.await;
             let _ = viewer.update(cx, |viewer, cx| {
-                if viewer
+                if !viewer.pane_visible {
+                    let images = viewer.drain_unused_scan_originals().collect();
+                    viewer.drop_on_owner_window(images, cx);
+                } else if viewer
                     .painted_scan_originals
                     .values()
                     .any(|image| Arc::strong_count(image) == 1)
@@ -5443,8 +5445,167 @@ mod loading_original_tests {
     }
 
     #[gpui::test]
+    fn pressure_counts_a_registered_original_only_once_and_only_when_releasable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::ReleaseScope;
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-pressure-count", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.set_pane_visible(false);
+                let _ = viewer.release_for_memory(ReleaseScope::DropAll);
+                let image = image_of(image::RgbaImage::new(80, 100), 0);
+                let bytes = image_bytes(&image);
+                let key = test_raw_key(
+                    &dir,
+                    viewer.shared().unwrap().read(cx).generation,
+                    "rev-1",
+                    1,
+                    false,
+                    true,
+                );
+                viewer.scan_note_painted_original(&image);
+                viewer
+                    .scan
+                    .cache_original(key, Some(image.clone()), &image, 0, bytes * 2);
+                let (freed, retired) = viewer.release_for_memory(ReleaseScope::DropAll);
+                assert_eq!(freed, 0, "worker still holds the original");
+                assert!(retired.is_empty());
+                let id = image.id;
+                drop(image);
+                let (freed, retired) = viewer.free_rebuildable_caches(cx);
+                assert_eq!(freed, bytes);
+                assert_eq!(retired.len(), 1);
+                assert_eq!(retired[0].id, id);
+                assert_eq!(viewer.free_rebuildable_caches(cx).0, 0);
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    enum TabAction {
+        Hide,
+        Close,
+        Transfer,
+    }
+
+    #[gpui::test]
+    fn hidden_scan_original_retires_without_another_viewer_frame(cx: &mut gpui::TestAppContext) {
+        hidden_scan_original(cx, TabAction::Hide);
+    }
+
+    #[gpui::test]
+    fn closed_scan_original_retires_in_the_surviving_window(cx: &mut gpui::TestAppContext) {
+        hidden_scan_original(cx, TabAction::Close);
+    }
+
+    #[gpui::test]
+    fn transferred_scan_original_retires_in_the_source_window(cx: &mut gpui::TestAppContext) {
+        hidden_scan_original(cx, TabAction::Transfer);
+    }
+
+    fn start_delayed_preview(
+        dir: &std::path::Path,
+        view: &gpui::Entity<Viewer>,
+        image: Arc<RenderImage>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> futures::channel::oneshot::Sender<()> {
+        use futures::channel::oneshot;
+        let (release, cancelled) = oneshot::channel::<()>();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.dropped_image_ptrs.clear();
+                viewer.toggle_scan(window, cx);
+                viewer.scan.retire_pending();
+                let doc = viewer.shared().unwrap().read(cx);
+                let owner = doc.key;
+                let raw_key = test_raw_key(dir, doc.generation, "rev-1", 1, false, true);
+                viewer.scan_note_raw_basis(&raw_key.basis);
+                let (tx, rx) = oneshot::channel();
+                let (finished, completion) = oneshot::channel();
+                Viewer::scan_receive_original(rx, completion, cx);
+                cx.background_executor()
+                    .spawn(async move {
+                        let _ = tx.send(EarlyRaw {
+                            owner,
+                            raw_key,
+                            raw: Some(image.clone()),
+                            turned: image.clone(),
+                            turn: 0,
+                        });
+                        // The cancelled calculation releases its input after the closing frame.
+                        let _ = cancelled.await;
+                        drop((image, finished));
+                    })
+                    .detach();
+            });
+        });
+        cx.run_until_parked();
+        release
+    }
+
+    fn hidden_scan_original(cx: &mut gpui::TestAppContext, action: TabAction) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-hidden-worker", cx);
+        cx.simulate_resize(size(px(1000.), px(640.)));
+        cx.simulate_scale_factor_change(1.);
+        let image = image_of(image::RgbaImage::new(800, 1000), 0);
+        let id = image.id;
+        let ptr = Arc::as_ptr(&image) as usize;
+        let weak = Arc::downgrade(&image);
+        let release = start_delayed_preview(&dir, &view, image, cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                assert_last_frame_not_stretched(view.read(cx), "early"),
+                Some(ptr)
+            );
+
+            assert!(window.has_image_frame_atlas_entry(id, 0));
+            view.update(cx, |viewer, cx| {
+                viewer.close_scan(window, cx);
+                viewer.set_pane_visible(false);
+                match action {
+                    TabAction::Close => viewer.close_confirmed(cx),
+                    TabAction::Transfer => viewer.release(cx),
+                    TabAction::Hide => {}
+                }
+            });
+            window.replace_root(cx, |_, _| gpui::Empty);
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|window, cx| {
+            let hidden = matches!(action, TabAction::Hide);
+            assert_eq!(
+                view.read(cx).painted_scan_originals.contains_key(&id),
+                hidden
+            );
+            assert_eq!(window.has_image_frame_atlas_entry(id, 0), hidden);
+        });
+        release.send(()).unwrap();
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(view.read(cx).painted_scan_originals.is_empty());
+            assert!(!window.has_image_frame_atlas_entry(id, 0));
+            if matches!(action, TabAction::Hide) {
+                view.update(cx, |viewer, _| {
+                    let (_, retired) =
+                        viewer.release_for_memory(crate::viewport::ReleaseScope::DropAll);
+                    for image in retired {
+                        window.drop_image(image).unwrap();
+                    }
+                });
+            }
+            assert!(view.read(cx).painted_scan_originals.is_empty());
+            assert!(!window.has_image_frame_atlas_entry(id, 0));
+            assert!(weak.upgrade().is_none());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn closing_before_cleaned_finishes_retires_each_original_once(cx: &mut gpui::TestAppContext) {
-        use futures::{FutureExt as _, StreamExt as _, channel::oneshot};
+        use futures::{FutureExt as _, StreamExt as _};
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-cancel-after-paint", cx);
         cx.simulate_resize(size(px(1000.), px(640.)));
@@ -5453,36 +5614,7 @@ mod loading_original_tests {
             let image = image_of(image::RgbaImage::new(800, 1000), 0);
             let ptr = Arc::as_ptr(&image) as usize;
             let weak = Arc::downgrade(&image);
-            let (release, cancelled) = oneshot::channel::<()>();
-            cx.update(|window, cx| {
-                view.update(cx, |viewer, cx| {
-                    viewer.dropped_image_ptrs.clear();
-                    viewer.toggle_scan(window, cx);
-                    viewer.scan.retire_pending();
-                    let doc = viewer.shared().unwrap().read(cx);
-                    let owner = doc.key;
-                    let raw_key = test_raw_key(&dir, doc.generation, "rev-1", 1, false, true);
-                    viewer.scan_note_raw_basis(&raw_key.basis);
-                    let (tx, rx) = oneshot::channel();
-                    let (finished, completion) = oneshot::channel();
-                    Viewer::scan_receive_original(rx, completion, cx);
-                    cx.background_executor()
-                        .spawn(async move {
-                            let _ = tx.send(EarlyRaw {
-                                owner,
-                                raw_key,
-                                raw: Some(image.clone()),
-                                turned: image.clone(),
-                                turn: 0,
-                            });
-                            // The cancelled calculation releases its input after the closing frame.
-                            let _ = cancelled.await;
-                            drop((image, finished));
-                        })
-                        .detach();
-                });
-            });
-            cx.run_until_parked();
+            let release = start_delayed_preview(&dir, &view, image, cx);
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
                 assert_eq!(
@@ -5492,7 +5624,7 @@ mod loading_original_tests {
                 view.update(cx, |viewer, cx| {
                     if cycle % 2 == 0 {
                         assert_eq!(
-                            viewer.scan.clear_caches(true),
+                            viewer.scan.clear_caches(true, |_| false),
                             0,
                             "the painted hold survives pressure"
                         );
@@ -5550,17 +5682,22 @@ mod loading_original_tests {
                 Some(ptr)
             );
             for scope in [ReleaseScope::KeepVisiblePage, ReleaseScope::DropAll] {
-                view.update(cx, |viewer, _| {
-                    let (_, retired) = viewer.release_for_memory(scope);
-                    assert!(!retired.iter().any(|img| Arc::as_ptr(img) as usize == ptr));
-                });
+                let retired = view.update(cx, |viewer, _| viewer.release_for_memory(scope).1);
+                let released = retired
+                    .iter()
+                    .filter(|img| Arc::as_ptr(img) as usize == ptr)
+                    .count();
+                for image in retired {
+                    window.drop_image(image).unwrap();
+                }
                 window.draw(cx).clear(cx);
                 let viewer = view.read(cx);
-                let count = viewer
-                    .dropped_image_ptrs
-                    .iter()
-                    .filter(|&&p| p == ptr)
-                    .count();
+                let count = released
+                    + viewer
+                        .dropped_image_ptrs
+                        .iter()
+                        .filter(|&&p| p == ptr)
+                        .count();
                 if matches!(scope, ReleaseScope::KeepVisiblePage) {
                     assert_eq!(count, 0);
                     assert_eq!(

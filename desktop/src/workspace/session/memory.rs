@@ -219,7 +219,7 @@ fn release_windows(cx: &mut App, manual: bool) -> u64 {
             for (shown, viewer) in tabs {
                 let (bytes, retired) = viewer.update(cx, |v, cx| {
                     let out = if manual {
-                        (v.free_rebuildable_caches(cx), Vec::new())
+                        v.free_rebuildable_caches(cx)
                     } else {
                         let scope = if shown {
                             ReleaseScope::KeepVisiblePage
