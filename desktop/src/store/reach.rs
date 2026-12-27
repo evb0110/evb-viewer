@@ -903,6 +903,7 @@ pub(crate) mod drills {
         Look,
         Read,
         Copy,
+        Rename,
     }
 
     static DEAD: Mutex<BTreeSet<(Step, PathBuf)>> = Mutex::new(BTreeSet::new());
@@ -938,6 +939,14 @@ pub(crate) mod drills {
         wait_for(Step::Copy, source);
     }
 
+    pub(super) fn stalls_rename(target: &Path) -> bool {
+        dead().contains(&(Step::Rename, target.to_owned()))
+    }
+
+    pub(super) fn rename(target: &Path) {
+        wait_for(Step::Rename, target);
+    }
+
     /// Everything that asks for `file` waits until it is dropped. The limit of this thread is short.
     pub(crate) struct Dead(Step, PathBuf);
 
@@ -954,6 +963,10 @@ pub(crate) mod drills {
         /// The file can be read until a copy of it begins.
         pub(crate) fn in_copies(file: &Path) -> Self {
             Self::at(Step::Copy, file)
+        }
+
+        pub(crate) fn in_rename(target: &Path) -> Self {
+            Self::at(Step::Rename, target)
         }
 
         fn at(step: Step, file: &Path) -> Self {

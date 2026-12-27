@@ -570,6 +570,8 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
 pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
     super::reach::still_wanted()?;
     let _step = super::reach::step(source);
+    #[cfg(test)]
+    super::reach::drills::rename(target);
     #[cfg(unix)]
     let moved = {
         use std::ffi::CString;
@@ -667,6 +669,11 @@ fn move_by(
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
     let _step = super::reach::step(source);
+    // Exercise an exclusive rename that returns after startup stopped waiting.
+    #[cfg(test)]
+    if super::reach::drills::stalls_rename(target) {
+        return rename_to_missing(source, target);
+    }
     // The inner result is final: a share can answer with an error after it moved the file.
     #[cfg(windows)]
     if let Ok(settled) = retry_windows(|| {

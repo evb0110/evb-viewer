@@ -211,6 +211,35 @@ fn publication_flush_failure_keeps_edits_and_original_until_confirmed() {
 
 #[cfg(unix)]
 #[test]
+fn publication_flush_failure_cannot_mask_a_proven_external_change() {
+    let fixture = Fixture::new("equal-length-writer");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("parent-dir-sync", || {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    });
+    assert!(matches!(
+        try_save(&mut doc),
+        Err(StoreError::Publication(_))
+    ));
+    let ours = concat(&[ORIGINAL, EDIT_A]);
+    let mut theirs = ours.clone();
+    theirs[12] ^= 1;
+    fs::write(&book, &theirs).unwrap();
+    let result = try_save(&mut doc);
+    hooks::clear();
+    assert!(
+        matches!(result, Ok(SaveResult::Conflict { .. })),
+        "{result:?}"
+    );
+    assert!(doc.state().dirty && doc.snapshot().pending_publish.is_none());
+    assert_eq!(fs::read(book).unwrap(), theirs);
+    assert_eq!(current_bytes(&doc), ours);
+}
+
+#[cfg(unix)]
+#[test]
 fn publication_flush_precedes_the_last_proof_and_skips_empty_reservations() {
     for point in ["s3-reserved", "s4-replaced"] {
         let (fixture, book) = drill("retry", "save", point);

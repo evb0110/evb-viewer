@@ -2190,3 +2190,86 @@ fn publication_flush_stalled_second_file_cannot_race_a_new_export() {
     settled(&batch.store);
     assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
 }
+
+#[test]
+fn a_late_export_rename_is_reported_once_after_restart() {
+    use std::time::Duration;
+    let (batch, files, folder) = abandoned();
+    // Only the displaced original can still identify this volume.
+    record(&folder, &files[..1]).unwrap();
+    let target = &files[0].target;
+    let copy = batch.path("one (original).png");
+    let other = batch.path("another.png");
+    fs::write(&other, b"another writer").unwrap();
+    fs::rename(other, target).unwrap();
+    let drive = reach::drills::Dead::in_rename(&copy);
+    let first = recover([batch.store.as_path()]);
+    assert_eq!(first.problems.len(), 1);
+    assert!(first.kept.is_empty() && files[0].backup.exists() && !copy.exists());
+    first.told();
+    drive.answer();
+    reach::drills::next_start(&copy);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while scratch::lock_owner(&folder).unwrap().is_none() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(fs::read(&copy).unwrap(), b"old one.png");
+    assert!(!files[0].backup.exists());
+    let strings = crate::shell::catalog::Strings::default();
+    let shown = |start: &Recovered| {
+        start
+            .notices(&strings)
+            .into_iter()
+            .filter(|text| text.contains(&copy.display().to_string()))
+            .count()
+    };
+    let next = recover([batch.store.as_path()]);
+    assert_eq!(shown(&next), 1);
+    next.told();
+    assert_eq!(shown(&recover([batch.store.as_path()])), 0);
+    assert_eq!(fs::read(target).unwrap(), b"another writer");
+    assert_eq!(fs::read(&files[1].target).unwrap(), b"old two.png");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_export_restore_flush_keeps_the_plan_until_confirmed() {
+    for code in [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EROFS] {
+        let (batch, files, folder) = abandoned();
+        testing::on("parent-dir-sync", move || {
+            Err(io::Error::from_raw_os_error(code))
+        });
+        for _ in 0..2 {
+            let start = recover([batch.store.as_path()]);
+            assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
+            assert_eq!(start.problems.len(), 1, "errno {code}");
+            assert!(folder.join(PLAN).is_file());
+        }
+        testing::clear();
+        settled(&batch.store);
+        assert!(!folder.exists());
+        assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn only_a_durably_absent_export_plan_allows_marker_cleanup() {
+    let (batch, files, folder) = abandoned();
+    let mark = folder.join(COMMIT);
+    fs::write(&mark, b"1").unwrap();
+    let plan = folder.join(PLAN);
+    fs::write(&plan, b"invalid").unwrap();
+    assert_eq!(recover([batch.store.as_path()]).problems.len(), 1);
+    assert!(mark.exists() && plan.exists());
+    fs::remove_file(&plan).unwrap();
+    testing::full_sync_answers(testing::EIO);
+    let _ = recover([batch.store.as_path()]);
+    testing::clear();
+    assert!(mark.exists());
+    settled(&batch.store);
+    assert!(!folder.exists());
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
+    assert_eq!(fs::read(&files[0].backup).unwrap(), b"old one.png");
+}
