@@ -1344,41 +1344,30 @@ fn import_recent_files(stable_dir: &Path, next_dir: &Path) -> StepResult {
 // ---- Part 3: Scan cleanup general choices (`scan-cleanup-settings.json`, no per-document overrides)
 
 fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
-    use scan::preferences::{ORDER_FILE, WRITE, publish};
+    use scan::preferences::{self, ORDER_FILE, WRITE, publish};
     let _held = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let record = match read_stable_file(&stable_dir.join(ORDER_FILE), 1024) {
-        ReadStable::Missing => None,
-        ReadStable::Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(record) => Some(record),
-            Err(_) => return StepResult::Refused,
-        },
-        ReadStable::Unsupported => return StepResult::Refused,
-        ReadStable::Retry => return StepResult::Retry { copied: false },
-    };
-    let bytes = match read_stable_file(
-        &stable_dir.join(scan::preferences::FILE_NAME),
-        MAX_JSON_BYTES,
-    ) {
-        ReadStable::Missing if record.is_some() => br#"{"schemaVersion":2}"#.to_vec(),
+    let bytes = match read_stable_file(&preferences::path(stable_dir), MAX_JSON_BYTES) {
         ReadStable::Missing => return StepResult::Done { copied: false },
         ReadStable::Unsupported => return StepResult::Refused,
         ReadStable::Retry => return StepResult::Retry { copied: false },
         ReadStable::Ok(bytes) => bytes,
     };
-    let parsed: Value = match bounded_json::from_slice(&bytes) {
-        Ok(value) => value,
-        Err(_) => return StepResult::Refused,
+    let record = match read_stable_file(&stable_dir.join(ORDER_FILE), 1024) {
+        ReadStable::Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+        ReadStable::Retry => return StepResult::Retry { copied: false },
+        _ => None,
     };
-    let Some(stable_general) = scan::preferences::decode_general(&parsed, record) else {
+    let Ok(parsed) = bounded_json::from_slice::<Value>(&bytes) else {
         return StepResult::Refused;
     };
-    let Value::Object(stable_settings) = scan::preferences::preferences_value(&stable_general)
-    else {
+    let Some(stable_general) = preferences::decode_general(&parsed, record) else {
         return StepResult::Refused;
     };
-    let defaults = scan::preferences::preferences_value(&Default::default());
-    let next_path = scan::preferences::path(next_dir);
-    let mut next_value = match read_next_json(&next_path) {
+    let Value::Object(stable_settings) = preferences::preferences_value(&stable_general) else {
+        return StepResult::Refused;
+    };
+    let defaults = preferences::preferences_value(&Default::default());
+    let mut next_value = match read_next_json(&preferences::path(next_dir)) {
         ReadNextJson::Missing => json!({"schemaVersion": 2}),
         ReadNextJson::Ok(value) if matches!(value["schemaVersion"].as_u64(), Some(1 | 2)) => value,
         ReadNextJson::Ok(_) | ReadNextJson::Corrupt => return StepResult::Refused,
@@ -1389,42 +1378,39 @@ fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
         .cloned()
         .unwrap_or_default();
     if next_value["schemaVersion"] == 1 {
-        scan::preferences::migrate_pre_ink_settings(&mut next_settings);
+        preferences::migrate_pre_ink_settings(&mut next_settings);
     }
 
-    let target_has_order = match read_next_json(&next_dir.join(ORDER_FILE)) {
-        ReadNextJson::Missing => next_settings.contains_key("readingOrder"),
-        ReadNextJson::Ok(_) => true,
-        ReadNextJson::Corrupt => return StepResult::Refused,
-        ReadNextJson::IoError => return StepResult::Retry { copied: false },
-    };
-    let order = (!target_has_order
-        && (record.is_some() || stable_settings.contains_key("readingOrder")))
-    .then_some(stable_general.reading_order);
-    let mut changed = order.is_some();
+    let target = preferences::read_order(next_dir);
+    let blocked = target.is_err();
+    let keep =
+        !matches!(target, Ok(None)) || next_settings.get("readingOrder") == Some(&json!("rtl"));
+    let order = (!keep && (record.is_some() || stable_settings.contains_key("readingOrder")))
+        .then_some(stable_general.reading_order);
+    let count = next_settings.len();
     for (key, value) in stable_settings {
-        if next_settings.contains_key(&key) || (key == "readingOrder" && target_has_order) {
-            continue;
-        }
-        if defaults.get(&key) != Some(&value) {
-            next_settings.insert(key, value);
-            changed = true;
+        if key == "readingOrder" {
+            if !keep {
+                next_settings.insert(key, value);
+            }
+        } else if defaults.get(&key) != Some(&value) {
+            next_settings.entry(key).or_insert(value);
         }
     }
-    if !changed {
-        return StepResult::Done { copied: false };
+    let done = |copied| match blocked {
+        true => StepResult::Refused,
+        false => StepResult::Done { copied },
+    };
+    if next_settings.len() == count && order.is_none() {
+        return done(false);
     }
     next_value["schemaVersion"] = json!(2);
     next_value["settings"] = Value::Object(next_settings);
     if !next_value["documentOverrides"].is_object() {
         next_value["documentOverrides"] = json!({});
     }
-    let Ok(mut bytes) = serde_json::to_vec_pretty(&next_value) else {
-        return StepResult::Done { copied: false };
-    };
-    bytes.push(b'\n');
-    match publish(next_dir, order, &bytes) {
-        Ok(()) => StepResult::Done { copied: true },
+    match publish(next_dir, order, &next_value) {
+        Ok(()) => done(true),
         Err(_) => StepResult::Retry { copied: false },
     }
 }
@@ -3020,6 +3006,52 @@ mod tests {
         let loaded = Settings::load(Some(&next_supported));
         assert!(quarantined_files(&next_supported).is_empty());
         assert!(loaded.active.dark);
+    }
+
+    #[test]
+    fn retry_scan_import_after_full_disk_finishes_the_legacy_settings() {
+        use crate::store::drill::testing as hooks;
+        use scan::{preferences::*, settings::ReadingOrder::Rtl};
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        choose_order(from.path(), Rtl);
+        let target = to.path().to_owned();
+        hooks::on("manifest-temp-written", move || {
+            for entry in fs::read_dir(&target)? {
+                if entry?.file_name().to_string_lossy().starts_with(FILE_NAME) {
+                    return Err(std::io::ErrorKind::StorageFull.into());
+                }
+            }
+            Ok(())
+        });
+        let failed = import_scan_cleanup(from.path(), to.path());
+        hooks::clear();
+        assert!(matches!(failed, StepResult::Retry { .. }));
+        assert!(!path(to.path()).exists());
+        assert!(matches!(
+            import_scan_cleanup(from.path(), to.path()),
+            StepResult::Done { copied: true }
+        ));
+        assert_eq!(
+            read_json(&path(to.path()))["settings"]["readingOrder"],
+            "rtl"
+        );
+        assert_eq!(load(to.path(), 1.).unwrap().preferences.reading_order, Rtl);
+    }
+
+    #[test]
+    fn invalid_target_order_is_preserved_without_claiming_success() {
+        use scan::{preferences::*, settings::ReadingOrder::Rtl};
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        choose_order(from.path(), Rtl);
+        let record = to.path().join(ORDER_FILE);
+        fs::write(&record, b"{}").unwrap();
+        assert!(matches!(
+            import_scan_cleanup(from.path(), to.path()),
+            StepResult::Refused
+        ));
+        assert_eq!(fs::read(&record).unwrap(), b"{}");
     }
 
     #[test]

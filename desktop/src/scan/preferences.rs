@@ -186,6 +186,14 @@ pub(crate) fn migrate_pre_ink_settings(settings: &mut serde_json::Map<String, Va
 #[derive(Clone, Copy, Deserialize, Serialize)]
 pub(crate) struct OrderRecord {
     choice: ReadingOrder,
+    legacy_rtl: bool,
+}
+
+pub(crate) fn read_order(profile: &Path) -> std::io::Result<Option<OrderRecord>> {
+    let file = profile.join(ORDER_FILE);
+    crate::store::replace::read_recovered(&file, || std::fs::read(&file))?
+        .map(|bytes| Ok(serde_json::from_slice(&bytes)?))
+        .transpose()
 }
 
 /// Decodes only the document-wide scan cleanup preferences from a schema 1 or 2 file.
@@ -196,9 +204,14 @@ pub(crate) fn decode_general(value: &Value, record: Option<OrderRecord>) -> Opti
     }
     // Anything but an object holds no choice, and each choice has its default.
     let mut options = preferences(&value["settings"], schema == PRE_INK_SCHEMA);
-    if options.reading_order != ReadingOrder::Rtl {
-        options.reading_order = record.map_or(ReadingOrder::Auto, |r| r.choice);
-    }
+    use ReadingOrder::{Auto, Ltr, Rtl};
+    let rtl = options.reading_order == Rtl;
+    options.reading_order = match record {
+        Some(r) if r.legacy_rtl == rtl => r.choice,
+        _ if rtl => Rtl,
+        Some(_) => Ltr,
+        None => Auto,
+    };
     Some(options)
 }
 
@@ -253,16 +266,14 @@ pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
 
 fn load_locked(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     let file = path(profile);
-    let order = profile.join(ORDER_FILE);
-    let record: Option<OrderRecord> =
-        crate::store::replace::read_recovered(&order, || std::fs::read(&order))?
-            .map(|bytes| serde_json::from_slice(&bytes))
-            .transpose()?;
     let Some(bytes) = crate::store::replace::read_recovered(&file, || std::fs::read(&file))? else {
-        let mut saved = Saved::default();
-        saved.preferences.reading_order = record.map_or(ReadingOrder::Auto, |r| r.choice);
-        return Ok(saved);
+        return Ok(Saved::default());
     };
+    // A damaged record leaves only the old reader's direction available.
+    let record = read_order(profile).unwrap_or(Some(OrderRecord {
+        choice: ReadingOrder::Ltr,
+        legacy_rtl: false,
+    }));
     match decode(&bytes, record) {
         Some(saved) => Ok(saved),
         None => {
@@ -479,8 +490,9 @@ macro_rules! general_patch {
                 $(self.$field = newer.$field.or(self.$field);)+
             }
 
-            fn apply(&self, options: &mut Options) {
-                $(if let Some(value) = self.$field { options.$field = value; })+
+            fn apply(&self, saved: &mut Saved) {
+                $(if let Some(value) = self.$field { saved.preferences.$field = value; })+
+                saved.pending_order = self.reading_order;
             }
         }
     };
@@ -920,22 +932,6 @@ impl Saved {
         }
         Some(options)
     }
-
-    fn apply_patch(&mut self, patch: &GeneralPatch) {
-        patch.apply(&mut self.preferences);
-        self.pending_order = patch.reading_order.or(self.pending_order);
-    }
-
-    fn file(&self) -> File<'_> {
-        File {
-            schema_version: SCHEMA,
-            settings: Settings {
-                known: preferences_value(&self.preferences),
-                other: &self.other_settings,
-            },
-            other: &self.other_blocks,
-        }
-    }
 }
 
 fn save_checked(profile: &Path, saved: &Saved) -> Result<(), fsio::AtomicWriteError> {
@@ -947,26 +943,41 @@ fn save_checked(profile: &Path, saved: &Saved) -> Result<(), fsio::AtomicWriteEr
             .map_err(|error| fsio::AtomicWriteError::BeforeReplace(error.into()))?;
         saved.other_blocks.insert(DOCUMENTS.to_owned(), empty);
     }
-    let mut bytes = serde_json::to_vec_pretty(&saved.file())
-        .map_err(|error| fsio::AtomicWriteError::BeforeReplace(error.into()))?;
-    bytes.push(b'\n');
-    publish(profile, saved.pending_order, &bytes)
+    let file = File {
+        schema_version: SCHEMA,
+        settings: Settings {
+            known: preferences_value(&saved.preferences),
+            other: &saved.other_settings,
+        },
+        other: &saved.other_blocks,
+    };
+    publish(profile, saved.pending_order, &file)
 }
 
-/// Called under WRITE. A legacy reader changes only the second file.
+/// Under WRITE, publish the legacy settings first so a failed import can retry.
 pub(crate) fn publish(
     profile: &Path,
     order: Option<ReadingOrder>,
-    bytes: &[u8],
+    settings: &impl Serialize,
 ) -> Result<(), fsio::AtomicWriteError> {
+    if order.is_some() {
+        read_order(profile).map_err(fsio::AtomicWriteError::BeforeReplace)?;
+    }
+    let mut bytes = serde_json::to_vec_pretty(settings)
+        .map_err(|error| fsio::AtomicWriteError::BeforeReplace(error.into()))?;
+    bytes.push(b'\n');
+    fsio::write_atomic_checked(&path(profile), &bytes)?;
     if let Some(choice) = order {
-        let record = json!(OrderRecord { choice });
+        let record = json!(OrderRecord {
+            choice,
+            legacy_rtl: choice == ReadingOrder::Rtl
+        });
         fsio::write_atomic_checked(&profile.join(ORDER_FILE), record.to_string().as_bytes())?;
     }
-    fsio::write_atomic_checked(&path(profile), bytes)
+    Ok(())
 }
 
-/// Writes the file in one replacement.
+/// Saves the settings and any new direction choice.
 pub fn save(profile: &Path, saved: &Saved) -> std::io::Result<()> {
     save_checked(profile, saved).map_err(fsio::AtomicWriteError::into_io)
 }
@@ -976,7 +987,7 @@ pub fn save(profile: &Path, saved: &Saved) -> std::io::Result<()> {
 pub fn update(profile: &Path, options: &Options, now_ms: f64) -> std::io::Result<()> {
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut saved = load_locked(profile, now_ms)?;
-    saved.apply_patch(&GeneralPatch::diff(&saved.preferences, options));
+    GeneralPatch::diff(&saved.preferences, options).apply(&mut saved);
     save(profile, &saved)
 }
 
@@ -1061,7 +1072,7 @@ pub fn update_patch(profile: &Path, patch: &GeneralPatch, now_ms: f64) -> std::i
     }
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut saved = load_locked(profile, now_ms)?;
-    saved.apply_patch(patch);
+    patch.apply(&mut saved);
     save(profile, &saved)
 }
 
@@ -1221,21 +1232,49 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_order_changes_return_the_old_or_new_choice() {
-        use ReadingOrder::Rtl;
+    fn interrupted_order_changes_cover_both_writes() {
+        use ReadingOrder::{Auto, Ltr, Rtl};
         for &before in ReadingOrder::ALL {
             for &after in ReadingOrder::ALL {
                 let dir = tempfile::tempdir().unwrap();
                 let root = dir.path();
                 choose_order(root, before);
-                let legacy = std::fs::read(path(root)).unwrap();
+                let file = root.join(ORDER_FILE);
+                let old = std::fs::read(&file).unwrap();
                 choose_order(root, after);
                 let read = || load(root, 2.).unwrap().preferences.reading_order;
                 assert_eq!(read(), after);
-                std::fs::write(path(root), legacy).unwrap();
-                let cut = if before == Rtl { Rtl } else { after };
+                std::fs::write(file, old).unwrap();
+                let cut = match (before, after) {
+                    (_, Rtl) => Rtl,
+                    (Rtl, Auto | Ltr) => Ltr,
+                    _ => before,
+                };
                 assert_eq!(read(), cut, "{before:?} to {after:?}");
             }
+        }
+    }
+
+    #[test]
+    fn damaged_order_does_not_block_other_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        choose_order(root, ReadingOrder::Rtl);
+        let file = root.join(ORDER_FILE);
+        for damaged in ["{", "{}", r#"{"choice":"unsupported"}"#] {
+            std::fs::write(&file, damaged).unwrap();
+            let mut edit = load(root, 1.).unwrap().preferences;
+            assert_eq!(edit.reading_order, ReadingOrder::Rtl);
+            edit.crop = !edit.crop;
+            update(root, &edit, 2.).unwrap();
+            assert_eq!(load(root, 3.).unwrap().preferences, edit);
+            edit.reading_order = ReadingOrder::Auto;
+            assert!(update(root, &edit, 4.).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
+            assert_eq!(
+                load(root, 5.).unwrap().preferences.reading_order,
+                ReadingOrder::Rtl
+            );
         }
     }
 
@@ -1252,12 +1291,11 @@ mod tests {
         };
         assert_eq!(write(Ltr), Auto);
         assert_eq!(write(Rtl), Rtl);
-        choose_order(root, Auto);
-        assert_eq!(write(Ltr), Auto);
-        assert_eq!(write(Rtl), Rtl);
-        choose_order(root, Rtl);
-        assert_eq!(write(Ltr), Rtl);
-        choose_order(root, Ltr);
+        for &order in ReadingOrder::ALL {
+            choose_order(root, order);
+            assert_eq!(write(Rtl), Rtl);
+            assert_eq!(write(Ltr), if order == Auto { Auto } else { Ltr });
+        }
         let old = load(root, 3.).unwrap().preferences;
         let mut edit = old.clone();
         edit.crop = !edit.crop;
