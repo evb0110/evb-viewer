@@ -15,25 +15,38 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
+
+pub(super) fn cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(io::Error::from(io::ErrorKind::Interrupted));
+    }
+    Ok(())
+}
 
 /// The waits between the reads of something that does not open, about two seconds for a whole start.
 const WAITS_MS: [u64; 6] = [100, 200, 300, 400, 500, 500];
 
 /// A disk or a virus scanner can refuse one read and allow the next. Nothing is set aside before
 /// these waits are used up.
-pub(super) struct Patience(std::array::IntoIter<u64, { WAITS_MS.len() }>);
+pub(super) struct Patience(
+    std::array::IntoIter<u64, { WAITS_MS.len() }>,
+    Option<Arc<AtomicBool>>,
+);
 
 impl Default for Patience {
     fn default() -> Self {
-        Self(WAITS_MS.into_iter())
+        Self(WAITS_MS.into_iter(), None)
     }
 }
 
 impl Patience {
     pub fn read<T>(&mut self, mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
         loop {
+            cancelled(self.1.as_deref())?;
             match read() {
                 Err(error) if can_pass(&error) => match self.0.next() {
                     Some(wait) => std::thread::sleep(Duration::from_millis(wait)),
@@ -434,6 +447,11 @@ fn taken_copy(dir: &Path, manifest: &manifest::Manifest) -> Option<PathBuf> {
 /// `PilotEdit::recover` decides whether they fit another one; when they do not, it leaves the directory as it is.
 /// What needs a drive that does not answer is not judged.
 pub(super) fn document(dir: &Path) -> io::Result<bool> {
+    document_cancellable(dir, None)
+}
+
+fn document_cancellable(dir: &Path, cancel: Option<&AtomicBool>) -> io::Result<bool> {
+    cancelled(cancel)?;
     let names = files(dir)?;
     for name in &names {
         if !is_known_file(name) {
@@ -451,6 +469,7 @@ pub(super) fn document(dir: &Path) -> io::Result<bool> {
         .iter()
         .chain(manifest.history.iter().filter_map(|r| r.as_file()))
     {
+        cancelled(cancel)?;
         let path = dir.join(&revision.file);
         let meta = path.symlink_metadata()?;
         if !meta.is_file() || meta.len() < revision.length {
@@ -460,7 +479,7 @@ pub(super) fn document(dir: &Path) -> io::Result<bool> {
         // Hash the committed prefix only. A file-v2 fact on a revision
         // describes its destination and cannot identify this private inode.
         if let Some(expected) = revision.witness.as_deref().and_then(witness::content_fact)
-            && witness::content_of_path(&path, revision.length)? != expected
+            && witness::content_of_path_cancellable(&path, revision.length, cancel)? != expected
         {
             return Err(fsio::invalid("working revision content changed"));
         }
@@ -518,6 +537,14 @@ fn protected_original(dir: &Path) -> io::Result<PathBuf> {
 
 /// Only reads. Whatever cannot be read is named in the result and never stops the start.
 pub(super) fn inspect(root: &Path) -> Checked {
+    inspect_cancellable(root, None).expect("uncancellable inspection")
+}
+
+/// As `inspect`, stopping with `ErrorKind::Interrupted` when `cancel` is set.
+pub(super) fn inspect_cancellable(
+    root: &Path,
+    cancel: Option<Arc<AtomicBool>>,
+) -> io::Result<Checked> {
     let mut checked = Checked {
         documents: 0,
         checkpoints: 0,
@@ -532,32 +559,34 @@ pub(super) fn inspect(root: &Path) -> Checked {
         publishes: BTreeMap::new(),
         unclaimed: BTreeSet::new(),
         named: BTreeSet::new(),
-        patience: Patience::default(),
+        patience: Patience(WAITS_MS.into_iter(), cancel.clone()),
     };
     let listed = checked.patience.read(|| {
         drill::point("store-read")?;
         fsio::list(root)
     });
     if let Err(error) = listed {
+        cancelled(cancel.as_deref())?;
         stderr_line!("evb-viewer-next: the document store cannot be read: {error}");
         checked.unread_folders.push(root.to_owned());
-        return checked;
+        return Ok(checked);
     }
-    let mut folder = |name: &str, is_record: fn(&str) -> bool| {
+    let mut folder = |name: &str, is_record: fn(&str) -> bool| -> io::Result<_> {
         let dir = root.join(name);
         let read = checked.patience.read(|| {
             drill::point("store-folder-read")?;
             records(&dir, is_record)
         });
-        read.unwrap_or_else(|error| {
+        read.or_else(|error| {
+            cancelled(cancel.as_deref())?;
             stderr_line!("evb-viewer-next: the folder {name} cannot be read: {error}");
             checked.unread_folders.push(dir);
-            Default::default()
+            Ok(Default::default())
         })
     };
-    let (candidates, strangers) = folder(DOCUMENTS_DIR, manifest::is_store_id);
-    let (originals, _) = folder(signed::DIR, is_json_record);
-    let (windows, _) = folder(WORKSPACES_DIR, is_json_record);
+    let (candidates, strangers) = folder(DOCUMENTS_DIR, manifest::is_store_id)?;
+    let (originals, _) = folder(signed::DIR, is_json_record)?;
+    let (windows, _) = folder(WORKSPACES_DIR, is_json_record)?;
 
     let documents = root.join(DOCUMENTS_DIR);
     // A folder of an unknown name can hold work of a later version.
@@ -575,9 +604,11 @@ pub(super) fn inspect(root: &Path) -> Checked {
         .filter_map(|name| window(&root.join(WORKSPACES_DIR).join(name)).ok())
         .flat_map(|(stored, _)| stored.sources());
     let read_bytes = candidates.iter().flat_map(|id| bytes_needed(root, id));
+    cancelled(cancel.as_deref())?;
     reach::silent_with_reads(files.values().flatten().cloned().chain(shown), read_bytes);
     let mut ids = BTreeSet::new();
     for id in candidates {
+        cancelled(cancel.as_deref())?;
         let dir = documents.join(&id);
         // Work lives in directories only.
         if dir.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
@@ -586,7 +617,10 @@ pub(super) fn inspect(root: &Path) -> Checked {
         }
         let found = {
             let dir = dir.clone();
-            reach::without_silent(&files[&id], move || document(&dir))
+            let cancel = cancel.clone();
+            reach::without_silent(&files[&id], move || {
+                document_cancellable(&dir, cancel.as_deref())
+            })
         };
         match found {
             Ok(true) => {}
@@ -594,6 +628,7 @@ pub(super) fn inspect(root: &Path) -> Checked {
                 checked.changed.insert(id.clone());
             }
             Err(error) => {
+                cancelled(cancel.as_deref())?;
                 stderr_line!("evb-viewer-next: recovery leaves document {id} as it is: {error}");
                 checked.refused.insert(id.clone());
             }
@@ -630,12 +665,14 @@ pub(super) fn inspect(root: &Path) -> Checked {
         checked.refused.extend(ids.iter().cloned());
     }
     for name in originals {
+        cancelled(cancel.as_deref())?;
         let id = name.strip_suffix(".json").unwrap_or(&name);
         let path = root.join(signed::DIR).join(&name);
         let bytes = checked.patience.read(|| {
             drill::point("store-record-read")?;
             read(&path)
         });
+        cancelled(cancel.as_deref())?;
         let readable = bytes.is_ok()
             && fsio::assert_no_symlink(&path).is_ok()
             && signed::read(root, id)
@@ -657,6 +694,7 @@ pub(super) fn inspect(root: &Path) -> Checked {
     }
 
     for name in windows {
+        cancelled(cancel.as_deref())?;
         let path = root.join(WORKSPACES_DIR).join(&name);
         let read = checked.patience.read(|| {
             drill::point("store-record-read")?;
@@ -665,6 +703,7 @@ pub(super) fn inspect(root: &Path) -> Checked {
         let (stored, bytes) = match read {
             Ok(found) => found,
             Err(error) => {
+                cancelled(cancel.as_deref())?;
                 stderr_line!("evb-viewer-next: window record {name} is set aside: {error}");
                 checked.unread_windows.push(path);
                 continue;
@@ -692,5 +731,5 @@ pub(super) fn inspect(root: &Path) -> Checked {
         // A record that cannot be read may name any of these. Nothing says that one was open.
         checked.settle_unclaimed();
     }
-    checked
+    Ok(checked)
 }

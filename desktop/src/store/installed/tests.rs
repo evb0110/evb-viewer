@@ -4425,3 +4425,46 @@ fn stalled_owed_source_defers_in_bounded_time_while_missing_or_healthy_settles()
         assert_eq!(said[0].kept, kept, "case={label}");
     }
 }
+
+#[test]
+fn cancelled_store_prepare_stops_with_interrupted_and_leaves_store_untouched() {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let copy = Copy::new();
+    let dir = copy.document("book");
+    let rev = dir.join("manifest.json");
+    let before = files_in(&dir);
+    let cancel = Arc::new(AtomicBool::new(true));
+
+    // Mid-file witness read cancels immediately with Interrupted.
+    let len = fs::metadata(&rev).unwrap().len();
+    let err =
+        crate::store::witness::content_of_path_cancellable(&rev, len, Some(&cancel)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+
+    // Full store prepare cancels with Interrupted and writes zero files / receipts / left-out markers.
+    let chosen = Chosen::find_in(&copy.profile, None, &copy.state).unwrap();
+    let err = prepare_with(
+        &copy.profile,
+        chosen,
+        &ReleaseTag::parse_version(VERSION).unwrap(),
+        plenty,
+        Some(cancel),
+    )
+    .err()
+    .expect("cancelled prepare must return Interrupted");
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(
+        files_in(&dir),
+        before,
+        "cancelled prepare must leave document files untouched"
+    );
+    assert!(
+        !copy.root.join("left-out").exists(),
+        "cancelled prepare must not mark left-out"
+    );
+    assert!(
+        !copy.record.exists(),
+        "cancelled prepare must not write a migration receipt"
+    );
+}

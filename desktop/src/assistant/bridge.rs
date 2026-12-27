@@ -107,6 +107,13 @@ impl Bridge {
                 // The access can end while the job waits for its turn.
                 let _ = send.send(if ended.is_cancelled() {
                     Err(CLOSED.into())
+                } else if crate::application::is_startup_stopping(cx) {
+                    Err("EVB Viewer is closing.".into())
+                } else if !crate::application::is_startup_ready(cx) {
+                    Err(
+                        "EVB Viewer is still starting. Try again once the workspace is ready."
+                            .into(),
+                    )
                 } else {
                     job(cx)
                 });
@@ -1373,5 +1380,37 @@ mod tests {
         assert_eq!(content(&started(false, Some(commit.clone()))), None);
         // What the starting step itself changed still is.
         assert_eq!(content(&started(true, Some(commit))).as_deref(), Some("4"));
+    }
+
+    #[gpui::test]
+    fn bridge_refuses_before_ready_and_while_stopping(cx: &mut gpui::TestAppContext) {
+        use crate::application::{
+            StartupPhase, install_test_workspace, set_startup_phase_for_test,
+        };
+        use futures::StreamExt as _;
+
+        cx.update(install_test_workspace);
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let bridge = Bridge::new(tx);
+        let cancel = Cancel::default();
+
+        for (phase, expected_substr) in [
+            (StartupPhase::Checking(false), "still starting"),
+            (StartupPhase::SessionInstalled, "still starting"),
+            (StartupPhase::Failed("err".into()), "still starting"),
+            (StartupPhase::Stopping, "closing"),
+        ] {
+            cx.update(|cx| set_startup_phase_for_test(phase, cx));
+            let b = Bridge::new(bridge.jobs.clone());
+            let c = cancel.clone();
+            let handle = std::thread::spawn(move || b.call(&c, |_| Ok("ran")));
+            let job = futures::executor::block_on(rx.next()).unwrap();
+            cx.update(|cx| job(cx));
+            let err = handle.join().unwrap().unwrap_err();
+            assert!(
+                err.contains(expected_substr),
+                "expected '{expected_substr}' in '{err}'"
+            );
+        }
     }
 }

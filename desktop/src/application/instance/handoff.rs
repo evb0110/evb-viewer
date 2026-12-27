@@ -263,6 +263,12 @@ impl Action {
         {
             return Ok(());
         }
+        if crate::application::is_startup_stopping(cx) {
+            return Err(Refusal::Closing);
+        }
+        if !cx.has_global::<session::Session>() || !crate::application::is_startup_ready(cx) {
+            return Err(Refusal::Unavailable);
+        }
         if shutdown::system_exiting() || session::is_quitting(cx) || !update::accepting(cx) {
             return Err(Refusal::Closing);
         }
@@ -312,4 +318,24 @@ fn released_client_localhost_urls_remain_unc_in_handover() {
     };
     assert_eq!(paths, [path]);
     assert!(crate::application::file_url(url.as_str()).is_none());
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn handoff_refuses_before_ready_and_while_stopping(cx: &mut gpui::TestAppContext) {
+    use crate::application::{StartupPhase, install_test_workspace, set_startup_phase_for_test};
+
+    cx.update(install_test_workspace);
+    let until = Instant::now() + Duration::from_secs(5);
+    for (phase, expected) in [
+        (StartupPhase::Checking(false), Refusal::Unavailable),
+        (StartupPhase::SessionInstalled, Refusal::Unavailable),
+        (StartupPhase::Failed("err".into()), Refusal::Unavailable),
+        (StartupPhase::Stopping, Refusal::Closing),
+    ] {
+        cx.update(|cx| {
+            set_startup_phase_for_test(phase, cx);
+            assert_eq!(Action::Confirm.decide(until, cx), Err(expected));
+        });
+    }
 }

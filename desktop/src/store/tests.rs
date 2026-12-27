@@ -2521,7 +2521,7 @@ fn a_diagnostic_session_has_a_store_of_its_own_unless_one_is_named() {
     crate::jobs::scratch::sweep(&crate::jobs::root());
     assert!(own.parent().unwrap().is_dir());
     if std::env::var_os("EVB_NEXT_STORE_DIR").is_none() {
-        let store = Store::for_session(None, None).unwrap().unwrap();
+        let store = Store::for_session(None, None, None).unwrap().unwrap();
         assert_eq!(store.root(), own);
     }
 }

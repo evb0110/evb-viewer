@@ -23,6 +23,7 @@ use std::{
     collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
     time::SystemTime,
 };
 
@@ -267,10 +268,14 @@ impl Chosen {
     }
 }
 
-pub(super) fn prepare(profile: &Path, chosen: Chosen) -> io::Result<Prepared> {
+pub(super) fn prepare(
+    profile: &Path,
+    chosen: Chosen,
+    cancel: Option<Arc<AtomicBool>>,
+) -> io::Result<Prepared> {
     let build = ReleaseTag::this_build()
         .ok_or_else(|| fsio::invalid("missing installed release version"))?;
-    prepare_in(profile, chosen, &build, space::available)
+    prepare_with(profile, chosen, &build, space::available, cancel)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -336,14 +341,25 @@ fn private(namespace: &Path) -> io::Result<()> {
 /// recovery on anything until the entire candidate has been inspected. Only
 /// what an earlier start could not read returns to its place before that.
 /// A crash can leave a pending receipt, never authority to skip inspection.
+#[cfg(test)]
 fn prepare_in(
     profile: &Path,
     chosen: Chosen,
     build: &ReleaseTag,
     free: fn(&Path) -> io::Result<u64>,
 ) -> io::Result<Prepared> {
+    prepare_with(profile, chosen, build, free, None)
+}
+
+fn prepare_with(
+    profile: &Path,
+    chosen: Chosen,
+    build: &ReleaseTag,
+    free: fn(&Path) -> io::Result<u64>,
+    cancel: Option<Arc<AtomicBool>>,
+) -> io::Result<Prepared> {
     let mut exposed = Vec::new();
-    prepare_store(profile, chosen, build, free, &mut exposed)
+    prepare_store(profile, chosen, build, free, &mut exposed, cancel)
         .map_err(|error| left_out::with_exposed(error, exposed))
 }
 
@@ -354,6 +370,7 @@ fn prepare_store(
     build: &ReleaseTag,
     free: fn(&Path) -> io::Result<u64>,
     exposed: &mut Vec<PathBuf>,
+    cancel: Option<Arc<AtomicBool>>,
 ) -> io::Result<Prepared> {
     let root = chosen.root.clone();
     let namespace = root.parent().expect("namespace contains document-store");
@@ -391,12 +408,14 @@ fn prepare_store(
             (receipt, unusable)
         }
     };
+    inspection::cancelled(cancel.as_deref())?;
     let (returned, still_aside) = left_out::take_back(&root);
-    let mut checked = inspection::inspect(&root);
+    let mut checked = inspection::inspect_cancellable(&root, cancel.clone())?;
     checked.still_aside = still_aside;
     if returned {
         checked.settle_unclaimed();
     }
+    inspection::cancelled(cancel.as_deref())?;
     // First, because the reader can go back to the old app after any failure below. The store is locked.
     *exposed = left_out::mark(&root, checked.left_out.keys());
     // Checkpoints live in the store. The profile can be on another volume

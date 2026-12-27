@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const BLOCK_BYTES: usize = 64 * 1024;
@@ -81,23 +82,31 @@ pub fn hex(bytes: &[u8]) -> String {
 /// The content witness of exactly the first `length` bytes of `file`; a file that ends sooner is an error.
 pub fn content_of_file(file: &mut File, length: u64) -> io::Result<String> {
     let mut hasher = ContentHasher::default();
-    read_first(file, length, |bytes| hasher.update(bytes))?;
+    read_first(file, length, None, |bytes| hasher.update(bytes))?;
     Ok(hasher.finish())
 }
 
 /// The SHA-256 of exactly the first `length` bytes of `path`.
 pub fn sha256_of_path(path: &Path, length: u64) -> io::Result<String> {
     let mut hash = Sha256::new();
-    read_first(&mut File::open(path)?, length, |bytes| hash.update(bytes))?;
+    read_first(&mut File::open(path)?, length, None, |b| hash.update(b))?;
     Ok(hex(&hash.finalize()))
 }
 
-fn read_first(file: &mut File, length: u64, mut each: impl FnMut(&[u8])) -> io::Result<()> {
+fn read_first(
+    file: &mut File,
+    length: u64,
+    cancel: Option<&AtomicBool>,
+    mut each: impl FnMut(&[u8]),
+) -> io::Result<()> {
     super::drill::point("whole-read")?;
     file.seek(SeekFrom::Start(0))?;
     let mut buffer = vec![0; READ_BYTES];
     let mut left = length;
     while left > 0 {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
         let want = READ_BYTES.min(usize::try_from(left).unwrap_or(READ_BYTES));
         let read = fill(file, &mut buffer[..want])?;
         if read == 0 {
@@ -127,7 +136,17 @@ fn fill(file: &mut File, into: &mut [u8]) -> io::Result<usize> {
 }
 
 pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
-    content_of_file(&mut File::open(path)?, length)
+    content_of_path_cancellable(path, length, None)
+}
+
+pub fn content_of_path_cancellable(
+    path: &Path,
+    len: u64,
+    cancel: Option<&AtomicBool>,
+) -> io::Result<String> {
+    let mut h = ContentHasher::default();
+    read_first(&mut File::open(path)?, len, cancel, |b| h.update(b))?;
+    Ok(h.finish())
 }
 
 /// What `read` finds in the file at `path`, given its length. `None` where the file changes while it is read, or

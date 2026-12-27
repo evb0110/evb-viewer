@@ -10,8 +10,7 @@ use crate::shell::{
 };
 use crate::workspace::session;
 use evb_desktop::updates::{
-    self, Administrator, Disabled, Event, InstallStep, Job, Launch, PreviousHandoff, State,
-    Updates, Way,
+    self, Administrator, Disabled, Event, InstallStep, Job, PreviousHandoff, State, Updates, Way,
 };
 use evb_updater::linux::Reply;
 use evb_updater::{
@@ -529,7 +528,10 @@ type NextCleanup = Box<dyn FnOnce(&mut App)>;
 
 impl Global for Owner {}
 
-pub(super) fn start(profile: Option<PathBuf>, preferences: &Settings) -> Option<Launch> {
+pub(super) fn start_settings(
+    profile: Option<PathBuf>,
+    preferences: &Settings,
+) -> Option<updates::Settings> {
     let profile_dir = profile?;
     // No controls, timers, network or health I/O in development, diagnostic
     // and Store builds.
@@ -541,7 +543,7 @@ pub(super) fn start(profile: Option<PathBuf>, preferences: &Settings) -> Option<
         return None;
     }
     let text = |key| preferences.active.strings.text(key).to_owned();
-    Some(Updates::start(updates::Settings {
+    Some(updates::Settings {
         profile_dir,
         channel,
         cohort: preferences.cohort().map(str::to_owned),
@@ -549,7 +551,7 @@ pub(super) fn start(profile: Option<PathBuf>, preferences: &Settings) -> Option<
             still_installing: text("updates.stillInstalling"),
             incomplete: text("updates.installIncomplete"),
         },
-    }))
+    })
 }
 
 fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
@@ -4094,11 +4096,11 @@ mod tests {
 
     #[test]
     fn diagnostic_sessions_cannot_activate_any_profile() {
-        assert!(start(None, &Settings::load(None)).is_none());
+        assert!(start_settings(None, &Settings::load(None)).is_none());
         if !Identity::THIS_BUILD.updates_itself() {
             let profile = tempfile::tempdir().unwrap();
             assert!(
-                start(
+                start_settings(
                     Some(profile.path().to_owned()),
                     &Settings::load(Some(profile.path()))
                 )

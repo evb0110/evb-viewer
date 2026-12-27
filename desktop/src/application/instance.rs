@@ -99,7 +99,11 @@ fn receive(
     mut stream: UnixStream,
     sender: &UnboundedSender<Activation>,
     server: Option<&Arc<handoff::Server>>,
+    stopping: &AtomicBool,
 ) -> io::Result<()> {
+    if stopping.load(Ordering::Acquire) {
+        return Err(io::Error::other("application is stopping"));
+    }
     deadline(&stream, TIMEOUT)?;
     let mut len = [0; 4];
     stream.read_exact(&mut len)?;
@@ -128,6 +132,9 @@ fn receive(
             if files.len() <= MAX_FILES => {}
         Activation::OverLimit { attempted } if *attempted as usize > MAX_FILES => {}
         _ => return Err(io::Error::other("invalid activation count")),
+    }
+    if stopping.load(Ordering::Acquire) {
+        return Err(io::Error::other("application is stopping"));
     }
     sender
         .unbounded_send(activation)
@@ -224,6 +231,12 @@ impl Startup {
 }
 
 impl Instance {
+    /// Shared flag set once the process commits to stopping so new launches are
+    /// refused at the socket instead of acknowledged and dropped.
+    pub(super) fn stop_accepting(&self) -> Arc<AtomicBool> {
+        self.stopping.clone()
+    }
+
     pub(super) fn startup(&self, imported: bool) -> Option<Startup> {
         Some(Startup {
             phase: self.server.as_ref()?.phase.clone(),
@@ -391,7 +404,7 @@ impl Instance {
                         thread::sleep(Duration::from_millis(25));
                         continue;
                     };
-                    let _ = receive(stream, &sender, server.as_ref());
+                    let _ = receive(stream, &sender, server.as_ref(), &stopping);
                 }
             })?;
         Ok(Some(owner))
@@ -760,6 +773,64 @@ mod tests {
         drop(first);
         let (tx, _) = mpsc::unbounded();
         assert!(Instance::claim(&profile, &[], false, tx).unwrap().is_some());
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn req4b_instance_refuses_new_launches_after_quit_is_accepted() {
+        let profile = crate::store::testing::scratch("instance-stop-ipc");
+        let (tx, mut rx) = mpsc::unbounded();
+        let first = Instance::claim(&profile, &[], false, tx).unwrap().unwrap();
+        let stop = first.stop_accepting();
+
+        // Before Quit is accepted, a launch is forwarded and delivered.
+        let before = [profile.join("before.pdf")];
+        let (tx2, _) = mpsc::unbounded();
+        assert!(
+            Instance::claim(&profile, &before, false, tx2)
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(block_on(rx.next()), Some(Activation::Open(p)) if p == before));
+
+        // After Quit is accepted, new Open and Combine launches are refused at the socket,
+        // never acknowledged with Ok(None) and silently dropped.
+        stop.store(true, Ordering::Release);
+        let after = [profile.join("after.pdf")];
+        let ready = profile.join("native-instance");
+        // Send a Combine payload directly on the socket to verify refusal without waiting for
+        // the 30 s Explorer COMBINE_TIMEOUT retry window.
+        let combine_payload = serde_json::to_vec(&Activation::Combine {
+            combine: after.to_vec(),
+        })
+        .unwrap();
+        if let Ok(mut stream) = UnixStream::connect(&first.endpoint) {
+            deadline(&stream, TIMEOUT).unwrap();
+            let _ = stream.write_all(&(combine_payload.len() as u32).to_le_bytes());
+            let _ = stream.write_all(&combine_payload);
+            assert!(
+                stream.read_exact(&mut [0; 2]).is_err(),
+                "Combine launch after Quit must be refused without b\"ok\""
+            );
+        }
+        assert!(
+            forward(&ready, &after, false).is_err(),
+            "Open launch after Quit must be refused at the socket, not acknowledged"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "refused launches must not be delivered"
+        );
+
+        // Once the stopping owner exits and releases the profile, the next launch claims it cleanly.
+        drop(first);
+        let (tx3, _) = mpsc::unbounded();
+        let replacement = Instance::claim(&profile, &after, false, tx3).unwrap();
+        assert!(
+            replacement.is_some(),
+            "launch after stopping owner exits must claim profile as new owner"
+        );
+        drop(replacement);
         fs::remove_dir_all(profile).unwrap();
     }
 }

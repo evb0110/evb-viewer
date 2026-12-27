@@ -3179,6 +3179,16 @@ export default {
             startupSameNameComputer:
                 'This profile is marked as open, possibly on another computer with the same name as this one. If EVB Viewer is still open there, close it first. Using the profile on two computers at once can damage saved work.',
             startupOpenAnyway: 'Open anyway',
+            checkingSavedWork: 'Checking saved work…',
+            stoppingStartup: 'Stopping safely…',
+            waitingFiles: plural({
+                one: '{count} file waiting to open',
+                other: '{count} files waiting to open',
+            }),
+            quitWaitingDescription: plural({
+                one: '{count} file has not opened yet. Quit without opening it?',
+                other: '{count} files have not opened yet. Quit without opening them?',
+            }),
             cannotDraw:
                 'The app could not draw its window, with or without the graphics driver. Restart the computer. If that does not help, install the latest graphics driver and Windows updates, then start the app again.',
             reload: 'Reload App',

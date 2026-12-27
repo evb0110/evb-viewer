@@ -41,7 +41,7 @@ fn language_in(settings: &[u8]) -> Option<usize> {
 }
 
 /// What the user can do about `error`, and the system's own words for support.
-fn describe(strings: &Strings, error: &io::Error) -> String {
+pub(super) fn describe(strings: &Strings, error: &io::Error) -> String {
     let (error, exposed) = left_out::exposed_by(error);
     let mut text = describe_cause(strings, error);
     for folder in exposed {
@@ -490,6 +490,107 @@ pub(super) fn installing_notice(store: Option<crate::store::Store>, strings: &St
     });
 }
 
+/// Inert window shown while startup checks the document store.
+pub(super) struct StartupShell(gpui::FocusHandle);
+
+impl gpui::Focusable for StartupShell {
+    fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
+        self.0.clone()
+    }
+}
+
+pub(super) fn open_shell(
+    cx: &mut gpui::App,
+) -> gpui::Task<gpui::Result<gpui::WindowHandle<StartupShell>>> {
+    use gpui::*;
+    let bounds = WindowBounds::Windowed(Bounds::centered(None, size(px(520.0), px(280.0)), cx));
+    let titlebar = TitlebarOptions {
+        title: Some(crate::version::product_name().into()),
+        ..Default::default()
+    };
+    let opts = WindowOptions {
+        window_bounds: Some(bounds),
+        window_min_size: Some(size(px(400.0), px(220.0))),
+        titlebar: Some(titlebar),
+        ..Default::default()
+    };
+    cx.open_window(opts, |window, cx| {
+        window.on_window_should_close(cx, |_, cx| super::startup_shell_should_close(cx));
+        cx.new(|cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            StartupShell(focus)
+        })
+    })
+}
+
+impl gpui::Render for StartupShell {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use super::StartupPhase as Phase;
+        use crate::shell::status::{Message as _, Voice};
+        use crate::ui::{Dialog, DialogButton as Btn, ProgressBar};
+        use gpui::{div, prelude::*};
+        let active = &cx.global::<crate::shell::settings::Settings>().active;
+        let (s, startup) = (&active.strings, &cx.global::<super::Workspace>().startup);
+        let waiting = startup.waiting_files();
+        let quit = s.text("menu.quit");
+        let checking = s.text("errors.runtime.checkingSavedWork");
+        let on_quit = |_: &mut gpui::Window, cx: &mut gpui::App| super::quit_action(cx);
+        let on_cancel = |_: &mut gpui::Window, cx: &mut gpui::App| {
+            if let Phase::Checking(c) = &mut cx.global_mut::<super::Workspace>().startup.phase {
+                *c = false;
+                cx.refresh_windows();
+            }
+        };
+        let product = crate::version::product_name();
+        let dialog = match &startup.phase {
+            Phase::Checking(true) => {
+                let cancel = s.text("common.cancel");
+                Dialog::new(&self.0, product)
+                    .fullscreen(true)
+                    .description(s.count("errors.runtime.quitWaitingDescription", waiting))
+                    .on_dismiss(cancel, on_cancel)
+                    .child(ProgressBar::new("startup-progress", checking))
+                    .button(Btn::secondary(cancel, on_cancel))
+                    .button(Btn::danger(quit, on_quit))
+            }
+            Phase::Failed(msg) => Dialog::new(&self.0, s.text("errors.runtime.startupTitle"))
+                .fullscreen(true)
+                .body_description(msg.clone())
+                .button(Btn::primary(s.text("common.close"), on_quit)),
+            phase => {
+                let stop = !matches!(phase, Phase::Checking(_) | Phase::SessionInstalled);
+                let msg = if stop {
+                    s.text("errors.runtime.stoppingStartup")
+                } else {
+                    checking
+                };
+                let muted = crate::shell::theme::Theme::new(active.dark).muted;
+                Dialog::new(&self.0, product)
+                    .fullscreen(true)
+                    .description(msg)
+                    .child(ProgressBar::new("startup-progress", msg))
+                    .button(Btn::secondary(quit, on_quit).disabled(stop))
+                    .when(!stop && waiting > 0, |d| {
+                        let w = s.count("errors.runtime.waitingFiles", waiting);
+                        d.child(
+                            div()
+                                .id("startup-waiting")
+                                .message(Voice::Status, w.clone())
+                                .text_color(muted)
+                                .child(w),
+                        )
+                    })
+            }
+        };
+        div().size_full().relative().child(dialog)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,6 +742,118 @@ mod tests {
         assert!(
             sent.get(),
             "a launch that yields to the installer must notify"
+        );
+    }
+
+    #[gpui::test]
+    fn startup_shell_renders_all_states_with_accessible_controls(cx: &mut gpui::TestAppContext) {
+        use super::super::{Activation, StartupPhase, Workspace, install_test_workspace};
+        use crate::shell::settings::Settings;
+        use std::path::PathBuf;
+
+        cx.update(|cx| {
+            crate::field::install(cx);
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            install_test_workspace(cx);
+            cx.global_mut::<Workspace>().startup.phase = StartupPhase::Checking(false);
+        });
+        let open = cx.update(open_shell);
+        cx.run_until_parked();
+        let handle = futures::executor::block_on(open).unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_accessibility_activation();
+
+        let draw_nodes = |visual: &mut gpui::VisualTestContext| {
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                crate::ui::a11y_nodes(window)
+            })
+        };
+
+        // 1. Checking with 0 waiting files: progress bar + enabled Quit, no waiting status.
+        let nodes = draw_nodes(&mut visual);
+        assert!(
+            nodes
+                .values()
+                .any(|n| n["aria"]["role"] == "ProgressIndicator")
+        );
+        let quit_btn = nodes
+            .values()
+            .find(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == "Quit")
+            .expect("Quit button");
+        assert!(quit_btn["aria"]["on_action"].to_string().contains("Click"));
+        assert!(!nodes.values().any(|n| n["aria"]["role"] == "Status"));
+
+        // 2. Checking with 2 waiting files: Status node names waiting count.
+        visual.update(|_, cx| {
+            cx.global_mut::<Workspace>()
+                .startup
+                .held
+                .push_back(Activation::Open(vec![
+                    PathBuf::from("a.pdf"),
+                    PathBuf::from("b.pdf"),
+                ]));
+            cx.refresh_windows();
+        });
+        let nodes = draw_nodes(&mut visual);
+        assert!(
+            nodes.values().any(|n| {
+                n["aria"]["role"] == "Status"
+                    && n["aria"]["label"].as_str().is_some_and(|s| s.contains("2"))
+            }),
+            "expected waiting-files Status node: {nodes:?}"
+        );
+
+        // 3. Confirm Quit: Cancel + danger Quit buttons.
+        visual.update(|_, cx| {
+            cx.global_mut::<Workspace>().startup.phase = StartupPhase::Checking(true);
+            cx.refresh_windows();
+        });
+        let nodes = draw_nodes(&mut visual);
+        assert!(
+            nodes
+                .values()
+                .any(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == "Cancel")
+        );
+        assert!(
+            nodes
+                .values()
+                .any(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == "Quit")
+        );
+
+        // 4. Stopping: Quit button disabled (no Click action).
+        visual.update(|_, cx| {
+            cx.global_mut::<Workspace>().startup.phase = StartupPhase::Stopping;
+            cx.refresh_windows();
+        });
+        let nodes = draw_nodes(&mut visual);
+        let quit_btn = nodes
+            .values()
+            .find(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == "Quit")
+            .expect("disabled Quit button");
+        assert!(
+            !quit_btn["aria"]["on_action"].to_string().contains("Click"),
+            "Quit must be disabled while Stopping: {quit_btn:?}"
+        );
+
+        // 5. Failed: Close button, no Retry button.
+        visual.update(|_, cx| {
+            cx.global_mut::<Workspace>().startup.phase =
+                StartupPhase::Failed("Profile folder is read-only.".into());
+            cx.refresh_windows();
+        });
+        let nodes = draw_nodes(&mut visual);
+        assert!(
+            nodes
+                .values()
+                .any(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == "Close")
+        );
+        assert!(
+            !nodes
+                .values()
+                .any(|n| n["aria"]["label"].as_str() == Some("Retry"))
         );
     }
 }

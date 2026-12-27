@@ -641,29 +641,109 @@ pub(crate) fn leave(
     write_traces: impl FnOnce() + Send + 'static,
     cx: &mut App,
 ) {
-    let preserved = match finish_quit {
-        Some(clean) => gpui::Task::ready(clean),
-        None => session::preserve(cx),
+    let (wait, preserved) = if cx.has_global::<session::Session>() {
+        let task = finish_quit.map_or_else(|| session::preserve(cx), gpui::Task::ready);
+        (None, Some(task))
+    } else {
+        (super::enter_startup_stopping(cx), None)
     };
     cx.spawn(async move |cx| {
-        let written = preserved.await;
-        cx.update(|cx| {
-            if let Some(clean) = finish_quit {
-                session::finish_quit(clean, cx);
-            }
-            if written && reason() == Reason::Graceful && !LOG_OFF.get() {
-                super::update::confirm_by_quit(cx);
-            }
-        });
+        if let Some(d) = wait {
+            cx.background_executor()
+                .spawn(async move {
+                    let g = d.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let left = until.saturating_duration_since(Instant::now());
+                    let _ =
+                        d.1.wait_timeout_while(g, left.saturating_sub(TRACES_WAIT), |f| !*f);
+                })
+                .await;
+        }
+        if let Some(preserved) = preserved {
+            let written = preserved.await;
+            cx.update(|cx| {
+                if let Some(clean) = finish_quit {
+                    session::finish_quit(clean, cx);
+                }
+                if written && reason() == Reason::Graceful && !LOG_OFF.get() {
+                    super::update::confirm_by_quit(cx);
+                }
+            });
+        }
         cx.background_executor()
             .spawn(async move {
                 let left = until.saturating_duration_since(Instant::now());
                 leave_traces(left.min(TRACES_WAIT), write_traces);
             })
             .await;
-        cx.update(|cx| cx.quit());
+        cx.update(|cx| {
+            super::close_startup_shell(cx);
+            cx.quit();
+        });
     })
     .detach();
+}
+
+fn handle_request(request: Request, cx: &mut App) {
+    let has_session = cx.has_global::<session::Session>();
+    match request {
+        // Non-critical OS session-end query must not cancel startup; only committed Exit does.
+        Request::Preserve(done) if !has_session => _ = done.send(true),
+        Request::Preserve(done) => {
+            let preserved = session::preserve(cx);
+            cx.spawn(async move |cx| {
+                let written = preserved.await;
+                cx.update(|cx| {
+                    session::log(
+                        serde_json::json!({"event": "shutdown-preserved", "written": written}),
+                        cx,
+                    )
+                });
+                let _ = done.send(written);
+            })
+            .detach();
+        }
+        Request::PreserveForQuit { done, .. } if !has_session => {
+            _ = done.send(QuitPreserve::Ready { clean: true })
+        }
+        Request::PreserveForQuit {
+            attempt,
+            allow_unpreserved,
+            done,
+        } => {
+            let preserved = session::preserve(cx);
+            cx.spawn(async move |cx| {
+                let written = preserved.await;
+                let outcome = cx.update(|cx| {
+                    session::log(
+                        serde_json::json!({"event": "shutdown-preserved", "written": written}),
+                        cx,
+                    );
+                    session::end_quit(attempt, written, allow_unpreserved, cx)
+                });
+                let _ = done.send(outcome);
+            })
+            .detach();
+        }
+        Request::Unsaved(done) => {
+            let reason = (has_session && session::unsaved(cx)).then(|| {
+                let strings = &cx
+                    .global::<crate::shell::settings::Settings>()
+                    .active
+                    .strings;
+                strings
+                    .text("activity.operationRecoverySnapshot")
+                    .to_owned()
+            });
+            let _ = done.send(reason);
+        }
+        Request::EndCalledOff if has_session => session::end_called_off(cx),
+        Request::Quit => super::quit_action(cx),
+        Request::QuitHeld { attempt } if has_session => session::quit_held(attempt, cx),
+        Request::EndCalledOff | Request::QuitHeld { .. } => {}
+        Request::Exit { finish_quit, until } => {
+            leave(finish_quit, exit_reason, until, write_traces, cx)
+        }
+    }
 }
 
 /// Becomes the shutdown owner of this process and installs the system's end-session handlers.
@@ -688,59 +768,7 @@ pub fn install(cx: &mut App) {
     }
     cx.spawn(async move |cx| {
         while let Some(request) = receiver.next().await {
-            cx.update(|cx| match request {
-                Request::Preserve(done) => {
-                    let preserved = session::preserve(cx);
-                    cx.spawn(async move |cx| {
-                        let written = preserved.await;
-                        cx.update(|cx| {
-                            session::log(
-                                serde_json::json!({"event": "shutdown-preserved", "written": written}),
-                                cx,
-                            )
-                        });
-                        let _ = done.send(written);
-                    })
-                    .detach();
-                }
-                Request::PreserveForQuit {
-                    attempt,
-                    allow_unpreserved,
-                    done,
-                } => {
-                    let preserved = session::preserve(cx);
-                    cx.spawn(async move |cx| {
-                        let written = preserved.await;
-                        let outcome = cx.update(|cx| {
-                            session::log(
-                                serde_json::json!({"event": "shutdown-preserved", "written": written}),
-                                cx,
-                            );
-                            session::end_quit(attempt, written, allow_unpreserved, cx)
-                        });
-                        let _ = done.send(outcome);
-                    })
-                    .detach();
-                }
-                Request::Unsaved(done) => {
-                    let reason = session::unsaved(cx).then(|| {
-                        let strings = &cx
-                            .global::<crate::shell::settings::Settings>()
-                            .active
-                            .strings;
-                        strings
-                            .text("activity.operationRecoverySnapshot")
-                            .to_owned()
-                    });
-                    let _ = done.send(reason);
-                }
-                Request::EndCalledOff => session::end_called_off(cx),
-                Request::Quit => session::quit(cx),
-                Request::QuitHeld { attempt } => session::quit_held(attempt, cx),
-                Request::Exit { finish_quit, until } => {
-                    leave(finish_quit, exit_reason, until, write_traces, cx)
-                }
-            });
+            cx.update(|cx| handle_request(request, cx));
         }
     })
     .detach();
@@ -1534,5 +1562,214 @@ mod tests {
             }
         );
         assert_eq!(finish_quit, None);
+    }
+
+    #[gpui::test]
+    fn req1_session_installed_before_ready_preserves_work_and_notices_on_every_exit_path(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::application::{StartupPhase, Workspace, install_test_workspace, quit_action};
+        use crate::shell::settings::{PreferenceEdit, Settings};
+        use crate::viewport::Options;
+        use crate::workspace::{
+            recent::Recent,
+            window::{self, Seed},
+        };
+
+        cx.executor().allow_parking();
+        let profile = tempfile::tempdir().unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        // A regular file where `workspaces/` belongs makes real checkpoint preservation fail
+        // deterministically across macOS, Linux, and Windows.
+        std::fs::write(store_dir.path().join("workspaces"), b"not a directory").unwrap();
+        let file = profile.path().join("settings.json");
+        std::fs::write(
+            &file,
+            r#"{"locale":"en","usageCountEnabled":true,"clientDiagnosticsPreference":"granted"}"#,
+        )
+        .unwrap();
+
+        cx.update(|cx| {
+            crate::field::install(cx);
+            cx.set_global(Settings::load(Some(profile.path())));
+            crate::ui::install(cx);
+            install_test_workspace(cx);
+            crate::assistant::runtime::install_with(None, true, vec![], cx);
+            let options = Options {
+                pilot: false,
+                file: None,
+                tile: 512,
+                log: None,
+                cycles: None,
+                script: Vec::new(),
+                pause: Duration::ZERO,
+                edits: None,
+                memory: Some(16 << 30),
+            };
+            session::install(
+                Some(profile.path().to_path_buf()),
+                Some(crate::store::Store::open(store_dir.path()).unwrap()),
+                Recent::load(None, false).unwrap(),
+                options.clone(),
+                (900., 672.),
+                cx,
+            );
+            crate::shell::install(cx);
+            // Put Workspace in SessionInstalled (real Session exists, NOT yet Ready).
+            cx.global_mut::<Workspace>().startup.phase = StartupPhase::SessionInstalled;
+            window::open(options, vec![Seed::blank()], None, cx);
+        });
+        cx.run_until_parked();
+
+        // Corrupt settings on disk and make an unpersisted privacy refusal so real preservation fails.
+        std::fs::write(&file, b"foreign write").unwrap();
+        cx.update(|cx| Settings::set_preference(PreferenceEdit::UsageCount(false), cx));
+        cx.run_until_parked();
+        assert!(!cx.read(crate::application::is_startup_ready));
+
+        fn pump_recv<T>(cx: &mut gpui::TestAppContext, rx: &std_mpsc::Receiver<T>) -> T {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                cx.run_until_parked();
+                if let Ok(value) = rx.try_recv() {
+                    return value;
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for response");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        // 1. Request::Preserve must run real session::preserve (returns false, never unconditional true).
+        let (tx, rx) = std_mpsc::channel();
+        cx.update(|cx| handle_request(Request::Preserve(tx), cx));
+        assert!(
+            !pump_recv(cx, &rx),
+            "SessionInstalled must preserve through Session, never unconditional clean"
+        );
+
+        // 2. Request::PreserveForQuit must run real session::preserve + end_quit (never Ready{clean:true}).
+        let (tx, rx) = std_mpsc::channel();
+        cx.update(|cx| {
+            handle_request(
+                Request::PreserveForQuit {
+                    attempt: 1,
+                    allow_unpreserved: false,
+                    done: tx,
+                },
+                cx,
+            );
+        });
+        assert_eq!(
+            pump_recv(cx, &rx),
+            QuitPreserve::Reconfirm,
+            "SessionInstalled quit preserve must never bypass Session"
+        );
+
+        // 3. quit_action during SessionInstalled routes to session::quit and holds the window with notice.
+        cx.update(quit_action);
+        cx.run_until_parked();
+        assert!(
+            !cx.read(crate::application::is_startup_stopping),
+            "quit_action after SessionInstalled must use Session, not pre-session Stopping"
+        );
+        assert_eq!(
+            cx.read(|cx| session::workspaces(cx).len()),
+            1,
+            "unpreserved refusal must keep the restored window open during SessionInstalled"
+        );
+    }
+
+    #[gpui::test]
+    fn req2_windows_end_session_query_and_called_off_leave_startup_running_until_exit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::application::{
+            StartupPhase, Workspace, install_test_workspace, is_startup_stopping, startup,
+        };
+        use crate::shell::settings::Settings;
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop_ipc = Arc::new(AtomicBool::new(false));
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        cx.update(|cx| {
+            crate::field::install(cx);
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            install_test_workspace(cx);
+            let s = &mut cx.global_mut::<Workspace>().startup;
+            s.phase = StartupPhase::Checking(false);
+            s.cancel = cancel.clone();
+            s.stop_ipc = Some(stop_ipc.clone());
+            s.done = Some(done.clone());
+        });
+        let open = cx.update(startup::open_shell);
+        cx.run_until_parked();
+        let handle = futures::executor::block_on(open).unwrap();
+        cx.update(|cx| cx.global_mut::<Workspace>().startup.shell = Some(handle));
+
+        // 1. WM_QUERYENDSESSION: Unsaved -> None, Preserve -> true, does NOT cancel startup.
+        let (u_tx, u_rx) = std_mpsc::channel();
+        cx.update(|cx| handle_request(Request::Unsaved(u_tx), cx));
+        assert_eq!(u_rx.recv_timeout(Duration::from_secs(1)), Ok(None));
+
+        let (p_tx, p_rx) = std_mpsc::channel();
+        cx.update(|cx| handle_request(Request::Preserve(p_tx), cx));
+        assert_eq!(p_rx.recv_timeout(Duration::from_secs(1)), Ok(true));
+        assert!(
+            !cancel.load(Ordering::Acquire),
+            "WM_QUERYENDSESSION must not cancel startup"
+        );
+        assert!(!stop_ipc.load(Ordering::Acquire));
+        assert!(!cx.read(is_startup_stopping));
+        assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+
+        // 2. WM_ENDSESSION(ending=false) -> EndCalledOff: startup stays Checking and running.
+        cx.update(|cx| handle_request(Request::EndCalledOff, cx));
+        assert!(!cancel.load(Ordering::Acquire));
+        assert!(!stop_ipc.load(Ordering::Acquire));
+        assert!(!cx.read(is_startup_stopping));
+        assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+
+        // 3. Committed Exit cancels worker, keeps shell until worker finishes, then closes shell & writes traces.
+        let traces = Arc::new(AtomicBool::new(false));
+        let traces_w = traces.clone();
+        let done_worker = done.clone();
+        let cancel_worker = cancel.clone();
+        let worker = thread::spawn(move || {
+            while !cancel_worker.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            *done_worker.0.lock().unwrap() = true;
+            done_worker.1.notify_all();
+        });
+        cx.update(|cx| {
+            leave(
+                None,
+                || Reason::SystemShutdown,
+                Instant::now() + Duration::from_secs(5),
+                move || traces_w.store(true, Ordering::Release),
+                cx,
+            );
+        });
+        assert!(
+            cancel.load(Ordering::Acquire),
+            "committed Exit must cancel startup worker"
+        );
+        assert!(
+            stop_ipc.load(Ordering::Acquire),
+            "committed Exit must stop IPC"
+        );
+        assert!(cx.read(is_startup_stopping));
+        worker.join().unwrap();
+        cx.run_until_parked();
+        assert!(
+            traces.load(Ordering::Acquire),
+            "traces must be written before exit"
+        );
+        assert_eq!(
+            cx.read(|cx| cx.windows().len()),
+            0,
+            "shell closes once worker ends"
+        );
     }
 }

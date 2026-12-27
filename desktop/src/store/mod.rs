@@ -45,7 +45,7 @@ use manifest::PendingPublish;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak, atomic::AtomicBool};
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -251,6 +251,7 @@ impl Store {
     pub fn for_session(
         owner: Option<crate::application::Instance>,
         chosen: Option<installed::Chosen>,
+        cancel: Option<Arc<AtomicBool>>,
     ) -> io::Result<Option<Self>> {
         let named = || {
             (!crate::version::is_packaged())
@@ -264,7 +265,7 @@ impl Store {
         };
         let (mut store, activation, lock, unrecorded) =
             if let Some((profile, chosen)) = owner.installed_profile().zip(chosen) {
-                let prepared = installed::prepare(profile, chosen)?;
+                let prepared = installed::prepare(profile, chosen, cancel)?;
                 let store = Self {
                     root: prepared.root,
                     refused: prepared.refused.into(),

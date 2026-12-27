@@ -3243,6 +3243,16 @@ export default {
             startupSameNameComputer:
                 'Dit profiel staat gemarkeerd als geopend, mogelijk op een andere computer met dezelfde naam als deze. Als EVB Viewer daar nog open is, sluit het dan eerst. Als u het profiel op twee computers tegelijk gebruikt, kan opgeslagen werk beschadigd raken.',
             startupOpenAnyway: 'Toch openen',
+            checkingSavedWork: 'Opgeslagen werk controleren…',
+            stoppingStartup: 'Veilig afsluiten…',
+            waitingFiles: plural({
+                one: '{count} bestand wacht om te openen',
+                other: '{count} bestanden wachten om te openen',
+            }),
+            quitWaitingDescription: plural({
+                one: '{count} bestand is nog niet geopend. Afsluiten zonder het te openen?',
+                other: '{count} bestanden zijn nog niet geopend. Afsluiten zonder ze te openen?',
+            }),
             cannotDraw:
                 'De app kon het venster niet tekenen, met of zonder het grafische stuurprogramma. Start de computer opnieuw op. Helpt dat niet, installeer dan het nieuwste grafische stuurprogramma en de Windows-updates en start de app opnieuw.',
             reload: 'App opnieuw laden',

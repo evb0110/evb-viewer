@@ -31,11 +31,22 @@ fn guide_url(language: &str) -> String {
     }
 }
 
+fn on_session_action<A: gpui::Action>(cx: &mut App, run: impl Fn(&mut App) + 'static) {
+    cx.on_action(move |_: &A, cx| {
+        if cx.has_global::<session::Session>() {
+            run(cx);
+        }
+    });
+}
+
 pub fn install(cx: &mut App) {
     commands::bind_keys(cx);
-    if update::supported(cx) {
-        cx.on_action(|_: &CheckForUpdates, cx| update::perform(update::Command::Check, cx));
-    }
+    cx.on_action(|_: &commands::Quit, cx| crate::application::quit_action(cx));
+    cx.on_action(|_: &CheckForUpdates, cx| {
+        if update::supported(cx) {
+            update::perform(update::Command::Check, cx);
+        }
+    });
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
@@ -51,47 +62,43 @@ pub fn install(cx: &mut App) {
             gpui_platform_macos::show_about_panel();
         }
         #[cfg(not(target_os = "macos"))]
-        session::show_about_window(cx);
+        if cx.has_global::<session::Session>() {
+            session::show_about_window(cx);
+        }
     });
-    cx.on_action(|_: &Acknowledgements, cx| {
-        session::show_acknowledgements(cx);
-    });
+    on_session_action::<Acknowledgements>(cx, session::show_acknowledgements);
     cx.on_action(|_: &commands::Guide, cx| {
         let language = catalog::LANGUAGES[cx.global::<Settings>().active.strings.language].0;
         cx.open_url(&guide_url(language));
     });
-    cx.on_action(|_: &commands::KeyboardShortcuts, cx| session::show_shortcuts(cx));
+    on_session_action::<commands::KeyboardShortcuts>(cx, session::show_shortcuts);
     cx.on_action(|_: &commands::ReportProblem, cx| cx.open_url(REPORT_URL));
-    cx.on_action(|_: &commands::ShowLog, cx| {
-        crate::app_log::reveal(cx);
-    });
-    cx.on_action(|_: &commands::SaveLog, cx| session::save_log(cx));
+    cx.on_action(|_: &commands::ShowLog, cx| crate::app_log::reveal(cx));
+    on_session_action::<commands::SaveLog>(cx, session::save_log);
     // Windowless app-level actions (W21 on macOS when all windows are closed):
     // open workspace windows consume these first; these global fallbacks run
     // only when no workspace window is active.
-    cx.on_action(|_: &Open, cx| {
+    on_session_action::<Open>(cx, |cx| {
         session::run_in_window(commands::Action::Reader(catalog::Command::OpenFile), cx)
     });
-    cx.on_action(|_: &commands::NewTab, cx| {
-        session::reopen(cx);
-    });
-    cx.on_action(|_: &commands::NewWhiteboard, cx| {
+    on_session_action::<commands::NewTab>(cx, session::reopen);
+    on_session_action::<commands::NewWhiteboard>(cx, |cx| {
         session::run_in_window(commands::Action::NewWhiteboard, cx)
     });
-    cx.on_action(|_: &commands::ReopenClosedTab, cx| {
+    on_session_action::<commands::ReopenClosedTab>(cx, |cx| {
         session::run_in_window(commands::Action::ReopenClosedTab, cx)
     });
-    cx.on_action(|_: &Preferences, cx| {
+    on_session_action::<Preferences>(cx, |cx| {
         session::run_in_window(commands::Action::Reader(catalog::Command::Settings), cx)
     });
     // Fullscreen hides the controls that may hold focus; the menu must still leave it.
-    cx.on_action(|_: &commands::Fullscreen, cx| {
+    on_session_action::<commands::Fullscreen>(cx, |cx| {
         session::run_in_window(commands::Action::Reader(catalog::Command::Fullscreen), cx)
     });
-    cx.on_action(|_: &commands::CombineFiles, cx| {
+    on_session_action::<commands::CombineFiles>(cx, |cx| {
         session::run_in_window(commands::Action::CombineFiles, cx)
     });
-    cx.on_action(|_: &commands::ClearRecent, cx| {
+    on_session_action::<commands::ClearRecent>(cx, |cx| {
         session::run_in_window(commands::Action::ClearRecent, cx)
     });
     // W26: drain any settings edits (including those made during the final flush) before quit.

@@ -3229,6 +3229,16 @@ export default {
             startupSameNameComputer:
                 'Este perfil está marcado como aberto, possivelmente em outro computador com o mesmo nome deste. Se o EVB Viewer ainda estiver aberto nele, feche-o primeiro. Usar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho salvo.',
             startupOpenAnyway: 'Abrir mesmo assim',
+            checkingSavedWork: 'Verificando trabalho salvo…',
+            stoppingStartup: 'Encerrando com segurança…',
+            waitingFiles: plural({
+                one: '{count} arquivo aguardando para abrir',
+                other: '{count} arquivos aguardando para abrir',
+            }),
+            quitWaitingDescription: plural({
+                one: '{count} arquivo ainda não foi aberto. Sair sem abri-lo?',
+                other: '{count} arquivos ainda não foram abertos. Sair sem abri-los?',
+            }),
             cannotDraw:
                 'O aplicativo não conseguiu desenhar a janela, com ou sem o driver de vídeo. Reinicie o computador. Se isso não ajudar, instale o driver de vídeo mais recente e as atualizações do Windows e abra o aplicativo novamente.',
             reload: 'Recarregar aplicativo',
