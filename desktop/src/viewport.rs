@@ -1149,8 +1149,20 @@ const SHARPEN_FADE: Duration = Duration::from_millis(120);
 type StretchedImages = Vec<(Bounds<Pixels>, Arc<RenderImage>)>;
 
 #[derive(Clone)]
+struct HeldView {
+    document_id: u64,
+    page: usize,
+    geometry: Arc<Geometry>,
+    scroll: Scroll,
+    rotation: u16,
+    continuous: bool,
+    view_mode: layout::ViewMode,
+}
+
+#[derive(Clone)]
 struct HeldFrame {
     document_id: u64,
+    view: Option<HeldView>,
     zoom: f32,
     scale_factor: f32,
     origin: (f32, f32),
@@ -2578,8 +2590,9 @@ impl Viewer {
             return;
         }
         if self.geometry.is_some() {
-            self.relayout_around(self.centre(), |viewer| viewer.equalize_widths = equalize);
-            self.hold_picture(HoldKind::Turn(false));
+            self.relayout_around(self.centre(), false, |viewer| {
+                viewer.equalize_widths = equalize;
+            });
         } else {
             self.equalize_widths = equalize;
         }
@@ -2619,7 +2632,12 @@ impl Viewer {
 
     /// Changes state with `change`, then restores `anchor` taken from the
     /// geometry before it, holding the page edges it filled.
-    fn relayout_around(&mut self, focus: (f64, f64), change: impl FnOnce(&mut Self)) {
+    fn relayout_around(
+        &mut self,
+        focus: (f64, f64),
+        reversible: bool,
+        change: impl FnOnce(&mut Self),
+    ) {
         let (before, held_before) = (self.geometry.clone(), self.held_before(focus));
         let (page_before_val, row_before) = (self.page, self.row());
         let anchor_and_hold = before.as_ref().map(|geometry| {
@@ -2672,12 +2690,21 @@ impl Viewer {
         };
         (self.geometry, self.resize_anchor) = (Some(geometry), None);
         self.sync_failed_zoom();
-        if turned {
+        if !reversible || turned {
             self.hold_picture(HoldKind::Turn(false));
         } else {
             self.hold_zoom_or_wait(held_before);
         }
         self.rested = false;
+    }
+
+    fn displayed_held_view(&self) -> Option<&HeldView> {
+        let doc = self.document.as_ref()?;
+        self.page_turn_hold
+            .as_ref()
+            .filter(|h| h.interactive())
+            .and_then(|h| h.frame.view.as_ref())
+            .filter(|v| v.document_id == doc.id)
     }
 
     fn zoom_hold_before(&self) -> Option<&HeldBefore> {
@@ -2950,7 +2977,7 @@ impl Viewer {
                     self.land(page, |v| v.restore_anchor(&Anchor::page_start(page)));
                 }
             }
-            _ => self.relayout_around(focus, |viewer| viewer.zoom = zoom),
+            _ => self.relayout_around(focus, true, |viewer| viewer.zoom = zoom),
         }
         self.withdraw_outdated_zoom_work(None);
     }
@@ -3217,14 +3244,15 @@ impl Viewer {
             self.clear_quiet();
             self.hold_for_jump(page);
         }
-        self.land(page, |viewer| viewer.scroll = scroll);
+        if moved || page != self.page {
+            self.land(page, |viewer| viewer.scroll = scroll);
+        }
         moved
     }
 
     fn rotate(&mut self, quarter_turns: u16) {
-        self.clear_page_turn_hold();
         let centre = self.centre();
-        self.relayout_around(centre, |viewer| {
+        self.relayout_around(centre, false, |viewer| {
             viewer.rotation = (viewer.rotation + quarter_turns * 90) % 360
         });
     }
@@ -3236,7 +3264,7 @@ impl Viewer {
             return;
         }
         let centre = self.centre();
-        self.relayout_around(centre, |viewer| viewer.continuous = continuous);
+        self.relayout_around(centre, false, |viewer| viewer.continuous = continuous);
     }
 
     /// A28: single, facing, or facing with a lone first page.
@@ -3245,7 +3273,7 @@ impl Viewer {
             return;
         }
         let centre = self.centre();
-        self.relayout_around(centre, |viewer| viewer.view_mode = view_mode);
+        self.relayout_around(centre, false, |viewer| viewer.view_mode = view_mode);
     }
 
     /// The next or previous row's first page.
@@ -5494,6 +5522,15 @@ impl Viewer {
             self.zoom_waiting_sharp = false;
             self.last_complete_frame = (!frame.images.is_empty()).then(|| HeldFrame {
                 document_id: doc_id,
+                view: self.geometry.clone().map(|geometry| HeldView {
+                    document_id: doc_id,
+                    page: self.page,
+                    geometry,
+                    scroll: self.scroll,
+                    rotation: self.rotation,
+                    continuous: self.continuous,
+                    view_mode: self.view_mode,
+                }),
                 zoom: frame.zoom,
                 scale_factor,
                 origin: self.origin,
@@ -10024,24 +10061,24 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         type Change = fn(&mut Viewer, &mut Context<Viewer>);
-        let changes: [(&str, Change); 5] = [
-            ("fit width", |viewer, _| {
+        let changes: [(&str, bool, Change); 5] = [
+            ("fit width", true, |viewer, _| {
                 viewer.zoom_to(Zoom::FitWidth, viewer.centre())
             }),
-            ("zoom field", |viewer, _| {
+            ("zoom field", true, |viewer, _| {
                 viewer.zoom_to(Zoom::Manual(3.0), viewer.centre())
             }),
-            ("wheel notch", |viewer, cx| {
+            ("wheel notch", true, |viewer, cx| {
                 viewer.zoom_by(1.5, point(px(600.), px(400.)), Duration::ZERO, cx)
             }),
-            ("area", |viewer, _| {
+            ("area", true, |viewer, _| {
                 assert!(viewer.zoom_to_area(point(px(500.), px(300.)), point(px(700.), px(400.))));
             }),
-            ("facing", |viewer, _| {
+            ("facing", false, |viewer, _| {
                 viewer.set_view_mode(layout::ViewMode::Facing)
             }),
         ];
-        for (name, change) in changes {
+        for (name, interactive, change) in changes {
             tab::tests::with_reader(cx, |viewer, _, cx| {
                 let document = viewer.document.as_mut().unwrap();
                 document.pages = vec![document.pages[0]; 40];
@@ -10067,9 +10104,14 @@ mod tests {
                 let mut pending = Vec::new();
                 loop {
                     let frame = viewer.prepare(bounds, 2.0, false, cx);
-                    assert!(!frame.held, "{name}: marks belong to the held picture");
+                    assert_eq!(
+                        frame.held, !interactive,
+                        "{name}: interactive={interactive}"
+                    );
                     assert_eq!(shown(&frame), old, "{name}");
-                    assert_eq!(place(viewer), old_place, "{name}");
+                    if interactive {
+                        assert_eq!(place(viewer), old_place, "{name}");
+                    }
                     let tiles = &mut viewer.document.as_mut().unwrap().tiles;
                     while let Some(key) = tiles.next_visible_request(generation, &viewer.ledger) {
                         pending.push((generation, key));
@@ -10472,12 +10514,22 @@ mod tests {
                 "cancel reuses already-cached 100% tiles without redraw"
             );
 
-            // 2. Rotation ends the zoom hold immediately.
+            // 2. Rotation ends the zoom hold immediately (demotes to non-interactive bounded turn).
             viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
             viewer.prepare(bounds, 2.0, false, cx);
-            assert!(viewer.page_turn_hold.is_some());
+            assert!(viewer.zoom_hold_before().is_some());
             viewer.rotate(1);
-            assert!(viewer.page_turn_hold.is_none(), "rotation ends zoom hold");
+            assert!(
+                viewer.zoom_hold_before().is_none(),
+                "rotation ends zoom hold"
+            );
+            assert!(
+                viewer
+                    .page_turn_hold
+                    .as_ref()
+                    .is_some_and(|h| !h.interactive()),
+                "rotation keeps only a non-interactive bounded hold"
+            );
             deliver_tiles(viewer, &mut generation);
             viewer.prepare(bounds, 2.0, false, cx);
             viewer.rotate(3);
@@ -11380,6 +11432,269 @@ mod tests {
             assert!(!viewer.equalize_widths);
             assert_eq!(viewer.scroll, scroll_after);
         });
+    }
+
+    #[gpui::test]
+    fn layout_switch_is_non_reversible_and_reaches_wanted_layout_when_memory_frees(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let mut generation = 1;
+            viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .tiles
+                .close(&mut viewer.ledger);
+            for _ in 0..3 {
+                viewer.retire_painted_tiles(&[], cx);
+            }
+            let pool = crate::ledger::Pool::new(crate::ledger::Policy::CONSTRAINED);
+            viewer.ledger = pool.join();
+            let mut other = pool.join();
+
+            // Settle Single + continuous at 1.0x.
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.zoom = Zoom::Manual(1.0);
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let settled = viewer.prepare(bounds, 2.0, false, cx);
+            let keys: Vec<_> = settled
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            let _ = viewer.retire_painted_tiles(&keys, cx);
+
+            // Fill pool so Single + Facing cannot coexist.
+            let hog_bytes = pool
+                .policy()
+                .pool_bytes()
+                .saturating_sub(viewer.ledger.used() + 1024);
+            let hog = other.reserve_required(hog_bytes);
+
+            // 1. Switch Single -> Facing on the same indicated page: bounded Turn(false), not Zoom.
+            viewer.set_view_mode(layout::ViewMode::Facing);
+            assert!(
+                viewer.zoom_hold_before().is_none(),
+                "layout switch must be a bounded non-reversible transition, not a Zoom hold"
+            );
+            assert!(
+                matches!(
+                    viewer.page_turn_hold.as_ref().map(|h| &h.kind),
+                    Some(HoldKind::Turn(false))
+                ),
+                "layout switch must hold non-interactively as HoldKind::Turn(false)"
+            );
+            let during_facing = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(
+                during_facing.held,
+                "layout switch hold must be non-interactive (frame.held)"
+            );
+            assert_eq!(
+                viewer.view_mode,
+                layout::ViewMode::Facing,
+                "full memory pool must not roll back a Facing layout switch"
+            );
+            assert!(
+                viewer.failed_zoom.is_none(),
+                "layout switch must not record a zoom-only Retry on memory pressure"
+            );
+            assert!(!viewer.restore_zoom_hold(true, Some(cx)));
+            assert_eq!(viewer.view_mode, layout::ViewMode::Facing);
+
+            // Once memory frees, delivering tiles completes in the wanted Facing layout.
+            other.release(hog);
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let facing_frame = viewer.prepare(bounds, 2.0, false, cx);
+            let fkeys: Vec<_> = facing_frame
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            let _ = viewer.retire_painted_tiles(&fkeys, cx);
+            assert_eq!(viewer.view_mode, layout::ViewMode::Facing);
+            assert!(!facing_frame.images.is_empty());
+
+            // 2. Switch continuous -> paged under a full memory pool: bounded Turn(false), no failed_zoom.
+            let hog_bytes2 = pool
+                .policy()
+                .pool_bytes()
+                .saturating_sub(viewer.ledger.used() + 1024);
+            let hog2 = other.reserve_required(hog_bytes2);
+            viewer.set_continuous(false);
+            assert!(
+                viewer.zoom_hold_before().is_none(),
+                "continuous/paged switch must not enter a reversible Zoom hold"
+            );
+            assert!(
+                matches!(
+                    viewer.page_turn_hold.as_ref().map(|h| &h.kind),
+                    Some(HoldKind::Turn(false))
+                ),
+                "continuous/paged switch must hold non-interactively as HoldKind::Turn(false)"
+            );
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(!viewer.continuous);
+            assert!(viewer.failed_zoom.is_none());
+
+            other.release(hog2);
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let paged_frame = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(!viewer.continuous);
+            assert!(!paged_frame.images.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn rotate_hold_is_non_interactive_blocks_wrong_clicks_and_bookmarks_target_view(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::Modifiers;
+        let (dir, view, cx) = tab::tests::editable_tab("rotate-hold-non-interactive", cx);
+        let mut generation = 1000;
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let pdf_to_screen = |viewer: &Viewer, x: f64, y: f64| {
+            let place = viewer.document.as_ref().unwrap().text.placement(1).unwrap();
+            let [a, b, c, d, e, f] = place.matrix;
+            point(
+                px((a * x + c * y + e) as f32),
+                px((b * x + d * y + f) as f32),
+            )
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![doc.pages[0]; 5];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                let links = json!([
+                    {"subtype":"Link","id":"center","rect":[200,320,420,480],"dest":[4]},
+                    {"subtype":"Link","id":"corner","rect":[80,620,220,740],"dest":[3]}
+                ]);
+                doc.text = crate::selection::tests::linked_page(links);
+                viewer.continuous = false;
+                viewer.zoom = Zoom::Manual(3.0);
+                cx.notify();
+            });
+        });
+        draw(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                let g = v.geometry.as_ref().unwrap().clone();
+                let rect = g.page_rects[0];
+                v.scroll.left = rect.left + rect.width * 0.25;
+                v.scroll.top = rect.top + rect.height * 0.20;
+                cx.notify();
+            });
+        });
+        draw(cx);
+        cx.update(|_, cx| view.update(cx, |v, _| deliver_tiles(v, &mut generation)));
+        draw(cx);
+
+        let old_point = cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.last_complete_frame.is_some());
+            v.reading_point(1, true).unwrap()
+        });
+
+        // 1. Rotate 90 degrees on the same page with the 0° picture held.
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.rotate(1);
+                cx.notify();
+            });
+        });
+        draw(cx);
+
+        let new_center_link_pt = cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                assert_eq!(v.page, 1);
+                assert_eq!(v.rotation, 90);
+                assert!(
+                    matches!(
+                        v.page_turn_hold.as_ref().map(|h| &h.kind),
+                        Some(HoldKind::Turn(false))
+                    ),
+                    "rotation hold must be non-interactive HoldKind::Turn(false)"
+                );
+                let bounds = v.page_hitbox.as_ref().unwrap().bounds;
+                let frame = v.prepare(bounds, v.scale_factor, false, cx);
+                assert!(frame.held, "rotation hold frame must not be interactive");
+                let target_point = v.reading_point(1, true).unwrap();
+                assert!(
+                    (target_point[0] - old_point[0]).abs() > 20.0
+                        || (target_point[1] - old_point[1]).abs() > 20.0,
+                    "90° target reading point {target_point:?} must differ from 0° {old_point:?}"
+                );
+                // Bookmark created while rotation is held records the target 90° view.
+                let bookmark = v.current_bookmark("RotatedHeld");
+                let coords = bookmark["originalDestination"]["coordinates"]
+                    .as_array()
+                    .expect("XYZ coordinates");
+                let bx = coords[0].as_f64().unwrap();
+                let by = coords[1].as_f64().unwrap();
+                assert!(
+                    (bx - target_point[0]).abs() < 0.1 && (by - target_point[1]).abs() < 0.1,
+                    "bookmark recorded {bx:?},{by:?} instead of target {target_point:?} (old {old_point:?})"
+                );
+                pdf_to_screen(v, 310.0, 400.0)
+            })
+        });
+
+        // Clicking the link at the new rotated coordinates must be consumed:
+        // no link jump, no text selection, and the hold ends.
+        cx.simulate_mouse_down(new_center_link_pt, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(new_center_link_pt, MouseButton::Left, Modifiers::none());
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(
+                v.page, 1,
+                "click on held rotation must not follow rotated link"
+            );
+            assert!(
+                !v.document.as_ref().unwrap().text.has_selection(),
+                "click on held rotation must not select text"
+            );
+            assert!(
+                v.page_turn_hold.is_none(),
+                "click on held rotation must end the hold"
+            );
+        });
+
+        // 2. Re-settle at 90°, rotate again to 180°, and click where the old picture painted the link.
+        draw(cx);
+        cx.update(|_, cx| view.update(cx, |v, _| deliver_tiles(v, &mut generation)));
+        draw(cx);
+        let held_90_link_pt = cx.read(|cx| pdf_to_screen(view.read(cx), 310.0, 400.0));
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.rotate(1);
+                cx.notify();
+            });
+        });
+        draw(cx);
+        assert!(cx.read(|cx| {
+            view.read(cx)
+                .page_turn_hold
+                .as_ref()
+                .is_some_and(|h| !h.interactive())
+        }));
+        // Clicking at the old painted link location must not follow link or select text.
+        cx.simulate_mouse_down(held_90_link_pt, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(held_90_link_pt, MouseButton::Left, Modifiers::none());
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.page, 1, "click at old painted link must not jump");
+            assert!(!v.document.as_ref().unwrap().text.has_selection());
+            assert!(v.page_turn_hold.is_none(), "click must end the hold");
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -12553,6 +12868,7 @@ mod tests {
             let doc_id = viewer.document.as_ref().unwrap().id;
             viewer.last_complete_frame = Some(HeldFrame {
                 document_id: doc_id,
+                view: None,
                 zoom: 1.0,
                 scale_factor: 1.0,
                 origin: (0.0, 0.0),
@@ -12571,6 +12887,7 @@ mod tests {
             viewer.clear_page_turn_hold();
             viewer.last_complete_frame = Some(HeldFrame {
                 document_id: doc_id,
+                view: None,
                 zoom: 1.0,
                 scale_factor: 1.0,
                 origin: (0.0, 0.0),

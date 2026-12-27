@@ -843,6 +843,7 @@ mod tests {
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let frame = HeldFrame {
                 document_id: viewer.document.as_ref().unwrap().id,
+                view: None,
                 zoom: 1.0,
                 scale_factor: 1.0,
                 origin: (0.0, 0.0),
@@ -1590,6 +1591,64 @@ mod tests {
             );
             assert_eq!(viewer.zoom, Zoom::Manual(2.0));
             assert!(viewer.page_turn_hold.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn noop_search_reveal_keeps_failed_zoom_and_retry(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::{Zoom, tab, tests::deliver_tiles};
+        use gpui::{Bounds, point, size};
+
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let mut generation = 1;
+            viewer.zoom = Zoom::Manual(1.0);
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let frame1 = viewer.prepare(bounds, 2.0, false, cx);
+            let keys1: Vec<_> = frame1
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            let _ = viewer.retire_painted_tiles(&keys1, cx);
+
+            // Fail a 2.0x zoom via the second watchdog failure so failed_zoom + health.problem exist.
+            viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            for _ in 0..2 {
+                viewer.health.unrested_since =
+                    Some(Instant::now() - ENGINE_AFTER - Duration::from_secs(1));
+                viewer.health.last_paint = Some(Instant::now());
+                assert!(viewer.check_rest_health());
+            }
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            viewer.rested = true;
+            viewer.healthy();
+            assert!(viewer.failed_zoom.is_some());
+            assert!(viewer.health.problem.is_some());
+
+            // A search reveal for a hit already fully inside the viewport moves nothing:
+            // it must NOT clear failed_zoom or its Retry/error.
+            let moved = viewer.reveal_hit(1, (0.2, [100.0, 100.0, 200.0, 120.0]));
+            assert!(!moved, "hit already in view must be a no-op reveal");
+            assert!(
+                viewer.failed_zoom.is_some(),
+                "no-op search reveal must not clear failed_zoom"
+            );
+            assert!(
+                viewer.health.problem.is_some(),
+                "no-op search reveal must not clear the associated failed-zoom error"
+            );
+
+            // A search reveal that actually moves (different page) DOES clear failed_zoom.
+            let _ = viewer.reveal_hit(2, (0.5, [100.0, 100.0, 200.0, 120.0]));
+            assert_eq!(viewer.page, 2);
+            assert!(
+                viewer.failed_zoom.is_none(),
+                "search reveal moving to another page must clear failed_zoom"
+            );
+            assert!(viewer.health.problem.is_none());
         });
     }
 }

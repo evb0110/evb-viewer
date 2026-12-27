@@ -2164,18 +2164,18 @@ impl Viewer {
     }
 
     pub(super) fn displayed_page(&self) -> usize {
-        self.zoom_hold_before().map_or(self.page, |b| b.page)
+        self.displayed_held_view().map_or(self.page, |v| v.page)
     }
 
     pub(super) fn history_anchor(&self) -> navigation::Position {
-        let (page, sheet) = if let Some(b) = self.zoom_hold_before() {
-            let local = b.geometry.top_anchor(b.scroll).page;
-            let sheet = if b.continuous {
+        let (page, sheet) = if let Some(v) = self.displayed_held_view() {
+            let local = v.geometry.top_anchor(v.scroll).page;
+            let sheet = if v.continuous {
                 local
             } else {
-                b.view_mode.row_bounds(b.page, self.pages().len()).0 + local - 1
+                v.view_mode.row_bounds(v.page, self.pages().len()).0 + local - 1
             };
-            (b.page, sheet)
+            (v.page, sheet)
         } else {
             (self.page, self.live_anchor().page)
         };
@@ -2216,7 +2216,7 @@ impl Viewer {
             self.scroll.left.round() as i64,
             self.scroll.top.round() as i64,
             self.scale(self.viewport).to_bits(),
-            self.zoom_hold_before().is_some(),
+            self.displayed_held_view().is_some(),
         );
         if self.tab.settle_mark == Some(mark) {
             return;
