@@ -54,15 +54,32 @@ enum Data {
     Text { content: Option<Content> },
 }
 
+/// Reader evidence that some text on this page could not be recovered.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct TextFlags {
+    has_unmapped_text: bool,
+    has_unsupported_actual_text: bool,
+    has_uncounted_text: bool,
+    unmapped_glyphs: Option<u64>,
+}
+
+impl TextFlags {
+    pub fn incomplete(&self) -> bool {
+        self.has_unmapped_text
+            || self.has_unsupported_actual_text
+            || self.has_uncounted_text
+            || self.unmapped_glyphs.is_some_and(|n| n > 0)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Content {
     items: Vec<Entry>,
     styles: HashMap<String, Style>,
-    #[serde(default)]
-    has_unmapped_text: bool,
-    #[serde(default)]
-    has_unsupported_actual_text: bool,
+    #[serde(flatten)]
+    flags: TextFlags,
 }
 
 #[derive(Deserialize)]
@@ -241,7 +258,7 @@ impl Inventory {
             stops: stops(&text),
             text,
             runs,
-            incomplete: content.has_unmapped_text || content.has_unsupported_actual_text,
+            incomplete: content.flags.incomplete(),
             marked,
             content: searchable,
             search: None,

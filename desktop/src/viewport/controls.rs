@@ -355,6 +355,17 @@ impl Controls {
             partial.then_some((NoticeText::Key("annotations.partlyReadMarks"), None));
     }
 
+    pub(super) fn review_copy_notice(&mut self, incomplete_page: Option<u32>) {
+        self.copy_notice = incomplete_page.map(|page| {
+            let mut problems = crate::selection::copy::ProblemPages::default();
+            problems.add(page as usize);
+            (
+                NoticeText::CopyPages("errors.copy.partial", problems, 1),
+                None,
+            )
+        });
+    }
+
     #[cfg(test)]
     pub(super) fn copy_notice_key(&self) -> Option<&'static str> {
         self.copy_notice.as_ref().map(|(notice, _)| notice.key())
@@ -775,25 +786,55 @@ impl Viewer {
         self.opened(self.next_document, Ok(opened), cx);
     }
 
-    /// The pages the selection comes from as they are printed, in brackets for a quotation.
-    fn cited_pages(&self, cx: &App) -> Option<String> {
-        let document = self.document.as_ref()?;
-        let (first, last) = document.text.copied_pages()?;
-        let printed = |page: usize| {
-            let label = document.labels.label(page);
-            label.unwrap_or_else(|| page.to_string())
-        };
-        let strings = &cx.global::<Settings>().active.strings;
-        Some(if first == last {
-            strings
-                .text("contextMenu.citedPage")
-                .replace("{page}", &printed(first))
+    fn finish_copy(
+        &mut self,
+        mut outcome: crate::selection::copy::CopyOutcome,
+        labels: Option<&crate::page_labels::PageLabels>,
+        cx: &mut Context<Self>,
+    ) {
+        let copied = !outcome.text.is_empty()
+            && (outcome.problems.count == 0 || outcome.text_pages.is_some());
+        if copied {
+            if !outcome.truncated
+                && let (Some(labels), Some((first, last))) = (labels, outcome.text_pages)
+            {
+                let printed = |page| labels.label(page).unwrap_or_else(|| page.to_string());
+                let strings = &cx.global::<Settings>().active.strings;
+                let citation = if first == last {
+                    strings
+                        .text("contextMenu.citedPage")
+                        .replace("{page}", &printed(first))
+                } else {
+                    strings
+                        .text("contextMenu.citedPages")
+                        .replace("{first}", &printed(first))
+                        .replace("{last}", &printed(last))
+                };
+                outcome.text.push(' ');
+                outcome.text.push_str(&citation);
+            }
+            cx.write_to_clipboard(ClipboardItem::new_string(outcome.text));
+        }
+        let notice = if outcome.truncated {
+            Some(NoticeText::Key("errors.copy.truncated"))
+        } else if outcome.problems.count > 0 {
+            let key = if !copied {
+                "errors.copy.unreadable"
+            } else if outcome.total_pages > 1 {
+                "errors.copy.partialTotal"
+            } else {
+                "errors.copy.partial"
+            };
+            Some(NoticeText::CopyPages(
+                key,
+                outcome.problems,
+                outcome.total_pages,
+            ))
         } else {
-            strings
-                .text("contextMenu.citedPages")
-                .replace("{first}", &printed(first))
-                .replace("{last}", &printed(last))
-        })
+            None
+        };
+        self.controls.copy_notice = notice.map(|notice| (notice, None));
+        cx.notify();
     }
 
     pub(super) fn copy_selection(&mut self, form: CopyForm, cx: &mut Context<Self>) {
@@ -801,53 +842,20 @@ impl Viewer {
             copy::{TextSource, collapse_paragraphs as collapse, copy_file},
             layer::CopyPlan,
         };
-        let collapse_paragraphs = form != CopyForm::Lines;
-        let cited = (form == CopyForm::WithPage)
-            .then(|| self.cited_pages(cx))
-            .flatten();
-        let cite = move |mut text: String| {
-            if let Some(pages) = &cited
-                && !text.is_empty()
-            {
-                text.push(' ');
-                text.push_str(pages);
-            }
-            text
-        };
         let Some(document) = &self.document else {
             return;
         };
+        let collapse_paragraphs = form != CopyForm::Lines;
+        let labels = (form == CopyForm::WithPage).then(|| document.labels.clone());
         self.controls.copy_notice = None;
         self.controls.copy_task = None;
         match document.text.copy_plan() {
             CopyPlan::Empty => {}
-            CopyPlan::Immediate(text) => {
-                let text = if collapse_paragraphs {
-                    collapse(&text)
-                } else {
-                    text
-                };
-                if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(cite(text)));
+            CopyPlan::Immediate(mut outcome) => {
+                if collapse_paragraphs {
+                    outcome.text = collapse(&outcome.text);
                 }
-            }
-            CopyPlan::Partial { text, failed_pages } => {
-                let text = if collapse_paragraphs {
-                    collapse(&text)
-                } else {
-                    text
-                };
-                if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(cite(text)));
-                    self.controls.copy_notice =
-                        Some((NoticeText::Count("errors.copy.partial", failed_pages), None));
-                } else {
-                    self.controls.copy_notice = Some((
-                        NoticeText::Count("errors.copy.unreadable", failed_pages),
-                        None,
-                    ));
-                }
-                cx.notify();
+                self.finish_copy(outcome, labels.as_ref(), cx);
             }
             CopyPlan::Portioned(request) => {
                 let (grant, revision) = (document.grant.clone(), document.revision.to_string());
@@ -881,31 +889,7 @@ impl Viewer {
                             return;
                         }
                         match result {
-                            Ok(outcome) => {
-                                let total_pages = outcome.total_pages();
-                                if !outcome.text.is_empty() {
-                                    // Text cut short does not reach the last page.
-                                    let text = if outcome.truncated {
-                                        outcome.text
-                                    } else {
-                                        cite(outcome.text)
-                                    };
-                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                }
-                                if outcome.truncated {
-                                    viewer.controls.copy_notice =
-                                        Some((NoticeText::Key("errors.copy.truncated"), None));
-                                } else if outcome.failed_pages > 0 {
-                                    viewer.controls.copy_notice = Some((
-                                        NoticeText::CountTotal(
-                                            "errors.copy.partialTotal",
-                                            outcome.failed_pages,
-                                            total_pages,
-                                        ),
-                                        None,
-                                    ));
-                                }
-                            }
+                            Ok(outcome) => viewer.finish_copy(outcome, labels.as_ref(), cx),
                             Err(error) => {
                                 crate::app_log::error(&format!("copy failed: {error}"));
                                 viewer.controls.copy_notice =

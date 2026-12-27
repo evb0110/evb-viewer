@@ -155,20 +155,23 @@ fn copy_uses_only_the_current_terminal_reply() {
             }
             "missing" => {
                 let result = result.unwrap();
-                assert_eq!((result.text.as_str(), result.failed_pages), ("1\n3", 1));
+                assert_eq!((result.text.as_str(), result.problems.count), ("1\n3", 1));
                 "open\n1\n2\n3\n"
             }
             "djvu" => {
                 let result = result.unwrap();
                 assert_eq!(
-                    (result.text.as_str(), result.failed_pages),
+                    (result.text.as_str(), result.problems.count),
                     ("line 1\nline 3", 1)
                 );
                 "open\n1\n2\n3\n"
             }
             "older" => {
                 let result = result.unwrap();
-                assert_eq!((result.text.as_str(), result.failed_pages), ("1\n2\n3", 0));
+                assert_eq!(
+                    (result.text.as_str(), result.problems.count),
+                    ("1\n2\n3", 0)
+                );
                 "open\n1\n2\n3\n"
             }
             _ => unreachable!(),

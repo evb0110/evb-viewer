@@ -1283,7 +1283,13 @@ impl Viewer {
             return;
         };
         cx.write_to_clipboard(item);
-        self.push_review_toast("errors.runtime.copied", false);
+        self.controls
+            .review_copy_notice(page.incomplete.then_some(page.number));
+        if page.incomplete {
+            self.review.toast = None;
+        } else {
+            self.push_review_toast("errors.runtime.copied", false);
+        }
         self.input("review", serde_json::json!({"copy": format!("{mode:?}")}));
         cx.notify();
     }

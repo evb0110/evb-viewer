@@ -2820,11 +2820,11 @@ export default {
             failed: 'Não foi possível copiar a captura de tela. Tente novamente.',
         },
         copy: {
-            partial: 'O restante do texto foi copiado. Páginas selecionadas que não puderam ser lidas: {count}.',
-            unreadable: 'Páginas selecionadas cujo texto não pôde ser lido: {count}.',
+            partial: 'Pode faltar parte do texto. Páginas afetadas ({count}): {pages}.',
+            unreadable: 'Não foi possível copiar o texto. Páginas afetadas ({count}): {pages}.',
             notLoaded: 'Algumas páginas selecionadas não foram carregadas, por isso não foi possível copiar o texto delas.',
             truncated: 'A seleção excedeu o limite de tamanho da área de transferência. Apenas a primeira parte foi copiada.',
-            partialTotal: 'O restante do texto foi copiado. Páginas selecionadas que não puderam ser lidas: {count} de {total}.',
+            partialTotal: 'Pode faltar parte do texto. Páginas afetadas ({count} de {total}): {pages}.',
             failed: 'Não foi possível copiar o texto. Tente novamente.',
         },
         recent: {

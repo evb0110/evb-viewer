@@ -2637,7 +2637,16 @@ impl Viewer {
                 {
                     let mut item = ToastItem::error(
                         format!("viewer-copy-{tab_id}"),
-                        text(cx, "assistant.copyFailed"),
+                        text(
+                            cx,
+                            match reason.key() {
+                                "errors.copy.partial"
+                                | "errors.copy.partialTotal"
+                                | "errors.copy.truncated"
+                                | "annotations.partlyReadMarks" => "errors.runtime.copied",
+                                _ => "assistant.copyFailed",
+                            },
+                        ),
                         Some(reason.render(&cx.global::<Settings>().active.strings)),
                         detail,
                     );

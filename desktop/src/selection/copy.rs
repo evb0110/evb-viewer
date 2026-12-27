@@ -40,22 +40,55 @@ pub(crate) struct CopyRequest {
     /// `None` selects through the end of `last_page`.
     pub last_offset: Option<usize>,
     /// Pre-sliced text for `first_page` when already resident in memory.
-    pub first_text: Option<String>,
+    pub first_text: Option<CopyPage>,
     /// Pre-sliced text for `last_page` when already resident and `last_page != first_page`.
-    pub last_text: Option<String>,
+    pub last_text: Option<CopyPage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CopyPage {
+    pub text: String,
+    pub incomplete: bool,
+}
+
+/// Count every affected page, keeping only the first five runs for the notice.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProblemPages {
+    pub count: usize,
+    pub runs: Vec<(usize, usize)>,
+}
+
+impl ProblemPages {
+    pub fn add(&mut self, page: usize) {
+        self.count += 1;
+        if let Some((_, end)) = self.runs.last_mut()
+            && *end + 1 == page
+        {
+            *end = page;
+        } else if self.runs.len() < 5 {
+            self.runs.push((page, page));
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CopyOutcome {
     pub text: String,
-    pub copied_pages: usize,
-    pub failed_pages: usize,
+    pub text_pages: Option<(usize, usize)>,
+    pub problems: ProblemPages,
+    pub total_pages: usize,
     pub truncated: bool,
 }
 
 impl CopyOutcome {
-    pub(crate) fn total_pages(&self) -> usize {
-        self.copied_pages + self.failed_pages
+    pub(super) fn record(&mut self, page: usize, text: &str, incomplete: bool) {
+        self.total_pages += 1;
+        if incomplete {
+            self.problems.add(page);
+        }
+        if !text.trim().is_empty() {
+            self.text_pages.get_or_insert((page, page)).1 = page;
+        }
     }
 }
 
@@ -69,6 +102,8 @@ enum PlainTextData {
 #[serde(rename_all = "camelCase")]
 struct PlainContent {
     items: Vec<PlainEntry>,
+    #[serde(flatten)]
+    flags: super::TextFlags,
 }
 
 #[derive(Deserialize)]
@@ -87,7 +122,7 @@ enum PlainEntry {
 
 /// Extracts logical plain text directly from a `readViewerData {"kind":"text"}`
 /// reply without allocating geometry runs, grapheme stops, or search indices.
-pub(crate) fn extract_plain_text(data: Value) -> Result<String, String> {
+fn extract_plain_text(data: Value) -> Result<CopyPage, String> {
     let PlainTextData::Text { content } =
         serde_json::from_value(data).map_err(|error| error.to_string())?;
     let content = content.ok_or_else(|| "The engine declined text extraction".to_owned())?;
@@ -100,7 +135,10 @@ pub(crate) fn extract_plain_text(data: Value) -> Result<String, String> {
             }
         }
     }
-    Ok(out)
+    Ok(CopyPage {
+        text: out,
+        incomplete: content.flags.incomplete(),
+    })
 }
 
 /// Normalizes line breaks inside paragraphs while preserving blank-line breaks.
@@ -200,111 +238,62 @@ pub(crate) fn copy_in_portions<F>(
 where
     F: FnMut(
         &mut dyn Iterator<Item = usize>,
-        &mut dyn FnMut(usize, Result<String, String>),
+        &mut dyn FnMut(usize, Result<CopyPage, String>),
     ) -> Result<(), String>,
 {
-    let mut output = String::new();
+    let mut outcome = CopyOutcome::default();
     let mut paragraph_break = false;
-    let mut copied_pages = 0usize;
-    let mut failed_pages = 0usize;
-    let mut truncated = false;
-
     if request.first_page == 0 || request.first_page > request.last_page {
-        return Ok(CopyOutcome {
-            text: output,
-            copied_pages,
-            failed_pages,
-            truncated,
-        });
+        return Ok(outcome);
     }
 
-    let mut page = request.first_page;
-    while page <= request.last_page && !truncated {
-        let end = request
-            .last_page
-            .min(page.saturating_add(COPY_PORTION_PAGES - 1));
-        let mut to_read = Vec::with_capacity(end - page + 1);
-        for p in page..=end {
-            let preloaded = if p == request.first_page {
-                request.first_text.as_deref()
-            } else if p == request.last_page {
-                request.last_text.as_deref()
-            } else {
-                None
-            };
-            if preloaded.is_none() {
-                to_read.push(p);
-            }
+    let mut append = |outcome: &mut CopyOutcome, number, page: &CopyPage| {
+        if !append_page_text(
+            &mut outcome.text,
+            &page.text,
+            collapse_paragraphs,
+            max_bytes,
+            &mut paragraph_break,
+        ) {
+            outcome.truncated = true;
+            return;
         }
-
-        // Handle any leading preloaded first_page before reading the rest of the portion.
-        if page == request.first_page
-            && let Some(first) = request.first_text.as_deref()
-        {
-            if append_page_text(
-                &mut output,
-                first,
-                collapse_paragraphs,
-                max_bytes,
-                &mut paragraph_break,
-            ) {
-                copied_pages += 1;
-            } else {
-                truncated = true;
-            }
-        }
-
-        if !truncated && let Some(&last_read) = to_read.last() {
-            let full = Cell::new(output.len() == max_bytes);
-            let mut pending = to_read.into_iter().take_while(|_| !full.get());
-            read_portion(&mut pending, &mut |p, result| match result {
-                Ok(text) => {
-                    if append_page_text(
-                        &mut output,
-                        &text,
-                        collapse_paragraphs,
-                        max_bytes,
-                        &mut paragraph_break,
-                    ) {
-                        copied_pages += 1;
-                        full.set(output.len() == max_bytes && p != last_read);
-                    } else {
-                        full.set(true);
-                    }
-                }
-                Err(_) => failed_pages += 1,
-            })?;
-            truncated = full.get();
-        }
-
-        // Handle a trailing preloaded last_page after reading preceding pages in the portion.
-        if !truncated
-            && request.last_page != request.first_page
-            && end == request.last_page
-            && let Some(last) = request.last_text.as_deref()
-        {
-            if append_page_text(
-                &mut output,
-                last,
-                collapse_paragraphs,
-                max_bytes,
-                &mut paragraph_break,
-            ) {
-                copied_pages += 1;
-            } else {
-                truncated = true;
-            }
-        }
-
-        page = end.saturating_add(1);
+        outcome.record(number, &page.text, page.incomplete);
+    };
+    let mut first = request.first_page;
+    let mut last = request.last_page;
+    if let Some(page) = &request.first_text {
+        append(&mut outcome, first, page);
+        first += 1;
+    }
+    let tail = request
+        .last_text
+        .as_ref()
+        .filter(|_| request.last_page != request.first_page);
+    if tail.is_some() {
+        last -= 1;
     }
 
-    Ok(CopyOutcome {
-        text: output,
-        copied_pages,
-        failed_pages,
-        truncated,
-    })
+    while first <= last && !outcome.truncated {
+        let end = last.min(first.saturating_add(COPY_PORTION_PAGES - 1));
+        let full = Cell::new(outcome.text.len() == max_bytes);
+        let mut pending = (first..=end).take_while(|_| !full.get());
+        read_portion(&mut pending, &mut |number, result| {
+            match result {
+                Ok(page) => append(&mut outcome, number, &page),
+                Err(_) => outcome.record(number, "", true),
+            }
+            full.set(outcome.truncated || (outcome.text.len() == max_bytes && number != end));
+        })?;
+        outcome.truncated = full.get();
+        first = end + 1;
+    }
+    if !outcome.truncated
+        && let Some(page) = tail
+    {
+        append(&mut outcome, request.last_page, page);
+    }
+    Ok(outcome)
 }
 
 /// The next reply. `None`: it did not come within `timeout`, or the reading was stopped.
@@ -455,14 +444,17 @@ fn page_text(
     data: Value,
     start_offset: usize,
     end_offset: Option<usize>,
-) -> Result<String, String> {
+) -> Result<CopyPage, String> {
     if start_offset == 0 && end_offset.is_none() && data["op"] != "page-text" {
         return extract_plain_text(data);
     }
     let inv = Inventory::from_data(data)?;
     let start = start_offset.min(inv.end_offset());
     let end = end_offset.map_or(inv.end_offset(), |o| o.min(inv.end_offset()));
-    inv.select(start, end).map(|sel| sel.text.to_owned())
+    Ok(CopyPage {
+        text: inv.select(start, end)?.text.to_owned(),
+        incomplete: inv.incomplete() && (start_offset == 0 || start < end),
+    })
 }
 
 /// Why the text of pages could not be read.

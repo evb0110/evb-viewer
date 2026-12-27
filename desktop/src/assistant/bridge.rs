@@ -510,7 +510,7 @@ fn parse_page_text(page: u64, data: Option<&serde_json::Value>) -> PageTextRead 
     let Some(content) = data
         .filter(|d| d.get("kind").and_then(Value::as_str) != Some("unsupported"))
         .and_then(|d| d.get("content"))
-        .and_then(Value::as_object)
+        .filter(|content| content.is_object())
     else {
         return PageTextRead {
             page,
@@ -533,16 +533,15 @@ fn parse_page_text(page: u64, data: Option<&serde_json::Value>) -> PageTextRead 
             text.push('\n');
         }
     }
-    let has_unmapped = content
-        .get("hasUnmappedText")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let text_unavailable = has_unmapped && text.trim().is_empty();
+    use serde::Deserialize;
+    let incomplete =
+        crate::selection::TextFlags::deserialize(content).is_ok_and(|flags| flags.incomplete());
+    let text_unavailable = incomplete && text.trim().is_empty();
     PageTextRead {
         page,
         text,
         text_unavailable,
-        incomplete_text: has_unmapped && !text_unavailable,
+        incomplete_text: incomplete && !text_unavailable,
     }
 }
 
