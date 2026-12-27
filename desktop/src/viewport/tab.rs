@@ -7062,8 +7062,9 @@ pub(super) mod tests {
         };
 
         // 1. Damaged file: editing/saving in the first second (before first sharp paint)
-        // wakes deferred import; once import reports parse failure, Save refuses with
-        // AnnotationsUnreadable, identical to main's eager import.
+        // wakes deferred import; Save waits with SaveReadingAnnotations while import runs,
+        // and once import reports parse failure the document stays unreadable/not-ready and
+        // rejects metadata edits identically to main's eager import.
         let mut damaged_outcomes = Vec::new();
         for defer in [false, true] {
             let path = dir.join(format!("damaged-{defer}.pdf"));
@@ -7081,9 +7082,8 @@ pub(super) mod tests {
                     shared.update(cx, |doc, cx| doc.ensure_import(cx));
                 }
                 let mut next = shared.read(cx).edits.as_ref().unwrap().clone();
-                let mut meta = next.metadata().clone();
-                meta.labels = Some(crate::history::metadata::normalize(&[], 1));
-                next.set_metadata(meta).unwrap();
+                next.ink(0, &[vec![[0.1, 0.2], [0.4, 0.25]]], "#2266dd", 2.0, 1.0)
+                    .unwrap();
                 shared.update(cx, |doc, cx| {
                     assert_eq!(doc.import_deferred(), defer);
                     doc.set_edits("dmg-tab", next, cx);
@@ -7096,25 +7096,29 @@ pub(super) mod tests {
                     assert!(doc.importing_annotations());
                     // Deliver the parse failure deterministically (no sleep).
                     doc.apply_imported_for_test(Err(Error::new("corrupt", "broken xref")), cx);
-                    assert!(doc.annotations_unreadable());
-                    let after_err = doc
-                        .begin_save(FailedSave::Save, &revision, Arc::from([PAGE]), cx)
-                        .expect("save refuses unreadable annotations")
-                        .err()
-                        .unwrap();
+                    let unreadable = doc.annotations_unreadable();
+                    let ready = doc.edits.as_ref().unwrap().ready();
+                    let mut after_edits = doc.edits.as_ref().unwrap().clone();
+                    let mut meta = after_edits.metadata().clone();
+                    meta.labels = Some(crate::history::metadata::normalize(&[], 1));
+                    let meta_err = after_edits.set_metadata(meta).unwrap_err();
                     doc.cancel_import(cx);
                     (
                         first_err.code.clone(),
                         first_err.user_reason,
-                        after_err.code.clone(),
-                        after_err.user_reason,
+                        unreadable,
+                        ready,
+                        meta_err.code,
+                        meta_err.user_reason,
                     )
                 })
             });
             assert_eq!(outcome.0, "busy");
             assert_eq!(outcome.1, Some(UserReason::SaveReadingAnnotations));
-            assert_eq!(outcome.2, "busy");
-            assert_eq!(outcome.3, Some(UserReason::AnnotationsUnreadable));
+            assert!(outcome.2);
+            assert!(!outcome.3);
+            assert_eq!(outcome.4, "busy");
+            assert_eq!(outcome.5, Some(UserReason::DocumentNotEditable));
             damaged_outcomes.push(outcome);
         }
         assert_eq!(damaged_outcomes[0], damaged_outcomes[1]);
@@ -7381,20 +7385,21 @@ pub(super) mod tests {
         assert_eq!(changed_codes[0], changed_codes[1]);
 
         // C. Damaged PDF: first-second edit/save wakes real engine import, which fails and
-        // makes Save refuse with AnnotationsUnreadable, identical to main.
-        let mut damaged_reasons = Vec::new();
+        // leaves the document unreadable; saving onto the damaged PDF fails with the exact
+        // same engine error as main and preserves the damaged bytes on disk.
+        let mut damaged_outcomes = Vec::new();
         for defer in [false, true] {
             let path = dir.join(format!("real-damaged-{defer}.pdf"));
-            fs::write(&path, b"%PDF-1.4\n% broken body without xref\n%%EOF\n").unwrap();
+            let broken = b"%PDF-1.4\n% broken body without xref\n%%EOF\n";
+            fs::write(&path, broken).unwrap();
             let (_view, shared, revision) = attach_presenting(cx, &path, &format!("rd-{defer}"));
             cx.update(|_, cx| {
                 if !defer {
                     shared.update(cx, |doc, cx| doc.ensure_import(cx));
                 }
                 let mut next = shared.read(cx).edits.as_ref().unwrap().clone();
-                let mut meta = next.metadata().clone();
-                meta.labels = Some(crate::history::metadata::normalize(&[], 1));
-                next.set_metadata(meta).unwrap();
+                next.ink(0, &[vec![[0.1, 0.2], [0.4, 0.25]]], "#2266dd", 2.0, 1.0)
+                    .unwrap();
                 shared.update(cx, |doc, cx| {
                     doc.set_edits("rd-tab", next, cx);
                     let wait = doc
@@ -7407,25 +7412,32 @@ pub(super) mod tests {
                 });
             });
             wait_import(cx, &shared);
-            let reason = cx.update(|_, cx| {
+            let (unreadable, ticket) = cx.update(|_, cx| {
                 shared.update(cx, |doc, cx| {
-                    assert!(doc.annotations_unreadable());
-                    let err = doc
+                    let unreadable = doc.annotations_unreadable();
+                    assert!(unreadable);
+                    assert!(!doc.edits.as_ref().unwrap().ready());
+                    let ticket = doc
                         .begin_save(FailedSave::Save, &revision, Arc::from([PAGE]), cx)
-                        .expect("save refuses unreadable annotations")
-                        .err()
-                        .unwrap();
-                    doc.cancel_import(cx);
-                    (err.code, err.user_reason)
+                        .expect("save begins")
+                        .expect("save ticket for new ink edit");
+                    (unreadable, ticket)
                 })
             });
+            let done = ticket.run();
+            let err = cx.update(|_, cx| {
+                shared
+                    .update(cx, |doc, cx| doc.finish_save(done, cx))
+                    .expect_err("engine must refuse saving onto a damaged PDF")
+            });
             assert_eq!(
-                reason,
-                ("busy".to_string(), Some(UserReason::AnnotationsUnreadable))
+                fs::read(&path).unwrap(),
+                broken,
+                "damaged file bytes must be preserved on disk"
             );
-            damaged_reasons.push(reason);
+            damaged_outcomes.push((unreadable, err.code));
         }
-        assert_eq!(damaged_reasons[0], damaged_reasons[1]);
+        assert_eq!(damaged_outcomes[0], damaged_outcomes[1]);
 
         cx.run_until_parked();
         let _ = fs::remove_dir_all(dir);
