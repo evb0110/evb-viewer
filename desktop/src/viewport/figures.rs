@@ -584,7 +584,9 @@ impl Viewer {
             self.sketch_fields(&sketch, cx),
         ) {
             Ok(id) => {
-                self.commit_edits(edits, cx);
+                if !self.commit_edits(edits, cx) {
+                    return true;
+                }
                 if self.keep_tool_active(Tool::Shape(sketch.figure), cx) {
                     self.editor.select(None);
                 } else {
