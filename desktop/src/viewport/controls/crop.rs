@@ -1993,4 +1993,64 @@ mod tests {
         assert_eq!(refused[0]["code"], "stale");
         let _ = std::fs::remove_dir_all(dir);
     }
+    #[gpui::test]
+    fn mirror_checkbox_switches_current_to_all_and_renders_facing_previews(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use self::selection::PdfBox;
+        use gpui::Modifiers;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-mirror", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let geom = Geometry {
+            media_box: PdfBox {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 300.0,
+            },
+            crop_box: None,
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                open_edit(
+                    viewer,
+                    Targets {
+                        pages: vec![0],
+                        generation: viewer.shown_generation(),
+                    },
+                    1,
+                    Some(geom),
+                    [10.0, 20.0, 60.0, 10.0],
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(
+            cx.debug_bounds("crop-preview-mirror-page").is_none(),
+            "single preview renders while mirror is off"
+        );
+        let mirror_box = cx
+            .debug_bounds("crop-mirror-checkbox")
+            .expect("mirror checkbox renders");
+        cx.simulate_click(mirror_box.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(cx.debug_bounds("crop-preview-mirror-page").is_some());
+        cx.read(|cx| {
+            let Panel::Crop(crop) = &view.read(cx).controls.dialog.as_ref().unwrap().panel else {
+                unreachable!()
+            };
+            assert_eq!(crop.scope, Scope::All);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

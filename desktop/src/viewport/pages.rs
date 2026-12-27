@@ -2042,4 +2042,114 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(dir);
     }
+    #[gpui::test]
+    #[ignore = "requires matching evb-engine beside the test executable"]
+    fn page_edits_offer_undo_for_the_committed_change(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::tab::tests::{install, test_options};
+        use std::time::{Duration, Instant};
+
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&dir.path().join("store")).unwrap();
+        install(cx, Some(dir.path().to_owned()), Some(store));
+        let path = dir.path().join("pages.pdf");
+        // Distinct widths make the page order observable without changing PDF offsets.
+        let mut pdf = crate::whiteboard::build_blank_pdf(4);
+        for n in 1..=4 {
+            let at = pdf.windows(7).position(|w| w == b"595 842").unwrap();
+            pdf[at + 2] = b'0' + n;
+        }
+        std::fs::write(&path, pdf).unwrap();
+        let (view, cx) = cx
+            .add_window_view(|window, cx| Viewer::new(test_options(), "pages".into(), window, cx));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| viewer.open_path(path, cx));
+        });
+        let wait = |cx: &mut gpui::VisualTestContext,
+                    ready: &dyn Fn(&Viewer, &gpui::App) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                if cx.read(|cx| ready(view.read(cx), cx)) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "page operation did not settle");
+                std::thread::yield_now();
+            }
+        };
+        let settled = |viewer: &Viewer, cx: &gpui::App| {
+            viewer.editable()
+                && !viewer.reopening()
+                && viewer.shared().is_some_and(|owner| {
+                    let doc = owner.read(cx);
+                    doc.generation == viewer.shown_generation() && doc.pages_blocked().is_none()
+                })
+        };
+        wait(cx, &settled);
+        let original = cx.read(|cx| view.read(cx).pages().to_vec());
+        assert_eq!(original.len(), 4);
+        for (title, order) in [
+            ("Deleted 2 pages", &[1, 3][..]),
+            ("Moved 1 page", &[1, 0, 2, 3]),
+            ("Moved 2 pages", &[2, 3, 0, 1]),
+            ("Rotated 3 pages", &[0, 1, 2, 3]),
+        ] {
+            let before = cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let generation = viewer.shown_generation();
+                    let targets = |pages| Targets { pages, generation };
+                    match title {
+                        "Deleted 2 pages" => viewer.delete_pages(targets(vec![0, 2]), None, cx),
+                        "Moved 1 page" => viewer.move_pages_by(true, targets(vec![0]), cx),
+                        "Moved 2 pages" => viewer.drop_pages(targets(vec![0, 1]), 4, window, cx),
+                        _ => viewer.rotate_pages(true, targets(vec![0, 1, 2]), None, cx),
+                    }
+                    generation
+                })
+            });
+            wait(cx, &|v, cx| v.shown_generation() > before && settled(v, cx));
+            let (after, undo) = cx.read(|cx| {
+                let viewer = view.read(cx);
+                let mut expected: Vec<_> = order.iter().map(|&i: &usize| original[i]).collect();
+                if title == "Rotated 3 pages" {
+                    for page in &mut expected[..3] {
+                        page.rotation = 90;
+                    }
+                }
+                assert_eq!(viewer.pages(), expected, "{title}");
+                let toast = viewer
+                    .collect_toasts("pages", &view, cx)
+                    .into_iter()
+                    .find(|toast| toast.title.as_ref() == title)
+                    .expect("completion");
+                assert_eq!(toast.title.as_ref(), title);
+                assert_eq!(toast.actions.len(), 1, "{title}");
+                (viewer.shown_generation(), toast.actions[0].on_click.clone())
+            });
+            cx.update(|window, cx| undo(window, cx));
+            wait(cx, &|v, cx| v.shown_generation() > after && settled(v, cx));
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.pages(), original, "Undo {title}");
+                assert!(
+                    viewer
+                        .collect_toasts("pages", &view, cx)
+                        .into_iter()
+                        .find(|toast| toast.title.as_ref() == title)
+                        .is_none()
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn blank_page_is_available_beside_the_selected_thumbnails(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            let focus = viewer.focus_state(window, cx);
+            let entries = viewer.page_menu_entries(viewer.page_targets_at(2), focus, cx);
+            assert!(entries.iter().any(|entry|matches!(entry,ui::MenuEntry::Item(item) if item.label.as_ref()=="Insert Blank Page" && !item.disabled)));
+        });
+    }
 }
