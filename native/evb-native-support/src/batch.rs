@@ -114,10 +114,9 @@ pub fn host_available_memory_mb() -> Option<usize> {
         let cgroup_avail = std::fs::read_to_string("/proc/self/cgroup")
             .ok()
             .and_then(|m| linux_cgroup_v2_available_bytes(&m, |p| std::fs::read_to_string(p).ok()));
-        parse_linux_meminfo_available_bytes(
-            &std::fs::read_to_string("/proc/meminfo").ok()?,
-            cgroup_avail,
-        )?
+        std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|m| parse_linux_meminfo_available_bytes(&m, cgroup_avail))
     };
     #[cfg(target_os = "macos")]
     let bytes = {
@@ -140,7 +139,7 @@ pub fn host_available_memory_mb() -> Option<usize> {
             sysctl::<u32>(c"vm.page_free_count").map(u64::from),
             sysctl::<u32>(c"vm.page_pageable_external_count").map(u64::from),
             sysctl::<u32>(c"vm.page_purgeable_count").map(u64::from),
-        )?
+        )
     };
     #[cfg(windows)]
     let bytes = {
@@ -162,11 +161,11 @@ pub fn host_available_memory_mb() -> Option<usize> {
         windows_available_memory_bytes(
             unsafe { GlobalMemoryStatusEx(&mut status) } != 0,
             status.avail_phys,
-        )?
+        )
     };
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    let bytes: u64 = return None;
-    usize::try_from(bytes >> 20).ok()
+    let bytes: Option<u64> = None;
+    bytes.and_then(|b| usize::try_from(b >> 20).ok())
 }
 
 /// Aggregate decoded working-set budget (bytes, `pixels * channels`) allowed
@@ -1527,14 +1526,15 @@ mod tests {
             parse_linux_meminfo_available_bytes("MemAvailable:       0 kB\n", None),
             Some(0)
         );
-        let cg_avail =
-            linux_cgroup_v2_available_bytes("0::/user.slice/scope\n", |p| match p.to_str()? {
+        let cg_avail = linux_cgroup_v2_available_bytes("0::/user.slice/scope\n", |p| {
+            match p.to_str()?.replace('\\', "/").as_str() {
                 "/sys/fs/cgroup/user.slice/scope/memory.max" => Some("8388608\n".into()),
                 "/sys/fs/cgroup/user.slice/scope/memory.current" => Some("1048576\n".into()),
                 "/sys/fs/cgroup/user.slice/memory.max" => Some("2097152\n".into()),
                 "/sys/fs/cgroup/user.slice/memory.current" => Some("2097152\n".into()),
                 _ => None,
-            });
+            }
+        });
         assert_eq!(cg_avail, Some(0));
         assert_eq!(
             parse_linux_meminfo_available_bytes("MemAvailable: 1048576 kB\n", cg_avail),
