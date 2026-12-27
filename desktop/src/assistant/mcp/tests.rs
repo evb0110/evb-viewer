@@ -1494,8 +1494,8 @@ fn external_bad_markup_kind_never_defaults_to_highlight() {
 #[test]
 fn external_invalid_bookmark_selectors_leave_the_outline_untouched() {
     let items = vec![
-        json!({"title":"First","pageIndex":0}),
-        json!({"title":"Second","pageIndex":1}),
+        json!({"title":"First","pageIndex":0,"items":[]}),
+        json!({"title":"Second","pageIndex":1,"items":[]}),
     ];
     let revision = bookmarks::revision(&items);
     for (id, input, field) in [
