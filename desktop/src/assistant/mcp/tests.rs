@@ -1708,3 +1708,80 @@ fn external_markup_refuses_positions_from_before_a_page_removal() {
     let message = result["structuredContent"]["message"].as_str().unwrap();
     assert!(message.contains("document changed"), "{message}");
 }
+
+#[test]
+fn external_read_and_search_refuse_invalid_scopes_before_serving_pages() {
+    let fake = Fake::new(vec![tab("a", "sample.pdf", "before")]);
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    for name in ["evb_read_document_pages", "evb_search_document"] {
+        let call = |mut input: Value| {
+            if name == "evb_search_document" {
+                input["query"] = "page".into();
+            }
+            tool(&cx, name, input)
+        };
+        for input in [
+            json!({"pages":[]}),
+            json!({"pages":[0,2.9,999]}),
+            json!({"pages":[1,2.9]}),
+            json!({"pages":[1,5]}),
+            json!({"startPage":0}),
+            json!({"endPage":2.5}),
+            json!({"startPage":3,"endPage":2}),
+        ] {
+            let result = call(input);
+            assert_eq!(result["isError"], true, "{name} {result}");
+            assert!(result["structuredContent"].get("pages").is_none());
+            assert!(result["structuredContent"].get("results").is_none());
+        }
+        let default = call(json!({}));
+        if name == "evb_search_document" {
+            assert_eq!(default["structuredContent"]["totalAvailableResults"], 4);
+        } else {
+            assert_eq!(default["structuredContent"]["returnedPageCount"], 1);
+        }
+    }
+}
+
+#[test]
+fn external_aliases_must_agree_before_changing_the_document() {
+    for input in [
+        json!({"text":"ffi","page":1,"pageNumber":2}),
+        json!({"text":"ffi","markup":"underline","tool":"highlight"}),
+        json!({"text":"ffi","matchCase":false,"caseSensitive":true}),
+        json!({"text":"ffi","selectionText":"office"}),
+        json!({"text":"ffi","markup":"underline","kind":"highlight"}),
+    ] {
+        refused_markup(input, "conflicts");
+    }
+    let fake = Fake::new(vec![tab("a", "one.pdf", "r1"), tab("b", "two.pdf", "r2")]);
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    let before = fake.view.lock().unwrap().clone();
+    for call in [
+        json!({"id":"view.go_to_page","tabId":"a","input":{"tabId":"b","page":2}}),
+        json!({"id":"annotation.update_note","input":{"id":"n","note":"a","noteText":"b"}}),
+    ] {
+        let result = tool(&cx, "evb_run_action", call);
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(*fake.view.lock().unwrap(), before);
+        assert!(fake.applied.lock().unwrap().is_empty());
+    }
+    for call in [
+        json!({"id":"view.go_to_page","tabId":"a","input":{"tabId":"a","page":2}}),
+        json!({"id":"annotation.mark_text","input":{"selectionText":"ffi","page":1,"pageNumber":1.0,"tool":"highlight","kind":"highlight","caseSensitive":true,"matchCase":true}}),
+        json!({"id":"annotation.update_note","input":{"id":"n","note":"a","noteText":"a"}}),
+        json!({"id":"annotation.create_shape","input":{"kind":"line","x":0.2,"y":0.3}}),
+    ] {
+        validate_tool("evb_run_action", &call).unwrap();
+    }
+}
