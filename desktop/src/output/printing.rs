@@ -86,6 +86,7 @@ pub(crate) fn remap_warnings(data: &Value, selected_pages: &[u32]) -> Vec<Warnin
 }
 
 pub struct Prepared {
+    layout: bool,
     pdf: Pdf,
     title: PathBuf,
     pub sheets: u32,
@@ -97,6 +98,7 @@ impl Prepared {
     #[cfg(test)]
     pub(crate) fn for_test(omitted: u32, warnings: Vec<Warning>) -> Self {
         Self {
+            layout: false,
             pdf: Pdf::Test(PathBuf::from("test.pdf")),
             title: PathBuf::from("test.pdf"),
             sheets: 1,
@@ -125,8 +127,8 @@ impl Prepared {
             self.pdf.path(),
             self.title,
             printer,
-            #[cfg(windows)]
             self.sheets,
+            self.layout,
             #[cfg(any(target_os = "linux", windows))]
             stop,
             #[cfg(any(target_os = "linux", windows))]
@@ -150,14 +152,6 @@ impl Print {
         format!("{layout} {orientation}")
     }
 
-    pub fn sheets(self, pages: u32) -> u32 {
-        match self.layout {
-            ViewMode::Single => pages,
-            ViewMode::Facing => pages.div_ceil(2),
-            ViewMode::FacingFirstSingle => 1 + pages / 2,
-        }
-    }
-
     pub fn prepare(
         self,
         source: &Source,
@@ -165,40 +159,62 @@ impl Print {
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<Prepared, Error> {
-        if !valid_pages(&pages, source.total) {
+        let export = Export {
+            format: Format::Pdf,
+            pages,
+            conversion: Conversion::Original,
+            bookmarks: false,
+        };
+        let pdf = export.selected_pdf(source, stop, progress)?;
+        pdf.compose(source, &export.pages, self.payload().into(), stop, progress)
+            .map(|(prepared, _)| prepared)
+    }
+}
+
+impl Export {
+    /// Resolve the original ordinals once. Subsequent layout always sees local pages.
+    fn selected_pdf(
+        &self,
+        source: &Source,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<Pdf, Error> {
+        if !valid_pages(&self.pages, source.total) {
             return Err(Error::new("pages", "Invalid print selection"));
         }
-        let selected_pages = pages.clone();
-        let count = pages.len() as u32;
         let snapshot = source.snapshot(stop)?;
-        let pdf = if source.components.is_some() {
-            let export = Export {
-                format: Format::Pdf,
-                pages,
-                conversion: Conversion::Original,
-                bookmarks: false,
-            };
-            let job = export.job(Format::Pdf, true, &snapshot.components);
-            let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
-            if report["pageCount"] != count {
-                return Err(Error::new("pages", "Incomplete DjVu print selection"));
-            }
-            Pdf::Generated(output)
-        } else if count != source.total {
-            let job = json!({"kind":"pdf-operation","options":{"operation":"extractPages","pages":pages}});
-            let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
-            if report["pageCount"] != count {
-                return Err(Error::new("pages", "Incomplete PDF print selection"));
-            }
-            Pdf::Generated(output)
+        let job = if source.components.is_some() {
+            self.job(Format::Pdf, true, &snapshot.components)
+        } else if self.pages.len() != source.total as usize {
+            json!({"kind":"pdf-operation","options":{"operation":"extractPages","pages":self.pages}})
         } else {
-            Pdf::Original(snapshot)
+            return Ok(Pdf::Original(snapshot));
         };
-        let sheets = self.sheets(count);
-        let job = json!({"kind":"pdf-operation","options":{"operation":"printLayoutFile","payload":self.payload()}});
+        let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
+        if report["pageCount"] != self.pages.len() {
+            return Err(Error::new("pages", "Incomplete PDF selection"));
+        }
+        Ok(Pdf::Generated(output))
+    }
+}
+
+type SheetPreview = (engine::PreviewSheet, image::RgbaImage);
+
+impl Pdf {
+    fn compose(
+        self,
+        source: &Source,
+        selected_pages: &[u32],
+        payload: Value,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<(Prepared, Option<SheetPreview>), Error> {
+        let count = selected_pages.len() as u32;
+        let allow_original = payload == "single auto";
+        let job = json!({"kind":"pdf-operation","options":{"operation":"printLayoutFile","payload":payload}});
         let (output, report) = process(
             source.owner,
-            vec![pdf.path().to_owned()],
+            vec![self.path().to_owned()],
             job,
             stop,
             progress,
@@ -209,61 +225,49 @@ impl Print {
             .as_u64()
             .and_then(|v| u32::try_from(v).ok())
             .ok_or_else(invalid)?;
-        let warnings = remap_warnings(&report["data"], &selected_pages);
-        if report["pageCount"] != sheets {
-            return Err(invalid());
-        }
+        let warnings = remap_warnings(&report["data"], selected_pages);
         let pdf = match output {
             Some(file) if report["bytes"] == fs::metadata(&file.path)?.len() => {
                 Pdf::Generated(file)
             }
-            None if self == Self::default() && report["bytes"] == 0 => pdf,
+            None if allow_original && report["bytes"] == 0 => self,
             _ => return Err(invalid()),
         };
-        let sizes = engine::read_page_sizes(pdf.path())?;
-        if sizes.page_count != sheets
-            || sizes.pages.len() != sheets as usize
-            || sizes.pages.iter().enumerate().any(|(i, p)| {
-                p.page_number != i as u32 + 1
-                    || ![p.width_points, p.height_points, p.user_unit]
-                        .iter()
-                        .all(|v| v.is_finite() && *v > 0.)
-            })
-        {
-            return Err(invalid());
-        }
+        let sizes = engine::read_page_sizes_cancellable(pdf.path(), &|| stop.stopped())?;
+        let (sheets, preview) = engine::layout_result(&report, &sizes, count, &payload)?;
+        let preview = if let Some(sheet) = preview {
+            let raster = crate::pilot_edit::optimize::render_preview(
+                pdf.path(),
+                1,
+                &sizes.pages[0],
+                &|| stop.stopped(),
+            )?;
+            if raster.partial {
+                return Err(Error::new("preview", "Incomplete page picture"));
+            }
+            Some((sheet, raster.image))
+        } else {
+            None
+        };
         snapshot::check(stop)?;
         progress(count, count);
-        Ok(Prepared {
-            pdf,
-            title: source.destination.clone(),
-            sheets,
-            omitted,
-            warnings,
-        })
+        Ok((
+            Prepared {
+                layout: payload.is_object(),
+                pdf,
+                title: source.destination.clone(),
+                sheets,
+                omitted,
+                warnings,
+            },
+            preview,
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_selected_physical_page_has_one_slot_in_the_expected_spreads() {
-        for (layout, counts) in [
-            (ViewMode::Single, [1, 2, 3, 4, 5, 6]),
-            (ViewMode::Facing, [1, 1, 2, 2, 3, 3]),
-            (ViewMode::FacingFirstSingle, [1, 2, 2, 3, 3, 4]),
-        ] {
-            let print = Print {
-                layout,
-                ..Print::default()
-            };
-            for (i, expected) in counts.into_iter().enumerate() {
-                assert_eq!(print.sheets(i as u32 + 1), expected);
-            }
-        }
-    }
 
     #[test]
     fn print_warnings_remap_subset_indices_to_original_physical_pages() {
@@ -290,6 +294,43 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn preview_pixels_match_the_written_spread() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let source = super::super::tests::fixture_source(&root, "release/packaged-core-smoke.pdf");
+        let before = fs::read(&source.destination).unwrap();
+        let stop = Stop::default();
+        let compose = |payload| {
+            Pdf::Original(source.snapshot(&stop).unwrap())
+                .compose(&source, &[1, 2], payload, &stop, &mut |_, _| {})
+                .unwrap()
+        };
+        let mut plan = json!({"choice":"all","viewMode":"facing","direction":"rtl","orientation":"auto","target":"natural"});
+        let (book, _) = compose(plan.clone());
+        plan["renderPreview"] = true.into();
+        plan["previewPage"] = 1.into();
+        let (_, preview) = compose(plan);
+        let (sheet, image) = preview.unwrap();
+        assert_eq!(
+            sheet.placements.iter().map(|p| p.page).collect::<Vec<_>>(),
+            [2, 1]
+        );
+        let sizes = engine::read_page_sizes(book.pdf.path()).unwrap();
+        let rendered = crate::pilot_edit::optimize::render_preview(
+            book.pdf.path(),
+            1,
+            &sizes.pages[0],
+            &|| false,
+        )
+        .unwrap();
+        assert!(!rendered.partial);
+        assert!(image.pixels().any(|p| p.0[0] < 180));
+        assert!(rendered.image == image);
+        assert_eq!(fs::read(&source.destination).unwrap(), before);
     }
 
     #[test]

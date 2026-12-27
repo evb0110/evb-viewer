@@ -831,6 +831,79 @@ fn parse_page_sizes_reply(reader: impl BufRead) -> Result<PageSizes, Error> {
     validate_page_sizes(report.data)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PreviewSheet {
+    pub number: u32,
+    pub output_count: u32,
+    pub width: f64,
+    pub height: f64,
+    pub placements: Vec<Placement>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Placement {
+    pub page: u32,
+    matrix: [f64; 6],
+    form_matrix: [f64; 6],
+}
+
+/// The engine owns grouping. Verify the report against the reopened file, including
+/// the distinction between a one-page preview and the whole output.
+pub(crate) fn layout_result(
+    report: &Value,
+    sizes: &PageSizes,
+    sources: u32,
+    payload: &Value,
+) -> Result<(u32, Option<PreviewSheet>), Error> {
+    let invalid = || Error::new("protocol", "Incomplete print layout");
+    let count = sizes.page_count;
+    if count == 0 || count > sources || report["pageCount"] != count {
+        return Err(invalid());
+    }
+    let preview = &report["data"]["preview"];
+    if payload["renderPreview"] != true {
+        if !preview.is_null()
+            || (payload.as_str().is_some_and(|s| s.starts_with("single ")) && count != sources)
+        {
+            return Err(invalid());
+        }
+        return Ok((count, None));
+    }
+    let sheet: PreviewSheet = serde_json::from_value(preview.clone()).map_err(|_| invalid())?;
+    let [page] = sizes.pages.as_slice() else {
+        return Err(invalid());
+    };
+    if sheet.number == 0
+        || sheet.number > sheet.output_count
+        || sheet.output_count > sources
+        || payload["previewPage"] != sheet.number
+        || !(1..=2).contains(&sheet.placements.len())
+        || ![
+            (sheet.width, page.width_points),
+            (sheet.height, page.height_points),
+        ]
+        .iter()
+        .all(|(a, b)| *a > 0. && (a - b).abs() < 0.01)
+        || sheet.placements.iter().any(|p| {
+            !(1..=sources).contains(&p.page)
+                || !p.matrix.iter().chain(&p.form_matrix).all(|v| v.is_finite())
+        })
+        || sheet.placements.windows(2).any(|p| {
+            let (left, right) = (p[0].page, p[1].page);
+            if payload["direction"] == "rtl" {
+                left <= right
+            } else {
+                left >= right
+            }
+        })
+    {
+        return Err(invalid());
+    }
+    Ok((count, Some(sheet)))
+}
+
 /// Checks a `readPageSizes` report once, where it is read.
 fn validate_page_sizes(mut sizes: PageSizes) -> Result<PageSizes, Error> {
     let numbered = sizes
@@ -1740,6 +1813,34 @@ mod tests {
             NOLDEKE.replace(r#""pageNumber":2,"#, r#""pageNumber":2,"futureFlag":true,"#);
         let sizes_unknown = parse_page_sizes_reply(with_unknown.as_bytes()).unwrap();
         assert_eq!(sizes_unknown, sizes);
+    }
+
+    #[test]
+    fn layout_preview_transport_distinguishes_file_and_book_counts() {
+        let mut sizes = parse_page_sizes_reply(NOLDEKE.as_bytes()).unwrap();
+        sizes.pages.truncate(1);
+        sizes.page_count = 1;
+        let payload = json!({"renderPreview":true,"previewPage":2});
+        let slot = json!({"page":2,"matrix":[1,0,0,1,0,0],"formMatrix":[1,0,0,1,0,0]});
+        let report = json!({"pageCount":1,"data":{"preview":{"number":2,"outputCount":3,
+            "width":sizes.pages[0].width_points,"height":sizes.pages[0].height_points,"placements":[slot]}}});
+        assert_eq!(
+            layout_result(&report, &sizes, 4, &payload)
+                .unwrap()
+                .1
+                .unwrap()
+                .output_count,
+            3
+        );
+        for (key, value) in [("width", 0), ("number", 1), ("outputCount", 5)] {
+            let mut bad = report.clone();
+            bad["data"]["preview"][key] = value.into();
+            assert!(layout_result(&bad, &sizes, 4, &payload).is_err());
+        }
+        let mut bad = report.clone();
+        bad["data"]["preview"]["placements"][0]["page"] = 5.into();
+        assert!(layout_result(&bad, &sizes, 4, &payload).is_err());
+        assert!(layout_result(&report, &sizes, 4, &json!("single auto")).is_err());
     }
 
     #[test]

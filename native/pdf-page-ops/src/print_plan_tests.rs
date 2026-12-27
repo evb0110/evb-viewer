@@ -245,3 +245,61 @@ fn reduced_pair_retains_preview_precision() {
         assert!((a - b).abs() < 1e-10);
     }
 }
+
+#[test]
+fn rendered_preview_writes_only_the_resolved_group() {
+    let marked = || {
+        let mut doc = mixed();
+        let id = doc.get_pages()[&7];
+        let ap = doc.add_object(Stream::new(
+            dictionary! {"BBox"=>vec![0.into(),0.into(),50.into(),50.into()]},
+            b"1 0 0 rg 0 0 50 50 re f".to_vec(),
+        ));
+        let mark=doc.add_object(dictionary!{"Subtype"=>"FreeText","F"=>36,"Rect"=>vec![20.into(),40.into(),70.into(),90.into()],"AP"=>dictionary!{"N"=>ap}});
+        doc.get_dictionary_mut(id)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(mark)]);
+        doc
+    };
+
+    let mut plan = request();
+    let (_, _, full) = output(marked(), &plan.to_string());
+    let full = full.unwrap();
+    plan["renderPreview"] = true.into();
+    for number in [1, 2, 3] {
+        plan["previewPage"] = number.into();
+        let (count, data, preview) = output(marked(), &plan.to_string());
+        let preview = preview.unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(data["preview"]["outputCount"], 3);
+        assert_eq!(data["preview"]["number"], number);
+        assert_eq!(
+            sheet_sizes(&preview),
+            [sheet_sizes(&full)[number as usize - 1]]
+        );
+        assert_eq!(contents(&preview, 1), contents(&full, number));
+        if number == 2 {
+            assert_eq!(contents(&preview, 1).matches(" Do").count(), 3);
+            assert_eq!(data["preview"]["placements"][0]["page"], 7);
+            assert_eq!(data["preview"]["placements"][1]["page"], 5);
+        }
+    }
+}
+
+#[test]
+fn legacy_counts_agree_with_written_pages() {
+    for (mode, counts) in [
+        ("single", [1, 2, 3, 4, 5, 6]),
+        ("facing", [1, 1, 2, 2, 3, 3]),
+        ("facing-first-single", [1, 2, 2, 3, 3, 4]),
+    ] {
+        for (index, expected) in counts.into_iter().enumerate() {
+            let (count, _, doc) = output(
+                page_document(&vec![(letter(), 0); index + 1]),
+                &format!("{mode} portrait"),
+            );
+            assert_eq!(count, expected);
+            assert_eq!(doc.unwrap().get_pages().len(), expected as usize);
+        }
+    }
+}
