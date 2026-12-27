@@ -522,11 +522,10 @@ fn detect_content_at_analysis_scale(
                 || (rect.height() * 2 >= h
                     && (rect.left < w.div_ceil(40) || rect.right + w.div_ceil(40) >= w));
             if !spot && !frame {
-                detached.push(rect);
+                detached.push((rect, component.label, component.area));
             }
         }
     }
-    drop(rail_map);
     let mut artifact_free_binary = binary.subtract(crop_artifacts.as_ref().unwrap_or(&borders));
     if let Some(qualification) = early_picture_qualification.as_ref() {
         artifact_free_binary = artifact_free_binary.or(&qualification.structured_text);
@@ -679,6 +678,17 @@ fn detect_content_at_analysis_scale(
         matches!(purpose, ContentAnalysisPurpose::Crop { .. })
             && calibration.tells_print_from_dust(),
     );
+    // An edge block can surround an unrelated glyph. Only its actual
+    // foreground pixels can claim a source component.
+    if !clustered.crop_artifact_footprints.is_empty() {
+        let edge_ink = map.retain(|c| {
+            clustered.fragmented_edge_continuations[clustered.component_blocks[c.label as usize]]
+                != 0
+        });
+        let counts = rail_map.mask_counts_by_component(&edge_ink);
+        detached.retain(|&(_, label, area)| counts[label as usize] < area);
+    }
+    drop(rail_map);
     let mut retained = clustered.retained;
     let all_candidates_retained = clustered.all_candidates_retained;
     let (mut blocks, mut component_blocks, reused_image, reused_text) = if all_candidates_retained {
@@ -881,13 +891,8 @@ fn detect_content_at_analysis_scale(
         );
         let conserved = detached
             .into_iter()
-            .filter(|mark| {
-                clamp_bounds_inside(*mark, shipped).is_none()
-                    && !clustered
-                        .crop_artifact_footprints
-                        .iter()
-                        .any(|&(edge, _)| clamp_bounds_inside(*mark, edge).is_some())
-            })
+            .map(|(mark, _, _)| mark)
+            .filter(|&mark| clamp_bounds_inside(mark, shipped) != Some(mark))
             .fold(shipped, PixelBounds::union);
         bounds = Some(conserved);
         (voting != conserved).then_some(voting)
@@ -1487,6 +1492,7 @@ fn cluster_content_blocks(
     ClusteredContent {
         retained,
         crop_artifact_footprints,
+        fragmented_edge_continuations,
         all_candidates_retained,
         blocks,
         component_blocks,
@@ -1889,6 +1895,7 @@ fn loose_marks(map: &ComponentMap, print: &PagePrint, calibration: PageCalibrati
 struct ClusteredContent {
     retained: Vec<bool>,
     crop_artifact_footprints: Vec<(PixelBounds, u8)>,
+    fragmented_edge_continuations: Vec<u8>,
     all_candidates_retained: bool,
     blocks: Vec<BlockStats>,
     component_blocks: Vec<usize>,
@@ -6129,6 +6136,14 @@ mod tests {
         }
         let head = crop_of(&two_column_page(&one(616, 40)));
         assert!(head.y <= 40.0, "{head:?}");
+    }
+
+    #[test]
+    fn marginal_numeral_overlapping_one_row_of_the_body_is_kept_whole() {
+        let top = crop_of(&two_column_page(&[])).y as usize;
+        // A narrow "1" in the column gap. Only its last row is inside the box.
+        let page = two_column_page(&[(618, top - 11, 3, 1), (620, top - 11, 1, 12)]);
+        assert!(crop_of(&page).y <= (top - 11) as f64);
     }
 
     #[test]
