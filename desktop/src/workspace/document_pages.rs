@@ -287,6 +287,9 @@ impl SharedDocument {
         (stop, on_progress): (Stop, impl FnMut(PageProgress) + Send + 'static),
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<Paged, Error>>, Error> {
+        if crate::application::update::sealed(cx) {
+            return Err(Error::new("busy", "updates.restartingStatus"));
+        }
         self.current(generation)?;
         if let Some(key) = self.pages_blocked() {
             return Err(Error::new("busy", key));
@@ -392,6 +395,9 @@ impl SharedDocument {
         agent: Option<Commit>,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<(), Error>>, Error> {
+        if crate::application::update::sealed(cx) {
+            return Err(Error::new("busy", "updates.restartingStatus"));
+        }
         let held = self.saving || self.paging || self.correcting || self.ocr.applying();
         let removed = self.agent_removed_after_step(&ticket, agent.is_some());
         let Some(edits) = self

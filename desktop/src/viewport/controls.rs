@@ -593,6 +593,7 @@ impl Viewer {
             || self.controls.closing.is_some()
             || self.editor.busy()
             || self.has_unsaved_note(cx)
+            || self.is_changing()
             || self.exporting()
             || self.converting()
             || self.combine_running()
@@ -641,6 +642,23 @@ impl Viewer {
         if let Some(focused) = focused {
             window.focus(&focused, cx);
         }
+    }
+
+    /// Whether a document-changing gesture is currently under way in this view
+    /// that update preservation must wait for.
+    pub(crate) fn is_changing(&self) -> bool {
+        self.editor.annotation_button().is_some()
+            || self.scan_dragging()
+            || self.rail.dropping_slot().is_some()
+            || self
+                .tab
+                .sidebar
+                .as_ref()
+                .is_some_and(|sidebar| sidebar.outline.is_dragging())
+    }
+
+    pub(crate) fn cancel_rail_drag(&mut self) {
+        self.rail.cancel_drag();
     }
 
     /// Dismisses an update-restart confirmation dialog when the restart is
@@ -2193,6 +2211,17 @@ impl Viewer {
     /// an input method still composes: nobody can finish it.
     pub(crate) fn keep_typed_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_rename(window, cx);
+        self.commit_inline_editors(window, cx);
+    }
+
+    /// Commits inline editors for update-restart preparation, keeping an unfocused composing
+    /// bookmark rename before drafts are written and proved.
+    pub(crate) fn commit_inline_editors_for_restart(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep_unfocused_composing_rename(window, cx);
         self.commit_inline_editors(window, cx);
     }
 

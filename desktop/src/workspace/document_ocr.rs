@@ -25,6 +25,9 @@ impl SharedDocument {
         pages: Pages,
         cx: &mut Context<Self>,
     ) -> Result<Arc<Run>, &'static str> {
+        if crate::application::update::sealed(cx) {
+            return Err("updates.restartingStatus");
+        }
         if self.ocr.active() {
             return Err("errors.ocr.alreadyRunning");
         }
@@ -194,7 +197,12 @@ impl SharedDocument {
         correction: serde_json::Value,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Task<Result<(), String>>> {
-        if self.saving || self.correcting || self.paging || self.ocr.active() {
+        if crate::application::update::sealed(cx)
+            || self.saving
+            || self.correcting
+            || self.paging
+            || self.ocr.active()
+        {
             return None;
         }
         let mut edits = self.edits.clone()?;

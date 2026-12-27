@@ -1134,7 +1134,10 @@ impl Viewer {
     /// Locked by an Apply, a Save or other job, or a view still reopening.
     pub(super) fn review_held(&self, cx: &App) -> bool {
         self.review.open
-            && (self.review.applying || self.review_view_stale(cx) || self.tab_busy_active(cx))
+            && (crate::application::update::sealed(cx)
+                || self.review.applying
+                || self.review_view_stale(cx)
+                || self.tab_busy_active(cx))
     }
 
     fn review_locked(&self, cx: &App) -> bool {

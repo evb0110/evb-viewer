@@ -501,3 +501,122 @@ fn save_log_leaves_the_protected_save_question_and_quit_can_be_cancelled(cx: &mu
     case.cx.run_until_parked();
     assert!(!case.cx.read(is_quitting));
 }
+
+/// While an update handoff seals editing, the MCP bridge refuses every mutating command and Save
+/// with an honest error, keeps passive reads working, and late commit refusals never report
+/// `"updated": true`.
+#[gpui::test]
+fn mcp_refuses_mutations_and_save_while_sealed_allows_reads_and_never_reports_updated(
+    cx: &mut TestAppContext,
+) {
+    use crate::application::update::{StateSummary, test_support};
+
+    let mut case = open("seal-mcp-bridge", cx);
+    case.annotate("Before seal");
+    case.cx.update(|_, cx| {
+        case.shared.update(cx, |document, cx| {
+            let mut edits = document.edits.clone().unwrap();
+            edits.import_metadata(crate::history::metadata::Metadata {
+                opening: Some(crate::history::metadata::Opening(None)),
+                ..crate::history::metadata::Metadata::default()
+            });
+            document.set_edits("assistant", edits, cx);
+        });
+    });
+    case.cx.run_until_parked();
+
+    let note_id = case.cx.read(|cx| {
+        case.shared
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .next()
+            .unwrap()
+            .identity
+            .id
+            .clone()
+    });
+
+    case.cx.update(|_, cx| {
+        test_support::install_mock(
+            StateSummary::Rechecking {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+    });
+
+    // 1. Bridge refuses Save while sealed.
+    let mut save = case.save();
+    let save_err = case.answer(&mut save).unwrap_err();
+    assert!(
+        save_err.message.contains("restarting"),
+        "expected restarting refusal, got: {}",
+        save_err.message
+    );
+    assert!(case.dirty(), "sealed Save must not write");
+
+    // 2. Bridge refuses mutating actions while sealed.
+    let mut mutate = case.call(
+        Command::Action {
+            tab_id: None,
+            id: "annotation.update_note".into(),
+            input: serde_json::json!({ "annotationId": note_id, "text": "Blocked" }),
+            dry_run: false,
+            scoped: false,
+            edits: true,
+        },
+        Turn::default(),
+    );
+    let mutate_err = case.answer(&mut mutate).unwrap_err();
+    assert!(
+        mutate_err.message.contains("restarting"),
+        "expected restarting refusal, got: {}",
+        mutate_err.message
+    );
+
+    // 3. Bridge keeps passive reads working while sealed.
+    let mut read = case.call(
+        Command::Action {
+            tab_id: None,
+            id: "annotation.list".into(),
+            input: serde_json::json!({}),
+            dry_run: false,
+            scoped: false,
+            edits: false,
+        },
+        Turn::default(),
+    );
+    let listed = case.answer(&mut read).expect("passive read must succeed");
+    assert!(listed.result.is_object());
+
+    // 4. Late commit refusals inside agent_action never answer `"updated": true`.
+    let update_args: serde_json::Map<String, serde_json::Value> = serde_json::from_value(
+        serde_json::json!({ "annotationId": note_id, "text": "Late blocked" }),
+    )
+    .unwrap();
+    let meta_args: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(serde_json::json!({ "page": 2 })).unwrap();
+    let (note_res, meta_res) = case.viewer.update_in(case.cx, |viewer, window, cx| {
+        (
+            viewer.agent_action("annotation.update_note", &update_args, false, window, cx),
+            viewer.agent_action("document.set_opening_page", &meta_args, false, window, cx),
+        )
+    });
+    let note_err = note_res
+        .err()
+        .expect("late refused annotation.update_note must return Err, never updated=true");
+    assert!(
+        note_err.contains("restarting"),
+        "expected restarting refusal from agent_edit, got: {note_err}"
+    );
+    let meta_err = meta_res
+        .err()
+        .expect("late refused document.set_opening_page must return Err, never updated=true");
+    assert!(
+        meta_err.contains("restarting"),
+        "expected restarting refusal from agent_set_metadata, got: {meta_err}"
+    );
+}

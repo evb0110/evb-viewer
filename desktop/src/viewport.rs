@@ -1183,6 +1183,7 @@ impl Viewer {
             self.health.clear_rest_watch();
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
+            self.rail.cancel_drag();
             let _ = self.scan.clear_caches();
         }
         if visible && !self.rested {
@@ -5877,6 +5878,7 @@ impl Viewer {
         } else {
             self.finish_image(true, cx);
         }
+        self.rail.cancel_drag();
         self.close_menu(window, cx);
     }
 

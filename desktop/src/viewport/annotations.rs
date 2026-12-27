@@ -937,8 +937,10 @@ impl Viewer {
             Ok(true) => {
                 let generation = edits.generation();
                 let can_undo = edits.can_undo();
+                if !self.commit_edits(edits, cx) {
+                    return;
+                }
                 self.editor.select(None);
-                self.commit_edits(edits, cx);
                 if can_undo {
                     self.record_annotation_removed(generation);
                 }
