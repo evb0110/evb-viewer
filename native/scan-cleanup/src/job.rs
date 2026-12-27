@@ -17,7 +17,7 @@ use evb_native_support::{
     batch::{decoded_batch_budget, run_ordered_stream, BatchOutput, BatchStep},
     bounded_io::deserialize_json_slice,
     job::Host,
-    NativeError, NativeErrorCode, NativeErrorEnvelope,
+    page_error, NativeError, NativeErrorCode, NativeErrorEnvelope,
 };
 use scan_primitives::parallel::{prelude::*, ThreadPool, ThreadPoolBuilder};
 use scan_primitives::GrayImage;
@@ -143,7 +143,8 @@ pub fn analyze<R: Send>(
                         } else {
                             &page.options
                         };
-                        validate_page_options(options, page.index, false)?;
+                        validate_page_options(options, page.index, false)
+                            .map_err(|error| page_error(page.index + 1, error.into()))?;
                         let key = format!(
                             "analysis-{}-{}-{}-{}",
                             canvas.is_some(),
@@ -189,7 +190,7 @@ pub fn analyze<R: Send>(
                                     job,
                                     metadata: None,
                                 })),
-                                Err(error) => Err(error),
+                                Err(error) => Err(page_error(page.index + 1, error).into()),
                             }
                         }
                     },
@@ -197,6 +198,7 @@ pub fn analyze<R: Send>(
                         if cancel_ref.load(std::sync::atomic::Ordering::Relaxed) {
                             return Err(crate::engine::cancellation_error());
                         }
+                        let page = &pages[work.page_index];
                         let input = match pixels(work.input) {
                             Ok(input) => input,
                             Err(_) if work.alternate => {
@@ -206,18 +208,14 @@ pub fn analyze<R: Send>(
                                     metadata: None,
                                 });
                             }
-                            Err(error) => return Err(sendable(error)),
+                            Err(error) => return Err(page_error(page.index + 1, error)),
                         };
-                        let page = &pages[work.page_index];
                         let options = if work.alternate {
                             &page
                                 .alternate
                                 .as_ref()
                                 .ok_or_else(|| {
-                                    NativeError::new(
-                                        NativeErrorCode::NativeFailure,
-                                        "Missing alternate view",
-                                    )
+                                    page_error(page.index + 1, "Missing alternate view".into())
                                 })?
                                 .options
                         } else {
@@ -239,7 +237,7 @@ pub fn analyze<R: Send>(
                             true,
                             cancel_ref,
                         )
-                        .map_err(sendable)?;
+                        .map_err(|error| page_error(page.index + 1, error))?;
                         Ok(WorkedItem {
                             job: work.job,
                             checkpoint_key: Some(work.key),

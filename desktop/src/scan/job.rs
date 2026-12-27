@@ -234,6 +234,8 @@ pub struct PageRecord {
     pub decision_basis: Option<String>,
     pub text_axis_sideways: bool,
     pub suggested_keep_half: Option<SuggestedKeepHalf>,
+    /// True when detection selected MediaBox over CropBox (`alternateView`).
+    pub alternate_view: bool,
 }
 
 impl PageRecord {
@@ -291,6 +293,7 @@ impl PageRecord {
             decision_basis: value["layoutDecisionBasis"].as_str().map(str::to_owned),
             text_axis_sideways: value["textAxis"]["sideways"].as_bool().unwrap_or(false),
             suggested_keep_half,
+            alternate_view: value["alternateView"] == true,
         })
     }
 
@@ -1065,6 +1068,10 @@ pub struct Summary {
     #[serde(default)]
     pub source_text_omission: Option<Omission>,
     #[serde(default)]
+    pub annotations_outside_crop: Option<Omission>,
+    #[serde(default)]
+    pub flattening_skipped: Option<Omission>,
+    #[serde(default)]
     pub accessibility_tags_removed: Option<bool>,
     #[serde(default)]
     pub source_layers_reconstructed: Option<bool>,
@@ -1073,12 +1080,13 @@ pub struct Summary {
 }
 
 impl Summary {
-    /// Whether the cleaned output lost source content (source text, accessibility tags, or compact
-    /// layers) and therefore warrants a warning-level completion notice (PR-S15).
+    /// Whether the cleaned output lost source content (source text, annotations, accessibility tags,
+    /// or compact layers) and therefore warrants a warning-level completion notice (PR-S15).
     pub fn lost_source_content(&self) -> bool {
-        self.source_text_omission
-            .as_ref()
-            .is_some_and(|o| o.count > 0)
+        [&self.source_text_omission, &self.annotations_outside_crop]
+            .into_iter()
+            .flatten()
+            .any(|o| o.count > 0)
             || self.accessibility_tags_removed == Some(true)
             || self.source_layers_reconstructed == Some(true)
     }
@@ -1426,6 +1434,11 @@ mod tests {
                 cutter_ratio: 0.52
             })
         );
+
+        let mut alt = value.clone();
+        alt["alternateView"] = json!(true);
+        assert!(!record.alternate_view);
+        assert!(PageRecord::read(&alt, 3).unwrap().alternate_view);
 
         let review_json = json!({
             "settled": true,

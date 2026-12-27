@@ -217,16 +217,17 @@ pub(super) struct Key {
 }
 
 /// Cache key for the unturned raw original raster (R2.4, R24.1): binds the cached image to the
-/// exact file edition (`generation`, `input`, `file_revision`), page, effective sampling policy
-/// (`high_dpi`), and detection records identity (`alternateView`).
+/// exact file edition (`generation`, `input`, `file_revision`), page, page view
+/// (`alternate_view`), and effective sampling policy (`high_dpi`) — every input `preview_raw`
+/// reads.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct RawKey {
     pub(super) generation: u64,
     pub(super) input: std::path::PathBuf,
     pub(super) file_revision: Option<String>,
     pub(super) page: u32,
+    pub(super) alternate_view: bool,
     pub(super) high_dpi: bool,
-    pub(super) records: usize,
 }
 
 pub(super) type TurnedOriginals = Vec<(u16, Arc<RenderImage>)>;
@@ -576,7 +577,7 @@ impl Workspace {
         self.preview_ui
             .loading_original
             .as_ref()
-            .is_some_and(|(.., held)| Arc::ptr_eq(held, image))
+            .is_some_and(|held| Arc::ptr_eq(&held.image, image))
     }
 
     pub(super) fn shown_rendered(&self) -> Option<&Arc<Rendered>> {
@@ -1407,7 +1408,7 @@ impl Viewer {
             .to_owned();
         let unsaved = document.dirty();
         let line = summary_text(summary, unsaved, strings);
-        let warning = summary.lost_source_content();
+        let warning = summary.lost_source_content() || summary.flattening_skipped.is_some();
         let save_viewer = viewer.downgrade();
         let mut item = ToastItem::new(
             format!("scan-summary-{}", shared.entity_id()),
@@ -1625,7 +1626,8 @@ impl Viewer {
 }
 
 /// What a finished cleanup says (`scanCleanupRunCoordinator.ts` `handleTerminalState`): pages in and out,
-/// what was split, discarded, skipped or left out, and the source pages whose text was not kept.
+/// what was split, discarded, skipped or left out, and the source pages whose text or annotations were
+/// not kept.
 fn summary_text(
     summary: &Summary,
     unsaved: bool,
@@ -1660,11 +1662,20 @@ fn summary_text(
             lines.push(strings.count(key, count as usize));
         }
     }
-    if let Some(omission) = summary
-        .source_text_omission
-        .as_ref()
-        .filter(|o| o.count > 0)
-    {
+    for (key, omission) in [
+        (
+            "scanCleanup.sourceTextOmitted",
+            &summary.source_text_omission,
+        ),
+        (
+            "scanCleanup.annotationsOutsideCrop",
+            &summary.annotations_outside_crop,
+        ),
+        ("scanCleanup.flatteningSkipped", &summary.flattening_skipped),
+    ] {
+        let Some(omission) = omission.as_ref().filter(|o| o.count > 0) else {
+            continue;
+        };
         let listed = omission
             .pages
             .iter()
@@ -1686,7 +1697,7 @@ fn summary_text(
             listed
         };
         lines.push(fill(
-            strings.text("scanCleanup.sourceTextOmitted"),
+            strings.text(key),
             &[("count", omission.count.to_string()), ("pages", pages)],
         ));
     }
@@ -1810,6 +1821,36 @@ mod tests {
             line.contains(strings.text("scanCleanup.accessibilityTagsRemoved")),
             "expected accessibility tags notice in: {line}"
         );
+        assert!(summary.lost_source_content());
+    }
+
+    #[test]
+    fn summary_names_pages_kept_flat_to_preserve_annotations() {
+        let strings = crate::shell::catalog::Strings::new(0);
+        let summary: Summary = serde_json::from_value(serde_json::json!({
+            "inputPages":6,"outputPages":6,"spreadsSplit":0,"offcutsDiscarded":0,
+            "excludedPages":0,"blankPagesSkipped":0,
+            "flatteningSkipped":{"count":4,"pages":[2,3,4,5]}
+        }))
+        .unwrap();
+        let line = summary_text(&summary, false, &strings);
+        assert_eq!(line.matches("2, 3, 4, 5").count(), 1, "{line}");
+        assert!(line.contains("annotations"), "{line}");
+        assert!(!summary.lost_source_content());
+    }
+
+    #[test]
+    fn summary_text_names_pages_with_annotations_outside_the_crop() {
+        let strings = crate::shell::catalog::Strings::new(0);
+        let summary = Summary {
+            annotations_outside_crop: Some(crate::scan::job::Omission {
+                count: 2,
+                pages: vec![1, 3],
+            }),
+            ..Default::default()
+        };
+        let line = summary_text(&summary, false, &strings);
+        assert!(line.contains("1, 3"), "{line}");
         assert!(summary.lost_source_content());
     }
 
@@ -2230,6 +2271,7 @@ mod tests {
             decision_basis: None,
             text_axis_sideways: false,
             suggested_keep_half: None,
+            alternate_view: false,
         };
         assert_eq!(
             scan_rail_row_summary(
@@ -2993,6 +3035,7 @@ mod tests {
                     decision_basis: None,
                     text_axis_sideways: false,
                     suggested_keep_half: None,
+                    alternate_view: false,
                 };
                 let pages = vec![
                     page_record(1, false),
@@ -4835,6 +4878,7 @@ mod tests {
                                     decision_basis: None,
                                     text_axis_sideways: false,
                                     suggested_keep_half: None,
+                                    alternate_view: false,
                                 }],
                             ))
                         ));
@@ -4991,6 +5035,7 @@ mod tests {
                                 decision_basis: None,
                                 text_axis_sideways: false,
                                 suggested_keep_half: None,
+                                alternate_view: false,
                             }],
                         ))
                     ));
@@ -6179,8 +6224,8 @@ mod tests {
             input: std::path::PathBuf::from("synthetic.pdf"),
             file_revision: Some("rev-1".to_owned()),
             page: 1,
+            alternate_view: false,
             high_dpi: true,
-            records: 0,
         };
         let limit = 1024 * 1024 * 64;
 
@@ -6282,8 +6327,8 @@ mod tests {
                 input: std::path::PathBuf::from("sample.pdf"),
                 file_revision: Some("rev-1".to_owned()),
                 page,
+                alternate_view: false,
                 high_dpi: false,
-                records: 0,
             };
             let shown = Arc::new(Rendered::from_turned_parts(
                 shown_key.clone(),

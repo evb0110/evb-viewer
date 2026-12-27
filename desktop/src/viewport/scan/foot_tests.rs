@@ -76,6 +76,7 @@ fn record(page: u32, odd: bool) -> PageRecord {
         decision_basis: None,
         text_axis_sideways: false,
         suggested_keep_half: None,
+        alternate_view: false,
     }
 }
 
@@ -382,6 +383,18 @@ fn a_failed_check_offers_retry_and_a_failed_cleanup_can_be_dismissed(cx: &mut Te
     // The document has no edit state, so the retry forgets the failure and starts no engine.
     click(cx, "scan-retry");
     assert!(!shown(cx, "scan-check-failed"));
+
+    cx.simulate_accessibility_activation();
+    scan(&view, cx, |review, _| {
+        review.set_ran(RunEnd::Failed(
+            "scanCleanup.errors.io",
+            Some("Page 3".into()),
+        ));
+    });
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("(Page 3)"));
+    click(cx, "icon-button:scan-dismiss-error");
+    assert!(!shown(cx, "scan-run-failed"));
 
     // Without edit state the press is refused, and the reason stands in the top bar.
     click(cx, "scan-cleanup");
@@ -1534,6 +1547,7 @@ fn scan_one_row_screenshots() {
                     decision_basis: None,
                     text_axis_sideways: false,
                     suggested_keep_half: None,
+                    alternate_view: false,
                 })
                 .collect(),
         )
@@ -3148,7 +3162,7 @@ fn retry_is_idempotent_and_dismiss_only_clears_its_own_failure(cx: &mut TestAppC
     draw(cx);
     scan(&view, cx, |review, _| {
         review.detecting = None;
-        review.set_ran(RunEnd::Failed("scanCleanup.errors.io"));
+        review.set_ran(RunEnd::Failed("scanCleanup.errors.io", None));
     });
     click(cx, "scan-error-trigger");
     assert!(shown(cx, "scan-dismiss-error"));
@@ -3161,7 +3175,8 @@ fn retry_is_idempotent_and_dismiss_only_clears_its_own_failure(cx: &mut TestAppC
     cx.update(|_, cx| {
         let shared = view.read(cx).shared().unwrap().clone();
         shared.update(cx, |doc, _| {
-            doc.scan.set_ran(RunEnd::Failed("scanCleanup.errors.io"));
+            doc.scan
+                .set_ran(RunEnd::Failed("scanCleanup.errors.io", None));
         });
     });
     cx.update(|window, cx| {
@@ -3173,7 +3188,7 @@ fn retry_is_idempotent_and_dismiss_only_clears_its_own_failure(cx: &mut TestAppC
     draw(cx);
     assert_eq!(
         review(&view, cx, |r| r.ran.clone()),
-        Some(RunEnd::Failed("scanCleanup.errors.io")),
+        Some(RunEnd::Failed("scanCleanup.errors.io", None)),
         "stale Dismiss must not clear a newer run's failure"
     );
     assert!(shown(cx, "scan-error-trigger"));
@@ -3708,7 +3723,7 @@ fn disappearing_compact_popovers_close_transfer_focus_and_view_menu_supports_arr
     cx.simulate_resize(size(px(460.), px(720.)));
     draw(cx);
     scan(&view, cx, |review, _| {
-        review.set_ran(RunEnd::Failed("scanCleanup.errors.io"));
+        review.set_ran(RunEnd::Failed("scanCleanup.errors.io", None));
     });
     cx.update(|window, cx| {
         let trigger = view

@@ -2105,6 +2105,7 @@ fn page_validation_errors_keep_their_invalid_request_code_through_the_page_worke
         native.code,
         evb_native_support::NativeErrorCode::InvalidRequest
     );
+    assert!(native.message.to_lowercase().contains("page 1"), "{native}");
     fs::remove_dir_all(host.dir)?;
     Ok(())
 }
@@ -2279,7 +2280,7 @@ fn excluded_sheet_with_incomplete_inventory_does_not_refuse_whole_auto_job(
     assert!(
         included_err
             .to_string()
-            .contains("Page 2 has incomplete source raster inventory"),
+            .contains("Page 2 has pictures that could not be read"),
         "unexpected error: {included_err}"
     );
 
@@ -3441,6 +3442,636 @@ fn margin_reuse_cases(
         }
     }
     fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+type Checked<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// Letter pages at 150 dpi with a block of words from x 150 to 480 pt and
+/// y 180 to 612 pt, and the given annotations on each page.
+fn annotated_scan_pdf(pages: &[&str]) -> Vec<u8> {
+    annotated_scan_pdf_with_page_extras(pages, "")
+}
+
+fn annotated_scan_pdf_with_page_extras(pages: &[&str], page_extras: &str) -> Vec<u8> {
+    let (width, height) = (1275usize, 1650usize);
+    let mut pixels = vec![250u8; width * height];
+    for line in 0..30 {
+        for word in 0..11 {
+            let (left, top) = (313 + word * 63, 375 + line * 30);
+            for stroke in 0..6 {
+                for y in top..top + 14 {
+                    let x = left + stroke * 8;
+                    pixels[y * width + x..y * width + x + 4].fill(20);
+                }
+            }
+        }
+    }
+    let mut image = format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n", pixels.len()).into_bytes();
+    image.extend_from_slice(&pixels);
+    image.extend_from_slice(b"\nendstream");
+    let content = "q 612 0 0 792 0 0 cm /Im0 Do Q\n";
+    let mut objects = vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (3, image),
+        (
+            4,
+            format!(
+                "<< /Length {} >>\nstream\n{content}endstream",
+                content.len()
+            )
+            .into_bytes(),
+        ),
+    ];
+    let mut kids = String::new();
+    for (index, annotations) in pages.iter().enumerate() {
+        let id = 5 + index as u32;
+        kids.push_str(&format!("{id} 0 R "));
+        objects.push((id, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] {page_extras} /Resources << /XObject << /Im0 3 0 R >> >> /Contents 4 0 R /Annots [{annotations}] >>").into_bytes()));
+    }
+    objects.push((
+        2,
+        format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()).into_bytes(),
+    ));
+    write_pdf_objects(&objects, 1)
+}
+
+/// Detects and converts `pdf` with automatic crop, zero margins and `extra`
+/// settings. Returns each output page's size and the summary.
+fn cleaned_sizes(
+    label: &str,
+    pages: &[&str],
+    extra: serde_json::Value,
+) -> Checked<(Vec<(f64, f64)>, Summary)> {
+    let dir = std::env::temp_dir().join(format!("scan-notes-{label}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("input.pdf");
+    fs::write(&src, annotated_scan_pdf(pages))?;
+    let host = Files { dir, src };
+    let mut settings = serde_json::json!({
+        "layoutMode": "force-single", "outputMode": "grayscale", "crop": true,
+        "matchPageSize": false,
+        "marginsMm": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0},
+        "pageOverrides": {},
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        settings[key] = value.clone();
+    }
+    detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    // The app converts in a folder of its own, without detection's checkpoints.
+    for entry in fs::read_dir(&host.dir)? {
+        let path = entry?.path();
+        if !path.ends_with("records") && path != host.src {
+            fs::remove_file(path)?;
+        }
+    }
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            detection: Some(true),
+            ..Default::default()
+        },
+    )?;
+    let output = host.scratch("output")?.unwrap();
+    let sizes = evb_pdf_page_ops::ScanSource::open(&output)?
+        .outline()?
+        .iter()
+        .map(|page| {
+            (
+                page["widthPoints"].as_f64().unwrap(),
+                page["heightPoints"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    fs::remove_dir_all(host.dir)?;
+    Ok((sizes, report.summary.unwrap()))
+}
+
+const MARGIN_NOTE: &str =
+    "<< /Type /Annot /Subtype /Square /Rect [20 400 60 430] /C [1 0 0] /F 4 >>";
+
+#[test]
+fn automatic_crop_keeps_margin_annotations() -> Checked<()> {
+    let plain = cleaned_sizes("plain", &[""], serde_json::json!({}))?.0[0];
+    assert!(plain.0 < 345., "the crop follows the print: {plain:?}");
+
+    let (sizes, summary) = cleaned_sizes("note", &[MARGIN_NOTE], serde_json::json!({}))?;
+    // From the note's left edge to the right edge of the words.
+    assert!(
+        (sizes[0].0 - plain.0 - 130.).abs() < 8.,
+        "{sizes:?} {plain:?}"
+    );
+    assert!((sizes[0].1 - plain.1).abs() < 1., "{sizes:?} {plain:?}");
+    assert!(summary.annotations_outside_crop.is_none());
+
+    for (label, unseen) in [
+        ("link", "/Subtype /Link /Border [0 0 0]"),
+        ("field", "/Subtype /Widget /FT /Tx /T (name)"),
+        ("popup", "/Subtype /Popup"),
+        ("hidden", "/Subtype /Square /F 2"),
+    ] {
+        let page = format!("<< /Type /Annot {unseen} /Rect [20 400 60 430] >>");
+        let (sizes, summary) = cleaned_sizes(label, &[&page], serde_json::json!({}))?;
+        assert_eq!(sizes[0], plain, "{label}");
+        assert!(summary.annotations_outside_crop.is_none(), "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_manual_crop_stays_and_the_summary_names_the_annotations_it_cuts() -> Checked<()> {
+    let settings = serde_json::json!({"pageOverrides": {"2": {"manualContentBoxes": {"full": {
+        "xNormalized": 0.25, "yNormalized": 0.25, "widthNormalized": 0.5, "heightNormalized": 0.5,
+        "rotationDegrees": 0,
+    }}}}});
+    for lossless in [false, true] {
+        let mut settings = settings.clone();
+        settings["preserveOriginalQuality"] = lossless.into();
+        let (sizes, summary) = cleaned_sizes(
+            if lossless {
+                "manual-lossless"
+            } else {
+                "manual"
+            },
+            &[MARGIN_NOTE, MARGIN_NOTE, ""],
+            settings,
+        )?;
+        assert!((sizes[1].0 - 306.).abs() < 1., "{sizes:?}");
+        assert_eq!(
+            summary.annotations_outside_crop,
+            Some(serde_json::json!({"count": 1, "pages": [2]})),
+            "lossless {lossless}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_discarded_half_neither_grows_for_its_annotations_nor_hides_them() -> Checked<()> {
+    let keep_right = serde_json::json!({"pageOverrides": {"1": {
+        "layoutOverride": "keep-right",
+        "manualSplit": {"xNormalized": 0.2, "rotationDegrees": 0},
+    }}});
+    let (plain, _) = cleaned_sizes("half-plain", &[""], keep_right.clone())?;
+    let (noted, summary) = cleaned_sizes("half-note", &[MARGIN_NOTE], keep_right)?;
+    assert_eq!(noted, plain);
+    assert_eq!(
+        summary.annotations_outside_crop,
+        Some(serde_json::json!({"count": 1, "pages": [1]}))
+    );
+    Ok(())
+}
+
+#[test]
+fn one_far_annotation_does_not_size_the_matched_pages() -> Checked<()> {
+    let matched = serde_json::json!({"matchPageSize": true});
+    let (plain, _) = cleaned_sizes("matched-plain", &[""; 6], matched.clone())?;
+    let mut pages = [""; 6];
+    pages[2] = MARGIN_NOTE;
+    let (one, summary) = cleaned_sizes("matched-one", &pages, matched.clone())?;
+    for (size, expected) in one.iter().zip(&plain) {
+        assert!(
+            (size.0 - expected.0).abs() < 1. && (size.1 - expected.1).abs() < 1.,
+            "{one:?} {plain:?}"
+        );
+    }
+    assert!(summary.annotations_outside_crop.is_none(), "{summary:?}");
+
+    let (all, _) = cleaned_sizes("matched-all", &[MARGIN_NOTE; 6], matched)?;
+    assert!(all[0].0 > plain[0].0 + 120., "{all:?} {plain:?}");
+    Ok(())
+}
+
+#[test]
+fn alternate_view_mediabox_annotation_outside_crop_is_reported() -> Checked<()> {
+    // Source page has MediaBox [0 0 612 792] and tighter CropBox [100 0 612 792],
+    // while MARGIN_NOTE sits at [20 400 60 430] (outside CropBox, inside MediaBox).
+    let pdf = annotated_scan_pdf_with_page_extras(&[MARGIN_NOTE], "/CropBox [100 0 612 792]");
+    let run = |label: &str,
+               lossless: bool,
+               mediabox: bool,
+               manual_crop: bool|
+     -> Checked<Option<serde_json::Value>> {
+        let dir = std::env::temp_dir().join(format!(
+            "scan-altview-annot-{label}-{lossless}-{mediabox}-{manual_crop}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir)?;
+        let src = dir.join("input.pdf");
+        fs::write(&src, &pdf)?;
+        let host = Files { dir, src };
+        let mut settings = serde_json::json!({
+            "layoutMode": "force-single",
+            "outputMode": "grayscale",
+            "crop": true,
+            "matchPageSize": false,
+            "preserveOriginalQuality": lossless,
+            "marginsMm": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0},
+            "pageOverrides": {},
+        });
+        if manual_crop {
+            settings["pageOverrides"]["1"] = serde_json::json!({
+                "manualContentBoxes": {"full": {
+                    "xNormalized": 0.25, "yNormalized": 0.25,
+                    "widthNormalized": 0.5, "heightNormalized": 0.5,
+                    "rotationDegrees": 0,
+                }}
+            });
+        }
+        let review = mediabox.then(|| {
+            serde_json::json!({
+                "sourcePageMetadataByPage": {"1": {"renderBox": "mediabox"}}
+            })
+        });
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings,
+                review,
+                ..Default::default()
+            },
+        )?;
+        fs::remove_dir_all(host.dir)?;
+        Ok(report.summary.unwrap().annotations_outside_crop)
+    };
+    for lossless in [false, true] {
+        // Under the default CropBox, the annotation was never visible.
+        assert_eq!(
+            run("cropbox-cut", lossless, false, true)?,
+            None,
+            "lossless {lossless}"
+        );
+        // Under the MediaBox alternate view, cutting it off must be reported.
+        assert_eq!(
+            run("mediabox-cut", lossless, true, true)?,
+            Some(serde_json::json!({"count": 1, "pages": [1]})),
+            "lossless {lossless}"
+        );
+        // Automatic crop keeps the visible MediaBox annotation without warning.
+        assert_eq!(
+            run("mediabox-auto", lossless, true, false)?,
+            None,
+            "lossless {lossless}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn rotated_lossless_annotations_outside_crop_tracks_assembled_transform() -> Checked<()> {
+    // 1. Rotated lossless manual crop (90 and 270 deg): reports when the crop
+    //    excludes the annotation and stays silent when the crop keeps it.
+    for rotation in [90, 270] {
+        let cut_settings = serde_json::json!({
+            "preserveOriginalQuality": true,
+            "pageOverrides": {"1": {
+                "rotationDegrees": rotation,
+                "manualContentBoxes": {"full": {
+                    "xNormalized": 0.25, "yNormalized": 0.25,
+                    "widthNormalized": 0.5, "heightNormalized": 0.5,
+                    "rotationDegrees": rotation,
+                }},
+            }},
+        });
+        let (_, summary) = cleaned_sizes(
+            &format!("rot-lossless-cut-{rotation}"),
+            &[MARGIN_NOTE],
+            cut_settings,
+        )?;
+        assert_eq!(
+            summary.annotations_outside_crop,
+            Some(serde_json::json!({"count": 1, "pages": [1]})),
+            "rotation {rotation} cut"
+        );
+
+        let keep_settings = serde_json::json!({
+            "preserveOriginalQuality": true,
+            "pageOverrides": {"1": {
+                "rotationDegrees": rotation,
+                "manualContentBoxes": {"full": {
+                    "xNormalized": 0.0, "yNormalized": 0.0,
+                    "widthNormalized": 1.0, "heightNormalized": 1.0,
+                    "rotationDegrees": rotation,
+                }},
+            }},
+        });
+        let (_, summary) = cleaned_sizes(
+            &format!("rot-lossless-keep-{rotation}"),
+            &[MARGIN_NOTE],
+            keep_settings,
+        )?;
+        assert_eq!(
+            summary.annotations_outside_crop, None,
+            "rotation {rotation} keep"
+        );
+    }
+
+    // 2. Rotated lossless matched-size output (`half == "full"`): the output
+    //    page box is the larger matched canvas, so only `sourceClipRect` clips
+    //    out page 2's annotation.
+    let matched_settings = serde_json::json!({
+        "preserveOriginalQuality": true,
+        "matchPageSize": true,
+        "pageOverrides": {
+            "1": {
+                "rotationDegrees": 90,
+                "manualContentBoxes": {"full": {
+                    "xNormalized": 0.0, "yNormalized": 0.0,
+                    "widthNormalized": 1.0, "heightNormalized": 1.0,
+                    "rotationDegrees": 90,
+                }},
+            },
+            "2": {
+                "rotationDegrees": 90,
+                "manualContentBoxes": {"full": {
+                    "xNormalized": 0.25, "yNormalized": 0.25,
+                    "widthNormalized": 0.5, "heightNormalized": 0.5,
+                    "rotationDegrees": 90,
+                }},
+            },
+        },
+    });
+    let (_, summary) = cleaned_sizes(
+        "rot-lossless-matched-clip",
+        &["", MARGIN_NOTE],
+        matched_settings,
+    )?;
+    assert_eq!(
+        summary.annotations_outside_crop,
+        Some(serde_json::json!({"count": 1, "pages": [2]}))
+    );
+
+    // 3. Rotated lossless `keep-right` with padded margins: the annotation in
+    //    the discarded left half (near bottom of unrotated user space under
+    //    90 deg CW rotation) falls inside the padded output box yet outside
+    //    `keptRegion`, so `split_output` drops it and the notice must report it.
+    let bottom_note = "<< /Type /Annot /Subtype /Square /Rect [250 110 290 140] /C [1 0 0] /F 4 >>";
+    let dir = std::env::temp_dir().join(format!("scan-rot-keep-right-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("input.pdf");
+    fs::write(&src, annotated_scan_pdf(&[bottom_note]))?;
+    let host = Files { dir, src };
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": "force-single",
+                "outputMode": "grayscale",
+                "crop": true,
+                "matchPageSize": false,
+                "preserveOriginalQuality": true,
+                "marginsMm": {"leftMm": 40, "topMm": 0, "rightMm": 0, "bottomMm": 0},
+                "pageOverrides": {"1": {
+                    "rotationDegrees": 90,
+                    "layoutOverride": "keep-right",
+                    "manualSplit": {"xNormalized": 0.22, "rotationDegrees": 90},
+                }},
+            }),
+            ..Default::default()
+        },
+    )?;
+    let output = host.scratch("output")?.unwrap();
+    let doc = lopdf::Document::load_mem(&output)?;
+    let page_id = *doc.get_pages().values().next().unwrap();
+    let page_dict = doc.get_dictionary(page_id)?;
+    assert_eq!(page_dict.get(b"Rotate")?.as_i64()?, 90);
+    let kept_annots = page_dict
+        .get(b"Annots")
+        .ok()
+        .and_then(|obj| obj.as_array().ok())
+        .map_or(0, Vec::len);
+    assert_eq!(
+        kept_annots, 0,
+        "discarded left-half annotation must be omitted from the rotated lossless page"
+    );
+    assert_eq!(
+        report.summary.unwrap().annotations_outside_crop,
+        Some(serde_json::json!({"count": 1, "pages": [1]}))
+    );
+    fs::remove_dir_all(host.dir)?;
+    Ok(())
+}
+
+/// 150 dpi synthetic pages (`720x960` px, `345.6x460.8` pt), each either
+/// cylindrically bowed (amplitude 34 px, matching the harness curl fixture) or
+/// flat, with the given raw PDF `/Annots` entries.
+fn curved_and_flat_annotated_pdf(pages: &[(bool, &str)]) -> Vec<u8> {
+    let (width, height) = (720usize, 960usize);
+    let render_raster = |curved: bool| -> Vec<u8> {
+        let mut pixels = vec![241u8; width * height];
+        let amplitude = if curved { 34.0 } else { 0.0 };
+        let baselines = [190.0, 260.0, 330.0, 400.0, 470.0, 540.0, 610.0, 680.0];
+        for (line, baseline) in baselines.iter().copied().enumerate() {
+            let ink = 65 + (line % 2) as u8 * 8;
+            for column in 0..18 {
+                let left = 105 + column * 29;
+                let normalized = (left as f64 - width as f64 * 0.5) / (width as f64 * 0.5);
+                let top = (baseline + amplitude * normalized * normalized).round() as usize;
+                let (gw, gh) = (10usize, 15usize);
+                for y in top..top + gh {
+                    for x in left..left + 2 {
+                        pixels[y * width + x] = ink;
+                    }
+                    for x in left + gw - 2..left + gw {
+                        pixels[y * width + x] = ink;
+                    }
+                }
+                for y in [top, top + gh / 2, top + gh - 2] {
+                    for dy in 0..2 {
+                        pixels[(y + dy) * width + left..(y + dy) * width + left + gw].fill(ink);
+                    }
+                }
+            }
+        }
+        pixels
+    };
+    let image_stream = |pixels: &[u8]| {
+        let mut out = format!(
+            "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} \
+             /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n",
+            pixels.len()
+        )
+        .into_bytes();
+        out.extend_from_slice(pixels);
+        out.extend_from_slice(b"\nendstream");
+        out
+    };
+    let curved_pixels = render_raster(true);
+    let flat_pixels = render_raster(false);
+    let content = "q 345.6 0 0 460.8 0 0 cm /Im0 Do Q\n";
+    let content_stream = format!(
+        "<< /Length {} >>\nstream\n{content}endstream",
+        content.len()
+    )
+    .into_bytes();
+    let mut objects = vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (3, image_stream(&curved_pixels)),
+        (4, image_stream(&flat_pixels)),
+        (5, content_stream),
+    ];
+    let mut kids = String::new();
+    for (index, &(curved, annotations)) in pages.iter().enumerate() {
+        let id = 6 + index as u32;
+        let image_obj = if curved { 3 } else { 4 };
+        kids.push_str(&format!("{id} 0 R "));
+        objects.push((
+            id,
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 345.6 460.8] \
+                 /Resources << /XObject << /Im0 {image_obj} 0 R >> >> \
+                 /Contents 5 0 R /Annots [{annotations}] >>"
+            )
+            .into_bytes(),
+        ));
+    }
+    objects.push((
+        2,
+        format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()).into_bytes(),
+    ));
+    write_pdf_objects(&objects, 1)
+}
+
+#[test]
+fn auto_dewarp_skips_only_curved_annotated_pages_with_a_warning() -> Checked<()> {
+    let note = "<< /Type /Annot /Subtype /Square /Rect [100 200 140 240] /C [1 0 0] /F 4 >>";
+    let dir = std::env::temp_dir().join(format!("scan-dewarp-annot-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("input.pdf");
+    // Page 1: curved, unannotated (must be flattened).
+    // Page 2: curved, annotated (must skip flattening, keep annotation, emit warning).
+    // Page 3: flat, annotated (must keep annotation with no false flattening warning).
+    fs::write(
+        &src,
+        curved_and_flat_annotated_pdf(&[(true, ""), (true, note), (false, note), (true, note)]),
+    )?;
+    let host = Files { dir, src };
+    let settings = serde_json::json!({
+        "layoutMode": "force-single",
+        "outputMode": "grayscale",
+        "crop": true,
+        "matchPageSize": false,
+        "autoDewarp": true,
+        "marginsMm": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0},
+        "pageOverrides": {},
+    });
+    detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    for entry in fs::read_dir(&host.dir)? {
+        let path = entry?.path();
+        if !path.ends_with("records") && path != host.src {
+            fs::remove_file(path)?;
+        }
+    }
+
+    // Preview of the curved annotated page also skips flattening and carries the warning.
+    let preview_report = convert(
+        &host,
+        &ConvertOptions {
+            settings: settings.clone(),
+            detection: Some(true),
+            preview: Some(2),
+            ..Default::default()
+        },
+    )?;
+    let preview = preview_report.preview.expect("preview payload");
+    let preview_meta = &preview["outputs"][0]["metadata"];
+    assert!(
+        preview_meta["dewarpMapping"].is_null(),
+        "preview of curved annotated page should not be flattened: {preview_meta}"
+    );
+    assert!(
+        preview_meta["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .any(|warning| warning.contains("flattening") && warning.contains("annotations")),
+        "preview missing annotation flattening warning: {preview_meta}"
+    );
+
+    // Clear preview scratch so full convert runs cleanly.
+    for entry in fs::read_dir(&host.dir)? {
+        let path = entry?.path();
+        if !path.ends_with("records") && path != host.src {
+            fs::remove_file(path)?;
+        }
+    }
+
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            detection: Some(true),
+            diagnostics: Some(true),
+            ..Default::default()
+        },
+    )?;
+    let summary = report.summary.expect("convert summary");
+    assert_eq!(summary.output_pages, 4);
+    assert_eq!(
+        summary.flattening_skipped,
+        Some(serde_json::json!({"count":2,"pages":[2,4]}))
+    );
+    assert_eq!(
+        report.per_page_stream_sizes[0]["renderGeometry"]["dewarped"],
+        serde_json::json!(true),
+        "unannotated curved page 1 must still be flattened: {:?}",
+        report.per_page_stream_sizes[0]
+    );
+    assert_eq!(
+        report.per_page_stream_sizes[1]["renderGeometry"]["dewarped"],
+        serde_json::json!(false),
+        "annotated curved page 2 must skip flattening: {:?}",
+        report.per_page_stream_sizes[1]
+    );
+    assert_eq!(
+        report.per_page_stream_sizes[2]["renderGeometry"]["dewarped"],
+        serde_json::json!(false),
+        "flat annotated page 3 must stay unflattened: {:?}",
+        report.per_page_stream_sizes[2]
+    );
+    let skipped: Vec<_> = summary
+        .warnings
+        .iter()
+        .filter(|warning| warning.contains("flattening"))
+        .collect();
+    assert_eq!(skipped.len(), 2, "warnings: {:?}", summary.warnings);
+    assert!(skipped[1].starts_with("Page 4:"), "{skipped:?}");
+    assert!(skipped[0].starts_with("Page 2:"), "{skipped:?}");
+    let output = host.scratch("output")?.unwrap();
+    let mut out_src = evb_pdf_page_ops::ScanSource::open(&output)?;
+    let inspected: serde_json::Value = serde_json::from_slice(&out_src.inspect(1, 4)?)?;
+    assert_eq!(
+        inspected["pages"][0]["hasAnnotations"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        inspected["pages"][1]["hasAnnotations"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        inspected["pages"][2]["hasAnnotations"],
+        serde_json::json!(true)
+    );
+    assert_eq!(inspected["pages"][3]["hasAnnotations"], true);
+    fs::remove_dir_all(host.dir)?;
     Ok(())
 }
 

@@ -152,6 +152,11 @@ fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
     }
 }
 
+/// The engine's own words, when they say which page failed and why.
+fn failure_detail(error: &crate::engine::Error) -> Option<String> {
+    (error.message.starts_with("Page ")).then(|| error.message.chars().take(240).collect())
+}
+
 fn store_failure_key(error: &crate::engine::Error) -> &'static str {
     crate::shell::catalog::disk_full_key(error).unwrap_or("scanCleanup.errors.io")
 }
@@ -211,9 +216,11 @@ impl SharedDocument {
             });
             self.ensure_scan_detection(total_pages, cx);
             if self.scan.detecting.is_none() {
+                crate::app_log::job(cx.entity_id(), "scan-run", "no-detection");
                 self.scan.cancel_queued_run();
                 return Err("scanCleanup.detectAll.evidenceMissing");
             }
+            crate::app_log::job(cx.entity_id(), "scan-run", "queued");
             session::log(
                 json!({"event": "scan-run-queued", "partial": pages.is_some(),
                     "pages": pages.as_ref().map_or(total_pages, |p| p.len() as u32)}),
@@ -273,6 +280,7 @@ impl SharedDocument {
         let stop = running.stop.clone();
         let generation = basis.generation;
         let owner = self.key;
+        crate::app_log::job(cx.entity_id(), "scan-run", "started");
         session::log(
             json!({"event": "scan-run-started", "pages": total, "partial": partial}),
             cx,
@@ -306,7 +314,7 @@ impl SharedDocument {
                         crate::app_log::error(&format!(
                             "cannot store scan cleanup output: {error}"
                         ));
-                        RunEnd::Failed(store_failure_key(&error))
+                        RunEnd::Failed(store_failure_key(&error), None)
                     }),
                 Ok(_) | Err(None) => Err(RunEnd::Stopped),
                 Err(Some(error)) => {
@@ -314,7 +322,10 @@ impl SharedDocument {
                         "scan cleanup failed: [{}] {}",
                         error.code, error.message
                     ));
-                    Err(RunEnd::Failed(failure(&error, &options)))
+                    Err(RunEnd::Failed(
+                        failure(&error, &options),
+                        failure_detail(&error),
+                    ))
                 }
             };
             // A stop that came while the output was being kept still wins: nothing opens.
@@ -468,7 +479,7 @@ impl SharedDocument {
                 "output": summary.output_pages, "spreads": summary.spreads_split,
                 "tagsRemoved": summary.accessibility_tags_removed == Some(true)}),
             Err(RunEnd::Stopped) => json!({"outcome": "stopped"}),
-            Err(RunEnd::Failed(code)) => json!({"outcome": "failed", "code": code}),
+            Err(RunEnd::Failed(code, _)) => json!({"outcome": "failed", "code": code}),
             Err(RunEnd::Opened(_)) => json!({"outcome": "opened"}),
         };
         let (end, made) = match result {
@@ -499,6 +510,16 @@ impl SharedDocument {
             }
             return;
         }
+        crate::app_log::job(
+            cx.entity_id(),
+            "scan-run",
+            match &self.scan.ran {
+                Some(RunEnd::Opened(_)) => "opened",
+                Some(RunEnd::Stopped) => "stopped",
+                Some(RunEnd::Failed(..)) => "failed",
+                None => "cleared",
+            },
+        );
         self.scan_run = None;
         self.scan_progress.clear();
         let mut line = json!({"event": "scan-run-finished"});
@@ -538,9 +559,11 @@ impl SharedDocument {
         if let Some(serial) = self.scan.run.as_ref().map(|run| run.serial) {
             self.scan.stop_run();
             self.scan_progress.clear();
+            crate::app_log::job(cx.entity_id(), "scan-run", "stop-requested");
             session::log(json!({"event": "scan-run-stop-requested"}), cx);
             if self.scan_run.take().is_some_and(|c| c.cancel()) {
                 self.scan.end_run(serial, RunEnd::Stopped);
+                crate::app_log::job(cx.entity_id(), "scan-run", "stopped");
                 let done = json!({"event": "scan-run-finished", "outcome": "stopped"});
                 session::log(done, cx);
             }
@@ -548,6 +571,7 @@ impl SharedDocument {
         } else if self.scan.cancel_queued_run() {
             self.scan.set_ran(RunEnd::Stopped);
             self.scan_progress.clear();
+            crate::app_log::job(cx.entity_id(), "scan-run", "queue-cancelled");
             session::log(
                 json!({"event": "scan-run-stop-requested", "queued": true}),
                 cx,
@@ -600,6 +624,17 @@ impl SharedDocument {
         let detecting = self.scan.begin(basis.clone(), pages);
         let (serial, stop) = (detecting.serial, detecting.stop.clone());
         let owner = self.key;
+        crate::app_log::interaction(|| crate::app_log::Event::Detection {
+            doc: cx.entity_id().as_u64(),
+            serial,
+            status: if self.scan.has_queued_run() {
+                "started-for-cleanup"
+            } else {
+                "started-for-review"
+            },
+            done: Some(0),
+            total: Some(pages),
+        });
         session::log(json!({"event": "scan-detect-started", "pages": pages}), cx);
         let place = self.work_lane(basis.file_revision.is_none());
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
@@ -650,6 +685,17 @@ impl SharedDocument {
                                         total,
                                         &mut had_progress,
                                     );
+                                if step_changed && (step_urgent || done <= 1) {
+                                    crate::app_log::interaction(|| {
+                                        crate::app_log::Event::Detection {
+                                            doc: cx.entity_id().as_u64(),
+                                            serial,
+                                            status: "progress",
+                                            done: Some(done),
+                                            total: Some(total),
+                                        }
+                                    });
+                                }
                                 changed |= step_changed;
                                 urgent |= step_urgent;
                             }
@@ -696,6 +742,18 @@ impl SharedDocument {
         };
         let measured = result.as_ref().map_or(0, |records| records.pages.len());
         let settled = self.scan.settle(serial, result);
+        crate::app_log::interaction(|| crate::app_log::Event::Detection {
+            doc: cx.entity_id().as_u64(),
+            serial,
+            status: match outcome_kind {
+                _ if !settled => "stale",
+                DetectionOutcome::Ready => "ready",
+                DetectionOutcome::Stopped => "stopped",
+                DetectionOutcome::Failed => "failed",
+            },
+            done: None,
+            total: None,
+        });
         session::log(
             json!({"event": "scan-detect-finished", "outcome": outcome_label,
                 "current": settled}),
@@ -703,8 +761,9 @@ impl SharedDocument {
         );
         if settled && let Some(queued) = self.scan.queued_run.take() {
             if queued.basis.generation != self.generation {
+                crate::app_log::job(cx.entity_id(), "scan-run", "queue-stale");
                 self.scan
-                    .set_ran(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"));
+                    .set_ran(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None));
             } else {
                 match outcome_kind {
                     DetectionOutcome::Ready => {
@@ -747,15 +806,18 @@ impl SharedDocument {
                             Ok(())
                         })();
                         if let Err(key) = launched {
-                            self.scan.set_ran(RunEnd::Failed(key));
+                            crate::app_log::job(cx.entity_id(), "scan-run", "queue-failed");
+                            self.scan.set_ran(RunEnd::Failed(key, None));
                         }
                     }
                     DetectionOutcome::Stopped => {
+                        crate::app_log::job(cx.entity_id(), "scan-run", "queue-cancelled");
                         self.scan.set_ran(RunEnd::Stopped);
                     }
                     DetectionOutcome::Failed => {
+                        crate::app_log::job(cx.entity_id(), "scan-run", "detection-failed");
                         self.scan
-                            .set_ran(RunEnd::Failed("scanCleanup.detectAll.failed"));
+                            .set_ran(RunEnd::Failed("scanCleanup.detectAll.failed", None));
                     }
                 }
             }
@@ -771,6 +833,7 @@ impl SharedDocument {
         if self.scan.detecting.is_some() {
             self.scan.stop();
             self.scan_progress.clear();
+            crate::app_log::job(cx.entity_id(), "scan-detect", "stop-requested");
             session::log(json!({"event": "scan-detect-stop-requested"}), cx);
             cx.notify();
         }
@@ -799,6 +862,7 @@ impl SharedDocument {
         self.scan_views
             .retain(|shown| shown != view && shown.upgrade().is_some());
         if self.scan_views.is_empty() && self.scan.leave() {
+            crate::app_log::job(cx.entity_id(), "scan-detect", "left");
             session::log(json!({"event": "scan-detect-left"}), cx);
             cx.notify();
         }
@@ -816,6 +880,7 @@ impl SharedDocument {
             }
             LoadState::Loading => return,
             LoadState::Unloaded | LoadState::Failed => {
+                crate::app_log::job(cx.entity_id(), "scan-settings", "loading");
                 self.scan.load_state = LoadState::Loading;
             }
         }
@@ -942,6 +1007,11 @@ impl SharedDocument {
                 if let Some(base) = due {
                     match read {
                         Ok(loaded) => {
+                            crate::app_log::job(
+                                cx.entity_id(),
+                                "scan-settings",
+                                if loaded.is_some() { "merged" } else { "empty" },
+                            );
                             document.scan.load_state = LoadState::Loaded;
                             if let Some((loaded, gone)) = loaded {
                                 document.scan.apply_loaded(&base, loaded, &gone);
@@ -952,6 +1022,7 @@ impl SharedDocument {
                             }
                         }
                         Err(_) => {
+                            crate::app_log::job(cx.entity_id(), "scan-settings", "failed");
                             document.scan.choices_due = Some(base);
                             document.scan.load_state = LoadState::Failed;
                         }
@@ -973,6 +1044,11 @@ impl SharedDocument {
     ) {
         match saved {
             Ok(saved) => {
+                crate::app_log::job(
+                    cx.entity_id(),
+                    "scan-settings",
+                    if saved.is_some() { "loaded" } else { "empty" },
+                );
                 self.scan.load_state = LoadState::Loaded;
                 if let Some((saved, gone)) = saved {
                     self.scan.apply_loaded(&Options::default(), saved, &gone);
@@ -986,6 +1062,7 @@ impl SharedDocument {
                 }
             }
             Err(error) => {
+                crate::app_log::job(cx.entity_id(), "scan-settings", "failed");
                 self.scan.load_state = LoadState::Failed;
                 session::log(
                     json!({"event": "scan-settings-read-failed", "error": error.to_string()}),
@@ -1603,6 +1680,7 @@ impl SharedDocument {
             }
         });
         if edited {
+            crate::app_log::job(cx.entity_id(), "scan-settings", "edited");
             self.open_scan(pages, cx);
             self.save_scan(cx);
             cx.notify();
@@ -1620,6 +1698,11 @@ impl SharedDocument {
             self.scan.undo()
         };
         if stepped {
+            crate::app_log::job(
+                cx.entity_id(),
+                "scan-settings",
+                if redo { "redo" } else { "undo" },
+            );
             self.ensure_scan_detection(pages, cx);
             self.save_scan(cx);
             cx.notify();
@@ -1660,6 +1743,12 @@ mod tests {
         assert_eq!(
             failure(&no_output, &Options::default()),
             "scanCleanup.errors.nativeFailure"
+        );
+        assert_eq!(failure_detail(&other), None);
+        let named = crate::engine::Error::new("failed", "Page 7: Missing scan plane path");
+        assert_eq!(
+            failure_detail(&named).as_deref(),
+            Some("Page 7: Missing scan plane path")
         );
     }
 
@@ -3963,7 +4052,7 @@ mod tests {
                 assert!(!doc.scan.has_queued_run());
                 assert_eq!(
                     doc.scan.ran,
-                    Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"))
+                    Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None))
                 );
                 doc.working = None;
                 doc.edits.as_ref().unwrap().retire(true).unwrap();
@@ -4017,13 +4106,14 @@ mod tests {
                         decision_basis: None,
                         text_axis_sideways: false,
                         suggested_keep_half: None,
+                        alternate_view: false,
                     }],
                 );
                 assert!(doc.finish_scan_detection(serial, Ok(records), cx));
                 assert!(doc.scan.run.is_none());
                 assert_eq!(
                     doc.scan.ran,
-                    Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"))
+                    Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None))
                 );
             });
         });
@@ -4066,6 +4156,7 @@ mod tests {
             decision_basis: None,
             text_axis_sideways: false,
             suggested_keep_half: None,
+            alternate_view: false,
         };
 
         cx.update(|cx| {
@@ -4295,6 +4386,7 @@ mod tests {
                         decision_basis: None,
                         text_axis_sideways: false,
                         suggested_keep_half: None,
+                        alternate_view: false,
                     }],
                 );
                 assert!(doc.finish_scan_detection(second_serial, Ok(records), cx));
@@ -4407,6 +4499,7 @@ mod tests {
                         decision_basis: None,
                         text_axis_sideways: false,
                         suggested_keep_half: None,
+                        alternate_view: false,
                     }],
                 );
                 assert!(doc.finish_scan_detection(serial, Ok(records), cx));
