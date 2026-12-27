@@ -393,7 +393,7 @@ impl OutputDialog {
                 if self.layout.paper != Paper::Original {
                     rows.push(Row::Orientation)
                 }
-                if !self.layout.imposed() && !self.layout.marks && !self.djvu {
+                if !self.layout.imposed() && !self.djvu {
                     rows.push(Row::Marks);
                     if self.scope != Row::All && !self.layout.marks {
                         if self.extras.0 {
@@ -2162,6 +2162,7 @@ impl Viewer {
                                     && out.has_bookmarks
                                 {
                                     out.bookmarks = checked;
+                                    viewer.refresh_pdf(false, cx);
                                     cx.notify();
                                 }
                             });
@@ -2575,6 +2576,15 @@ mod tests {
         cx.simulate_keystrokes("left");
         cx.run_until_parked();
         cx.read(|cx| forced(false, cx));
+        for expected in [true, false] {
+            view.update_in(cx, |v, w, cx| v.choose_row(Row::Marks, 1, w, cx));
+            cx.run_until_parked();
+            view.update_in(cx, |v, _, _| {
+                let d = v.output_dialog_mut().unwrap();
+                assert_eq!(d.layout.marks, expected);
+                assert!(d.rows().contains(&Row::Marks));
+            });
+        }
     }
 
     fn ready_export(v: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>) {
