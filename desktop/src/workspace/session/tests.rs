@@ -8,6 +8,7 @@ use gpui::AppContext;
 
 mod ahead;
 mod assistant_save;
+mod full_disk;
 mod pictures;
 mod quit_in_front;
 mod recovery;

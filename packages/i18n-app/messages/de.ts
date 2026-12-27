@@ -2812,6 +2812,8 @@ export default {
                 'Der Datenträger, auf dem EVB Viewer seine Daten speichert, ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
             full: 'Nicht genügend freier Speicherplatz oder Kontingent, um diesen Vorgang abzuschließen. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
             temporaryFull: 'Der Datenträger für temporäre Dateien ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
+            waitingForSpace:
+                'Fertig, aber der Datenträger, auf dem EVB Viewer seine Daten speichert, ist voll. Geben Sie Speicherplatz frei, dann geht es automatisch weiter. Abbrechen verwirft das Ergebnis.',
         },
         capture: {
             smallerPixels: 'Wählen Sie einen kleineren Bereich (höchstens {limit} Pixel pro Seite).',

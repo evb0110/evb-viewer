@@ -2790,6 +2790,8 @@ export default {
             appFull: 'O disco onde o EVB Viewer guarda os seus dados está cheio. Liberte espaço e tente novamente.',
             full: 'Não há espaço livre em disco nem quota suficiente para concluir esta operação. Liberte espaço e tente novamente.',
             temporaryFull: 'O disco para ficheiros temporários está cheio. Liberte espaço e tente novamente.',
+            waitingForSpace:
+                'Concluído, mas o disco onde o EVB Viewer guarda os seus dados está cheio. Liberte espaço e continuará automaticamente. Cancelar descarta o resultado.',
         },
         capture: {
             smallerPixels: 'Selecione uma área mais pequena (no máximo {limit} píxeis por lado).',

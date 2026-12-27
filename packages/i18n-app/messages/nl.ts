@@ -2793,6 +2793,8 @@ export default {
             appFull: 'De schijf waarop EVB Viewer zijn gegevens opslaat is vol. Maak ruimte vrij en probeer het opnieuw.',
             full: 'Onvoldoende vrije schijfruimte of quotum om deze bewerking te voltooien. Maak ruimte vrij en probeer het opnieuw.',
             temporaryFull: 'De schijf voor tijdelijke bestanden is vol. Maak ruimte vrij en probeer het opnieuw.',
+            waitingForSpace:
+                'Klaar, maar de schijf waarop EVB Viewer zijn gegevens opslaat is vol. Maak ruimte vrij en het gaat automatisch verder. Annuleren verwijdert het resultaat.',
         },
         capture: {
             smallerPixels: 'Selecteer een kleiner gebied (maximaal {limit} pixels per zijde).',

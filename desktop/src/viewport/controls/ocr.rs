@@ -494,15 +494,12 @@ impl Viewer {
         let total = self.pages().len() as u32;
         let mut targets = Vec::new();
         match (&session.status, dialog.page) {
-            (Status::Running(_), _) => {
+            (Status::Running(_) | Status::Applying, _) => {
                 // The first one is what Enter does in a window that was only opened to look.
                 targets.push(Act::Hide);
-                if !session.stopping {
+                if session.can_cancel() && !session.stopping {
                     targets.push(Act::Stop);
                 }
-            }
-            (Status::Applying, _) => {
-                targets.push(Act::Hide);
             }
             (
                 Status::Finished(outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. })),
@@ -1233,7 +1230,11 @@ impl Viewer {
         match (&session.status, ocr.page) {
             (Status::Running(_) | Status::Applying, _) => {
                 show_document_subtitle = true;
-                let (line, percent) = session::progress(&session.status, &strings);
+                let (line, percent) = if session.waiting_for_space {
+                    (strings.text("errors.disk.waitingForSpace").to_owned(), None)
+                } else {
+                    session::progress(&session.status, &strings)
+                };
                 let progress_caption: AnyElement = match &session.status {
                     Status::Running(Phase::Processing { done, total }) => {
                         let template = strings.text("ocr.processingPages");
@@ -1316,17 +1317,19 @@ impl Viewer {
                     ButtonKind::Ghost,
                     t("common.hide"),
                 ));
-                if matches!(session.status, Status::Running(_)) {
-                    body = body.child(
-                        div()
-                            .id("ocr-keep-reading")
-                            .debug_selector(|| "ocr-keep-reading".into())
-                            .text_size(pad(tokens::TEXT_SIZE_KICKER))
-                            .text_color(theme.muted)
-                            .text_center()
-                            .whitespace_normal()
-                            .child(t("ocr.keepReading")),
-                    );
+                if session.can_cancel() {
+                    if matches!(session.status, Status::Running(_)) {
+                        body = body.child(
+                            div()
+                                .id("ocr-keep-reading")
+                                .debug_selector(|| "ocr-keep-reading".into())
+                                .text_size(pad(tokens::TEXT_SIZE_KICKER))
+                                .text_color(theme.muted)
+                                .text_center()
+                                .whitespace_normal()
+                                .child(t("ocr.keepReading")),
+                        );
+                    }
                     footer_buttons.push(
                         FooterAction::new(Act::Stop, ButtonKind::Ghost, t("ocr.cancel"))
                             .icon("ph:x")
@@ -2149,6 +2152,9 @@ impl Viewer {
         match &session.status {
             Status::Running(_) | Status::Applying => {
                 let line = match &session.status {
+                    _ if session.waiting_for_space => {
+                        strings.text("errors.disk.waitingForSpace").to_owned()
+                    }
                     Status::Running(Phase::Processing { done, total }) => {
                         let count = session::fill(
                             strings.text("activity.count"),
@@ -2161,13 +2167,18 @@ impl Viewer {
                     }
                     status => session::progress(status, strings).0,
                 };
-                let mut toast = ToastItem::new(id, ToastTone::Info, text(cx, "ocr.button"))
+                let tone = if session.waiting_for_space {
+                    ToastTone::Warning
+                } else {
+                    ToastTone::Info
+                };
+                let mut toast = ToastItem::new(id, tone, text(cx, "ocr.button"))
                     .description(line)
                     .lifetime(ToastLifetime::Persistent)
                     .dismissible(false)
                     .action(details);
                 toast.spinning = true;
-                if matches!(session.status, Status::Running(_)) && !session.stopping {
+                if session.can_cancel() && !session.stopping {
                     let document = document.downgrade();
                     toast = toast.action(ToastAction::new(
                         "ocr-status-cancel",

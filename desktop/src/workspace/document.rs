@@ -886,7 +886,12 @@ impl SharedDocument {
             self.flush_scan_preferences_sync(cx);
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.
-        if self.views > 0 || self.saving || self.paging || self.ocr.applying() || self.correcting {
+        if self.views > 0
+            || self.saving
+            || self.paging
+            || self.ocr.applying_now()
+            || self.correcting
+        {
             return;
         }
         let discarded = discarded && !self.leaves_waiting();

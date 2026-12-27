@@ -69,6 +69,10 @@ impl Run {
     pub fn outcome(&self) -> Option<&Outcome> {
         self.outcome.get()
     }
+
+    pub(crate) fn cancelled(&self) -> bool {
+        self.handle.cancelled()
+    }
 }
 
 #[derive(Default)]
@@ -87,6 +91,8 @@ pub struct Session {
     pub estimate: Estimate,
     /// A stop was asked for and the run has not ended yet.
     pub stopping: bool,
+    /// Adoption is waiting for disk space before trying the store again.
+    pub waiting_for_space: bool,
     /// The run's outcome has not been shown in a dialog yet.
     pub unseen: bool,
     /// Bumped when a run ends, so dialogs read model states again.
@@ -121,6 +127,15 @@ impl Session {
         self.status == Status::Applying
     }
 
+    /// Actively writing to the store (not paused waiting for disk space).
+    pub fn applying_now(&self) -> bool {
+        self.applying() && !self.waiting_for_space
+    }
+
+    pub fn can_cancel(&self) -> bool {
+        matches!(self.status, Status::Running(_)) || self.waiting_for_space
+    }
+
     /// Stops a run before its result is committed; a committed result stays and says so.
     pub fn cancel(&mut self) {
         if self.active()
@@ -142,6 +157,7 @@ impl Session {
     pub fn begin(&mut self, run: Arc<Run>) {
         self.run = Some(run);
         self.stopping = false;
+        self.waiting_for_space = false;
         self.unseen = false;
         self.status = Status::Running(Phase::Preparing);
         self.estimate = Estimate::default();
@@ -156,6 +172,7 @@ impl Session {
         self.unseen = true;
         self.status = Status::Finished(outcome);
         self.stopping = false;
+        self.waiting_for_space = false;
         self.generation += 1;
     }
 

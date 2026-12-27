@@ -1988,6 +1988,7 @@ impl Viewer {
         if !leaves_save {
             self.discard_open_note(cx);
         }
+        self.stop_combine();
         self.close_document(discard, cx);
     }
 

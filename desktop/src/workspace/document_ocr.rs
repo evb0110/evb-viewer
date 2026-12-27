@@ -10,12 +10,15 @@ use crate::{
         run::{self, Event, Finish, Request},
         session::{self as ocr_session, Outcome, Run, Status},
     },
-    pilot_edit::{Committed, PilotEdit},
+    pilot_edit::{Committed, OcrBasis, PilotEdit},
 };
 use futures::StreamExt;
 use gpui::Context;
 use serde_json::json;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
+
+const FULL_DISK_RETRY_STEP: Duration = Duration::from_millis(100);
+const FULL_DISK_RETRY_STEPS: usize = 50;
 
 impl SharedDocument {
     /// Starts OCR of `pages` with the document's chosen settings. Returns the run, or the error
@@ -129,53 +132,9 @@ impl SharedDocument {
                     }
                 };
                 // Adoption: the store commits the copy if the bytes it read are still current.
-                let Ok(Some((edits, revision, notes, place))) = this.update(cx, |document, cx| {
-                    let mut edits = document.edits.clone()?;
-                    edits.review = document.review.snapshot();
-                    document.ocr.status = Status::Applying;
-                    session::log(json!({"event": "ocr-applying"}), cx);
-                    cx.notify();
-                    let place = document.destination();
-                    Some((
-                        edits,
-                        document.revision.clone(),
-                        document.notes.clone(),
-                        place,
-                    ))
-                }) else {
-                    return;
-                };
                 let (candidate, outline) = candidate;
-                let stopped = handle.clone();
-                let basis = basis.clone();
-                let committed = files::run(place, cx.background_executor(), move || {
-                    let result =
-                        edits.adopt_ocr(&basis, &revision, candidate.path(), &notes, &|| {
-                            stopped.cancelled()
-                        });
-                    drop(candidate);
-                    result
-                })
-                .await;
-                let _ = this.update(cx, |document, cx| match committed {
-                    Ok(adopted) => document.ocr_committed(&run, adopted, outline, cx),
-                    Err(error) if error.code == "cancelled" => {
-                        document.finish_ocr(&run, Outcome::Cancelled, cx)
-                    }
-                    Err(error) if error.code == "revision" => {
-                        document.finish_ocr(&run, Outcome::Changed, cx)
-                    }
-                    Err(error) if error.code == "file-changed" => {
-                        document.finish_ocr(&run, Outcome::FileChanged, cx)
-                    }
-                    Err(error) => document.finish_ocr(
-                        &run,
-                        Outcome::Failed {
-                            code: format!("adopt:{}", error.code),
-                            outline: Default::default(),
-                        },
-                        cx,
-                    ),
+                let _ = this.update(cx, |document, cx| {
+                    document.adopt_ocr_candidate(candidate, basis, outline, run, cx);
                 });
                 return;
             }
@@ -183,6 +142,111 @@ impl SharedDocument {
         .detach();
         cx.notify();
         Ok(admitted)
+    }
+
+    /// Commits a finished OCR candidate through the store. If the app disk is full, waits outside
+    /// `files::run` and tries again every ~5 s until space returns, another error occurs, or the
+    /// job is cancelled or closed.
+    pub(crate) fn adopt_ocr_candidate(
+        &mut self,
+        mut candidate: run::Candidate,
+        basis: Arc<OcrBasis>,
+        outline: run::Outline,
+        run: Arc<Run>,
+        cx: &mut Context<Self>,
+    ) {
+        self.ocr.status = Status::Applying;
+        session::log(json!({"event": "ocr-applying"}), cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let committed = loop {
+                let Ok(Some((edits, revision, notes, place))) = this.update(cx, |doc, _| {
+                    let mut edits = doc.edits.clone()?;
+                    edits.review = doc.review.snapshot();
+                    Some((
+                        edits,
+                        doc.revision.clone(),
+                        doc.notes.clone(),
+                        doc.destination(),
+                    ))
+                }) else {
+                    crate::worker::run("evb-ocr-drop", move |_| drop(candidate));
+                    return;
+                };
+                let basis = basis.clone();
+                let run_for_stop = run.clone();
+                let (result, held) = files::run(place, cx.background_executor(), move || {
+                    let result =
+                        edits.adopt_ocr(&basis, &revision, candidate.path(), &notes, &|| {
+                            run_for_stop.cancelled()
+                        });
+                    match result {
+                        Err(ref error)
+                            if !matches!(
+                                error.code.as_str(),
+                                "cancelled" | "revision" | "file-changed"
+                            ) && crate::shell::catalog::disk_full_key(error).is_some()
+                                && !run_for_stop.cancelled() =>
+                        {
+                            (result, Some(candidate))
+                        }
+                        other => {
+                            drop(candidate);
+                            (other, None)
+                        }
+                    }
+                })
+                .await;
+                let Some(held) = held else {
+                    break result;
+                };
+                candidate = held;
+                let _ = this.update(cx, |document, cx| {
+                    if !document.ocr.waiting_for_space {
+                        document.ocr.waiting_for_space = true;
+                        session::log(json!({"event": "ocr-waiting-for-space"}), cx);
+                        cx.notify();
+                    }
+                });
+                let stop_waiting = || {
+                    run.cancelled() || this.upgrade().is_none() || crate::store::gate::is_closed()
+                };
+                for _ in 0..FULL_DISK_RETRY_STEPS {
+                    if stop_waiting() {
+                        break;
+                    }
+                    cx.background_executor().timer(FULL_DISK_RETRY_STEP).await;
+                }
+                if stop_waiting() {
+                    crate::worker::run("evb-ocr-drop", move |_| drop(candidate));
+                    break Err(crate::engine::Error::new(
+                        "cancelled",
+                        "OCR was stopped before its result was applied.",
+                    ));
+                }
+            };
+            let _ = this.update(cx, |document, cx| match committed {
+                Ok(adopted) => document.ocr_committed(&run, adopted, outline, cx),
+                Err(error) if error.code == "cancelled" => {
+                    document.finish_ocr(&run, Outcome::Cancelled, cx)
+                }
+                Err(error) if error.code == "revision" => {
+                    document.finish_ocr(&run, Outcome::Changed, cx)
+                }
+                Err(error) if error.code == "file-changed" => {
+                    document.finish_ocr(&run, Outcome::FileChanged, cx)
+                }
+                Err(error) => document.finish_ocr(
+                    &run,
+                    Outcome::Failed {
+                        code: format!("adopt:{}", error.code),
+                        outline: Default::default(),
+                    },
+                    cx,
+                ),
+            });
+        })
+        .detach();
     }
 
     /// A25 Apply: the review's word corrections become one undoable working revision. The task

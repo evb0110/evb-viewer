@@ -1165,7 +1165,7 @@ impl Viewer {
                         && (doc.saving && !leaves_save
                             || doc.paging
                             || doc.correcting
-                            || doc.ocr.applying())
+                            || doc.ocr.applying_now())
                 })
         };
         if blocked || !self.finish_image(true, cx) {
@@ -1336,7 +1336,8 @@ impl Viewer {
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
                     let doc = shared.read(cx);
-                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
+                    !survives
+                        && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying_now())
                 })
         }
     }

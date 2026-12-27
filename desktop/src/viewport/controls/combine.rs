@@ -109,6 +109,53 @@ type Additions = (usize, Vec<(u64, PathBuf)>);
 
 type Ran = combine_progress::Ran<Box<Result<CombinedResult, Option<Error>>>>;
 
+fn store_combined(
+    store: &crate::store::Store,
+    name: PathBuf,
+    combined: combine::Combined,
+    files: usize,
+    stop: &Stop,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<CombinedResult, Option<Error>> {
+    const STEP: std::time::Duration = if cfg!(test) {
+        std::time::Duration::from_millis(10)
+    } else {
+        std::time::Duration::from_millis(100)
+    };
+    const STEPS: usize = if cfg!(test) { 10 } else { 50 };
+    let mut waited = false;
+    let edits = loop {
+        match PilotEdit::generated_in(store, name.clone(), &combined.output.path) {
+            Ok(edits) => break edits,
+            Err(_) if stop.stopped() => return Err(None),
+            Err(error) if crate::shell::catalog::disk_full_key(&error).is_some() => {
+                if !waited {
+                    waited = true;
+                    progress(Progress::waiting_for_space(files));
+                }
+                for _ in 0..STEPS {
+                    if stop.stopped() || crate::store::gate::is_closed() {
+                        return Err(None);
+                    }
+                    std::thread::sleep(STEP);
+                }
+            }
+            Err(error) => return Err(Some(error)),
+        }
+    };
+    // A Cancel that came while the result was being kept still wins: nothing opens.
+    if stop.stopped() {
+        let _ = edits.retire(true);
+        return Err(None);
+    }
+    Ok(CombinedResult {
+        edits,
+        name,
+        pages: combined.pages,
+        losses: combined.losses,
+    })
+}
+
 fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
@@ -506,11 +553,69 @@ impl Viewer {
         })
     }
 
+    pub(in crate::viewport) fn stop_combine(&mut self) {
+        self.controls.combine_page = None;
+    }
+
     pub(crate) fn combine_running(&self) -> bool {
         self.controls
             .combine_page
             .as_ref()
             .is_some_and(CombinePage::is_running)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn combine_waiting_for_space(&self) -> bool {
+        self.controls
+            .combine_page
+            .as_ref()
+            .and_then(|page| page.running.as_ref())
+            .is_some_and(|(_, progress)| progress.is_waiting_for_space())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn combine_progress_line(&self, cx: &App) -> Option<String> {
+        let strings = &cx.global::<Settings>().active.strings;
+        self.controls
+            .combine_page
+            .as_ref()
+            .and_then(|page| page.running.as_ref())
+            .map(|(_, progress)| progress.line(strings))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn combine_cancel_for_test(&mut self, cx: &mut Context<Self>) {
+        self.combine_cancel(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_combine_store_for_test(
+        &mut self,
+        combined: combine::Combined,
+        name: PathBuf,
+        on_worker: impl FnOnce() + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let store = cx
+            .global::<session::Session>()
+            .store
+            .clone()
+            .expect("store");
+        let stop = Stop::default();
+        self.controls.combine_page.as_mut().unwrap().running =
+            Some((stop.clone(), Progress::new(1)));
+        let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
+        let run = stop.clone();
+        worker::run("evb-combine", move |_| {
+            on_worker();
+            let result = store_combined(&store, name, combined, 1, &stop, &mut |at| {
+                reporter.progress(at)
+            });
+            crate::store::drill::testing::clear();
+            reporter.done(Box::new(result));
+        });
+        self.follow_combine(run, events, cx);
+        cx.notify();
     }
 
     pub(crate) fn open_combine_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -671,7 +776,7 @@ impl Viewer {
         .detach();
     }
 
-    pub(in crate::viewport) fn combine_toast(
+    pub(crate) fn combine_toast(
         &self,
         tab_id: &str,
         viewer: &gpui::Entity<Viewer>,
@@ -880,20 +985,9 @@ impl Viewer {
                     })
                 })
                 .and_then(|combined| {
-                    let output = &combined.output;
                     let name = combine::combined_name(&files);
-                    let edits = PilotEdit::generated_in(&store, name.clone(), &output.path)
-                        .map_err(Some)?;
-                    // A Cancel that came while the result was being kept still wins: nothing opens.
-                    if stop.stopped() {
-                        let _ = edits.retire(true);
-                        return Err(None);
-                    }
-                    Ok(CombinedResult {
-                        edits,
-                        name,
-                        pages: combined.pages,
-                        losses: combined.losses,
+                    store_combined(&store, name, combined, files.len(), &stop, &mut |at| {
+                        reporter.progress(at)
                     })
                 });
             reporter.done(Box::new(result));
@@ -1635,16 +1729,20 @@ impl Viewer {
                     .child(
                         div()
                             .flex()
+                            .when(progress.is_waiting_for_space(), |el| el.flex_col())
                             .justify_between()
                             .gap(px(tokens::SPACE_LG * scale))
                             .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                             .text_color(theme.text)
                             .child(div().flex_none().child(t("combinePdf.progressTitle")))
-                            // One line whatever the numbers and the language: the row keeps its height.
+                            // One line for counters; wrap the full-disk waiting notice so nothing clips.
                             .child(
                                 div()
                                     .min_w_0()
-                                    .truncate()
+                                    .when(progress.is_waiting_for_space(), |el| {
+                                        el.whitespace_normal()
+                                    })
+                                    .when(!progress.is_waiting_for_space(), |el| el.truncate())
                                     .text_color(theme.muted)
                                     .child(detail),
                             ),

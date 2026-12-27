@@ -27,6 +27,7 @@ enum Step {
     Writing,
     Opening,
     Finishing,
+    WaitingForSpace,
 }
 
 /// Counts what the engine says. It stays with the worker, which passes on the small `Progress`.
@@ -190,6 +191,17 @@ impl Progress {
         self.step == Step::Finishing
     }
 
+    pub fn waiting_for_space(files: usize) -> Self {
+        Self {
+            step: Step::WaitingForSpace,
+            ..Self::new(files)
+        }
+    }
+
+    pub fn is_waiting_for_space(&self) -> bool {
+        self.step == Step::WaitingForSpace
+    }
+
     /// How far the bar is, or `None` for a bar that moves without an end.
     pub fn fraction(&self) -> Option<f32> {
         let counted = self.counted || self.files > 1 || self.pages.is_some();
@@ -209,6 +221,9 @@ impl Progress {
             Step::Writing => return strings.text("combinePdf.progressWriting").to_owned(),
             Step::Finishing => return strings.text("pageOps.finishing").to_owned(),
             Step::Opening => return strings.text("emptyState.openingDocument").to_owned(),
+            Step::WaitingForSpace => {
+                return strings.text("errors.disk.waitingForSpace").to_owned();
+            }
             Step::Pages { file, page } => (file, page),
         };
         let mut parts = Vec::new();
