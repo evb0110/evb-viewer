@@ -2031,7 +2031,7 @@ impl Viewer {
         Some(crate::pilot_edit::geometry::pdf_point(turned, point))
     }
 
-    fn current_bookmark(&self, title: &str) -> Value {
+    pub(super) fn current_bookmark(&self, title: &str) -> Value {
         let page = self.displayed_page();
         let index = page.saturating_sub(1);
         let Some([x, y]) = self.displayed_reading_point(page, true) else {
