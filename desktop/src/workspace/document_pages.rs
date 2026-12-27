@@ -1339,7 +1339,8 @@ mod draft_receipts {
                 doc.directory().unwrap(),
             )
         });
-        let basis = edits.ocr_basis().unwrap();
+        let mut basis = edits.ocr_basis().unwrap();
+        cx.update(|cx| shared.update(cx, |doc, cx| doc.track_ocr_drafts(&mut basis, cx)));
         let verify = || {
             let (mut reopened, _) = reopen_generated(root.path(), &id);
             let path = reopened.working().unwrap();
@@ -1380,8 +1381,9 @@ mod draft_receipts {
         for expected in [Some("A"), None, Some("ABC")] {
             let root = tempfile::tempdir().unwrap();
             let shared = open_generated(root.path(), cx);
+            let original = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
             let change = |text: Option<&str>, cx: &mut TestAppContext| {
-                let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                let mut note = original.clone();
                 note.text = text.unwrap_or_default().into();
                 cx.update(|cx| {
                     shared.update(cx, |doc, cx| doc.set_note("right", text.map(|_| note), cx))
@@ -1402,7 +1404,8 @@ mod draft_receipts {
                     )
                 })
             });
-            let basis = edits.ocr_basis().unwrap();
+            let mut basis = edits.ocr_basis().unwrap();
+            cx.update(|cx| shared.update(cx, |doc, cx| doc.track_ocr_drafts(&mut basis, cx)));
             change(expected, cx);
             let _held = queued.run();
             let candidate = recognized(root.path());
@@ -1417,6 +1420,56 @@ mod draft_receipts {
             adopt().unwrap();
             assert_eq!(recovered_note(root.path(), &id).as_deref(), expected);
             assert_eq!(adopt().unwrap_err().code, "revision");
+        }
+    }
+
+    #[gpui::test]
+    fn ocr_recovers_a_later_proven_note_or_deletion(cx: &mut TestAppContext) {
+        for expected in [Some("Before and after"), None] {
+            let root = tempfile::tempdir().unwrap();
+            let shared = open_generated(root.path(), cx);
+            let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+            note.text = "Before".into();
+            let (edits, basis, revision, notes, id) = cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.set_note("right", Some(note.clone()), cx);
+                    let edits = doc.edits.clone().unwrap();
+                    let mut basis = edits.ocr_basis().unwrap();
+                    doc.correcting = true;
+                    doc.track_ocr_drafts(&mut basis, cx);
+                    (
+                        edits,
+                        basis,
+                        doc.revision.clone(),
+                        doc.notes.clone(),
+                        doc.directory().unwrap(),
+                    )
+                })
+            });
+            note.text = "Before and after".into();
+            let mut proof = cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.persist = true;
+                    doc.set_note("right", expected.map(|_| note), cx);
+                    doc.prove_drafts(cx)
+                })
+            });
+            cx.run_until_parked();
+            assert_eq!(proof.try_recv().unwrap(), Some(true));
+            assert_eq!(recovered_note(root.path(), &id).as_deref(), expected);
+            let candidate = recognized(root.path());
+            assert_eq!(
+                edits
+                    .adopt_ocr(&basis, &revision, &candidate, &notes, &|| true)
+                    .unwrap_err()
+                    .code,
+                "cancelled"
+            );
+            assert_eq!(recovered_note(root.path(), &id).as_deref(), expected);
+            edits
+                .adopt_ocr(&basis, &revision, &candidate, &notes, &|| false)
+                .unwrap();
+            assert_eq!(recovered_note(root.path(), &id).as_deref(), expected);
         }
     }
 

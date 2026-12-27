@@ -3727,6 +3727,7 @@ fn superseded_retry(ocr: bool, cx: &mut gpui::TestAppContext) {
                 ));
                 doc.ocr.status =
                     crate::ocr::session::Status::Running(crate::ocr::run::Phase::Processing {
+                        has_words: true,
                         done: 1,
                         total: 4,
                     });

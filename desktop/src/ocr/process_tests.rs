@@ -76,6 +76,7 @@ fn recognize_with(
     let tx = Mutex::new(tx);
     let started = run::start(
         Request {
+            models: None,
             input: basis.input.clone(),
             pages: Pages::All { count: pages },
             settings,

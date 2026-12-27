@@ -832,6 +832,7 @@ print(json.dumps({"type":"result","result":{"kind":"ocr","report":report}}))
         inactivity_timeout: Duration::from_secs(30),
     });
     let request = Request {
+        models: None,
         input,
         pages: Pages::All { count: 2 },
         settings: Settings::default(),
@@ -938,6 +939,7 @@ print(json.dumps({{"type":"result","result":{{"kind":"ocr","report":report}}}}))
         inactivity_timeout: Duration::from_secs(30),
     });
     let request = Request {
+        models: None,
         input,
         pages: Pages::All { count: 1 },
         settings: Settings::default(),

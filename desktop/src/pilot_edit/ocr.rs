@@ -10,6 +10,7 @@
 use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error};
 use crate::{
     engine,
+    ocr::session::Rest,
     store::{
         directory::{Change, DraftsAfter, Mutation, MutationResult, Source},
         lease::ReadLease,
@@ -26,9 +27,14 @@ pub struct Adopted {
     pub after: u64,
 }
 
+/// Only alive while a worker is applying OCR. The UI replaces this snapshot
+/// before coalescing a write, including when the reader returns to stored text.
+pub(crate) type OcrDrafts = std::sync::Mutex<Option<(PilotEdit, NoteDrafts)>>;
+
 /// What an OCR run reads, and what must still hold when its result is adopted.
 pub struct OcrBasis {
     pub input: PathBuf,
+    pub(crate) drafts: Option<(Arc<OcrDrafts>, bool)>,
     /// The working revision read, or none when the run read the file as opened.
     pub expected: Option<u64>,
     /// The file's revision when the run read it as opened.
@@ -55,6 +61,7 @@ impl PilotEdit {
             && let Some(lease) = document.lease_current()
         {
             return Ok(OcrBasis {
+                drafts: None,
                 input: lease.path.clone(),
                 expected: Some(current.id),
                 file_revision: None,
@@ -67,6 +74,7 @@ impl PilotEdit {
         // The drive is asked without the directory.
         drop(slot);
         Ok(OcrBasis {
+            drafts: None,
             file_revision: Some(engine::file_revision(&input)?),
             input,
             expected: None,
@@ -139,7 +147,28 @@ impl PilotEdit {
             ));
         }
         let next = document.snapshot().next;
-        let drafts = recovery::encode(self, notes, document.id(), next)?
+        // Under the directory lock no earlier writer can overtake this choice.
+        // Drop the snapshot lock before encoding or touching the disk.
+        let latest = if let Some((live, correcting)) = &basis.drafts {
+            let snapshot = live.lock().unwrap().clone();
+            let (mut edits, notes) = snapshot
+                .ok_or_else(|| Error::new("drafts", "Cannot protect the placed picture"))?;
+            // Apply freezes Review while its engine runs, but notes and pictures
+            // remain editable. Only this worker has consumed the correction.
+            if *correcting {
+                edits.review = self.review.snapshot();
+            }
+            Some((edits, notes))
+        } else {
+            None
+        };
+        let (current, notes) = latest
+            .as_ref()
+            .map_or((self, notes), |(edits, notes)| (edits, notes));
+        if current.file_revision() != self.file_revision() {
+            return Err(changed());
+        }
+        let drafts = recovery::encode(current, notes, document.id(), next)?
             .map_or(DraftsAfter::Clear, DraftsAfter::Replace);
         let mutation = Mutation {
             change: Change::Rewrite {
@@ -203,6 +232,14 @@ impl PilotEdit {
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, super::PageChange::SameOrder));
+    }
+
+    pub fn ocr_rest(&self) -> Option<&Rest> {
+        self.history.ocr_rest()
+    }
+
+    pub fn set_ocr_rest(&mut self, rest: Option<Rest>) {
+        Arc::make_mut(&mut self.history).set_ocr_rest(rest);
     }
 
     /// The store revision of the bytes the edits are on. Undo and Redo of a file entry return to it.

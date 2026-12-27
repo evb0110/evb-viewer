@@ -4127,7 +4127,11 @@ mod tests {
                 viewer.optimize_open(window, cx);
                 let shared = viewer.shared().unwrap().clone();
                 let generation = shared.update(cx, |shared, _| {
-                    shared.ocr.status = Status::Running(Phase::Processing { done: 3, total: 9 });
+                    shared.ocr.status = Status::Running(Phase::Processing {
+                        has_words: true,
+                        done: 3,
+                        total: 9,
+                    });
                     shared.generation
                 });
                 viewer.optimize_written((200, 100), generation, &source, copy.clone(), cx);

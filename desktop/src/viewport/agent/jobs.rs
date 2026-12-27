@@ -236,16 +236,19 @@ fn ocr_snapshot(
     let active = matches!(status, Status::Running(_) | Status::Applying);
     let (label, _) = ocr_session::progress(status, strings);
     let (phase, done, total) = match status {
-        Status::Running(crate::ocr::run::Phase::Processing { done, total }) => {
+        Status::Running(crate::ocr::run::Phase::Processing { done, total, .. }) => {
             ("processing", *done, *total)
         }
         Status::Running(crate::ocr::run::Phase::Preparing) => ("preparing", 0, 0),
         Status::Running(crate::ocr::run::Phase::Models(_)) => ("models", 0, 0),
         Status::Running(crate::ocr::run::Phase::Validating) => ("validating", 0, 0),
-        Status::Applying => ("applying", 0, 0),
+        Status::Running(crate::ocr::run::Phase::Keeping) | Status::Applying => ("applying", 0, 0),
         _ => ("idle", 0, 0),
     };
     let (outcome, error) = match status {
+        Status::Finished(Outcome::Applied { outline }) if !outline.unread.is_empty() => {
+            (Value::from("partial"), Value::Null)
+        }
         Status::Finished(Outcome::Applied { .. }) => (Value::from("applied"), Value::Null),
         Status::Finished(Outcome::NothingToDo { .. }) => {
             (Value::from("no-pages-to-process"), Value::Null)
@@ -287,6 +290,9 @@ fn ocr_snapshot(
     };
     let applied = matches!(status, Status::Finished(Outcome::Applied { .. }));
     let mut out = draft.clone();
+    if let Status::Finished(Outcome::Applied { outline }) = status {
+        out["unreadCount"] = outline.unread.len().into();
+    }
     let extra = json!({
         "isRunning": active, "phase": phase, "phaseLabel": label,
         "currentPage": page, "totalPages": total_pages,
@@ -553,6 +559,9 @@ impl Viewer {
                 let ocr = ocr_snapshot(&status, &run.settings, Some(&**run), place, cx);
                 let strings = strings(cx);
                 Some(Ok(match outcome {
+                    Outcome::Applied { outline } if !outline.unread.is_empty() => {
+                        json!({"ok": true, "warning": ocr_session::outcome(outcome, strings).0, "ocr": ocr})
+                    }
                     Outcome::Applied { .. } => json!({"ok": true, "ocr": ocr}),
                     Outcome::NothingToDo { .. } => {
                         json!({"ok": true, "warning": strings.text("ocr.noPagesToProcess"), "ocr": ocr})
@@ -955,13 +964,33 @@ mod tests {
             assert_eq!(preparing["modelDownload"], Value::Null);
 
             let processing = ocr_snapshot(
-                &Status::Running(Phase::Processing { done: 2, total: 5 }),
+                &Status::Running(Phase::Processing {
+                    has_words: true,
+                    done: 2,
+                    total: 5,
+                }),
                 &settings,
                 None,
                 (1, 5),
                 cx,
             );
             assert_eq!(processing["modelDownload"], Value::Null);
+
+            let partial = ocr_snapshot(
+                &Status::Finished(Outcome::Applied {
+                    outline: crate::ocr::run::Outline {
+                        unread: (401..=500).collect(),
+                        ..Default::default()
+                    },
+                }),
+                &settings,
+                None,
+                (1, 500),
+                cx,
+            );
+            assert_eq!(partial["outcome"], "partial");
+            assert_eq!(partial["unreadCount"], 100);
+            assert_eq!(partial["hasResults"], true);
         });
     }
 

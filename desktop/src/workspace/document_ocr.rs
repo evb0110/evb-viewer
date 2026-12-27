@@ -166,11 +166,34 @@ impl SharedDocument {
         Some(request)
     }
 
+    pub fn ocr_rest(&self) -> Option<&ocr_session::Rest> {
+        self.edits.as_ref()?.ocr_rest()
+    }
+
+    pub fn keep_ocr(&mut self, cx: &mut Context<Self>) {
+        if self.ocr.can_keep()
+            && let Some(run) = &self.ocr.run
+        {
+            run.handle.keep();
+            self.ocr.status = Status::Running(run::Phase::Keeping);
+            cx.notify();
+        }
+    }
+
     /// Starts OCR of `pages` with the document's chosen settings. Returns the run, or the error
     /// key on refusal.
     pub fn start_ocr(
         &mut self,
         pages: Pages,
+        cx: &mut Context<Self>,
+    ) -> Result<Arc<Run>, &'static str> {
+        self.start_ocr_selection(pages, false, cx)
+    }
+
+    pub fn start_ocr_selection(
+        &mut self,
+        chosen: Pages,
+        continuing: bool,
         cx: &mut Context<Self>,
     ) -> Result<Arc<Run>, &'static str> {
         if crate::application::update::sealed(cx) {
@@ -183,7 +206,7 @@ impl SharedDocument {
             return Err("errors.ocr.disabled");
         }
         let edits = self.edits.as_ref().ok_or("errors.ocr.noDocument")?;
-        let basis = edits.ocr_basis().map_err(|error| {
+        let mut basis = edits.ocr_basis().map_err(|error| {
             crate::app_log::error(&format!("cannot start OCR (document basis): {error}"));
             "errors.ocr.noDocument"
         })?;
@@ -193,11 +216,21 @@ impl SharedDocument {
         })?;
         let models = ocr_session::models(cx);
         let mut settings = self.ocr.settings.clone();
-        let changed = self.ocr.sample != pages.sample();
+        let (pages, pinned) = if continuing {
+            let rest = self
+                .ocr_rest()
+                .filter(|r| r.chosen == chosen && r.settings == settings)
+                .ok_or("errors.ocr.noValidPages")?;
+            (rest.unread.clone(), Some(rest.models.clone()))
+        } else {
+            (chosen.clone(), None)
+        };
+        let changed = !continuing && self.ocr.sample != pages.sample();
         if changed && let ocr_session::Origin::Suggested(previous) = &self.ocr.origin {
             settings.languages.clone_from(previous);
         }
         let request = Request {
+            models: pinned,
             input: basis.input.clone(),
             pages: pages.clone(),
             settings,
@@ -229,7 +262,6 @@ impl SharedDocument {
             cx,
         );
         let read = basis.revision();
-        let basis = Arc::new(basis);
         cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
                 let finish = match event {
@@ -239,7 +271,9 @@ impl SharedDocument {
                             if phase == run::Phase::Validating {
                                 session::log(json!({"event": "ocr-validating"}), cx);
                             }
-                            if matches!(document.ocr.status, Status::Running(_)) {
+                            if matches!(document.ocr.status, Status::Running(_))
+                                && !(matches!(document.ocr.status, Status::Running(run::Phase::Keeping))
+                                    && matches!(phase, run::Phase::Processing { .. })) {
                                 let downloading = matches!(phase, run::Phase::Models(_));
                                 if downloading
                                     != matches!(
@@ -249,7 +283,7 @@ impl SharedDocument {
                                 {
                                     ocr_session::models_changed(cx);
                                 }
-                                if let run::Phase::Processing { done, total } = phase {
+                                if let run::Phase::Processing { done, total, .. } = phase {
                                     document.ocr.estimate.observe(done, total);
                                 }
                                 document.ocr.status = Status::Running(phase);
@@ -284,6 +318,14 @@ impl SharedDocument {
                             if handle.cancelled() {
                                 document.finish_ocr(&run, Outcome::Cancelled, cx);
                             } else if current {
+                                if continuing
+                                    && (matches!(&other, Finish::NothingToDo(_))
+                                        || matches!(&other, Finish::Failed { code, .. } if code == "no-text"))
+                                    && let Some(edits) = &mut document.edits
+                                    && edits.file_revision() == read
+                                {
+                                    edits.set_ocr_rest(None);
+                                }
                                 document.end_ocr(&run, other, read, cx);
                             } else {
                                 document.finish_ocr(&run, Outcome::Changed, cx);
@@ -294,6 +336,7 @@ impl SharedDocument {
                 };
                 // Adoption: the store commits the copy if the bytes it read are still current.
                 let Ok(Some((edits, revision, notes, place))) = this.update(cx, |document, cx| {
+                    document.track_ocr_drafts(&mut basis, cx);
                     let mut edits = document.edits.clone()?;
                     edits.review = document.review.snapshot();
                     document.ocr.status = Status::Applying;
@@ -312,7 +355,7 @@ impl SharedDocument {
                 };
                 let (candidate, outline) = candidate;
                 let stopped = handle.clone();
-                let basis = basis.clone();
+
                 let committed = files::run(place, cx.background_executor(), move || {
                     let result =
                         edits.adopt_ocr(&basis, &revision, candidate.path(), &notes, &|| {
@@ -323,7 +366,7 @@ impl SharedDocument {
                 })
                 .await;
                 let _ = this.update(cx, |document, cx| match committed {
-                    Ok(adopted) => document.ocr_committed(&run, adopted, outline, cx),
+                    Ok(adopted) => document.ocr_committed(&run, &chosen, adopted, outline, cx),
                     Err(error) if error.code == "cancelled" => {
                         document.finish_ocr(&run, Outcome::Cancelled, cx)
                     }
@@ -368,10 +411,11 @@ impl SharedDocument {
         }
         let mut edits = self.edits.clone()?;
         edits.review = self.review.snapshot();
-        let basis = edits.ocr_basis().ok()?;
+        let mut basis = edits.ocr_basis().ok()?;
         self.correction_seq += 1;
         let attempt = self.correction_seq;
         self.correcting = true;
+        self.track_ocr_drafts(&mut basis, cx);
         cx.notify();
         let (revision, notes) = (self.revision.clone(), self.notes.clone());
         let place = self.work_lane(basis.file_revision.is_none() && self.directory.is_some());
@@ -454,6 +498,7 @@ impl SharedDocument {
     pub(crate) fn ocr_committed(
         &mut self,
         run: &Arc<Run>,
+        chosen: &Pages,
         adopted: crate::pilot_edit::Adopted,
         outline: run::Outline,
         cx: &mut Context<Self>,
@@ -461,6 +506,17 @@ impl SharedDocument {
         let content = |document: &Self| document.edits.as_ref().map_or(0, PilotEdit::content);
         let before = content(self);
         self.bytes_committed(adopted, cx);
+        self.ocr.applied_command = self.edits.as_ref().and_then(PilotEdit::last_command_key);
+        if !outline.unread.is_empty()
+            && let Some(edits) = &mut self.edits
+        {
+            edits.set_ocr_rest(Some(ocr_session::Rest {
+                settings: run.settings.clone(),
+                chosen: chosen.clone(),
+                unread: Pages::of(&outline.unread),
+                models: run.handle.models.get().cloned().unwrap_or_default(),
+            }));
+        }
         let _ = run.commit.set(Committed {
             before,
             after: content(self),
@@ -475,7 +531,9 @@ impl SharedDocument {
                 let no_text = outline.no_text_page_set();
                 offer.cover(
                     revision,
-                    run.pages.numbers().filter(|page| !no_text.contains(page)),
+                    run.pages.numbers().filter(|page| {
+                        !no_text.contains(page) && outline.unread.binary_search(page).is_err()
+                    }),
                 );
             }
         }
@@ -840,7 +898,7 @@ mod tests {
                 doc.ocr.settings.languages = vec!["deu"];
                 let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
                 let before = doc.edits.as_ref().unwrap().content();
-                doc.ocr_committed(&run, adopted, run::Outline::default(), cx);
+                doc.ocr_committed(&run, &run.pages, adopted, run::Outline::default(), cx);
                 let edits = doc.edits.as_ref().unwrap();
                 doc.ocr.offer_languages(cx);
                 assert_eq!(doc.ocr.settings.languages, ["deu"]);
@@ -939,7 +997,7 @@ mod tests {
                         .unwrap();
                     let pages = Pages::Ranges(vec![(page, page)]);
                     let run = document.admit_ocr_for_test(pages);
-                    document.ocr_committed(&run, adopted, Default::default(), cx);
+                    document.ocr_committed(&run, &run.pages, adopted, Default::default(), cx);
                     document.offers_ocr()
                 })
             })
@@ -960,6 +1018,70 @@ mod tests {
         assert!(!recognize(1, cx), "both pages have text");
         assert!(step(Direction::Undo, cx), "page 1 has none again");
         assert!(!step(Direction::Redo, cx), "the Redo brought it back");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn what_a_stopped_run_left_belongs_to_the_revision_with_its_finished_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{history::ledger::Direction, pilot_edit::NoteDrafts};
+        let (root, document) = cleaned("stopped-rest", cx);
+        let pdf = root.join("cleaned.pdf");
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let candidate = root.join("kept.pdf");
+        std::fs::write(&candidate, b"%PDF-1.7 page one has text\n%%EOF\n").unwrap();
+        cx.update(|cx| {
+            document.update(cx, |document, cx| {
+                let edits = document.edits.clone().unwrap();
+                let basis = edits.ocr_basis().unwrap();
+                let adopted = edits
+                    .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+                    .unwrap();
+                let outline = run::Outline {
+                    unread: vec![2],
+                    ..Default::default()
+                };
+                let all = Pages::All { count: 2 };
+                let run = document.admit_ocr_for_test(all.clone());
+                document.ocr_committed(&run, &all, adopted, outline, cx);
+                assert!(document.offers_ocr(), "page 2 was not read");
+                let left = document.ocr_rest().expect("page 2 is left");
+                assert_eq!(left.unread, Pages::Ranges(vec![(2, 2)]));
+
+                let step = |direction, document: &mut SharedDocument, cx: &mut Context<_>| {
+                    let mut edits = document.edits.clone().unwrap();
+                    assert!(edits.step(direction, false).unwrap());
+                    document.set_edits("tab-1", edits, cx);
+                };
+                // One Undo takes the finished pages and the notice away, but not the run's receipt.
+                assert!(document.ocr.unseen);
+                step(Direction::Undo, document, cx);
+                assert!(!document.ocr.unseen);
+                assert_eq!(document.ocr.status, Status::Idle);
+                assert!(matches!(run.outcome(), Some(Outcome::Applied { .. })));
+                assert!(!document.unsaved());
+                assert!(document.ocr_rest().is_none());
+                assert!(document.start_ocr_selection(all.clone(), true, cx).is_err());
+                step(Direction::Redo, document, cx);
+                assert!(document.ocr_rest().is_some());
+
+                // Completing the remaining page consumes Continue only on the new side.
+                let edits = document.edits.clone().unwrap();
+                let basis = edits.ocr_basis().unwrap();
+                std::fs::write(&candidate, b"%PDF-1.7 both pages have text\n%%EOF\n").unwrap();
+                let adopted = edits
+                    .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+                    .unwrap();
+                let run = document.admit_ocr_for_test(Pages::of(&[2]));
+                document.ocr_committed(&run, &all, adopted, Default::default(), cx);
+                assert!(document.ocr_rest().is_none());
+                step(Direction::Undo, document, cx);
+                assert_eq!(document.ocr_rest().unwrap().unread, Pages::of(&[2]));
+                step(Direction::Redo, document, cx);
+                assert!(document.ocr_rest().is_none());
+            });
+        });
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1018,7 +1140,7 @@ mod tests {
                             )
                             .unwrap();
                         let run = document.admit_ocr_for_test(pages);
-                        document.ocr_committed(&run, adopted, outline, cx);
+                        document.ocr_committed(&run, &run.pages, adopted, outline, cx);
                         document.offers_ocr()
                     })
                 })

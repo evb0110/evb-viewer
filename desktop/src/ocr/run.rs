@@ -2,7 +2,7 @@
 //! preflight of the engine's `ocr` job finds the pages to read and the models they need, the
 //! models are made present, the engine recognizes the pages into a searchable copy in job scratch,
 //! and the copy is checked before the document may adopt it. Every engine run goes through the
-//! process's job supervisor (M19), so a stop kills the engine and removes its scratch.
+//! process's job supervisor (M19), so a stop kills the engine and preserves resumable OCR checkpoints.
 //!
 //! The run never touches the document. Its only result is a validated candidate; the document
 //! adopts it through the store (`SharedDocument::finish_ocr`). A stop asked for at model load,
@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
     thread,
 };
 
@@ -41,7 +42,9 @@ pub enum Phase {
     Processing {
         done: u32,
         total: u32,
+        has_words: bool,
     },
+    Keeping,
     /// The candidate is checked before the document may adopt it.
     Validating,
 }
@@ -72,6 +75,8 @@ impl Diagnostic {
 /// What the engine reported beside its outcome.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outline {
+    /// Pages left to read, independent of the bounded diagnostic list.
+    pub unread: Vec<u32>,
     pub errors: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
     pub omitted: u32,
@@ -92,6 +97,12 @@ impl Outline {
                 .collect::<Vec<_>>()
         };
         Self {
+            unread: report["unreadPages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_u64().and_then(|n| u32::try_from(n).ok()))
+                .collect(),
             errors: strings(&report["errors"]),
             diagnostics: report["diagnostics"]
                 .as_array()
@@ -202,6 +213,7 @@ pub struct Request {
     pub pages: Pages,
     pub settings: Settings,
     pub owner: jobs::OwnerId,
+    pub models: Option<Vec<&'static str>>,
 }
 
 /// A running OCR. Dropping it does not stop the run; `cancel` does.
@@ -209,9 +221,14 @@ pub struct Request {
 pub struct Handle {
     cancel: Cancel,
     job: jobs::Stop,
+    pub(crate) models: Arc<OnceLock<Vec<&'static str>>>,
 }
 
 impl Handle {
+    pub fn keep(&self) {
+        self.job.keep_ocr();
+    }
+
     pub fn cancel(&self) {
         self.cancel.cancel();
         self.job.stop();
@@ -295,10 +312,7 @@ pub fn start(
     supervisor: Supervisor,
     events: impl Fn(Event) + Send + 'static,
 ) -> std::io::Result<Handle> {
-    let handle = Handle {
-        cancel: Cancel::default(),
-        job: jobs::Stop::default(),
-    };
+    let handle = Handle::default();
     let run = handle.clone();
     #[cfg(test)]
     let held = HOLD_UNTIL_CANCELLED.take();
@@ -372,6 +386,7 @@ fn recognize(
         pages,
         settings,
         owner,
+        models: pinned,
     } = request;
     events(Event::Phase(Phase::Preparing));
     let preflight = engine_run(
@@ -407,79 +422,98 @@ fn recognize(
     if requested == 0 {
         requested = pages.count();
     }
-    // `filterValidOcrModelCodes` then the sub-languages each loads.
-    let listed = |key: &str| -> Vec<&'static str> {
-        let mut codes = Vec::new();
-        for code in report[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            if let Some(model) = registry::model(code)
-                && !codes.contains(&model.code)
-            {
-                codes.push(model.code);
+    let all = if let Some(saved) = pinned {
+        // Continue uses exactly the ordered models of the first run, even
+        // when additional optional models have since been installed.
+        for &code in saved {
+            if models.state(code) != models::State::Installed {
+                return failed(&format!("missing-model:{code}"), outline);
             }
         }
-        codes
+        saved.clone()
+    } else {
+        // `filterValidOcrModelCodes` then the sub-languages each loads.
+        let listed = |key: &str| -> Vec<&'static str> {
+            let mut codes = Vec::new();
+            for code in report[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if let Some(model) = registry::model(code)
+                    && !codes.contains(&model.code)
+                {
+                    codes.push(model.code);
+                }
+            }
+            codes
+        };
+        let required = registry::with_sublanguages(listed("neededModels"));
+        let optional: Vec<_> = listed("optionalModels")
+            .into_iter()
+            .filter(|code| !required.contains(code))
+            .collect();
+        drill::delay_at("ocr-model-load");
+        if handle.cancelled() {
+            return Finish::Cancelled;
+        }
+        if !required.is_empty() {
+            events(Event::Phase(Phase::Models(None)));
+            if let Err(error) = models.ensure(&required, &handle.cancel, &mut |progress| {
+                events(Event::Phase(Phase::Models(Some(progress.clone()))))
+            }) {
+                return if error.cancelled() || handle.cancelled() {
+                    Finish::Cancelled
+                } else {
+                    failed(&format!("model:{}:{}", error.model, error.code), outline)
+                };
+            }
+        }
+        // Early-print models are best effort: a run continues without one that cannot be had.
+        let mut ready = Vec::new();
+        for code in optional {
+            match models.ensure(&[code], &handle.cancel, &mut |progress| {
+                events(Event::Phase(Phase::Models(Some(progress.clone()))))
+            }) {
+                Ok(()) => ready.push(code),
+                Err(_) if handle.cancelled() => return Finish::Cancelled,
+                Err(_) => {}
+            }
+        }
+        if handle.cancelled() {
+            return Finish::Cancelled;
+        }
+        required.into_iter().chain(ready).collect()
     };
-    let required = registry::with_sublanguages(listed("neededModels"));
-    let optional: Vec<_> = listed("optionalModels")
-        .into_iter()
-        .filter(|code| !required.contains(code))
-        .collect();
-    drill::delay_at("ocr-model-load");
-    if handle.cancelled() {
-        return Finish::Cancelled;
-    }
-    if !required.is_empty() {
-        events(Event::Phase(Phase::Models(None)));
-        if let Err(error) = models.ensure(&required, &handle.cancel, &mut |progress| {
-            events(Event::Phase(Phase::Models(Some(progress.clone()))))
-        }) {
-            return if error.cancelled() || handle.cancelled() {
-                Finish::Cancelled
-            } else {
-                failed(&format!("model:{}:{}", error.model, error.code), outline)
-            };
-        }
-    }
-    // Early-print models are best effort: a run continues without one that cannot be had.
-    let mut ready = Vec::new();
-    for code in optional {
-        match models.ensure(&[code], &handle.cancel, &mut |progress| {
-            events(Event::Phase(Phase::Models(Some(progress.clone()))))
-        }) {
-            Ok(()) => ready.push(code),
-            Err(_) if handle.cancelled() => return Finish::Cancelled,
-            Err(_) => {}
-        }
-    }
-    if handle.cancelled() {
-        return Finish::Cancelled;
-    }
-    let all: Vec<&str> = required.iter().chain(&ready).copied().collect();
+    let _ = handle.models.set(all.clone());
     let mut inputs = vec![input.clone()];
     inputs.extend(all.iter().map(|code| models.path(code)));
     events(Event::Phase(Phase::Processing {
         done: 0,
         total: requested,
+        has_words: false,
     }));
-    let run = engine_run(
-        supervisor,
-        handle,
+    let mut has_words = false;
+    let run = supervisor.run_with_progress(
         Spec {
             owner: *owner,
             job: engine_options(pages, settings, &all, false),
             inputs,
             resumable: true,
         },
-        &mut |completed, total| {
-            let total = if total > 0 { total } else { requested };
+        &handle.job,
+        &mut |progress| {
+            has_words |= progress.phase.as_deref() == Some("ocr-words");
+            let total = if progress.total > 0 {
+                progress.total
+            } else {
+                requested
+            };
             events(Event::Phase(Phase::Processing {
-                done: completed.min(total),
+                done: progress.completed.min(total),
                 total,
+                has_words,
             }))
         },
     );
@@ -603,13 +637,14 @@ mod tests {
     fn outlines_read_the_engine_report() {
         let outline = Outline::from_report(&json!({
             "errors": ["page 2 failed"], "omittedCount": 3,
-            "noTextPages": 4, "keptPages": 10002,
+            "noTextPages": 4, "keptPages": 10002, "unreadPages": [2, 7],
             "diagnostics": [
                 {"code": "OCR_EXISTING_TEXT_SKIPPED", "severity": "info", "message": "", "pageNumber": 1},
                 {"code": "OCR_NO_TEXT_RECOGNIZED", "severity": "warning", "message": "", "pageNumber": 4},
             ],
         }));
         assert_eq!(outline.kept_pages(), 10002);
+        assert_eq!(outline.unread, [2, 7]);
         assert_eq!(outline.omitted, 3);
         assert_eq!(outline.warnings().count(), 1);
         assert_eq!(outline.no_text_pages(), vec![4]);
@@ -629,10 +664,7 @@ mod tests {
         const CHILD: &str = "EVB_TEST_OCR_STOP_SOURCE_GEOMETRY";
         if let Some(dir) = env::var_os(CHILD) {
             let dir = PathBuf::from(dir);
-            let handle = Handle {
-                cancel: Cancel::default(),
-                job: jobs::Stop::default(),
-            };
+            let handle = Handle::default();
             let other = handle.clone();
             let signal = dir.join("started");
             let release = dir.join("release");
@@ -660,10 +692,7 @@ mod tests {
                 1,
                 "Stop must not launch a second page-size read"
             );
-            let uninterrupted = Handle {
-                cancel: Cancel::default(),
-                job: jobs::Stop::default(),
-            };
+            let uninterrupted = Handle::default();
             assert!(validate(&input, &input, &json!({}), &uninterrupted).is_some());
             assert_eq!(
                 fs::read_to_string(dir.join("calls"))

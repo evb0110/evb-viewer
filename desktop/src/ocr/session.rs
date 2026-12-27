@@ -43,6 +43,15 @@ pub enum Status {
     Finished(Outcome),
 }
 
+/// The unread part of a selection, on the history side that holds its finished pages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rest {
+    pub settings: Settings,
+    pub chosen: Pages,
+    pub unread: Pages,
+    pub models: Vec<&'static str>,
+}
+
 /// One admitted run: what it was asked for, its own stop and its own ending. Whoever
 /// started it keeps it, so a later run of the document never answers for it.
 pub struct Run {
@@ -50,7 +59,7 @@ pub struct Run {
     pub pages: Pages,
     /// What applying its result changed.
     pub commit: Commit,
-    handle: Handle,
+    pub(crate) handle: Handle,
     outcome: OnceLock<Outcome>,
 }
 
@@ -92,6 +101,7 @@ pub struct Session {
     pub origin: Origin,
     pub sample: Option<[u32; 2]>,
     pub pending: Weak<std::sync::atomic::AtomicBool>,
+    pub applied_command: Option<u64>,
     pub status: Status,
     /// The last admitted run, running or finished.
     pub run: Option<Arc<Run>>,
@@ -197,6 +207,17 @@ impl Session {
         fill(strings.text(key), &[("language", language)])
     }
 
+    pub fn can_keep(&self) -> bool {
+        !self.stopping
+            && matches!(
+                self.status,
+                Status::Running(Phase::Processing {
+                    has_words: true,
+                    ..
+                })
+            )
+    }
+
     pub fn applying(&self) -> bool {
         self.status == Status::Applying
     }
@@ -220,6 +241,7 @@ impl Session {
 
     /// Admits a run and shows it from its first phase.
     pub fn begin(&mut self, run: Arc<Run>) {
+        self.applied_command = None;
         self.stop_suggesting();
         self.origin = if matches!(self.origin, Origin::Suggested(_) | Origin::Accepted) {
             Origin::Accepted
@@ -321,7 +343,7 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
             };
             (text, Some(percent as f32))
         }
-        Phase::Processing { done, total } => (
+        Phase::Processing { done, total, .. } => (
             fill(
                 strings.text("ocr.processingPages"),
                 &[
@@ -335,6 +357,7 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
                 (*done as f32 * 100.0 / *total as f32).round()
             }),
         ),
+        Phase::Keeping => (strings.text("ocr.progressStage.keeping").to_owned(), None),
         Phase::Validating => (
             strings.text("ocr.progressStage.indexing").to_owned(),
             Some(100.0),
@@ -490,7 +513,12 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                 ));
             }
             lines.dedup();
-            let title = if warn {
+            if !outline.unread.is_empty() {
+                lines.insert(0, strings.count("ocr.pagesLeft", outline.unread.len()));
+            }
+            let title = if !outline.unread.is_empty() && outline.errors.is_empty() {
+                "ocr.stopped"
+            } else if warn {
                 "ocr.partialComplete"
             } else {
                 "ocr.complete"
@@ -555,6 +583,19 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             );
             if let Some(line) = no_text_line(&no_text, outline.no_text_total(), strings) {
                 lines.push(line);
+            }
+            if let Some(model) = code
+                .strip_prefix("missing-model:")
+                .and_then(registry::model)
+            {
+                return (
+                    fill(
+                        strings.text("ocr.continueMissingModel"),
+                        &[("model", strings.text(model.name_key).to_owned())],
+                    ),
+                    true,
+                    lines,
+                );
             }
             let title = if code.starts_with("model:") && code.ends_with(":DISK_FULL") {
                 "errors.disk.appFull"

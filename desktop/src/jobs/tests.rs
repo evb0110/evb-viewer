@@ -35,6 +35,11 @@ if request["job"]["kind"] == "ocr":
             for n in range(400):
                 open(os.path.join(scratch, "done-%d" % n), "w").close()
             print(json.dumps({"type":"progress","completed":400,"total":500}), flush=True)
+            if options["interrupt"] == "crash":
+                os._exit(3)
+            if options["interrupt"] == "full":
+                print(json.dumps({"type":"error","code":"io","message":"No space left on device"}))
+                sys.exit(0)
             signal.pause()
         options.update(steps=500)
     else:
@@ -767,40 +772,105 @@ fn an_open_app_sweeps_now_and_then(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn interrupted_ocr_resumes_the_same_500_page_job_after_restart() {
-    let fixture = Fixture::new("ocr-resume");
-    let job = || Spec {
-        owner: 1,
-        job: json!({"kind":"ocr","options":{"pages":{"pageCount":500}}}),
-        inputs: vec![],
-        resumable: true,
+fn ocr_keeps_the_exact_workspace_of_each_identical_book() {
+    let fixture = Fixture::new("ocr-keep-identical");
+    crate::test_exec::write_script(
+        &fixture.engine,
+        r#"#!/usr/bin/env python3
+import json, signal, sys
+from pathlib import Path
+r = json.loads(sys.stdin.readline())
+folder = Path(r["scratch"])
+checkpoint = folder / "recognized"
+if not r["job"]["options"].get("finishedOnly"):
+    checkpoint.write_text(Path(r["inputs"][0]).name)
+    print(json.dumps({"type":"progress", "completed":400, "total":500, "phase":"ocr-words"}), flush=True)
+    signal.pause()
+(folder / "output").write_text(checkpoint.read_text())
+print(json.dumps({"type":"result", "result":{"output":"output","report":{"outcome":"written"}}}))
+"#,
+    );
+    let supervisor = fixture.supervisor(2);
+    let start = |owner, name: &str| {
+        let input = fixture.engine.with_file_name(name);
+        fs::write(&input, b"identical books").unwrap();
+        let spec = Spec {
+            owner,
+            job: json!({"kind":"ocr","options":{"pages":{"pageCount":500}}}),
+            inputs: vec![input],
+            resumable: true,
+        };
+        let stop = Stop::default();
+        let reader = stop.clone();
+        let jobs = supervisor.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let (output, _) = jobs
+                .run_with_progress(spec, &reader, &mut |progress| {
+                    if progress.phase.as_deref() == Some("ocr-words") {
+                        tx.send(()).unwrap();
+                    }
+                })
+                .unwrap();
+            fs::read_to_string(&output.unwrap().path).unwrap()
+        });
+        rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        (stop, worker)
     };
-    let first = fixture.supervisor(1);
-    let (tx, rx) = mpsc::channel();
-    let id = first.submit(job(), tx).unwrap();
-    assert!(matches!(
-        next(&rx).report,
-        Report::Started { resumed: false, .. }
-    ));
-    assert!(matches!(next(&rx).report, Report::Progress(_)));
-    first.cancel(id);
-    assert!(matches!(ending(&rx).report, Report::Cancelled));
-    drop(first);
+    let (first, a) = start(1, "first.pdf");
+    let (second, b) = start(2, "second.pdf");
+    second.keep_ocr();
+    assert_eq!(b.join().unwrap(), "second.pdf");
+    first.keep_ocr();
+    assert_eq!(a.join().unwrap(), "first.pdf");
+}
 
-    let restarted = fixture.supervisor(1);
-    assert_eq!(restarted.sweep(), (0, 0));
-    let (tx, rx) = mpsc::channel();
-    let id = restarted.submit(job(), tx).unwrap();
-    if !matches!(next(&rx).report, Report::Started { resumed: true, .. }) {
-        restarted.cancel(id);
-        let _ = ending(&rx);
-        panic!("restart did not find the 400 saved pages");
+#[test]
+fn interrupted_ocr_resumes_the_same_500_page_job_after_restart() {
+    for interrupt in ["cancel", "quit", "crash", "full"] {
+        let fixture = Fixture::new(&format!("ocr-resume-{interrupt}"));
+        let job = || Spec {
+            owner: 1,
+            job: json!({"kind":"ocr","options":{"pages":{"pageCount":500},"interrupt":interrupt}}),
+            inputs: vec![],
+            resumable: true,
+        };
+        let first = fixture.supervisor(1);
+        let (tx, rx) = mpsc::channel();
+        let id = first.submit(job(), tx).unwrap();
+        assert!(matches!(
+            next(&rx).report,
+            Report::Started { resumed: false, .. }
+        ));
+        assert!(matches!(next(&rx).report, Report::Progress(_)));
+        match interrupt {
+            "cancel" => {
+                assert!(first.cancel(id));
+                assert!(matches!(ending(&rx).report, Report::Cancelled));
+            }
+            "quit" => {
+                assert!(first.stop_all(true, Instant::now() + Duration::from_secs(20)));
+                assert!(matches!(ending(&rx).report, Report::Cancelled));
+            }
+            _ => assert!(matches!(ending(&rx).report, Report::Failed { .. })),
+        }
+        drop(first);
+
+        let restarted = fixture.supervisor(1);
+        assert_eq!(restarted.sweep(), (0, 0));
+        let (tx, rx) = mpsc::channel();
+        let id = restarted.submit(job(), tx).unwrap();
+        if !matches!(next(&rx).report, Report::Started { resumed: true, .. }) {
+            restarted.cancel(id);
+            let _ = ending(&rx);
+            panic!("restart did not find the 400 saved pages");
+        }
+        let Report::Completed { report, .. } = ending(&rx).report else {
+            panic!("resume failed")
+        };
+        assert_eq!(report["resumedFrom"], 400);
+        assert!(fixture.leftovers().is_empty());
     }
-    let Report::Completed { report, .. } = ending(&rx).report else {
-        panic!("resume failed")
-    };
-    assert_eq!(report["resumedFrom"], 400);
-    assert!(fixture.leftovers().is_empty());
 }
 
 #[test]
@@ -964,6 +1034,7 @@ fn ocr_panic_during_engine_progress_releases_the_job_under_the_app_hook() {
     let active = supervisor.clone();
     let _handle = run::start(
         run::Request {
+            models: None,
             input,
             pages: Pages::All { count: 2 },
             settings: Default::default(),
@@ -1014,6 +1085,7 @@ fn ocr_distinguishes_supervisor_cancellation_from_engine_exit() {
         let jobs = supervisor.clone();
         let _handle = run::start(
             run::Request {
+                models: None,
                 input: input.clone(),
                 pages: Pages::All { count },
                 settings: Default::default(),

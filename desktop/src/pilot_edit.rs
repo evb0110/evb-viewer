@@ -54,6 +54,7 @@ pub mod optimize;
 mod original_labels;
 pub use during_save::{DuringSave, SideWrite};
 pub use kinds::{AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS};
+pub(crate) use ocr::OcrDrafts;
 pub use ocr::{Adopted, OcrBasis};
 mod metadata;
 mod pages;

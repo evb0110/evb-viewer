@@ -2,7 +2,7 @@
 //! every durable engine job of every window: admission under one limit,
 //! attempts, progress, stop, checkpoints, crash recovery and cleanup.
 //!
-//! Each attempt runs one `evb-engine run` process on its own worker thread,
+//! Each attempt runs one `evb-engine run` process at a time on its worker thread,
 //! in scratch it owns or in a checkpoint slot. Every report carries its
 //! attempt, and the supervisor alone decides which reports reach the
 //! caller: a report of an attempt that is no longer current, or one that
@@ -370,7 +370,8 @@ enum Ending {
 }
 
 enum Msg {
-    Engine(RunEvent),
+    Engine { writing: bool, event: RunEvent },
+    KeepOcr,
     Stop { keep_checkpoint: bool },
 }
 
@@ -625,11 +626,15 @@ impl Supervisor {
         Ok(id)
     }
 
-    /// Stops a job and discards its checkpoint. `Cancelled` follows once
+    /// Stops a job. Interrupted OCR can resume on the same inputs. `Cancelled` follows once
     /// its engine is gone. False when the job had already ended.
     pub fn cancel(&self, id: JobId) -> bool {
         let mut state = self.shared.lock();
-        self.shared.stop(&mut state, id, false)
+        let keep = state
+            .jobs
+            .get(&id)
+            .is_some_and(|job| job.spec.resumable && job.spec.job["kind"] == "ocr");
+        self.shared.stop(&mut state, id, keep)
     }
 
     /// Cancels every job of a closing window.
@@ -642,7 +647,9 @@ impl Supervisor {
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
-            self.shared.stop(&mut state, id, false);
+            let spec = &state.jobs[&id].spec;
+            let keep = spec.resumable && spec.job["kind"] == "ocr";
+            self.shared.stop(&mut state, id, keep);
         }
     }
 
@@ -901,6 +908,19 @@ impl Stop {
         self.slot
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// Keep the attempt and its workspace. Only its reader is interrupted.
+    pub(crate) fn keep_ocr(&self) {
+        if let Some((supervisor, id)) = &self.lock().1
+            && let Some(job) = supervisor.shared.lock().jobs.get(id)
+            && job.phase == Phase::Running
+            && job.spec.job["kind"] == "ocr"
+            && job.spec.resumable
+            && let Some(control) = &job.control
+        {
+            let _ = control.send(Msg::KeepOcr);
+        }
     }
 
     pub fn stop(&self) {
@@ -1187,7 +1207,11 @@ impl Shared {
                     key: checkpoint::key(&spec.job, &spec.inputs),
                     engine: self.engine_identity.clone(),
                 };
-                self.checkpoints.claim(&identity, attempt).ok().flatten()
+                match self.checkpoints.claim(&identity, attempt) {
+                    Ok(slot) => slot,
+                    Err(error) if spec.job["kind"] == "ocr" => return failed(error.into(), true),
+                    Err(_) => None,
+                }
             }
             false => None,
         };
@@ -1205,17 +1229,21 @@ impl Shared {
         };
         let resumed = slot.as_ref().is_some_and(|slot| slot.resumed);
         let inputs: Vec<&Path> = spec.inputs.iter().map(PathBuf::as_path).collect();
-        let events = control;
-        let mut process = match RunProcess::spawn_with_budget(
-            &self.config.engine,
-            &inputs,
-            &dir,
-            &spec.job,
-            budget,
-            move |event| {
-                let _ = events.send(Msg::Engine(event));
-            },
-        ) {
+        let launch = |job: &Value, writing| {
+            let events = control.clone();
+            RunProcess::spawn_with_budget(
+                &self.config.engine,
+                &inputs,
+                &dir,
+                job,
+                budget,
+                move |event| {
+                    let _ = events.send(Msg::Engine { writing, event });
+                },
+            )
+        };
+        let mut writing = false;
+        let mut process = match launch(&spec.job, writing) {
             Ok(process) => process,
             Err(error) => {
                 // Nothing ran: a slot keeps what an earlier attempt left.
@@ -1228,10 +1256,48 @@ impl Shared {
         let inactivity = self.config.inactivity_timeout;
         let result = loop {
             match inbox.recv_timeout(inactivity) {
-                Ok(Msg::Engine(RunEvent::Progress(p))) => {
-                    self.report(id, attempt, Report::Progress(p))
+                // A reader's event thread can still deliver its EOF after the writer starts.
+                Ok(Msg::Engine {
+                    writing: from_writer,
+                    ..
+                }) if writing != from_writer => {}
+                Ok(Msg::Engine {
+                    event: RunEvent::Progress(p),
+                    ..
+                }) => self.report(id, attempt, Report::Progress(p)),
+                Ok(Msg::Engine {
+                    event: RunEvent::Finished(result),
+                    ..
+                }) => break result,
+                Ok(Msg::KeepOcr) => {
+                    if writing {
+                        continue;
+                    }
+                    if let Err(error) = process.kill() {
+                        self.release(slot, scratch, true, false);
+                        return failed(error, false);
+                    }
+                    // Never release and reclaim by key: two identical books can
+                    // have different finished pages, including in private scratch.
+                    let mut job = spec.job.clone();
+                    job["options"]["finishedOnly"] = Value::Bool(true);
+                    writing = true;
+                    process = match launch(&job, writing) {
+                        Ok(process) => process,
+                        Err(error) => {
+                            self.release(slot, scratch, true, true);
+                            return failed(error, true);
+                        }
+                    };
+                    self.report(
+                        id,
+                        attempt,
+                        Report::Started {
+                            resumed: true,
+                            engine: process.id(),
+                        },
+                    );
                 }
-                Ok(Msg::Engine(RunEvent::Finished(result))) => break result,
                 Ok(Msg::Stop { keep_checkpoint }) => {
                     let asked = Instant::now();
                     let proven = process.kill().is_ok();

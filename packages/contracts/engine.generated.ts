@@ -125,7 +125,12 @@ preprocessingMode?: OcrPreprocessingMode, pageSegmentationMode?: number, superse
  * and reports `outcome: "selected"` with `neededModels` and `optionalModels`
  * or `outcome: "no-pages-to-process"` without recognizing or writing output.
  */
-selectOnly?: boolean, };
+selectOnly?: boolean,
+/**
+ * Writes only the pages an earlier attempt left in this scratch and recognizes none.
+ * The pages it did not find are the report's `unreadPages`.
+ */
+finishedOnly?: boolean, };
 
 export type OcrOutcome = "written" | "selected" | "no-pages-to-process" | "no-text-recognized" | "failed";
 
@@ -139,7 +144,11 @@ export type OcrPreprocessingMode = "off" | "clean";
 
 export type OcrQualityProfile = "balanced" | "accurate" | "poor-scan";
 
-export type OcrReport = { outcome: OcrOutcome, pageCount: number, requestedPages: number, recognizedPages: number, noTextPages?: number, keptPages?: number, neededModels: Array<string>, optionalModels: Array<string>, errors: Array<string>, diagnostics: Array<OcrDiagnostic>, omittedCount: number, resultSha256?: string, };
+export type OcrReport = { outcome: OcrOutcome, pageCount: number, requestedPages: number, recognizedPages: number,
+/**
+ * Pages without a finished result after a stop or recognition failure, ascending.
+ */
+unreadPages?: Array<number>, noTextPages?: number, keptPages?: number, neededModels: Array<string>, optionalModels: Array<string>, errors: Array<string>, diagnostics: Array<OcrDiagnostic>, omittedCount: number, resultSha256?: string, };
 
 export type OcrSupersessionPolicy = "missing-only" | "replace-evb" | "replace-all";
 

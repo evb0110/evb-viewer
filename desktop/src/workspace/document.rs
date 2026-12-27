@@ -245,6 +245,7 @@ struct Queued {
 
 #[derive(Default)]
 struct Drafts {
+    applying: std::sync::Weak<crate::pilot_edit::OcrDrafts>,
     /// Invalidated when a new byte generation, Save or final close takes ownership of the directory.
     permit: std::sync::Arc<()>,
     writing: bool,
@@ -584,7 +585,7 @@ impl SharedDocument {
         };
         let ocr = (self.ocr.active() && !self.ocr.stopping).then(|| {
             let pages = match self.ocr.status {
-                Status::Running(Phase::Processing { done, total }) => Some((done, total)),
+                Status::Running(Phase::Processing { done, total, .. }) => Some((done, total)),
                 _ => None,
             };
             (job(JobKind::Ocr, self.ocr.generation), pages)
@@ -974,6 +975,14 @@ impl SharedDocument {
         self.generation += 1;
         self.ocr.revised();
         self.scan.expire_queued_run(self.generation);
+        // Command keys increase across edits. Crossing back past this one undoes the OCR.
+        if let Some(key) = self.ocr.applied_command
+            && self.edits.as_ref().and_then(PilotEdit::last_command_key) < Some(key)
+        {
+            self.ocr.applied_command = None;
+            self.ocr.status = crate::ocr::session::Status::Idle;
+            self.ocr.unseen = false;
+        }
         if let (Some(offer), Some(edits)) = (&mut self.scan.ocr_offer, &self.edits) {
             offer.revised(edits.file_revision(), map);
         }
@@ -1422,7 +1431,26 @@ impl SharedDocument {
         }
     }
 
+    fn track_ocr_drafts(&mut self, basis: &mut crate::pilot_edit::OcrBasis, cx: &App) {
+        let live = std::sync::Arc::default();
+        self.drafts.applying = std::sync::Arc::downgrade(&live);
+        basis.drafts = Some((live, self.correcting));
+        self.refresh_ocr_drafts(cx);
+    }
+
+    fn refresh_ocr_drafts(&self, cx: &App) {
+        if let Some(live) = self.drafts.applying.upgrade()
+            && let Some(edits) = &self.edits
+        {
+            let pictures: Vec<_> = self.placed_pictures().cloned().collect();
+            let (mut edits, complete) = with_drafts(edits, &pictures, &self.review, cx);
+            edits.set_removed_by_assistant(self.agent_removed_count());
+            *live.lock().unwrap() = complete.then(|| (edits, self.notes.clone()));
+        }
+    }
+
     fn persist_drafts(&mut self, cx: &mut Context<Self>) {
+        self.refresh_ocr_drafts(cx);
         self.write_drafts(cx);
         self.settle_flushes();
     }
