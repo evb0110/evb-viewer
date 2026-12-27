@@ -1471,7 +1471,9 @@ impl Viewer {
                         }
                         let needs_retire = !painted.is_empty() || {
                             let viewer = entity.read(cx);
-                            !viewer.closing.is_empty() || !viewer.retired_stand_ins.is_empty()
+                            !viewer.closing.is_empty()
+                                || !viewer.retired_stand_ins.is_empty()
+                                || !viewer.painted_scan_originals.is_empty()
                         };
                         if needs_retire {
                             let dropped = entity
@@ -1487,11 +1489,7 @@ impl Viewer {
                             #[cfg(test)]
                             if !dropped_ptrs.is_empty() {
                                 entity.update(cx, |viewer, _| {
-                                    viewer
-                                        .scan
-                                        .preview_ui
-                                        .dropped_loading_ptrs
-                                        .extend(dropped_ptrs);
+                                    viewer.dropped_image_ptrs.extend(dropped_ptrs);
                                 });
                             }
                         }

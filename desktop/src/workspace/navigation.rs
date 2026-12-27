@@ -122,8 +122,12 @@ fn push(stack: &mut Vec<(Target, Distance)>, anchor: Target, distance: Distance,
 
 fn prior(stack: &[(Target, Distance)], here: Target, rows: Rows) -> Option<usize> {
     stack.iter().rposition(|&(entry, distance)| match distance {
-        Distance::Far => !rows.same(entry.anchor.page, here.anchor.page),
-        Distance::Any => rows.records(entry, here, distance),
+        // When the indicator has advanced, the preceding row is still
+        // under the reading edge. Back skips that sliver as well.
+        Distance::Any if rows.same(here.page, here.anchor.page) => {
+            rows.records(entry, here, distance)
+        }
+        _ => !rows.same(entry.anchor.page, here.anchor.page),
     })
 }
 

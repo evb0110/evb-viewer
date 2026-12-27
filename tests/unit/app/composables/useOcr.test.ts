@@ -238,7 +238,8 @@ describe('useOcr run state', () => {
     });
 
     // The completion the desktop job manager sends when every page read without words.
-    it('tells the user a page kept its text when OCR read no words on it, without reporting a failure', async () => {
+    // The engine calls a truly empty page information, and a page with marks a warning.
+    it.each(['info', 'warning'] as const)('tells the user a page kept its text when OCR read no words on it (%s)', async (severity) => {
         const state = mountOcr();
         const { run, requestId } = await startRun(state);
         emitComplete({
@@ -248,7 +249,7 @@ describe('useOcr run state', () => {
             diagnostics: [
                 {
                     code: 'OCR_NO_TEXT_RECOGNIZED',
-                    severity: 'warning',
+                    severity,
                     pageNumber: requirePageNumber(1),
                     message: 'No text was recognized on the page; it keeps its existing text layer',
                 },

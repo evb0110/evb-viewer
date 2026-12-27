@@ -1,8 +1,8 @@
-//! Checks tool arguments against the JSON schemas the contract advertises:
+//! Checks tool arguments against the full server-side contract:
 //! the subset `@valibot/to-json-schema` emits for these tools (object,
 //! properties, required, additionalProperties, type, const, enum, items,
-//! oneOf, anyOf, minimum and maximum). An argument that fails is refused
-//! before any tool runs, as `validateMcpToolArguments` refuses it.
+//! allOf, oneOf, anyOf, bounds, uniqueness, nonblank text and OCR conditionals).
+//! Invalid arguments are refused before the tool runs.
 use serde_json::Value;
 
 pub fn validate(label: &str, value: &Value, schema: &Value) -> Result<(), String> {
@@ -29,6 +29,24 @@ fn check(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
     let Some(schema) = schema.as_object() else {
         return Ok(());
     };
+    if let (Some(condition), Some(consequence)) = (schema.get("if"), schema.get("then"))
+        && check(value, condition, path).is_ok()
+    {
+        check(value, consequence, path)?;
+    }
+    if let Some(parts) = schema.get("allOf").and_then(Value::as_array) {
+        for part in parts {
+            check(value, part, path)?;
+        }
+    }
+    if let Some(pattern) = schema.get("pattern").and_then(Value::as_str) {
+        if pattern != r"\S" {
+            return Err(format!("{path}/ Unsupported pattern"));
+        }
+        if value.as_str().is_some_and(|s| s.trim().is_empty()) {
+            return Err(format!("{path}/ Expected non-blank text"));
+        }
+    }
     if let Some(expected) = schema.get("const")
         && value != expected
     {
@@ -37,7 +55,10 @@ fn check(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
     if let Some(options) = schema.get("enum").and_then(Value::as_array)
         && !options.contains(value)
     {
-        return Err(format!("{path}/ Invalid option"));
+        return Err(format!(
+            "{path}/ Invalid option: Expected one of {}",
+            schema["enum"]
+        ));
     }
     match schema.get("type") {
         Some(Value::String(kind)) if !kind_matches(kind, value) => {
@@ -49,7 +70,10 @@ fn check(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
                 .filter_map(Value::as_str)
                 .any(|k| kind_matches(k, value)) =>
         {
-            return Err(format!("{path}/ Invalid type"));
+            return Err(format!(
+                "{path}/ Invalid type: Expected one of {}",
+                schema["type"]
+            ));
         }
         _ => {}
     }
@@ -103,8 +127,12 @@ fn check(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
             .filter_map(Value::as_str)
         {
             if !object.contains_key(required) {
+                let expected = properties
+                    .and_then(|p| p.get(required)?.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("value");
                 return Err(format!(
-                    "{path}/{required} Invalid key: Expected \"{required}\""
+                    "{path}/{required} Missing field: Expected {expected}"
                 ));
             }
         }
@@ -113,7 +141,15 @@ fn check(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
                 Some(property) => check(item, property, &format!("{path}/{key}"))?,
                 None => match schema.get("additionalProperties") {
                     Some(Value::Bool(false)) => {
-                        return Err(format!("{path}/{key} Invalid key: Expected never"));
+                        let allowed = properties
+                            .into_iter()
+                            .flat_map(|p| p.keys())
+                            .map(String::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        return Err(format!(
+                            "{path}/{key} Unknown field `{key}`. Allowed: {allowed}."
+                        ));
                     }
                     Some(extra @ Value::Object(_)) => check(item, extra, &format!("{path}/{key}"))?,
                     _ => {}
@@ -121,9 +157,25 @@ fn check(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
             }
         }
     }
-    if let (Some(items), Some(schema)) = (value.as_array(), schema.get("items")) {
+    if let Some(items) = value.as_array() {
+        if let Some(min) = schema.get("minItems").and_then(Value::as_u64)
+            && (items.len() as u64) < min
+        {
+            return Err(format!("{path}/ Expected at least {min} items"));
+        }
+        if let Some(max) = schema.get("maxItems").and_then(Value::as_u64)
+            && items.len() as u64 > max
+        {
+            return Err(format!("{path}/ Expected at most {max} items"));
+        }
+        let unique = schema.get("uniqueItems") == Some(&Value::Bool(true));
         for (index, item) in items.iter().enumerate() {
-            check(item, schema, &format!("{path}/{index}"))?;
+            if unique && items[..index].contains(item) {
+                return Err(format!("{path}/{index} Expected a unique item"));
+            }
+            if let Some(child) = schema.get("items") {
+                check(item, child, &format!("{path}/{index}"))?;
+            }
         }
     }
     Ok(())
@@ -153,7 +205,7 @@ mod tests {
         assert!(
             validate("t", &json!({"page": 1, "path": "/etc"}), &schema)
                 .unwrap_err()
-                .contains("/path")
+                .contains("/path Unknown field `path`. Allowed: page, tabId.")
         );
     }
 }

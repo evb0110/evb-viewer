@@ -49,7 +49,8 @@ impl Viewer {
             && self.sees(g, place)
         {
             self.wheel.fence();
-            self.commit_landing(page, g.clone(), self.scroll);
+            self.clear_quiet();
+            self.land(page, |_| {});
             return;
         }
         if let Some(part) = self.turned(place) {

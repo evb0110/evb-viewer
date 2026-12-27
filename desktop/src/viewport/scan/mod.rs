@@ -217,18 +217,27 @@ pub(super) struct Key {
 }
 
 /// Cache key for the unturned raw original raster (R2.4, R24.1): binds the cached image to the
-/// exact file edition (`generation`, `input`, `file_revision`), page, page view
-/// (`alternate_view`), and effective sampling policy (`high_dpi`) — every input `preview_raw`
-/// reads.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// real file `basis` (compared via `Basis::same_bytes` so a first-note private copy stays matched
+/// with its opened file revision), page, page view (`alternate_view`), and effective sampling
+/// policy (`high_dpi`) — every input `preview_raw` reads.
+#[derive(Clone, Debug)]
 pub(super) struct RawKey {
-    pub(super) generation: u64,
-    pub(super) input: std::path::PathBuf,
-    pub(super) file_revision: Option<String>,
+    pub(super) basis: crate::scan::job::Basis,
     pub(super) page: u32,
     pub(super) alternate_view: bool,
     pub(super) high_dpi: bool,
 }
+
+impl PartialEq for RawKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.basis.same_bytes(&other.basis)
+            && self.page == other.page
+            && self.alternate_view == other.alternate_view
+            && self.high_dpi == other.high_dpi
+    }
+}
+
+impl Eq for RawKey {}
 
 pub(super) type TurnedOriginals = Vec<(u16, Arc<RenderImage>)>;
 pub(super) type RawCandidates = (Option<Arc<RenderImage>>, TurnedOriginals);
@@ -250,6 +259,7 @@ pub(super) struct DetailTile {
 }
 
 pub(super) struct Rendered {
+    source: Option<RawKey>,
     pub(super) key: Key,
     pub(super) original: Arc<RenderImage>,
     /// The turned page's size in pixels of `original`.
@@ -664,14 +674,13 @@ impl Workspace {
 
     /// Empties rebuildable scan preview, raw original, and zoomed detail tile caches while keeping
     /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed.
-    pub(super) fn clear_caches(&mut self) -> u64 {
-        self.clear_caches_for_scope(false)
-    }
-
-    /// Like [`Self::clear_caches`], optionally retaining zoomed high-DPI detail
-    /// tiles while the scan workspace is open so returning to a hidden or
-    /// pressured window stays sharp without blurring.
-    pub(super) fn clear_caches_for_scope(&mut self, keep_visible_detail: bool) -> u64 {
+    /// With `keep_visible_detail` the zoomed high-DPI tiles of an open workspace stay, so a
+    /// pressured window keeps its sharp picture.
+    pub(super) fn clear_caches(
+        &mut self,
+        keep_visible_detail: bool,
+        registered: impl Fn(gpui::ImageId) -> bool,
+    ) -> u64 {
         let retain_detail = keep_visible_detail && self.open;
         let mut retained = std::collections::HashSet::new();
         if let Some(shown) = self.shown_rendered() {
@@ -679,6 +688,9 @@ impl Workspace {
             for output in &shown.outputs {
                 retained.insert(Arc::as_ptr(&output.image) as usize);
             }
+        }
+        if let Some(held) = &self.preview_ui.loading_original {
+            retained.insert(Arc::as_ptr(&held.image) as usize);
         }
         if retain_detail && let Some(Some(tiles)) = self.detail.shown() {
             for tile in tiles {
@@ -688,7 +700,7 @@ impl Workspace {
         let mut seen = retained;
         let mut freed = 0u64;
         let mut count = |image: &Arc<RenderImage>| {
-            if seen.insert(Arc::as_ptr(image) as usize) {
+            if !registered(image.id) && seen.insert(Arc::as_ptr(image) as usize) {
                 freed = freed.saturating_add(preview::image_bytes(image));
             }
         };
@@ -706,8 +718,8 @@ impl Workspace {
                 count(&tile.image);
             }
         }
-        self.raw_cache = LruCache::new();
-        self.preview_cache = LruCache::new();
+        self.raw_cache.entries.clear();
+        self.preview_cache.entries.clear();
         self.toolbar_cache.clear();
         if !retain_detail {
             self.clear_detail();
@@ -744,7 +756,7 @@ pub(super) fn text(cx: &App, key: &'static str) -> String {
 }
 
 impl Viewer {
-    pub(super) fn scan_open(&self) -> bool {
+    pub(crate) fn scan_open(&self) -> bool {
         self.scan.open
     }
 
@@ -819,7 +831,6 @@ impl Viewer {
         self.scan_commit_active_numbers(cx);
         self.scan.retire_pending();
         self.scan.retire_detail();
-        let _ = self.scan_clear_loading_original();
         if let Some(shared) = self.shared().cloned() {
             let view = cx.weak_entity();
             shared.update(cx, |document, cx| {
@@ -1950,6 +1961,7 @@ mod tests {
         };
         let dummy = |key: &Key| {
             Arc::new(Rendered {
+                source: None,
                 key: key.clone(),
                 original: image_of(image::RgbaImage::new(4, 4), 0),
                 turned: (4, 4),
@@ -2568,6 +2580,7 @@ mod tests {
                 cx.run_until_parked();
                 for id in [
                     "scan-back",
+                    "scan-split-view",
                     "scan-zoomout",
                     "scan-zoomreset",
                     "scan-zoomin",
@@ -2934,6 +2947,7 @@ mod tests {
                     h: 1.0,
                 };
                 let shown = Rendered {
+                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -3381,6 +3395,7 @@ mod tests {
                     generation: 0,
                 };
                 let shown = Arc::new(Rendered {
+                    source: None,
                     key: key.clone(),
                     original: image_of(image::RgbaImage::new(800, 1000), 0),
                     turned: (800, 1000),
@@ -3487,6 +3502,7 @@ mod tests {
     #[test]
     fn detail_request_payload_includes_known_output_mode_for_mixed_pages() {
         let make_rendered = |mode: OutputMode| Rendered {
+            source: None,
             key: Key {
                 page: 1,
                 settings: String::new(),
@@ -3857,6 +3873,7 @@ mod tests {
                 let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
                 let fitted = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(600.)));
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -4069,6 +4086,7 @@ mod tests {
         let show_spread = |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
             let split = viewer.scan_options(cx).page(1).manual_split;
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: String::new(),
@@ -4472,6 +4490,7 @@ mod tests {
                 viewer.scan.zone_mode = ZoneToolMode::Picture;
                 let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -4645,6 +4664,7 @@ mod tests {
                 );
 
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -5445,6 +5465,7 @@ mod tests {
         let whole = |page, settings: &str, generation, layout_known| {
             let img = preview::image_of(image::RgbaImage::new(300, 200), 0);
             Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page,
                     settings: settings.to_owned(),
@@ -5568,6 +5589,7 @@ mod tests {
                 let img = preview::image_of(image::RgbaImage::new(200, 300), 90);
                 viewer.scan_edit(|o| o.edit_page(1, |p| p.rotate_to(90)), cx);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -5605,6 +5627,7 @@ mod tests {
                 viewer.toggle_scan(window, cx);
                 let generation = viewer.shared().map(|s| s.read(cx).generation).unwrap_or(0);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -5771,6 +5794,7 @@ mod tests {
                 };
                 let make = |key: Key| {
                     Arc::new(Rendered {
+                        source: None,
                         key,
                         original: img.clone(),
                         turned: (200, 300),
@@ -5942,6 +5966,7 @@ mod tests {
                 let settings = viewer.scan_options(cx).engine_settings().to_string();
                 let img = preview::image_of(image::RgbaImage::new(300, 200), 0);
                 let shown = Arc::new(Rendered {
+                    source: None,
                     key: Key {
                         page: 1,
                         settings,
@@ -6285,9 +6310,12 @@ mod tests {
         }
         let raw = preview::image_of(page.clone(), 0);
         let raw_key = RawKey {
-            generation: 1,
-            input: std::path::PathBuf::from("synthetic.pdf"),
-            file_revision: Some("rev-1".to_owned()),
+            basis: crate::scan::job::Basis {
+                generation: 1,
+                input: std::path::PathBuf::from("synthetic.pdf"),
+                file_revision: Some("rev-1".to_owned()),
+                copy_of: None,
+            },
             page: 1,
             alternate_view: false,
             high_dpi: true,
@@ -6388,9 +6416,12 @@ mod tests {
                 generation: 1,
             };
             let raw_key = |page| RawKey {
-                generation: 1,
-                input: std::path::PathBuf::from("sample.pdf"),
-                file_revision: Some("rev-1".to_owned()),
+                basis: crate::scan::job::Basis {
+                    generation: 1,
+                    input: std::path::PathBuf::from("sample.pdf"),
+                    file_revision: Some("rev-1".to_owned()),
+                    copy_of: None,
+                },
                 page,
                 alternate_view: false,
                 high_dpi: false,
@@ -6451,7 +6482,7 @@ mod tests {
                 .detail
                 .set_ready(detail_key.clone(), Some(vec![detail_tile]));
 
-            let freed = viewer.free_rebuildable_caches(cx);
+            let freed = viewer.free_rebuildable_caches(cx).0;
             assert!(viewer.scan.raw_cache.entries.is_empty());
             assert!(viewer.scan.preview_cache.entries.is_empty());
             assert!(viewer.scan.detail.shown().is_none());
