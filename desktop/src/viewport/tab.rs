@@ -7063,7 +7063,7 @@ pub(super) mod tests {
 
         // 1. Damaged file: editing/saving in the first second (before first sharp paint)
         // wakes deferred import; once import reports parse failure, Save refuses with
-        // AnnotationsUnreadable — identical to main's eager import.
+        // AnnotationsUnreadable, identical to main's eager import.
         let mut damaged_outcomes = Vec::new();
         for defer in [false, true] {
             let path = dir.join(format!("damaged-{defer}.pdf"));
@@ -7080,8 +7080,12 @@ pub(super) mod tests {
                 if !defer {
                     shared.update(cx, |doc, cx| doc.ensure_import(cx));
                 }
+                let mut next = shared.read(cx).edits.as_ref().unwrap().clone();
+                next.free_text(0, PAGE, [40., 620., 260., 680.], 14., "FIRST_SECOND")
+                    .unwrap();
                 shared.update(cx, |doc, cx| {
                     assert_eq!(doc.import_deferred(), defer);
+                    doc.set_edits("dmg-tab", next, cx);
                     let first_err = doc
                         .begin_save(FailedSave::Save, &revision, Arc::from([PAGE]), cx)
                         .expect("save returns busy while reading")
@@ -7394,7 +7398,11 @@ pub(super) mod tests {
                 if !defer {
                     shared.update(cx, |doc, cx| doc.ensure_import(cx));
                 }
+                let mut next = shared.read(cx).edits.as_ref().unwrap().clone();
+                next.free_text(0, PAGE, [40., 620., 260., 680.], 14., "FIRST_SECOND")
+                    .unwrap();
                 shared.update(cx, |doc, cx| {
+                    doc.set_edits("rd-tab", next, cx);
                     let wait = doc
                         .begin_save(FailedSave::Save, &revision, Arc::from([PAGE]), cx)
                         .expect("save waits while import tries damaged file")
