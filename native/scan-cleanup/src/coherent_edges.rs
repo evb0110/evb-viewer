@@ -216,6 +216,193 @@ pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
     })
 }
 
+/// Returns whether a blank-looking leaf contains any unexplained locally
+/// contrasted mark — including tiny printed signs (e.g. 2x5 px) or very faint
+/// pencil strokes — that is not explained as paper grain, a scanner/fold side
+/// rail, an outer-edge scanner bar, or a faint fold crease.
+///
+/// Called only after fast luminance/blank heuristics nominate a leaf as
+/// probably blank, so normal printed pages pay zero cost.
+pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
+    let (width, height) = (image.width(), image.height());
+    if width < 8 || height < 8 {
+        return false;
+    }
+    const TILE: usize = 32;
+    let tiles_x = width.div_ceil(TILE);
+    let tiles_y = height.div_ceil(TILE);
+    let mut tile_p50 = vec![255u8; tiles_x * tiles_y];
+    let mut interior_noise = Vec::with_capacity(tiles_x * tiles_y);
+    let mut all_noise = Vec::with_capacity(tiles_x * tiles_y);
+    let mut hist = [0u32; 256];
+
+    for ty in 0..tiles_y {
+        let y0 = ty * TILE;
+        let y1 = (y0 + TILE).min(height);
+        for tx in 0..tiles_x {
+            let x0 = tx * TILE;
+            let x1 = (x0 + TILE).min(width);
+            hist.fill(0);
+            let mut count = 0u32;
+            for y in y0..y1 {
+                for &v in &image.row(y)[x0..x1] {
+                    hist[usize::from(v)] += 1;
+                    count += 1;
+                }
+            }
+            let pct = |num: u32, den: u32| -> u8 {
+                let target = (count * num).div_ceil(den).max(1);
+                let mut acc = 0u32;
+                for (level, &c) in hist.iter().enumerate() {
+                    acc += c;
+                    if acc >= target {
+                        return level as u8;
+                    }
+                }
+                255
+            };
+            let p10 = pct(1, 10);
+            let p50 = pct(1, 2);
+            let p90 = pct(9, 10);
+            tile_p50[ty * tiles_x + tx] = p50;
+            let half_span = p90.saturating_sub(p10) / 2;
+            all_noise.push(half_span);
+            if tiles_x > 2
+                && tiles_y > 2
+                && tx > 0
+                && tx + 1 < tiles_x
+                && ty > 0
+                && ty + 1 < tiles_y
+            {
+                interior_noise.push(half_span);
+            }
+        }
+    }
+    let noise_pool = if interior_noise.is_empty() {
+        &mut all_noise
+    } else {
+        &mut interior_noise
+    };
+    noise_pool.sort_unstable();
+    let median_noise_half = noise_pool[noise_pool.len() / 2];
+    let contrast_floor = median_noise_half
+        .saturating_mul(2)
+        .saturating_add(4)
+        .clamp(10, 28);
+
+    let inset_x = (width as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
+    let inset_y = (height as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
+
+    let mut dark = BinaryImage::new(width, height);
+    let mut dark_count = 0usize;
+    for y in 0..height {
+        let fy = (y as f64 + 0.5) / TILE as f64 - 0.5;
+        let ty0 = fy.floor().clamp(0.0, (tiles_y - 1) as f64) as usize;
+        let ty1 = (ty0 + 1).min(tiles_y - 1);
+        let wy = (fy - ty0 as f64).clamp(0.0, 1.0);
+        let row = image.row(y);
+        for (x, &value) in row.iter().enumerate() {
+            let fx = (x as f64 + 0.5) / TILE as f64 - 0.5;
+            let tx0 = fx.floor().clamp(0.0, (tiles_x - 1) as f64) as usize;
+            let tx1 = (tx0 + 1).min(tiles_x - 1);
+            let wx = (fx - tx0 as f64).clamp(0.0, 1.0);
+            let p00 = f64::from(tile_p50[ty0 * tiles_x + tx0]);
+            let p10 = f64::from(tile_p50[ty0 * tiles_x + tx1]);
+            let p01 = f64::from(tile_p50[ty1 * tiles_x + tx0]);
+            let p11 = f64::from(tile_p50[ty1 * tiles_x + tx1]);
+            let top = p00 + (p10 - p00) * wx;
+            let bot = p01 + (p11 - p01) * wx;
+            let local_paper = (top + (bot - top) * wy).round().clamp(0.0, 255.0) as u8;
+            if local_paper.saturating_sub(value) >= contrast_floor {
+                dark.set(x, y, true);
+                dark_count += 1;
+            }
+        }
+    }
+    if dark_count < 4 {
+        return false;
+    }
+
+    let (rails, _) = side_edge_rails(&dark, None);
+    let components = ComponentMap::from_binary(&dark.subtract(&rails));
+    let maximum_height = (height / 5).max(1);
+    let min_short_rule = (width / 36).max(24);
+    let paper = crate::mode_select::grayscale_percentile(image, 0.7);
+    let is_vertical_line = |component: &Component| {
+        let cw = component.right - component.left + 1;
+        let ch = component.bottom - component.top + 1;
+        ch >= cw.saturating_mul(4)
+    };
+    let box_is_faint = |component: &Component| {
+        let mut lum = 0usize;
+        let mut area = 0usize;
+        for y in component.top..=component.bottom {
+            for x in component.left..=component.right {
+                lum += usize::from(image.get(x, y));
+                area += 1;
+            }
+        }
+        4 * lum >= 3 * usize::from(paper) * area
+    };
+    let pixels_are_faint = |component: &Component| {
+        let mut lum = 0usize;
+        let mut count = 0usize;
+        for y in component.top..=component.bottom {
+            for x in component.left..=component.right {
+                if components.label_at(x, y) == component.label {
+                    lum += usize::from(image.get(x, y));
+                    count += 1;
+                }
+            }
+        }
+        count == 0 || 4 * lum >= 3 * usize::from(paper) * count
+    };
+    let vertical_lines: Vec<&Component> = components
+        .components()
+        .iter()
+        .filter(|component| is_vertical_line(component))
+        .collect();
+    let is_crease_fragment = |component: &Component| {
+        is_vertical_line(component) && box_is_faint(component) && {
+            let heights: Vec<usize> = vertical_lines
+                .iter()
+                .filter(|other| other.left <= component.right && component.left <= other.right)
+                .map(|other| other.bottom - other.top + 1)
+                .collect();
+            heights.iter().sum::<usize>() > maximum_height
+                && heights.iter().any(|&h| h >= maximum_height / 2)
+        }
+    };
+
+    components.components().iter().any(|component| {
+        let cw = component.right - component.left + 1;
+        let ch = component.bottom - component.top + 1;
+        // Ignore single-pixel / 2-pixel impulse noise only.
+        if component.area < 4 || (cw < 2 && ch < 4) || (ch < 2 && cw < 4) {
+            return false;
+        }
+        let in_top_or_bottom_edge =
+            component.bottom < inset_y || component.top >= height.saturating_sub(inset_y);
+        let in_left_or_right_edge =
+            component.right < inset_x || component.left >= width.saturating_sub(inset_x);
+        // Explained outer-edge scanner bars (horizontal in top/bottom edge band,
+        // vertical in left/right edge band, or long horizontal bar in side band).
+        let explained_edge_bar = (in_top_or_bottom_edge && cw >= ch.saturating_mul(4))
+            || (in_left_or_right_edge && ch >= cw.saturating_mul(4))
+            || (in_left_or_right_edge && cw >= ch.saturating_mul(8) && cw >= min_short_rule);
+        if explained_edge_bar {
+            return false;
+        }
+        // Explained faint horizontal or vertical fold creases.
+        let faint_horizontal_crease =
+            cw >= ch.saturating_mul(4) && cw >= min_short_rule && pixels_are_faint(component);
+        if faint_horizontal_crease || is_crease_fragment(component) {
+            return false;
+        }
+        true
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use crate::mode_select::is_blank_scan_candidate;

@@ -8292,6 +8292,12 @@ mod tests {
     fn fold_margin_fragments_are_removed_on_both_leaf_sides() {
         let height = 120;
         let split = fold_test_split(200, height);
+        let mut spread = GrayImage::new(200, height, 245);
+        for y in 50..52 {
+            for x in 96..104 {
+                spread.set(x, y, 25);
+            }
+        }
 
         let left_region = Rect::new(0.0, 0.0, 100.0, height as f64);
         let left_plan = fold_test_plan(left_region);
@@ -8301,8 +8307,9 @@ mod tests {
                 left.set(x, y, true);
             }
         }
-        let left_filtered = filter_fold_edge_fragments(
+        let left_filtered = filter_fold_edge_fragments_with_source(
             &left,
+            Some(&spread),
             None,
             None,
             None,
@@ -8328,8 +8335,9 @@ mod tests {
                 right.set(x, y, true);
             }
         }
-        let right_filtered = filter_fold_edge_fragments(
+        let right_filtered = filter_fold_edge_fragments_with_source(
             &right,
+            Some(&spread),
             None,
             None,
             None,
@@ -8386,6 +8394,12 @@ mod tests {
         let split = fold_test_split(800, height);
         let region = Rect::new(400.0, 0.0, 400.0, height as f64);
         let plan = fold_test_plan(region);
+        let mut spread = GrayImage::new(800, height, 245);
+        for y in 50..53 {
+            for x in 394..404 {
+                spread.set(x, y, 25);
+            }
+        }
         let mut binary = BinaryImage::new(400, height);
         let mut text = BinaryImage::new(400, height);
         let mut vicinity = BinaryImage::new(400, height);
@@ -8398,8 +8412,9 @@ mod tests {
                 vicinity.set(x, y, true);
             }
         }
-        let filtered = filter_fold_edge_fragments(
+        let filtered = filter_fold_edge_fragments_with_source(
             &binary,
+            Some(&spread),
             None,
             Some(&text),
             Some(&vicinity),
@@ -8699,7 +8714,7 @@ mod tests {
     }
 
     #[test]
-    fn blank_leaf_speck_pass_removes_isolated_marks_inside_the_fold_corridor() {
+    fn blank_leaf_does_not_erase_unproved_isolated_marks_inside_the_fold_corridor() {
         let height = 120;
         let split = fold_test_split(800, height);
         let region = Rect::new(400.0, 0.0, 400.0, height as f64);
@@ -8729,7 +8744,11 @@ mod tests {
             true,
             300.0,
         );
-        assert_eq!(filtered.count_black(), 0, "blank-leaf fold speck survived");
+        assert_eq!(
+            filtered.count_black(),
+            binary.count_black(),
+            "unproved fold-corridor mark must not be erased on a blank leaf"
+        );
     }
 
     #[test]
@@ -8738,6 +8757,12 @@ mod tests {
         let split = fold_test_split(200, height);
         let region = Rect::new(100.0, 0.0, 100.0, height as f64);
         let plan = fold_test_plan(region);
+        let mut spread = GrayImage::new(200, height, 245);
+        for y in 50..52 {
+            for x in 96..102 {
+                spread.set(x, y, 25);
+            }
+        }
         let mut binary = BinaryImage::new(100, height);
         for y in 50..52 {
             for x in 0..2 {
@@ -8745,8 +8770,9 @@ mod tests {
             }
         }
 
-        let (filtered, removed) = filter_fold_edge_fragments_with_removed(
+        let (filtered, removed) = filter_fold_edge_fragments_with_removed_and_source(
             &binary,
+            Some(&spread),
             None,
             None,
             None,

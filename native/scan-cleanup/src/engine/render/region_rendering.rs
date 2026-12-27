@@ -1128,6 +1128,7 @@ struct OutputProcessingInput<'a> {
     rendered_text_mask: Option<BinaryImage>,
     rendered_trusted_foreground_mask: Option<BinaryImage>,
     rendered_acquisition_edge_mask: Option<BinaryImage>,
+    rendered_manual_picture_mask: Option<BinaryImage>,
     rendered_manual_protected_mask: Option<BinaryImage>,
     rendered_tone_alpha: Option<GrayImage>,
     canonical_routing_sample: &'a GrayImage,
@@ -1185,6 +1186,7 @@ struct OutputModeProcessingInput<'a> {
     rendered_text_mask: Option<BinaryImage>,
     rendered_trusted_foreground_mask: Option<BinaryImage>,
     rendered_acquisition_edge_mask: Option<BinaryImage>,
+    rendered_manual_picture_mask: Option<BinaryImage>,
     rendered_manual_protected_mask: Option<BinaryImage>,
     rendered_faint_writing: Option<BinaryImage>,
     canonical_routing_sample: &'a GrayImage,
@@ -1245,6 +1247,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
         rendered_faint_writing,
         canonical_routing_sample,
@@ -1341,6 +1344,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     rendered_text_vicinity_mask: rendered_text_vicinity_mask.as_ref(),
                     rendered_trusted_foreground_mask: rendered_trusted_foreground_mask.as_ref(),
                     rendered_acquisition_edge_mask: rendered_acquisition_edge_mask.as_ref(),
+                    rendered_manual_picture_mask: rendered_manual_picture_mask.as_ref(),
                     rendered_manual_protected_mask: rendered_manual_protected_mask.as_ref(),
                     ink_ownership_mask: ink_ownership_mask.as_ref(),
                     normalized_width,
@@ -1393,6 +1397,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     rendered_text_mask: &rendered_text_mask,
                     rendered_trusted_foreground_mask: &rendered_trusted_foreground_mask,
                     rendered_acquisition_edge_mask: rendered_acquisition_edge_mask.as_ref(),
+                    rendered_manual_picture_mask: rendered_manual_picture_mask.as_ref(),
                     rendered_manual_protected_mask: rendered_manual_protected_mask.as_ref(),
                     canonical_routing_sample,
                     options,
@@ -1439,7 +1444,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                         &mut rendered_gray,
                         rendered_picture_mask.as_ref(),
                         rendered_faint_writing.as_ref(),
-                        rendered_manual_protected_mask.as_ref(),
+                        rendered_manual_picture_mask.as_ref(),
                         rendered_acquisition_edge_mask.as_ref(),
                         calibration,
                         options.dpi,
@@ -1492,6 +1497,7 @@ fn process_region_output(
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
         rendered_tone_alpha,
         canonical_routing_sample,
@@ -1595,6 +1601,7 @@ fn process_region_output(
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
         rendered_faint_writing,
         canonical_routing_sample,
@@ -2665,6 +2672,7 @@ struct MaskPreparationOutput {
     rendered_text_mask: Option<BinaryImage>,
     rendered_trusted_foreground_mask: Option<BinaryImage>,
     rendered_acquisition_edge_mask: Option<BinaryImage>,
+    rendered_manual_picture_mask: Option<BinaryImage>,
     rendered_manual_protected_mask: Option<BinaryImage>,
 }
 
@@ -4252,27 +4260,25 @@ fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutpu
         })
         .flatten()
         .filter(|mask| mask.count_black() > 0);
+    let rendered_manual_picture_mask =
+        manual_picture_crop_authority(options, normalized.width(), normalized.height())
+            .map(|mask| {
+                render_auxiliary_mask(
+                    &mask,
+                    normalized,
+                    render_plan,
+                    rendered_width,
+                    rendered_height,
+                )
+            })
+            .filter(|mask| mask.count_black() > 0);
     let rendered_manual_protected_mask = {
-        let manual_picture =
-            manual_picture_crop_authority(options, normalized.width(), normalized.height());
         let manual_content =
             options.resolved_manual_content_for(half, normalized.width(), normalized.height());
-        if manual_picture.is_none() && manual_content.is_none() {
-            None
-        } else {
-            let mut protected = manual_picture.map_or_else(
-                || BinaryImage::new(rendered_width, rendered_height),
-                |mask| {
-                    render_auxiliary_mask(
-                        &mask,
-                        normalized,
-                        render_plan,
-                        rendered_width,
-                        rendered_height,
-                    )
-                },
-            );
-            if let Some(manual) = manual_content {
+        match (rendered_manual_picture_mask.as_ref(), manual_content) {
+            (None, None) => None,
+            (Some(picture), None) => Some(picture.clone()),
+            (picture, Some(manual)) => {
                 let source_manual = Rect::new(
                     region.x + manual.x.clamp(0.0, region.width),
                     region.y + manual.y.clamp(0.0, region.height),
@@ -4285,9 +4291,12 @@ fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutpu
                     rendered_height,
                     source_manual,
                 );
-                protected = protected.or(&manual_box_mask);
+                let protected = match picture {
+                    Some(pic) => pic.or(&manual_box_mask),
+                    None => manual_box_mask,
+                };
+                (protected.count_black() > 0).then_some(protected)
             }
-            (protected.count_black() > 0).then_some(protected)
         }
     };
     if mixed {
@@ -4311,6 +4320,7 @@ fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutpu
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
     }
 }
@@ -4346,6 +4356,7 @@ struct BilevelProcessingInput<'a> {
     rendered_text_vicinity_mask: Option<&'a BinaryImage>,
     rendered_trusted_foreground_mask: Option<&'a BinaryImage>,
     rendered_acquisition_edge_mask: Option<&'a BinaryImage>,
+    rendered_manual_picture_mask: Option<&'a BinaryImage>,
     rendered_manual_protected_mask: Option<&'a BinaryImage>,
     ink_ownership_mask: Option<&'a BinaryImage>,
     normalized_width: usize,
@@ -4582,6 +4593,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         rendered_text_vicinity_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
         ink_ownership_mask,
         source_page_index,
@@ -4728,7 +4740,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         Some(&mut raw_paper_reference),
         rendered_text_mask,
         rendered_text_vicinity_mask,
-        rendered_manual_protected_mask,
+        rendered_manual_picture_mask,
         options.dpi,
         matches!(
             binarization_mode,
@@ -4943,6 +4955,7 @@ struct MixedProcessingInput<'a> {
     rendered_text_mask: &'a Option<BinaryImage>,
     rendered_trusted_foreground_mask: &'a Option<BinaryImage>,
     rendered_acquisition_edge_mask: Option<&'a BinaryImage>,
+    rendered_manual_picture_mask: Option<&'a BinaryImage>,
     rendered_manual_protected_mask: Option<&'a BinaryImage>,
     canonical_routing_sample: &'a GrayImage,
     options: &'a CleanupOptions,
@@ -4990,6 +5003,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
         canonical_routing_sample,
         options,
@@ -5064,7 +5078,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         Some(&mut raw_paper_reference),
         rendered_text_mask.as_ref(),
         rendered_text_vicinity_mask.as_ref(),
-        rendered_manual_protected_mask,
+        rendered_manual_picture_mask,
         options.dpi,
         matches!(
             mode,
@@ -5168,6 +5182,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
         canonical_routing_sample,
         options,
@@ -5294,7 +5309,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             Some(&mut raw_paper_reference),
             rendered_text_mask.as_ref(),
             rendered_text_vicinity_mask.as_ref(),
-            rendered_manual_protected_mask,
+            rendered_manual_picture_mask,
             options.dpi,
             matches!(
                 diagnostics.route,
@@ -5920,6 +5935,7 @@ fn render_leaf_output(
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
     } = prepare_region_masks(MaskPreparationInput {
         normalized,
@@ -6020,6 +6036,7 @@ fn render_leaf_output(
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
         rendered_tone_alpha,
         canonical_routing_sample,

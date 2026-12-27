@@ -641,6 +641,7 @@ fn bilevel_stage_keeps_owned_pixels_through_fold_filtering() {
         rendered_text_vicinity_mask: None,
         rendered_trusted_foreground_mask: Some(&trusted),
         rendered_acquisition_edge_mask: None,
+        rendered_manual_picture_mask: None,
         rendered_manual_protected_mask: None,
         ink_ownership_mask: None,
         normalized_width: 8,
@@ -702,6 +703,7 @@ fn mixed_stage_preserves_picture_partition_and_builds_layers() {
         rendered_text_mask: &None,
         rendered_trusted_foreground_mask: &None,
         rendered_acquisition_edge_mask: None,
+        rendered_manual_picture_mask: None,
         rendered_manual_protected_mask: None,
         canonical_routing_sample: &source,
         options: &options,
@@ -775,6 +777,7 @@ fn mixed_stage_accepts_absent_picture_mask_as_picture_free_output() {
         rendered_text_mask: &None,
         rendered_trusted_foreground_mask: &None,
         rendered_acquisition_edge_mask: None,
+        rendered_manual_picture_mask: None,
         rendered_manual_protected_mask: None,
         canonical_routing_sample: &source,
         options: &options,
@@ -1051,6 +1054,7 @@ fn fail_closed_blank_in_auto_mode_emits_bilevel_white_bw() {
         rendered_text_mask: None,
         rendered_trusted_foreground_mask: None,
         rendered_acquisition_edge_mask: None,
+        rendered_manual_picture_mask: None,
         rendered_manual_protected_mask: None,
         rendered_faint_writing: None,
         canonical_routing_sample: &white,
@@ -1438,7 +1442,8 @@ fn grayscale_cleanup_keeps_faint_pencil_note_and_manual_protection() {
         "plain unmarked paper away from marks should still be whitened"
     );
 
-    // Even a very pale mark (15 levels below paper) inside a manual content box must survive.
+    // Even a very pale tonal patch (15 levels below paper) inside a hand-drawn
+    // picture zone must survive, while plain paper outside it still whitens.
     let mut page2 = page;
     for y in 620..628 {
         for x in 120..180 {
@@ -1446,12 +1451,29 @@ fn grayscale_cleanup_keeps_faint_pencil_note_and_manual_protection() {
         }
     }
     let mut manual_opts = options;
-    manual_opts.manual_content_boxes.full = Some(crate::NormalizedRect {
-        x: 110.0 / 600.0,
-        y: 610.0 / 800.0,
-        width: 80.0 / 600.0,
-        height: 28.0 / 800.0,
-        rotation: OrthogonalRotation::None,
+    manual_opts.manual_zones.picture.push(crate::PictureZone {
+        layer: crate::PictureZoneLayer::Painter2,
+        polygon: crate::NormalizedZonePolygon {
+            points: vec![
+                crate::NormalizedZonePoint {
+                    x: 110.0 / 600.0,
+                    y: 610.0 / 800.0,
+                },
+                crate::NormalizedZonePoint {
+                    x: 190.0 / 600.0,
+                    y: 610.0 / 800.0,
+                },
+                crate::NormalizedZonePoint {
+                    x: 190.0 / 600.0,
+                    y: 638.0 / 800.0,
+                },
+                crate::NormalizedZonePoint {
+                    x: 110.0 / 600.0,
+                    y: 638.0 / 800.0,
+                },
+            ],
+            rotation: OrthogonalRotation::None,
+        },
     });
     let out2 = clean_page(&page2, &manual_opts, 0)
         .unwrap()
@@ -1554,5 +1576,492 @@ fn small_character_beside_binding_without_facing_continuation_survives() {
     assert_eq!(
         foreign_stub, 0,
         "clipped foreign-page fragment crossing the cut should still be removed"
+    );
+}
+
+#[test]
+fn manual_content_box_cleans_grey_photocopy_paper_while_keeping_pencil_and_marks() {
+    // Grey photocopy (paper 222) with normalization off and a hand-drawn content box.
+    let mut page = GrayImage::new(600, 800, 222);
+    // Dark body text inside the hand crop so the page is clearly nonblank.
+    for row in 0..4 {
+        let top = 120 + row * 28;
+        for glyph in 0..14 {
+            let left = 100 + glyph * 22;
+            for y in top..top + 12 {
+                for x in left..left + 8 {
+                    page.set(x, y, 28);
+                }
+            }
+        }
+    }
+    // Faint pencil note inside the hand crop (22 levels below 222 paper).
+    for y in 420..423 {
+        for x in 140..260 {
+            page.set(x, y, 200);
+        }
+    }
+    // Dust-sized real mark inside the hand crop (2x5 dark sign).
+    for y in 520..525 {
+        for x in 160..162 {
+            page.set(x, y, 30);
+        }
+    }
+    let mut options = CleanupOptions {
+        dpi: 150.0,
+        source_dpi: Some(150.0),
+        output_mode: OutputMode::Grayscale,
+        layout: crate::LayoutMode::Single,
+        crop_content: true,
+        match_page_size: false,
+        normalize_illumination: false,
+        manual_skew_degrees: Some(0.0),
+        ..CleanupOptions::default()
+    };
+    options.manual_content_boxes.full = Some(crate::NormalizedRect {
+        x: 80.0 / 600.0,
+        y: 80.0 / 800.0,
+        width: 440.0 / 600.0,
+        height: 600.0 / 800.0,
+        rotation: OrthogonalRotation::None,
+    });
+    let out = clean_page(&page, &options, 0).unwrap().outputs.remove(0);
+    let rendered = out.image.to_gray();
+    let fwd = out.metadata.forward_transform.unwrap();
+    let map_pt = |x: usize, y: usize| {
+        let pt = fwd.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+        (
+            pt.x.floor().clamp(0.0, (rendered.width() - 1) as f64) as usize,
+            pt.y.floor().clamp(0.0, (rendered.height() - 1) as f64) as usize,
+        )
+    };
+    let (paper_x, paper_y) = map_pt(380, 560);
+    assert_eq!(
+        rendered.get(paper_x, paper_y),
+        255,
+        "plain grey paper inside a hand-drawn content box must still be whitened"
+    );
+    let (pencil_mid_x, pencil_mid_y) = map_pt(200, 421);
+    assert!(
+        (140..260).all(|x| {
+            let (ox, oy) = map_pt(x, 421);
+            rendered.get(ox, oy) <= 210
+        }),
+        "faint pencil inside manual content box must survive (center={})",
+        rendered.get(pencil_mid_x, pencil_mid_y)
+    );
+    let tiny_mark_dark = (520..525)
+        .flat_map(|y| (160..162).map(move |x| map_pt(x, y)))
+        .filter(|&(x, y)| rendered.get(x, y) < 128)
+        .count();
+    assert!(
+        tiny_mark_dark >= 6,
+        "dust-sized real mark inside manual content box must survive (kept {tiny_mark_dark} px)"
+    );
+
+    // By contrast, a hand-drawn picture zone keeps full tonal protection (paper not whitened).
+    let mut pic_opts = options;
+    pic_opts.manual_zones.picture.push(crate::PictureZone {
+        layer: crate::PictureZoneLayer::Painter2,
+        polygon: crate::NormalizedZonePolygon {
+            points: vec![
+                crate::NormalizedZonePoint {
+                    x: 340.0 / 600.0,
+                    y: 520.0 / 800.0,
+                },
+                crate::NormalizedZonePoint {
+                    x: 440.0 / 600.0,
+                    y: 520.0 / 800.0,
+                },
+                crate::NormalizedZonePoint {
+                    x: 440.0 / 600.0,
+                    y: 620.0 / 800.0,
+                },
+                crate::NormalizedZonePoint {
+                    x: 340.0 / 600.0,
+                    y: 620.0 / 800.0,
+                },
+            ],
+            rotation: OrthogonalRotation::None,
+        },
+    });
+    let pic_out = clean_page(&page, &pic_opts, 0).unwrap().outputs.remove(0);
+    let pic_rendered = pic_out.image.to_gray();
+    let pic_fwd = pic_out.metadata.forward_transform.unwrap();
+    let map_pic = |x: usize, y: usize| {
+        let pt = pic_fwd.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+        (
+            pt.x.floor().clamp(0.0, (pic_rendered.width() - 1) as f64) as usize,
+            pt.y.floor().clamp(0.0, (pic_rendered.height() - 1) as f64) as usize,
+        )
+    };
+    let (zone_x, zone_y) = map_pic(380, 560);
+    assert!(
+        pic_rendered.get(zone_x, zone_y) <= 228,
+        "hand-drawn picture zone must keep full tonal protection (got {})",
+        pic_rendered.get(zone_x, zone_y)
+    );
+    let (outside_x, outside_y) = map_pic(300, 320);
+    assert_eq!(
+        pic_rendered.get(outside_x, outside_y),
+        255,
+        "plain paper inside content box outside the picture zone must still whiten"
+    );
+
+    // Paper inside the hand-drawn content box must also be cleaned in B&W and Mixed.
+    for mode in [OutputMode::Bw, OutputMode::Mixed] {
+        let mut mode_opts = pic_opts.clone();
+        mode_opts.manual_zones.picture.clear();
+        mode_opts.output_mode = mode;
+        let mode_out = clean_page(&page, &mode_opts, 0).unwrap().outputs.remove(0);
+        let mode_gray = mode_out.image.to_gray();
+        let mode_fwd = mode_out.metadata.forward_transform.unwrap();
+        let pt = mode_fwd.apply(Point::new(380.5, 560.5));
+        let px = pt.x.floor().clamp(0.0, (mode_gray.width() - 1) as f64) as usize;
+        let py = pt.y.floor().clamp(0.0, (mode_gray.height() - 1) as f64) as usize;
+        assert_eq!(
+            mode_gray.get(px, py),
+            255,
+            "plain grey photocopy paper inside manual content box must be cleaned in {mode:?}"
+        );
+    }
+}
+
+#[test]
+fn tiny_2x5_sign_and_very_faint_pencil_folio_veto_blank_erasure_and_pale_blank() {
+    // 1) Isolated 2x5 pixel dark sign on an otherwise empty 1240x1754 page at 150 DPI.
+    let mut tiny_sign = GrayImage::new(1_240, 1_754, 245);
+    for y in 1_620..1_625 {
+        for x in 618..620 {
+            tiny_sign.set(x, y, 25);
+        }
+    }
+    for mode in [
+        OutputMode::Auto,
+        OutputMode::Bw,
+        OutputMode::Grayscale,
+        OutputMode::Color,
+    ] {
+        let options = CleanupOptions {
+            dpi: 150.0,
+            source_dpi: Some(150.0),
+            output_mode: mode,
+            layout: crate::LayoutMode::Single,
+            skip_blank_pages: true,
+            crop_content: false,
+            match_page_size: false,
+            normalize_illumination: false,
+            manual_skew_degrees: Some(0.0),
+            ..CleanupOptions::default()
+        };
+        let color = (mode == OutputMode::Color).then(|| {
+            let mut rgb = RgbImage::new(tiny_sign.width(), tiny_sign.height(), [245; 3]);
+            for y in 1_620..1_625 {
+                for x in 618..620 {
+                    rgb.set(x, y, [25; 3]);
+                }
+            }
+            rgb
+        });
+        let result = clean_page_with_color(&tiny_sign, color.as_ref(), &options, 0).unwrap();
+        assert_eq!(
+            result.outputs.len(),
+            1,
+            "2x5 sign was dropped by skip_blank_pages in {mode:?}"
+        );
+        assert!(
+            !result.outputs[0].effectively_blank,
+            "2x5 sign was marked effectively_blank in {mode:?}"
+        );
+        let dark = match mode {
+            OutputMode::Color => result.outputs[0]
+                .color_image
+                .as_ref()
+                .expect("Color output must carry RGB raster")
+                .data()
+                .chunks_exact(3)
+                .filter(|px| px[0] < 200)
+                .count(),
+            _ => result.outputs[0]
+                .image
+                .to_gray()
+                .data()
+                .iter()
+                .filter(|&&v| v < 200)
+                .count(),
+        };
+        assert!(dark >= 4, "2x5 sign was whitened in {mode:?} (dark={dark})");
+    }
+
+    // 2) Very faint antialiased pencil folio (~14 levels below 244 paper) on 1240x1754 page.
+    let mut faint_folio = GrayImage::new(1_240, 1_754, 244);
+    for y in 1_610..1_624 {
+        faint_folio.set(619, y, 237);
+        faint_folio.set(620, y, 230);
+        faint_folio.set(621, y, 230);
+        faint_folio.set(622, y, 237);
+    }
+    for mode in [
+        OutputMode::Auto,
+        OutputMode::Bw,
+        OutputMode::Grayscale,
+        OutputMode::Color,
+    ] {
+        let options = CleanupOptions {
+            dpi: 150.0,
+            source_dpi: Some(150.0),
+            output_mode: mode,
+            layout: crate::LayoutMode::Single,
+            skip_blank_pages: true,
+            crop_content: false,
+            match_page_size: false,
+            normalize_illumination: false,
+            manual_skew_degrees: Some(0.0),
+            ..CleanupOptions::default()
+        };
+        let color = (mode == OutputMode::Color).then(|| {
+            let mut rgb = RgbImage::new(faint_folio.width(), faint_folio.height(), [244; 3]);
+            for y in 1_610..1_624 {
+                rgb.set(619, y, [237; 3]);
+                rgb.set(620, y, [230; 3]);
+                rgb.set(621, y, [230; 3]);
+                rgb.set(622, y, [237; 3]);
+            }
+            rgb
+        });
+        let result = clean_page_with_color(&faint_folio, color.as_ref(), &options, 0).unwrap();
+        assert_eq!(
+            result.outputs.len(),
+            1,
+            "very faint pencil folio was dropped in {mode:?}"
+        );
+        assert!(
+            !result.outputs[0].effectively_blank,
+            "very faint pencil folio was marked effectively_blank in {mode:?}"
+        );
+        let retained = match mode {
+            OutputMode::Color => result.outputs[0]
+                .color_image
+                .as_ref()
+                .expect("Color output must carry RGB raster")
+                .data()
+                .chunks_exact(3)
+                .filter(|px| px[0] <= 238)
+                .count(),
+            _ => result.outputs[0]
+                .image
+                .to_gray()
+                .data()
+                .iter()
+                .filter(|&&v| v <= 238)
+                .count(),
+        };
+        assert!(
+            retained >= 10,
+            "very faint pencil folio was whitened in {mode:?} (retained={retained})"
+        );
+    }
+
+    // 3) Pale-blank spread half carrying a 2x5 sign in the interior must not fail closed blank.
+    let mut pale_half = GrayImage::new(600, 800, 244);
+    for y in 0..pale_half.height() {
+        for x in 0..16 {
+            pale_half.set(x, y, 140);
+        }
+    }
+    for y in 700..705 {
+        for x in 300..302 {
+            pale_half.set(x, y, 30);
+        }
+    }
+    let policy = resolve_blankness_policy(BlanknessPolicyInput {
+        canonical_leaf_source: &pale_half,
+        canonical_routing_dpi: 150.0,
+        force_clean_blank: false,
+        content_present: false,
+        leaf_manual_override: false,
+        options: &CleanupOptions::default(),
+        manual_protected_mask: None,
+        rendered_picture_mask: None,
+        rendered_text_mask: None,
+        rendered_trusted_foreground_mask: None,
+        preserve_confirmed_photo_tones: false,
+        half: PageHalf::Left,
+    });
+    assert!(
+        !policy.fail_closed_blank && !policy.effectively_blank,
+        "unexplained 2x5 mark on pale spread half must veto pale_blank_leaf erasure"
+    );
+}
+
+#[test]
+fn facing_page_proof_handles_diagonal_unrelated_moved_divider_and_tilted_page() {
+    let build_spread = |cut_x: usize| {
+        let mut spread = GrayImage::new(1_600, 1_000, 245);
+        for row in 0..10 {
+            let top = 120 + row * 68;
+            for glyph in 0..14 {
+                let left = 80 + glyph * 24;
+                if left + 12 < cut_x.saturating_sub(60) {
+                    for y in top..top + 16 {
+                        for x in left..left + 10 {
+                            spread.set(x, y, 25);
+                        }
+                    }
+                }
+            }
+            for glyph in 0..14 {
+                let left = cut_x + 120 + glyph * 24;
+                if left + 12 < 1_540 {
+                    for y in top..top + 16 {
+                        for x in left..left + 10 {
+                            spread.set(x, y, 25);
+                        }
+                    }
+                }
+            }
+        }
+        // 1) Two unrelated marks at the exact same Y height (520..532), separated
+        // by a clean 1-px paper gap at cut_x: genuine right-leaf mark must survive!
+        for y in 520..532 {
+            for x in (cut_x - 6)..cut_x {
+                spread.set(x, y, 25);
+            }
+            for x in (cut_x + 1)..(cut_x + 6) {
+                spread.set(x, y, 25);
+            }
+        }
+        // 2) Real 45-degree diagonal stroke crossing the cut at y=580..592
+        // (shallow 20-level contrast too? Test dark diagonal here, shallow below).
+        for step in 0..14usize {
+            let sx = cut_x - 10 + step;
+            let sy = 580 + step;
+            spread.set(sx, sy, 30);
+            spread.set(sx, sy + 1, 30);
+        }
+        // 3) Long horizontal table rule crossing the cut at y=740..743: must survive!
+        for y in 740..743 {
+            for x in (cut_x - 80)..(cut_x + 80) {
+                spread.set(x, y, 25);
+            }
+        }
+        spread
+    };
+
+    // Case A: Central divider, 0 skew.
+    let spread = build_spread(800);
+    let base_opts = CleanupOptions {
+        dpi: 300.0,
+        source_dpi: Some(300.0),
+        output_mode: OutputMode::Bw,
+        layout: crate::LayoutMode::TwoPage,
+        manual_split_x: Some(crate::NormalizedSplit {
+            x: 0.5,
+            rotation: OrthogonalRotation::None,
+        }),
+        crop_content: false,
+        match_page_size: false,
+        normalize_illumination: false,
+        manual_skew_degrees: Some(0.0),
+        despeckle: false,
+        ..CleanupOptions::default()
+    };
+    let result = clean_page(&spread, &base_opts, 0).unwrap();
+    let right = result.outputs[1].image.to_gray();
+    let sx = right.width() as f64 / 800.0;
+    let sy = right.height() as f64 / 1_000.0;
+    let unrelated_kept = ((520.0 * sy).floor() as usize..(532.0 * sy).ceil() as usize)
+        .flat_map(|y| {
+            ((1.0 * sx).floor() as usize..(6.0 * sx).ceil() as usize).map(move |x| (x, y))
+        })
+        .filter(|&(x, y)| right.get(x, y) < 128)
+        .count();
+    assert!(
+        unrelated_kept >= (30.0 * sx * sy).round() as usize,
+        "genuine mark beside unrelated facing-page mark at same Y was falsely erased (kept {unrelated_kept})"
+    );
+    let diag_remaining = ((589.0 * sy).floor() as usize..(596.0 * sy).ceil() as usize)
+        .flat_map(|y| (0..(6.0 * sx).ceil() as usize).map(move |x| (x, y)))
+        .filter(|&(x, y)| right.get(x, y) < 128)
+        .count();
+    assert_eq!(
+        diag_remaining, 0,
+        "real diagonal stroke crossing the cut should have its clipped stub removed (left {diag_remaining})"
+    );
+    let rule_kept = ((740.0 * sy).floor() as usize..(743.0 * sy).ceil() as usize)
+        .flat_map(|y| (0..(70.0 * sx).ceil() as usize).map(move |x| (x, y)))
+        .filter(|&(x, y)| right.get(x, y) < 128)
+        .count();
+    assert!(
+        rule_kept >= (100.0 * sx * sy).round() as usize,
+        "table rule crossing the cut must stay preserved (kept {rule_kept})"
+    );
+
+    // Case B: Non-central moved divider at x=0.42 (cut_x = 672).
+    let moved_spread = build_spread(672);
+    let mut moved_opts = base_opts.clone();
+    moved_opts.manual_split_x = Some(crate::NormalizedSplit {
+        x: 672.0 / 1_600.0,
+        rotation: OrthogonalRotation::None,
+    });
+    let moved_res = clean_page(&moved_spread, &moved_opts, 0).unwrap();
+    let moved_right = moved_res.outputs[1].image.to_gray();
+    let msx = moved_right.width() as f64 / (1_600.0 - 672.0);
+    let msy = moved_right.height() as f64 / 1_000.0;
+    let moved_unrelated = ((520.0 * msy).floor() as usize..(532.0 * msy).ceil() as usize)
+        .flat_map(|y| {
+            ((1.0 * msx).floor() as usize..(6.0 * msx).ceil() as usize).map(move |x| (x, y))
+        })
+        .filter(|&(x, y)| moved_right.get(x, y) < 128)
+        .count();
+    assert!(
+        moved_unrelated >= (30.0 * msx * msy).round() as usize,
+        "genuine mark beside moved divider was erased (kept {moved_unrelated})"
+    );
+    let moved_diag = ((589.0 * msy).floor() as usize..(596.0 * msy).ceil() as usize)
+        .flat_map(|y| (0..(6.0 * msx).ceil() as usize).map(move |x| (x, y)))
+        .filter(|&(x, y)| moved_right.get(x, y) < 128)
+        .count();
+    assert_eq!(
+        moved_diag, 0,
+        "diagonal crossing moved divider should be removed (left {moved_diag})"
+    );
+
+    // Case C: Tilted page (+3.5 deg skew).
+    let mut tilted_opts = base_opts;
+    tilted_opts.manual_skew_degrees = Some(3.5);
+    let tilted_res = clean_page(&spread, &tilted_opts, 0).unwrap();
+    let tilted_out = &tilted_res.outputs[1];
+    let tilted_gray = tilted_out.image.to_gray();
+    let fwd = tilted_out.metadata.forward_transform.unwrap();
+    let sample_box = |x0: usize, x1: usize, y0: usize, y1: usize| {
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let pt = fwd.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+                let ox = pt.x.floor() as isize;
+                let oy = pt.y.floor() as isize;
+                ox >= 0
+                    && oy >= 0
+                    && (ox as usize) < tilted_gray.width()
+                    && (oy as usize) < tilted_gray.height()
+                    && tilted_gray.get(ox as usize, oy as usize) < 128
+            })
+            .count()
+    };
+    let tilted_unrelated = sample_box(801, 806, 520, 532);
+    assert!(
+        tilted_unrelated >= 25,
+        "genuine mark on tilted page beside unrelated facing mark was erased (kept {tilted_unrelated})"
+    );
+    let tilted_diag = sample_box(800, 805, 590, 596);
+    assert_eq!(
+        tilted_diag, 0,
+        "diagonal stroke crossing cut on tilted page should be removed (left {tilted_diag})"
+    );
+    let tilted_rule = sample_box(800, 870, 740, 743);
+    assert!(
+        tilted_rule >= 100,
+        "table rule crossing cut on tilted page must stay preserved (kept {tilted_rule})"
     );
 }
