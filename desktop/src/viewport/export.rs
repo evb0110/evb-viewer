@@ -1240,9 +1240,9 @@ impl Viewer {
                             window.focus(&viewer.focus, cx);
                         }
                         if layout.is_some() {
-                            viewer.dismiss(window, cx);
+                            viewer.suspend_pdf(window, cx);
                         }
-                        viewer.run_output(source, request, chosen, cx);
+                        viewer.run_output(source, request, chosen, window, cx);
                     }
                     Ok(_) => {}
                     Err(()) => viewer.open_error("errors.export.writeFailed", None, cx),
@@ -1256,6 +1256,7 @@ impl Viewer {
         source: output::Source,
         request: output::Export,
         chosen: Result<output::Chosen, output::OutputNotice>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let strings = cx.global::<Settings>().active.strings.clone();
@@ -1277,7 +1278,7 @@ impl Viewer {
         self.record(
             serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}),
         );
-        self.export._task = Some(cx.spawn(async move |viewer, cx| {
+        self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
             #[cfg(test)]
             crate::store::drill::point("export:chosen").unwrap();
             let (tx, rx) = futures::channel::mpsc::unbounded();
@@ -1311,8 +1312,13 @@ impl Viewer {
             );
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
             let ((result, opened), ()) = futures::join!(work, progress);
-            let _ = viewer.update(cx, |viewer, cx| {
+            let _ = viewer.update_in(cx, |viewer, window, cx| {
                 viewer.export.running = None;
+                viewer.finish_pdf(
+                    !matches!(&result, output::Outcome::Saved { .. }),
+                    window,
+                    cx,
+                );
                 if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
                     cx.notify();
                     return;
@@ -1479,6 +1485,7 @@ impl Viewer {
                     || !viewer.accepts_input()
                     || viewer.shared().is_none_or(|doc| doc.read(cx).key != owner)
                 {
+                    viewer.finish_pdf(true, window, cx);
                     viewer.print_cancelled(cx);
                     return;
                 }
@@ -1499,7 +1506,10 @@ impl Viewer {
                             viewer.deliver_print(prepared, None, window, cx);
                         }
                     }
-                    Err(error) => viewer.print_failure(error, cx),
+                    Err(error) => {
+                        viewer.finish_pdf(true, window, cx);
+                        viewer.print_failure(error, cx)
+                    }
                 }
             });
         }));
@@ -1542,12 +1552,13 @@ impl Viewer {
         #[cfg(not(any(target_os = "linux", windows)))]
         let running = Running::SystemPrint(None);
         self.export.running = Some((running, 0, prepared.sheets));
-        self.export._task = Some(cx.spawn(async move |viewer, cx| {
+        self.export._task = Some(cx.spawn_in(_window,async move |viewer, cx| {
             let result = cx.background_executor().spawn(async move {
                 prepared.deliver(printer, #[cfg(any(target_os="linux", windows))] stop, #[cfg(any(target_os="linux", windows))] parent)
             }).await;
-            let _ = viewer.update(cx, |viewer, cx| {
+            let _ = viewer.update_in(cx, |viewer,window, cx| {
                 viewer.export.running = None;
+                viewer.finish_pdf(result.is_err(),window,cx);
                 match result {
                     Ok(report) => {
                         let unconfirmed = report["confirmed"] == false;

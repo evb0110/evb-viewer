@@ -263,6 +263,7 @@ pub(super) enum FocusReturn {
 
 pub(super) struct Controls {
     dialog: Option<Dialog>,
+    hidden_pdf: Option<Dialog>,
     hidden_optimize: Option<Dialog>,
     /// Container focus handle for `#reader-toolbar` (not a tab stop) so plain
     /// PageDown/PageUp/Home/End turn pages whenever any toolbar button has focus.
@@ -369,6 +370,7 @@ impl Controls {
     pub(super) fn new(cx: &mut Context<Viewer>) -> Self {
         Self {
             dialog: None,
+            hidden_pdf: None,
             hidden_optimize: None,
             toolbar_focus: cx.focus_handle(),
             toolbar_focused: None,
@@ -1986,7 +1988,10 @@ impl Viewer {
                         self.history(redo, cx);
                     }
                 }
-                Panel::PrintConfirm { .. } => self.print_cancelled(cx),
+                Panel::PrintConfirm { .. } => {
+                    self.finish_pdf(true, window, cx);
+                    self.print_cancelled(cx)
+                }
                 Panel::Updates { .. } if update::held(cx) => {
                     crate::workspace::attention::cancel_for(
                         window.window_handle().window_id(),

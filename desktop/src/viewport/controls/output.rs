@@ -784,6 +784,32 @@ impl Viewer {
         }
     }
 
+    pub(in crate::viewport) fn suspend_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.controls.dialog.take() {
+            window.focus(&dialog.previous, cx);
+            self.controls.hidden_pdf = Some(dialog);
+        }
+    }
+
+    pub(in crate::viewport) fn finish_pdf(
+        &mut self,
+        restore: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(dialog) = self.controls.hidden_pdf.take()
+            && restore
+            && self.controls.dialog.is_none()
+            && let Panel::Output(d) = &dialog.panel
+            && self.targets_current(d.generation, cx)
+            && self.accepts_input()
+        {
+            window.focus(&dialog.focus, cx);
+            self.controls.dialog = Some(dialog);
+            cx.notify();
+        }
+    }
+
     fn refresh_pdf(&mut self, navigate: bool, cx: &mut Context<Self>) {
         let Some(d) = self.output_dialog_mut() else {
             return;
@@ -799,6 +825,7 @@ impl Viewer {
             && !d
                 .picture
                 .wanted_key()
+                .or_else(|| d.picture.shown_key())
                 .is_some_and(|(old, l, _, c)| old == &pages && *l == d.layout && *c == d.conversion)
         {
             d.sheet = 1;
@@ -814,7 +841,7 @@ impl Viewer {
             cx,
             |v| v.output_dialog_mut().map(|d| &mut d.picture),
             move |v, key, cx| {
-                if generation != v.shown_generation() {
+                if generation != v.shown_generation() || !v.targets_current(generation, cx) {
                     return ui::kept::Stage::Cancel;
                 }
                 let Some(source) = v.output_source(cx) else {
@@ -1259,7 +1286,7 @@ impl Viewer {
                             bookmarks: bookmarks && !layout.imposed(),
                         };
                         if row == Row::PrintLayout {
-                            self.dismiss(window, cx);
+                            self.suspend_pdf(window, cx);
                             self.prepare_print(
                                 std::mem::take(&mut request.pages),
                                 generation,
@@ -1336,6 +1363,19 @@ impl Viewer {
         }
         let row = rows[(*selected).min(rows.len().saturating_sub(1))];
         match key {
+            "pageup" | "pagedown" | "home" | "end"
+                if !in_field && matches!(row, Row::Previous | Row::Next) =>
+            {
+                if let Some(Ok((total, _, _))) = d.picture.current() {
+                    d.sheet = match key {
+                        "home" => 1,
+                        "end" => *total,
+                        "pageup" => d.sheet.saturating_sub(1).max(1),
+                        _ => (d.sheet + 1).min(*total),
+                    };
+                    self.refresh_pdf(true, cx);
+                }
+            }
             "escape" => self.dismiss(window, cx),
             "tab" | "down" | "up" if !in_field || key == "tab" => {
                 let back = key == "up" || (key == "tab" && event.keystroke.modifiers.shift);
@@ -1368,7 +1408,11 @@ impl Viewer {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let s = settings.active.strings.clone();
-        let title = s.text(d.title()).to_owned();
+        let title = if d.target == Target::File(Format::Pdf) {
+            format!("{} · {} · {}", s.text(d.title()), d.file_name, d.total)
+        } else {
+            s.text(d.title()).to_owned()
+        };
         let print = matches!(d.target, Target::Print(_));
         let pdf = d.target == Target::File(Format::Pdf);
         let djvu = d.djvu;
@@ -2153,6 +2197,30 @@ mod tests {
             print_summary(&en, facing, 5),
             "Printing 5 pages with Facing with first page single and Landscape orientation."
         );
+    }
+
+    #[gpui::test]
+    fn pdf_export_returns_to_the_same_range_and_layout(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-layout", cx);
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.open_output(Action::ExportPdf, w, cx);
+                v.choose_row(Row::Range, 1, w, cx);
+            })
+        });
+        cx.simulate_input("1");
+        cx.simulate_keystrokes("tab right");
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.suspend_pdf(w, cx);
+                v.finish_pdf(true, w, cx);
+                let d = v.output_dialog_mut().expect("restored PDF draft");
+                assert_eq!(d.pages(cx), Some(vec![1]));
+                assert!(d.layout.print.layout == ViewMode::Facing);
+            })
+        });
+        cx.simulate_keystrokes("escape");
+        cx.read(|cx| assert!(view.read(cx).controls.dialog.is_none()));
     }
 
     #[gpui::test]

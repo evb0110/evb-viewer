@@ -458,6 +458,64 @@ mod tests {
 
     #[test]
     #[ignore = "requires evb-engine beside the test executable"]
+    fn guarded_pdf_copy_keeps_source_and_replaced_destination() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let source = super::super::tests::fixture_source(&root, "release/packaged-core-smoke.pdf");
+        let before = fs::read(&source.destination).unwrap();
+        let strings = crate::shell::catalog::Strings::default();
+        let destination = root.join("sheet.pdf");
+        let request = || Export {
+            pages: vec![1, 2],
+            format: Format::Pdf,
+            conversion: Conversion::Original,
+            bookmarks: false,
+        };
+        let mut layout = PdfLayout::default();
+        layout.print.layout = ViewMode::Facing;
+        layout.rtl = true;
+        let (count, pages, image) = request()
+            .preview_pdf(&source, layout, 1, &Stop::default())
+            .unwrap();
+        assert_eq!((count, pages), (1, vec![2, 1]));
+        let choose = || {
+            source
+                .choose_copy(std::time::SystemTime::now(), destination.clone(), &strings)
+                .unwrap()
+        };
+        let save = |copy, stop: &Stop| {
+            request().save_layout(layout, &source, copy, stop, &strings, &mut |_, _| {})
+        };
+        assert!(matches!(
+            save(choose(), &Stop::default()),
+            super::super::Outcome::Saved { .. }
+        ));
+        let sizes = engine::read_page_sizes(&destination).unwrap();
+        assert_eq!(sizes.page_count, 1);
+        let raster =
+            crate::pilot_edit::optimize::render_preview(&destination, 1, &sizes.pages[0], &|| {
+                false
+            })
+            .unwrap();
+        assert_eq!(image, raster.image);
+        let copy = choose();
+        fs::write(&destination, b"replacement").unwrap();
+        assert!(matches!(
+            save(copy, &Stop::default()),
+            super::super::Outcome::Warning(_)
+        ));
+        let stop = Stop::default();
+        stop.stop();
+        assert!(matches!(
+            save(choose(), &stop),
+            super::super::Outcome::Cancelled
+        ));
+        assert_eq!(fs::read(destination).unwrap(), b"replacement");
+        assert_eq!(fs::read(&source.destination).unwrap(), before);
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
     fn preview_pixels_match_the_written_spread() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();

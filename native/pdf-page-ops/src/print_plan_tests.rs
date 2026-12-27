@@ -303,3 +303,25 @@ fn legacy_counts_agree_with_written_pages() {
         }
     }
 }
+
+#[test]
+fn local_preview_of_second_sheet_does_not_pair_the_cover_again() {
+    let (count, pages, file) = output(
+        page_document(&[(letter(), 0)]),
+        r#"{"resolveCount":4,"viewMode":"facing-first-single","number":2}"#,
+    );
+    assert_eq!(count, 3);
+    assert_eq!(pages, serde_json::json!([2, 3]));
+    assert!(file.is_none());
+    let mut plan = request();
+    plan["choice"] = "all".into();
+    plan["previewCount"] = 4.into();
+    plan["previewPage"] = 2.into();
+    plan["renderPreview"] = true.into();
+    let (count, data, pdf) = output(page_document(&[(letter(), 0); 2]), &plan.to_string());
+    assert_eq!(count, 1);
+    assert_eq!(sheet_sizes(&pdf.unwrap()), [(1224, 792)]);
+    assert_eq!(data["preview"]["outputCount"], 3);
+    assert_eq!(data["preview"]["placements"][0]["page"], 2);
+    assert_eq!(data["preview"]["placements"][1]["page"], 1);
+}
