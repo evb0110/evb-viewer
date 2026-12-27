@@ -2195,15 +2195,14 @@ impl Viewer {
         self.commit_inline_editors(window, cx);
     }
 
-    /// Commits inline editors for update-restart preparation, keeping unfocused composing
-    /// bookmark and review edits before drafts are written and proved.
+    /// Commits inline editors for update-restart preparation, keeping an unfocused composing
+    /// bookmark rename before drafts are written and proved.
     pub(crate) fn commit_inline_editors_for_restart(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.keep_unfocused_composing_rename(window, cx);
-        self.keep_unfocused_composing_review(window, cx);
         self.commit_inline_editors(window, cx);
     }
 

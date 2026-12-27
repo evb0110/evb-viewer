@@ -2495,127 +2495,14 @@ fn unfocused_composing_bookmark_title_survives_full_update_restart(cx: &mut gpui
     std::fs::remove_dir_all(&profile.root).unwrap();
 }
 
-/// An unfocused Text Review paragraph with an active IME composition is written to the shared
-/// review draft before draft proof so a full update restart restores the exact visible text.
+/// If a restart is cancelled after keeping an unfocused composing bookmark rename, the detached
+/// old rename field cannot duplicate it and the reader can continue renaming the bookmark cleanly.
 #[gpui::test]
-fn unfocused_composing_review_paragraph_survives_full_update_restart(
+fn cancelled_restart_after_keeping_unfocused_bookmark_composition_lets_reader_continue_without_duplication(
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::application::update::{StateSummary, sealed, test_support};
-    use gpui::{EntityInputHandler as _, Focusable as _};
-
-    let profile = Profile::new("w45-unfocused-composing-review");
-    let mut before = cx.new_app();
-    let (writes, shared) = before.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        test_support::install_mock(
-            StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
-        let (shared, seed) = profile.changed("review.pdf", cx);
-        window::open(options, vec![seed], None, cx);
-        (writes, shared)
-    });
-    settle(&writes, &profile.checkpoints, &mut before);
-
-    let handle = before.read(|cx| workspaces(cx)[0]);
-    let viewer = before.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
-    let mut view = gpui::VisualTestContext::from_window(handle.window(), &before);
-
-    let review_page = crate::ocr::review::Page {
-        number: 1,
-        text: "Original".into(),
-        incomplete: false,
-        layout: None,
-        word_map: None,
-        digest: "d-unfocused-review".into(),
-    };
-    let (field, _other) = view.update(|window, cx| {
-        window.activate_window();
-        let field = viewer.update(cx, |viewer, cx| {
-            viewer.first_review_field_for_test(review_page.clone(), cx)
-        });
-        window.focus(&field.focus_handle(cx), cx);
-        field.update(cx, |f, cx| {
-            f.replace_and_mark_text_in_range(Some(0..8), "にほんご", Some(0..4), window, cx);
-        });
-        // Move focus away without ending the composition.
-        let other = cx.focus_handle();
-        window.focus(&other, cx);
-        (field, other)
-    });
-    view.run_until_parked();
-
-    view.read(|cx| {
-        assert!(field.read(cx).is_composing());
-        assert_eq!(field.read(cx).text(), "にほんご");
-        assert!(shared.read(cx).review.applicable(&review_page).is_none());
-    });
-    assert!(!gpui::TestAppContext::update(&view, is_changing));
-
-    let ready = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
-        ready
-    });
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
-    assert_eq!(ready.get(), Some(true));
-
-    gpui::TestAppContext::update(&view, |cx| {
-        test_support::set_state(
-            StateSummary::Rechecking {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
-        seal_for_update_restart(cx);
-    });
-    assert!(view.read(sealed));
-
-    gpui::TestAppContext::update(&view, finish_update_restart);
-    let preserved = gpui::TestAppContext::update(&view, preserve);
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
-    assert!(futures::executor::block_on(preserved));
-    drop(view);
-
-    let mut after = cx.new_app();
-    let _open = profile.reopen(&mut after);
-    let restored_text = after.read(|cx| {
-        let window = workspaces(cx)[0].read(cx).unwrap();
-        let tab_viewer = window.agent_tabs().1[0].3.read(cx);
-        tab_viewer
-            .shared()
-            .unwrap()
-            .read(cx)
-            .review
-            .applicable(&review_page)
-            .expect("review draft must be restored after restart")
-            .paragraphs[0]
-            .text
-            .clone()
-    });
-    assert_eq!(restored_text, "にほんご");
-    std::fs::remove_dir_all(&profile.root).unwrap();
-}
-
-/// If a restart is cancelled after keeping unfocused composing edits, the reader can continue in
-/// the field: a late IME commit replaces the marked range without duplicating text, a late IME
-/// cancel reverts the review draft cleanly, and bookmarks stay editable.
-#[gpui::test]
-fn cancelled_restart_after_keeping_unfocused_composition_lets_reader_continue_without_duplication(
-    cx: &mut gpui::TestAppContext,
-) {
-    use crate::application::update::{StateSummary, sealed, test_support};
-    use gpui::{EntityInputHandler as _, Focusable as _};
+    use gpui::EntityInputHandler as _;
 
     let profile = Profile::new("w45-cancelled-after-keep");
     let (writes, shared) = cx.update(|cx| {
@@ -2655,37 +2542,22 @@ fn cancelled_restart_after_keeping_unfocused_composition_lets_reader_continue_wi
     let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
     let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
 
-    let review_page = crate::ocr::review::Page {
-        number: 1,
-        text: "Original".into(),
-        incomplete: false,
-        layout: None,
-        word_map: None,
-        digest: "d-cancel-keep".into(),
-    };
-    let (review_field, bookmark_field, other) = view.update(|window, cx| {
+    let (bookmark_field, _other) = view.update(|window, cx| {
         window.activate_window();
-        let review_field = viewer.update(cx, |viewer, cx| {
-            viewer.first_review_field_for_test(review_page.clone(), cx)
-        });
-        window.focus(&review_field.focus_handle(cx), cx);
-        review_field.update(cx, |f, cx| {
-            f.replace_and_mark_text_in_range(Some(0..8), "にほんご", Some(0..4), window, cx);
-        });
         let bookmark_field = viewer.update(cx, |viewer, cx| {
             viewer.start_bookmark_rename_for_test(window, cx)
         });
         bookmark_field.update(cx, |f, cx| {
             f.replace_and_mark_text_in_range(None, "仮題", Some(0..2), window, cx);
         });
-        // Move focus away from both fields without ending either composition.
+        // Move focus away without ending the composition.
         let other = cx.focus_handle();
         window.focus(&other, cx);
-        (review_field, bookmark_field, other)
+        (bookmark_field, other)
     });
     view.run_until_parked();
 
-    // Start restart (which keeps both unfocused compositions), seal, then cancel.
+    // Start restart (which keeps the unfocused composing bookmark title), seal, then cancel.
     let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
@@ -2719,107 +2591,8 @@ fn cancelled_restart_after_keeping_unfocused_composition_lets_reader_continue_wi
     view.run_until_parked();
     assert!(!view.read(sealed));
 
-    // 1. Text Review: composition stayed intact; late IME commit replaces the marked range once
-    //    (zero duplication) and the reader can keep typing in the same field.
-    view.update(|window, cx| {
-        assert!(review_field.read(cx).is_composing());
-        assert!(
-            review_field
-                .update(cx, |f, cx| f.marked_text_range(window, cx))
-                .is_some()
-        );
-        window.focus(&review_field.focus_handle(cx), cx);
-        review_field.update(cx, |f, cx| {
-            f.replace_text_in_range(None, "日本語", window, cx);
-        });
-    });
-    view.run_until_parked();
-    view.read(|cx| {
-        assert!(!review_field.read(cx).is_composing());
-        assert_eq!(review_field.read(cx).text(), "日本語");
-        assert_eq!(
-            shared
-                .read(cx)
-                .review
-                .applicable(&review_page)
-                .unwrap()
-                .paragraphs[0]
-                .text,
-            "日本語"
-        );
-    });
-    view.update(|window, cx| {
-        review_field.update(cx, |f, cx| {
-            f.replace_text_in_range(None, "です", window, cx);
-        });
-    });
-    view.run_until_parked();
-    view.read(|cx| {
-        assert_eq!(review_field.read(cx).text(), "日本語です");
-        assert_eq!(
-            shared
-                .read(cx)
-                .review
-                .applicable(&review_page)
-                .unwrap()
-                .paragraphs[0]
-                .text,
-            "日本語です"
-        );
-    });
-
-    // 2. Text Review late IME cancel after a cancelled restart reverts the shared review draft.
-    view.update(|window, cx| {
-        review_field.update(cx, |f, cx| {
-            f.replace_and_mark_text_in_range(None, "かな", Some(0..2), window, cx);
-        });
-        window.focus(&other, cx);
-    });
-    view.run_until_parked();
-    let ready2 = gpui::TestAppContext::update(&view, |cx| {
-        let ready = Rc::new(Cell::new(None));
-        let done = ready.clone();
-        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
-        ready
-    });
-    for _ in 0..10 {
-        view.run_until_parked();
-        write_queued(&writes, &profile.checkpoints);
-    }
-    assert_eq!(ready2.get(), Some(true));
-    gpui::TestAppContext::update(&view, |cx| {
-        cancel_update_restart(cx);
-        test_support::set_state(
-            StateSummary::Ready {
-                version: "0.2.1".into(),
-            },
-            cx,
-        );
-    });
-    view.update(|window, cx| {
-        window.focus(&review_field.focus_handle(cx), cx);
-        review_field.update(cx, |f, cx| {
-            f.replace_text_in_range(None, "", window, cx);
-        });
-    });
-    view.run_until_parked();
-    view.read(|cx| {
-        assert!(!review_field.read(cx).is_composing());
-        assert_eq!(review_field.read(cx).text(), "日本語です");
-        assert_eq!(
-            shared
-                .read(cx)
-                .review
-                .applicable(&review_page)
-                .unwrap()
-                .paragraphs[0]
-                .text,
-            "日本語です"
-        );
-    });
-
-    // 3. Bookmark title: the detached old rename field can no longer mutate the outline, and the
-    //    reader can continue renaming the bookmark cleanly.
+    // Bookmark title: the detached old rename field can no longer mutate the outline, and the
+    // reader can continue renaming the bookmark cleanly.
     view.read(|cx| {
         assert!(!viewer.read(cx).is_typing_bookmark_title());
         assert_eq!(

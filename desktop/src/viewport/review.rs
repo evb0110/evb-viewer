@@ -944,7 +944,6 @@ impl Viewer {
                 let page = page.clone();
                 let base_draft = base_draft.clone();
                 let mut previous = (field.read(cx).caret(), text);
-                let mut was_composing = false;
                 self.review
                     ._changes
                     .push(cx.observe(&field, move |viewer, field, cx| {
@@ -955,19 +954,17 @@ impl Viewer {
                         // unlocking all of them, or a blinking caret, chooses none.
                         let now = (field.read(cx).caret(), field.read(cx).text().to_owned());
                         if field.read(cx).is_composing() {
-                            was_composing = true;
                             if viewer.review.active != Some(index) {
                                 viewer.review.active = Some(index);
                                 cx.notify();
                             }
                             return;
                         }
-                        let ended_composition = std::mem::take(&mut was_composing);
-                        if previous == now && !ended_composition {
+                        if previous == now {
                             return;
                         }
                         let text = now.1.clone();
-                        let text_changed = previous.1 != text || ended_composition;
+                        let text_changed = previous.1 != text;
                         previous = now;
                         // A linked edit moved the field, not this pane's selection.
                         if text_changed
@@ -1001,48 +998,6 @@ impl Viewer {
             .collect()
     }
 
-    /// Copies visible preedit from unfocused composing paragraphs into the shared review draft
-    /// before update-restart draft proof, keeping each field's composition intact if cancelled.
-    pub(super) fn keep_unfocused_composing_review(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(Content::Ready {
-            page,
-            base_draft,
-            fields,
-        }) = (!self.review_read_only(cx))
-            .then(|| self.review.content.current())
-            .flatten()
-        else {
-            return;
-        };
-        let (page, base_draft) = (page.clone(), base_draft.clone());
-        let draft = self.review_draft_shared(&page, &base_draft, cx);
-        let pending: Vec<_> = fields
-            .iter()
-            .zip(&draft.paragraphs)
-            .filter_map(|(field, paragraph)| {
-                let current = field.read(cx);
-                (current.is_composing()
-                    && !field.focus_handle(cx).is_focused(window)
-                    && current.text() != paragraph.text)
-                    .then(|| (paragraph.id, field.clone(), current.text().to_owned()))
-            })
-            .collect();
-        for (index, field, text) in pending {
-            self.review_edit_shared(&page, &base_draft, cx, |draft| {
-                if let Some(paragraph) = draft.paragraphs.get(index)
-                    && paragraph.text != text
-                {
-                    draft.edit(index, text, paragraph.direction);
-                }
-            });
-            self.sync_review_field_direction(&page, index, &field, cx);
-        }
-    }
-
     fn follow_review_edit(&mut self, number: u32, cx: &mut Context<Self>) {
         let Some(Content::Ready { page, fields, .. }) = self.review.content.current() else {
             return;
@@ -1062,8 +1017,7 @@ impl Viewer {
             .filter_map(|(field, paragraph)| {
                 let current = field.read(cx);
                 let direction = field_direction(paragraph);
-                let changed = current.paragraph_text() != paragraph.text
-                    && !(current.is_composing() && current.text() == paragraph.text);
+                let changed = current.paragraph_text() != paragraph.text;
                 (changed || current.direction != direction).then(|| {
                     (
                         field.clone(),
