@@ -572,10 +572,17 @@ mod tests {
             });
             assert_eq!(strip.opacity, 1.0, "reduced motion has no fade");
             assert_eq!(
-                asks.pages,
+                asks.speculative,
                 n == 0,
-                "these pages are gone before they are drawn"
+                "speculative work pauses while passing fast"
             );
+            if n > 0 {
+                assert_eq!(
+                    asks.pages, 1,
+                    "passing fast keeps a bounded single sharp request for the current target"
+                );
+                assert_eq!(asks.thumbnails, 0);
+            }
             view.update(cx, |viewer, cx| {
                 assert!(
                     viewer.scrollbar_bubble(cx).is_none(),
@@ -1939,6 +1946,209 @@ mod tests {
                 );
             });
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn fast_passing_withdraws_passed_pages_and_bounds_current_target_request(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("quiet-passing-bounded", cx);
+        let mut generation = 1000;
+        let reader_path = dir.join("passing-book.pdf");
+        std::fs::write(&reader_path, b"%PDF-1.4\n").unwrap();
+        let (wake_tx, _wake_rx) = std::sync::mpsc::sync_channel(64);
+        let (opened, events_rx) = view.update(cx, |viewer, cx| {
+            // Warm page 1 on the inert reader before switching to an unanswered
+            // reader, so no automatic page-1 text read is left pending.
+            book(viewer, 200, &mut generation, cx);
+            let pages = viewer.document.as_ref().unwrap().pages.clone();
+            let opened = super::super::reader::Readers::default().unanswered_pdf_pages(
+                reader_path.clone(),
+                pages,
+                wake_tx,
+            );
+            let (client, events_rx) = opened.reader.subscribe();
+            let doc = viewer.document.as_mut().unwrap();
+            doc.reader = opened.reader.clone();
+            doc.session = client;
+            doc.text.lost_in_flight();
+            viewer.health = Default::default();
+            viewer.zoom = super::super::Zoom::Manual(2.0);
+            viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 5.0));
+            (opened, events_rx)
+        });
+
+        let drain_cancelled = |viewer: &mut Viewer,
+                               rx: &std::sync::mpsc::Receiver<super::super::reader::Message>|
+         -> usize {
+            let mut cancelled = 0;
+            while let Ok(msg) = rx.try_recv() {
+                if let Ok(crate::engine::Reply::Failed {
+                    generation: Some(req_id),
+                    error,
+                }) = msg.reply
+                    && error.code == "cancelled"
+                {
+                    let doc = viewer.document.as_mut().unwrap();
+                    doc.tiles.cancelled(req_id, &mut viewer.ledger);
+                    cancelled += 1;
+                }
+            }
+            cancelled
+        };
+
+        let mut passed_pages = Vec::new();
+        let mut total_cancelled = 0usize;
+        for step in 0..8 {
+            cx.executor().advance_clock(TICK);
+            view.update(cx, |viewer, cx| {
+                viewer.scroll_by(0.0, 5000.0);
+                let _ = next(viewer, cx);
+                let cancelled = drain_cancelled(viewer, &events_rx);
+                total_cancelled += cancelled;
+                if cancelled > 0 {
+                    viewer.send_requests(cx);
+                }
+                let page = viewer.page;
+                if step == 0 {
+                    assert!(
+                        !opened.reader.queued_tiles().is_empty(),
+                        "step 0 must queue work for initial jumped page {page}"
+                    );
+                    passed_pages.push(page);
+                    return;
+                }
+                assert!(
+                    viewer.quiet.passing,
+                    "step {step}: rapid thumb drag must enter quiet.passing"
+                );
+                let asks = viewer.engine_asks(cx);
+                assert_eq!(
+                    asks.pages, 1,
+                    "step {step}: bounded to one sharp in-flight tile"
+                );
+                assert!(
+                    !asks.speculative,
+                    "step {step}: no speculative work while passing"
+                );
+                assert_eq!(asks.thumbnails, 0, "step {step}: no thumbnails while passing");
+                assert!(
+                    viewer.planned.iter().any(|key| key.page as usize == page),
+                    "step {step}: current target page {page} must stay planned while passing"
+                );
+                for &old_page in &passed_pages {
+                    if old_page != page {
+                        assert!(
+                            !viewer.planned.iter().any(|key| key.page as usize == old_page),
+                            "step {step}: passed page {old_page} must be withdrawn from plan"
+                        );
+                    }
+                }
+                // Reader queue must have dropped all passed pages and hold only
+                // one bounded sharp tile for the current target page.
+                let queued = opened.reader.queued_tiles();
+                assert_eq!(
+                    queued,
+                    vec![(page as u32, false)],
+                    "step {step}: reader queue must drop passed pages and bound to one sharp tile for current page {page}"
+                );
+                let doc = viewer.document.as_ref().unwrap();
+                assert_eq!(
+                    doc.tiles.in_flight_len(),
+                    1,
+                    "step {step}: exactly one sharp tile may be in flight while passing"
+                );
+                assert!(
+                    doc.tiles.base_plan().is_empty(),
+                    "step {step}: no blurred underlay during fast passing"
+                );
+                assert!(
+                    viewer.ahead.is_empty(),
+                    "step {step}: no read-ahead backlog during fast passing"
+                );
+                passed_pages.push(page);
+            });
+        }
+        assert!(
+            total_cancelled >= 7,
+            "fast passing must actively cancel passed pages from the reader, got {total_cancelled}"
+        );
+
+        // Complete the current target page via bounded 1-in-flight requests while
+        // still passing: it must wake paint and render sharp with zero blur.
+        cx.executor().advance_clock(TICK);
+        view.update(cx, |viewer, cx| {
+            let target = viewer.page;
+            assert!(viewer.quiet.passing);
+            let doc = viewer.document.as_ref().unwrap();
+            let first_flight = doc.tiles.in_flight_entries();
+            assert_eq!(
+                first_flight.len(),
+                1,
+                "bounded passing request must admit exactly one sharp tile for target page {target}"
+            );
+            assert_eq!(
+                first_flight[0].0.page as usize, target,
+                "bounded passing request must target current page {target}"
+            );
+            assert!(
+                !doc.tiles.is_base(&first_flight[0].0) && doc.tiles.rail_in_flight_len() == 0,
+                "bounded passing request must be sharp page work, not an underlay or thumbnail"
+            );
+
+            let mut completed_target_tiles = 0usize;
+            let mut woke_on_complete = false;
+            for round in 0..64 {
+                let in_flight = viewer.document.as_ref().unwrap().tiles.in_flight_entries();
+                assert!(
+                    in_flight.len() <= 1,
+                    "round {round}: bounded passing request must keep at most one tile in flight, got {}",
+                    in_flight.len()
+                );
+                let Some((key, req_id)) = in_flight.into_iter().next() else {
+                    break;
+                };
+                if key.page as usize != target {
+                    // Target page's own tiles are finished; stop once we reach a neighbor.
+                    break;
+                }
+                let doc = viewer.document.as_mut().unwrap();
+                assert_eq!(
+                    doc.tiles.delivered(req_id, true, &mut viewer.ledger),
+                    super::super::tiles::Delivery::Ready(key.clone())
+                );
+                let img = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
+                doc.tiles.uploaded(&key, img, &mut viewer.ledger);
+                completed_target_tiles += 1;
+                viewer.send_requests(cx);
+                if viewer.should_notify_after_tile(Some(&key)) {
+                    woke_on_complete = true;
+                }
+            }
+            assert!(
+                completed_target_tiles > 0,
+                "current target page {target} must receive bounded requests while passing"
+            );
+            assert!(
+                woke_on_complete,
+                "completing target page {target} must wake paint immediately"
+            );
+            let frame = next(viewer, cx);
+            assert!(
+                !frame.images.is_empty()
+                    && frame
+                        .images
+                        .iter()
+                        .all(|(_, _, key)| key.as_ref().is_some_and(|k| k.page as usize == target)),
+                "completed current target page {target} must paint sharp immediately with zero blurred stand-ins"
+            );
+            assert_eq!(
+                frame.counts.painted_rows, frame.counts.ready_rows,
+                "all ready sharp rows of target page must paint"
+            );
+            assert!(frame.counts.painted_rows > 0);
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 }

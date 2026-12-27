@@ -1030,8 +1030,13 @@ struct HeldFrame {
 
 /// What the engine may be asked for now.
 struct EngineAsks {
-    /// Page tiles, what lies ahead of them and page text.
-    pages: bool,
+    /// Visible sharp page tiles in flight at once: the policy limit at reading
+    /// speed, bounded to 1 while passing fast so passed pages are withdrawn
+    /// and the current target still gets a coalesced request.
+    pages: usize,
+    /// Secondary and speculative work (read-ahead, automatic page text and
+    /// whole-page underlays). Off while passing fast.
+    speculative: bool,
     /// Page list pictures at a time.
     thumbnails: usize,
     /// Only the page list rows in view, but ahead of the page.
@@ -3443,12 +3448,13 @@ impl Viewer {
         self.navigation_tick(cx);
         let places = self.placements(&placed, scale_factor);
         let settling = self.zoom_settles.is_some_and(|until| now < until);
-        let asks_pages = !settling && self.engine_asks(cx).pages;
+        let asks = self.engine_asks(cx);
+        let asks_pages = !settling && asks.pages > 0;
         if asks_pages {
             self.zoom_settles = None;
             self.zoom_timer = None;
             let plan_started = Instant::now();
-            self.plan(&placed, viewport, scale_factor, driven);
+            self.plan(&placed, viewport, scale_factor, driven, asks.speculative);
             layout_plan_secs += plan_started.elapsed().as_secs_f64();
         }
         let mut frame = self.frame(&placed, bounds, scale_factor, now);
@@ -3724,55 +3730,79 @@ impl Viewer {
             .find(available)
     }
 
-    fn plan(&mut self, placed: &[Placed], viewport: (f64, f64), scale_factor: f32, driven: bool) {
+    fn plan(
+        &mut self,
+        placed: &[Placed],
+        viewport: (f64, f64),
+        scale_factor: f32,
+        driven: bool,
+        speculative: bool,
+    ) {
         let sf = f64::from(scale_factor);
         let device = (
             (viewport.0 * sf).ceil() as i64,
             (viewport.1 * sf).ceil() as i64,
         );
-        let tiles_of = |viewer: &Self, placed: &[Placed]| {
-            let mut keys = Vec::new();
-            for page in placed {
-                let visible = [
-                    -page.origin.0,
-                    -page.origin.1,
-                    device.0 - page.origin.0,
-                    device.1 - page.origin.1,
-                ];
-                for rect in tiles::grid(page.raster.0, page.raster.1, visible, viewer.options.tile)
-                {
-                    keys.extend(viewer.key(page, rect));
-                }
+        let push_page = |keys: &mut Vec<TileKey>, page: &Placed| {
+            let visible = [
+                -page.origin.0,
+                -page.origin.1,
+                device.0 - page.origin.0,
+                device.1 - page.origin.1,
+            ];
+            for rect in tiles::grid(page.raster.0, page.raster.1, visible, self.options.tile) {
+                keys.extend(self.key(page, rect));
             }
-            keys
         };
-        let viewport_wanted = tiles_of(self, placed);
-        // The visible rail (rank 0), then its render overscan (rank 1, SB-T4/T5).
-        let rail_wanted = self.rail.wanted().to_vec();
-        let rail_overscan = self.rail.wanted_overscan().to_vec();
+        let mut viewport_wanted = Vec::new();
+        if speculative {
+            for page in placed {
+                push_page(&mut viewport_wanted, page);
+            }
+        } else {
+            // While passing fast, put the current target page first so the
+            // single bounded request targets it rather than a departing edge.
+            for page in placed.iter().filter(|page| page.page == self.page) {
+                push_page(&mut viewport_wanted, page);
+            }
+            for page in placed.iter().filter(|page| page.page != self.page) {
+                push_page(&mut viewport_wanted, page);
+            }
+        }
+        let (rail_wanted, rail_overscan, ahead, near, bases) = if speculative {
+            // The visible rail (rank 0), then its render overscan (rank 1, SB-T4/T5).
+            let rail_wanted = self.rail.wanted().to_vec();
+            let rail_overscan = self.rail.wanted_overscan().to_vec();
+            let mut wanted = viewport_wanted.clone();
+            wanted.extend(rail_wanted.iter().cloned());
+            // Direction-aware leading-edge read-ahead (V-R04, V-R17): 1/2/4 pages
+            // by tier, plus adjacent horizontal tiles when zoomed wider than view.
+            let (ahead, near) =
+                self.plan_read_ahead(placed, viewport, scale_factor, &wanted, driven);
+            let other = wanted
+                .iter()
+                .chain(&rail_overscan)
+                .chain(&ahead)
+                .cloned()
+                .collect::<Vec<_>>();
+            // A zoom underlay occupies the reader even after cancellation. Defer
+            // it for the whole gesture, including a modifier repaint in the pause
+            // between the last wheel step and a zoom shortcut.
+            let bases = if self.continuous && driven {
+                Vec::new()
+            } else {
+                placed
+                    .iter()
+                    .filter_map(|page| self.page_base(page, &viewport_wanted, &other))
+                    .collect()
+            };
+            (rail_wanted, rail_overscan, ahead, near, bases)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new(), 0, Vec::new())
+        };
+        self.near_ahead = near;
         let mut wanted = viewport_wanted.clone();
         wanted.extend(rail_wanted.iter().cloned());
-        // Direction-aware leading-edge read-ahead (V-R04, V-R17): 1/2/4 pages
-        // by tier, plus adjacent horizontal tiles when zoomed wider than view.
-        let (ahead, near) = self.plan_read_ahead(placed, viewport, scale_factor, &wanted, driven);
-        self.near_ahead = near;
-        let other = wanted
-            .iter()
-            .chain(&rail_overscan)
-            .chain(&ahead)
-            .cloned()
-            .collect::<Vec<_>>();
-        // A zoom underlay occupies the reader even after cancellation. Defer
-        // it for the whole gesture, including a modifier repaint in the pause
-        // between the last wheel step and a zoom shortcut.
-        let bases = if self.continuous && driven {
-            Vec::new()
-        } else {
-            placed
-                .iter()
-                .filter_map(|page| self.page_base(page, &viewport_wanted, &other))
-                .collect()
-        };
         let changed = wanted != self.planned;
         if changed {
             self.generation += 1;
@@ -4056,9 +4086,12 @@ impl Viewer {
         // The page asks anew at every width of a moving sidebar edge, so one thumbnail at a
         // time goes past it.
         let resizing = self.sidebar_dragging(cx);
+        let in_flight = self.ledger.policy().in_flight.max(1);
         EngineAsks {
-            // A page that is gone before it is drawn would only hold up the one that stays.
-            pages: !self.quiet.passing,
+            // While passing fast, keep at most one sharp tile in flight for the
+            // current target instead of stopping plans and leaving passed pages wanted.
+            pages: if self.quiet.passing { 1 } else { in_flight },
+            speculative: !self.quiet.passing,
             thumbnails: match (self.quiet.passing, resizing) {
                 (true, _) => 0,
                 (false, true) => 1,
@@ -4074,7 +4107,7 @@ impl Viewer {
 
     fn send_requests(&mut self, cx: &mut Context<Self>) {
         let asks = self.engine_asks(cx);
-        if self.retry_delayed() || !asks.pages {
+        if self.retry_delayed() || asks.pages == 0 {
             return;
         }
         let generation = self.generation;
@@ -4106,7 +4139,7 @@ impl Viewer {
             .expire_timed_out_thumbnails(Instant::now(), &mut self.ledger);
         let mut failed = None;
         let mut retry_base = false;
-        let max_in_flight = self.ledger.policy().in_flight.max(1);
+        let max_in_flight = asks.pages;
         let send_tile =
             |document: &mut Document, key: TileKey, next_id: u64| -> Result<bool, String> {
                 let optional = document.tiles.is_base(&key);
@@ -4174,6 +4207,7 @@ impl Viewer {
         // the single FIFO evb-engine pipe.
         let mut started_text = false;
         if failed.is_none()
+            && asks.speculative
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
             && self.zoom_settles.is_none()
@@ -4192,6 +4226,7 @@ impl Viewer {
         // Priority 3: one whole-page underlay, ahead of read-ahead and rail.
         // Do not queue speculative work behind the optional call.
         if failed.is_none()
+            && asks.speculative
             && !started_text
             && self.zoom_settles.is_none()
             && let Some(document) = self.document.as_mut()
@@ -4214,6 +4249,7 @@ impl Viewer {
         // Priority 4: offscreen read-ahead tiles (only once visible tiles and the
         // current page's text/zone read are not waiting on the engine pipe).
         if failed.is_none()
+            && asks.speculative
             && !started_text
             && let Some(document) = self.document.as_mut()
             && document.tiles.wanted_in_flight() == 0
@@ -7550,11 +7586,17 @@ mod tests {
     fn one_place_says_what_the_engine_may_be_asked_for(cx: &mut gpui::TestAppContext) {
         tab::tests::with_reader(cx, |viewer, window, cx| {
             viewer.toggle_sidebar(window, cx);
+            let pages_cap = viewer.ledger.policy().in_flight.max(1);
             let rows = viewer.ledger.policy().thumbnail_in_flight.max(1);
             viewer.rested = true;
             viewer.backdate_last_input_for_test(Duration::from_secs(3));
             let asks = viewer.engine_asks(cx);
-            assert!(asks.pages && !asks.rows_first && asks.thumbnails == rows);
+            assert!(
+                asks.pages == pages_cap
+                    && asks.speculative
+                    && !asks.rows_first
+                    && asks.thumbnails == rows
+            );
             assert!(asks.idle.unwrap() >= Duration::from_secs(3));
 
             let sash_id = viewer.sidebar_sash_id();
@@ -7565,7 +7607,12 @@ mod tests {
                 cx,
             );
             let asks = viewer.engine_asks(cx);
-            assert!(asks.pages && asks.rows_first && asks.thumbnails == 1);
+            assert!(
+                asks.pages == pages_cap
+                    && asks.speculative
+                    && asks.rows_first
+                    && asks.thumbnails == 1
+            );
             crate::ui::Sash::set_dragging_for_test(
                 sash_id,
                 None,
@@ -7577,7 +7624,7 @@ mod tests {
             assert_eq!(viewer.engine_asks(cx).idle, Some(Duration::ZERO));
             viewer.quiet.passing = true;
             let asks = viewer.engine_asks(cx);
-            assert!(!asks.pages && asks.thumbnails == 0);
+            assert!(asks.pages == 1 && !asks.speculative && asks.thumbnails == 0);
             viewer.rested = false;
             assert_eq!(viewer.engine_asks(cx).idle, None);
         });

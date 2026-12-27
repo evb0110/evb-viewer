@@ -2933,6 +2933,11 @@ impl<I> Tiles<I> {
         self.in_flight.len()
     }
 
+    #[cfg(test)]
+    pub fn in_flight_entries(&self) -> Vec<(TileKey, u64)> {
+        self.in_flight.iter().cloned().collect()
+    }
+
     pub fn rail_in_flight_len(&self) -> usize {
         self.rail_in_flight.len()
     }
