@@ -689,13 +689,8 @@ impl Viewer {
         if page != self.scan.page {
             self.scan.page = page;
             let _ = self.scan_clear_loading_original();
-            self.scan.drag = None;
-            self.scan.cutter_drag = None;
-            self.scan.zone_drag = None;
-            self.scan.selected_zone = None;
-            self.scan.placement_drag = None;
-            self.scan.active_placement = None;
-            self.scan.output_bounds.clear();
+            self.scan_drop_gestures();
+            self.scan_rest_pan();
             self.record(
                 json!({"event": "scan-page", "page": page, "selected": self.scan.selected.len()}),
             );
@@ -1476,7 +1471,9 @@ impl Viewer {
                         }
                         let needs_retire = !painted.is_empty() || {
                             let viewer = entity.read(cx);
-                            !viewer.closing.is_empty() || !viewer.retired_stand_ins.is_empty()
+                            !viewer.closing.is_empty()
+                                || !viewer.retired_stand_ins.is_empty()
+                                || !viewer.painted_scan_originals.is_empty()
                         };
                         if needs_retire {
                             let dropped = entity
@@ -1492,11 +1489,7 @@ impl Viewer {
                             #[cfg(test)]
                             if !dropped_ptrs.is_empty() {
                                 entity.update(cx, |viewer, _| {
-                                    viewer
-                                        .scan
-                                        .preview_ui
-                                        .dropped_loading_ptrs
-                                        .extend(dropped_ptrs);
+                                    viewer.dropped_image_ptrs.extend(dropped_ptrs);
                                 });
                             }
                         }

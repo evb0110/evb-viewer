@@ -5914,6 +5914,7 @@ mod tests {
                 ));
                 let img = Arc::new(gpui::RenderImage::new(vec![frame]));
                 v.scan.set_shown_rendered(Arc::new(Rendered {
+                    source: None,
                     key: Key {
                         page: 2,
                         settings: String::new(),

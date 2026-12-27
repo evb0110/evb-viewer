@@ -143,10 +143,32 @@ impl gpui::Global for MemoryPool {}
 
 /// The host memory tier of the process-wide pool, used for inactive tab memory
 /// lifecycle decisions (W22).
+/// Static host tier of the process-wide raster pool (used for whole-tab
+/// lifecycle policy so short live RAM dips never close inactive documents).
 pub(crate) fn pool_tier(cx: &gpui::App) -> Tier {
     cx.try_global::<MemoryPool>()
-        .and_then(|pool| pool.0.tier())
+        .and_then(|pool| pool.0.static_tier().or_else(|| pool.0.tier()))
         .unwrap_or_else(|| Tier::for_memory(crate::ledger::host_memory()))
+}
+
+pub(crate) fn memory_pool(cx: &gpui::App) -> Option<Pool> {
+    cx.try_global::<MemoryPool>().map(|pool| pool.0.clone())
+}
+
+pub(crate) fn speculative_admission_allowed(cx: &gpui::App) -> bool {
+    cx.try_global::<MemoryPool>()
+        .is_none_or(|pool| pool.0.speculative_allowed())
+}
+
+#[cfg(test)]
+pub(crate) fn install_memory_pool_for_test(pool: Pool, cx: &mut gpui::App) {
+    cx.set_global(MemoryPool(pool));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReleaseScope {
+    DropAll,
+    KeepVisiblePage,
 }
 
 /// Snapshot of the process-wide raster reservation pool for Task Manager.
@@ -795,6 +817,10 @@ pub struct Viewer {
     /// Rotated stand-ins of closed sessions and placed pictures no longer painted, awaiting
     /// `window.drop_image`.
     retired_stand_ins: Vec<Arc<RenderImage>>,
+    /// Keep painted originals until the reader, preview and worker all let go.
+    painted_scan_originals: std::collections::HashMap<gpui::ImageId, Arc<RenderImage>>,
+    #[cfg(test)]
+    pub(super) dropped_image_ptrs: Vec<usize>,
     multiplied: annotations::Multiplied,
     label_pictures: annotations::LabelPictures,
     status: Status,
@@ -1031,6 +1057,9 @@ impl Viewer {
             document: None,
             closing: Vec::new(),
             retired_stand_ins: Vec::new(),
+            painted_scan_originals: std::collections::HashMap::new(),
+            #[cfg(test)]
+            dropped_image_ptrs: Vec::new(),
             multiplied: Default::default(),
             label_pictures: Default::default(),
             status: Status::Empty,
@@ -1188,7 +1217,7 @@ impl Viewer {
             self.scan_clear_compare_original();
             self.rail.cancel_drag();
             let _ = self.scan_clear_loading_original();
-            let _ = self.scan.clear_caches();
+            let _ = self.scan.clear_caches(false);
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -1237,44 +1266,115 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn reader_key(&self) -> Option<usize> {
+        self.document
+            .as_ref()
+            .map(|doc| Arc::as_ptr(&doc.reader) as usize)
+    }
+
+    pub(crate) fn request_engine_release(&self, force: bool) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|doc| doc.session.release_when_idle(force).unwrap_or(false))
+    }
+
+    pub(crate) fn resume_speculative_read_ahead(&mut self, cx: &mut Context<Self>) {
+        if self.pane_visible && self.document.is_some() {
+            cx.notify();
+        }
+    }
+
+    fn clear_document_preview_caches(doc: &mut Document) -> u64 {
+        let freed = doc.preview_cached_jpeg_bytes as u64;
+        doc.preview_cached_jpegs.clear();
+        doc.preview_cached_jpeg_bytes = 0;
+        doc.preview_refused_bytes.clear();
+        if let Some(cache) = &mut doc.preview_cache
+            && cache.is_in_memory()
+        {
+            *cache = Arc::new(crate::preview_cache::DocCache::in_memory());
+            doc.preview_cached_pages.clear();
+        }
+        freed
+    }
+
+    /// Releases rebuildable tiles and caches according to `scope`, preserving
+    /// page, zoom, running jobs, unsaved edits, and any active visible hold.
+    pub(crate) fn release_for_memory(
+        &mut self,
+        scope: ReleaseScope,
+    ) -> (u64, Vec<Arc<RenderImage>>) {
+        let keeps_visible = matches!(scope, ReleaseScope::KeepVisiblePage);
+        let (mut freed, mut retired) = (0u64, Vec::new());
+        if !keeps_visible {
+            if let Some(f) = self.last_complete_frame.take() {
+                retired.extend(f.images.into_iter().map(|(_, i)| i));
+            }
+            if let Some(h) = self.page_turn_hold.take() {
+                retired.extend(h.frame.images.into_iter().map(|(_, i)| i));
+            }
+            self.stretched.clear();
+            retired.extend(self.stretched.left.drain(..).map(|(_, i)| i));
+            self.quiet.shown.clear();
+            retired.extend(self.quiet.shown.left.drain(..).map(|(_, i)| i));
+            freed = freed.saturating_add(self.scan_clear_loading_original());
+        }
+        self.rail.stretched.clear();
+        retired.extend(self.rail.stretched.left.drain(..).map(|(_, i)| i));
+        self.scan.rail.stretched.clear();
+        retired.extend(self.scan.rail.stretched.left.drain(..).map(|(_, i)| i));
+        let before = self.ledger.used();
+        for mut tiles in self.closing.drain(..) {
+            retired.extend(tiles.release_hidden(&mut self.ledger));
+        }
+        freed = freed.saturating_add(before.saturating_sub(self.ledger.used()));
+        if let Some(doc) = self.document.as_mut() {
+            let before = self.ledger.used();
+            if !keeps_visible {
+                retired.extend(doc.rotated_stand_ins.drain().map(|(_, i)| i));
+            }
+            retired.append(&mut doc.dropped_stand_ins);
+            (doc._preview_warm_task, doc.base_retry_task) = (None, None);
+            if keeps_visible {
+                retired.extend(doc.tiles.release_non_visible(&mut self.ledger, |image| {
+                    self.scan.holds_loading_original(image)
+                }));
+                let mut kept = doc.tiles.viewport_plan().to_vec();
+                kept.extend(doc.tiles.base_plan().iter().cloned());
+                doc.session.plan(&kept);
+                self.planned = doc.tiles.viewport_plan().to_vec();
+            } else {
+                retired.extend(doc.tiles.release_hidden(&mut self.ledger));
+                self.multiplied.clear();
+                self.label_pictures.clear();
+                self.planned.clear();
+                self.rested = false;
+                doc.session.plan(&[]);
+                if !self.pane_visible {
+                    self.ledger.set_hidden(true);
+                }
+            }
+            self.ahead.clear();
+            self.rail_overscan.clear();
+            freed = freed
+                .saturating_add(before.saturating_sub(self.ledger.used()))
+                .saturating_add(Self::clear_document_preview_caches(doc));
+        }
+        freed = freed.saturating_add(self.scan.clear_caches(keeps_visible));
+        retired.append(&mut self.retired_stand_ins);
+        let mut seen = std::collections::HashSet::with_capacity(retired.len());
+        retired.retain(|img| seen.insert(Arc::as_ptr(img) as usize));
+        retired.retain(|img| Arc::strong_count(img) == 1 && !self.holds_picture(img));
+        (freed, retired)
+    }
+
     /// Empties rebuildable page tiles, thumbnails, stand-ins, and preview caches without
     /// changing page, zoom, or unsaved edits. Returns the approximate bytes released.
     pub(crate) fn free_rebuildable_caches(&mut self, cx: &mut Context<Self>) -> u64 {
-        let mut freed = 0u64;
-        if let Some(document) = self.document.as_mut() {
-            let before_used = self.ledger.used();
-            if self.pane_visible {
-                document
-                    .dropped_stand_ins
-                    .extend(document.tiles.discard_settled(&mut self.ledger));
-                document
-                    .dropped_stand_ins
-                    .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
-            } else {
-                // Hidden views have no renderer references to retire on the next paint.
-                // Drop the handles now, as the ordinary hidden-view eviction does.
-                drop(document.tiles.release_hidden(&mut self.ledger));
-                self.multiplied.clear();
-                self.label_pictures.clear();
-                document.rotated_stand_ins.clear();
-                document.dropped_stand_ins.clear();
-            }
-            freed = freed.saturating_add(before_used.saturating_sub(self.ledger.used()));
-            freed = freed.saturating_add(document.preview_cached_jpeg_bytes as u64);
-            document.preview_cached_jpegs.clear();
-            document.preview_cached_jpeg_bytes = 0;
-            document.preview_refused_bytes.clear();
-            if let Some(cache) = &mut document.preview_cache
-                && cache.is_in_memory()
-            {
-                *cache = Arc::new(crate::preview_cache::DocCache::in_memory());
-                document.preview_cached_pages.clear();
-            }
-            self.planned.clear();
-            self.rested = false;
+        let (freed, retired) = self.release_for_memory(ReleaseScope::DropAll);
+        if self.pane_visible {
+            self.retired_stand_ins.extend(retired);
         }
-        freed = freed.saturating_add(self.scan_clear_loading_original());
-        freed = freed.saturating_add(self.scan.clear_caches());
         self.controls.clear_caches();
         cx.notify();
         freed
@@ -1324,7 +1424,17 @@ impl Viewer {
                 .is_none()
                 .then(crate::ledger::host_memory)
                 .flatten();
-            cx.set_global(MemoryPool(Pool::for_mode(mode, host, options.memory)));
+            let available = options
+                .memory
+                .is_none()
+                .then(crate::ledger::host_available_memory)
+                .flatten();
+            cx.set_global(MemoryPool(Pool::for_mode_with_available(
+                mode,
+                host,
+                available,
+                options.memory,
+            )));
         }
         cx.global::<MemoryPool>().0.join()
     }
@@ -1631,6 +1741,7 @@ impl Viewer {
             .name("evb-view-pump".into())
             .spawn(move || {
                 for reader::Message {
+                    kind,
                     mut reply,
                     rejected,
                 } in replies
@@ -1649,7 +1760,10 @@ impl Viewer {
                         Ok(Reply::Data { data, .. }) => data.take().and_then(PageData::decode),
                         _ => None,
                     };
-                    if sender.unbounded_send((rejected, reply, text)).is_err() {
+                    if sender
+                        .unbounded_send((kind, rejected, reply, text))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -1658,9 +1772,11 @@ impl Viewer {
             return Task::ready(());
         }
         cx.spawn(async move |this, cx| {
-            while let Some((rejected, reply, text)) = receiver.next().await {
+            while let Some((kind, rejected, reply, text)) = receiver.next().await {
                 if this
-                    .update(cx, |viewer, cx| viewer.reply(id, rejected, reply, text, cx))
+                    .update(cx, |viewer, cx| {
+                        viewer.reply(id, kind, rejected, reply, text, cx)
+                    })
                     .is_err()
                 {
                     break;
@@ -1672,6 +1788,7 @@ impl Viewer {
     fn reply(
         &mut self,
         id: u64,
+        kind: reader::RequestKind,
         rejected: Option<String>,
         reply: Result<Reply, Error>,
         text: Option<PageData>,
@@ -1762,10 +1879,11 @@ impl Viewer {
             Ok(Reply::Failed {
                 generation: Some(gen_id),
                 error,
-            }) if document
-                .idle_preview_in_flight
-                .as_ref()
-                .is_some_and(|(idle_gen, _)| idle_gen == gen_id) =>
+            }) if kind == reader::RequestKind::Tile
+                && document
+                    .idle_preview_in_flight
+                    .as_ref()
+                    .is_some_and(|(idle_gen, _)| idle_gen == gen_id) =>
             {
                 let (_, key) = document.idle_preview_in_flight.take().expect("matched");
                 if health::permanent_refusal(&error.code) {
@@ -1843,10 +1961,11 @@ impl Viewer {
             Ok(Reply::Failed {
                 generation: Some(generation),
                 error,
-            }) if document
-                .tiles
-                .pending(generation)
-                .is_some_and(|key| document.tiles.is_base(key)) =>
+            }) if kind == reader::RequestKind::Tile
+                && document
+                    .tiles
+                    .pending(generation)
+                    .is_some_and(|key| document.tiles.is_base(key)) =>
             {
                 document
                     .tiles
@@ -1862,41 +1981,40 @@ impl Viewer {
             Ok(Reply::Failed { generation, error }) => {
                 let mut replan = false;
                 let mut delay = false;
-                // P0: a tile the reader cancelled after a jump can fail while a
-                // page-text read is owed (read-ahead tiles run beside it).
-                // Handing the tile's failure to the text layer kept its
-                // in-flight slot forever: no further tile was ever requested.
-                // The reader serves in order and a view sends its tile before
-                // its read, so a tile still owed for this generation is the
-                // one that failed; text reads are never cancelled by a plan.
-                if let Some(generation) = generation
-                    && text_owns_failure(&document.tiles, &document.text, generation, &error.code)
-                {
-                    document.text.receive(generation, None);
-                } else if let Some(generation) = generation {
-                    if let Some(key) = document.tiles.pending(generation) {
-                        match &mut document.source {
-                            Source::Djvu(view) if error.code != "cancelled" => {
-                                view.refuse(key.page);
-                                replan = true;
-                            }
-                            Source::Pdf(_) if health::permanent_refusal(&error.code) => {
-                                document.tiles.refuse(key.clone(), error.clone());
-                                replan = true;
-                            }
-                            // A withdrawal is not a failure: no retry waits for it.
-                            Source::Pdf(_) if error.code != "cancelled" => {
-                                delay = document.tiles.still_wanted(key)
-                            }
-                            _ => {}
+                if let Some(generation) = generation {
+                    match kind {
+                        reader::RequestKind::Text => {
+                            document.text.receive(generation, None);
                         }
-                    }
-                    if replan || matches!(error.code.as_str(), "cancelled" | "out-of-budget") {
-                        document.tiles.cancelled(generation, &mut self.ledger);
-                    } else {
-                        document
-                            .tiles
-                            .delivered(generation, false, &mut self.ledger);
+                        reader::RequestKind::Tile => {
+                            if let Some(key) = document.tiles.pending(generation) {
+                                match &mut document.source {
+                                    Source::Djvu(view) if error.code != "cancelled" => {
+                                        view.refuse(key.page);
+                                        replan = true;
+                                    }
+                                    Source::Pdf(_) if health::permanent_refusal(&error.code) => {
+                                        document.tiles.refuse(key.clone(), error.clone());
+                                        replan = true;
+                                    }
+                                    // A withdrawal is not a failure: no retry waits for it.
+                                    Source::Pdf(_) if error.code != "cancelled" => {
+                                        delay = document.tiles.still_wanted(key)
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if replan
+                                || matches!(error.code.as_str(), "cancelled" | "out-of-budget")
+                            {
+                                document.tiles.cancelled(generation, &mut self.ledger);
+                            } else {
+                                document
+                                    .tiles
+                                    .delivered(generation, false, &mut self.ledger);
+                            }
+                        }
+                        reader::RequestKind::Other => {}
                     }
                 }
                 if error.code != "cancelled" {
@@ -4027,7 +4145,11 @@ impl Viewer {
                     return if optional {
                         document.session.try_render_djvu_base(key, next_id)
                     } else {
-                        document.session.render_djvu(key, next_id).map(|_| true)
+                        let preview = document.tiles.is_thumbnail(&key);
+                        document
+                            .session
+                            .render_djvu(key, next_id, preview)
+                            .map(|_| true)
                     }
                     .map_err(|error| error.to_string());
                 };
@@ -4210,7 +4332,8 @@ impl Viewer {
         host_tier: crate::jobs::HostTier,
         cx: &gpui::App,
     ) -> bool {
-        if self.engine_asks(cx).idle.is_none()
+        if !self.pane_visible
+            || self.engine_asks(cx).idle.is_none()
             || !self.ledger.policy().read_ahead
             || host_tier == crate::jobs::HostTier::Low
             || !self.options.script.is_empty()
@@ -4688,11 +4811,23 @@ impl Viewer {
         }
         // A picture still fading out leaves the atlas when its fade ends.
         self.retire_stretched();
-        dropped.retain(|image| !self.holds_picture(image));
         dropped.append(&mut self.retired_stand_ins);
         for tiles in &mut self.closing {
             dropped.extend(tiles.frame_painted(&mut self.ledger));
         }
+        for image in &dropped {
+            if self.scan.holds_loading_original(image) {
+                self.scan_note_painted_original(image);
+            }
+        }
+        dropped.retain(|image| {
+            !self.holds_picture(image) && !self.painted_scan_originals.contains_key(&image.id)
+        });
+        dropped.extend(
+            self.painted_scan_originals
+                .extract_if(|_, image| Arc::strong_count(image) == 1)
+                .map(|(_, image)| image),
+        );
         let had_closing = !self.closing.is_empty();
         self.closing.retain(|tiles| tiles.draining() > 0);
         if had_closing && self.closing.is_empty() {
@@ -5215,12 +5350,6 @@ impl Viewer {
 }
 
 /// Swaps red and blue in place: straight RGBA in, BGRA out.
-/// Whether a failure with `generation` answers the owed page-text read
-/// rather than a tile (see `Viewer::reply`).
-fn text_owns_failure<I>(tiles: &Tiles<I>, text: &Layer, generation: u64, code: &str) -> bool {
-    code != "cancelled" && tiles.pending(generation).is_none() && text.awaits(generation)
-}
-
 pub fn rgba_to_bgra(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
@@ -5714,8 +5843,19 @@ impl Render for Viewer {
                             dropped
                         });
                         let had_dropped = !dropped.is_empty();
+                        #[cfg(test)]
+                        let dropped_ptrs: Vec<usize> = dropped
+                            .iter()
+                            .map(|img| Arc::as_ptr(img) as usize)
+                            .collect();
                         for image in dropped {
                             let _ = window.drop_image(image);
+                        }
+                        #[cfg(test)]
+                        if !dropped_ptrs.is_empty() {
+                            entity.update(cx, |viewer, _| {
+                                viewer.dropped_image_ptrs.extend(dropped_ptrs);
+                            });
                         }
                         let busy = entity.read(cx).busy();
                         if had_dropped && !busy {
@@ -5897,6 +6037,14 @@ impl Viewer {
         !self.scan_open()
             && !self.controls.menu_open(cx)
             && self.controls.zoom_popover_field().is_none()
+            && !self.tab.context.split_menu_open
+    }
+
+    pub(crate) fn button_bounds(&self, id: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.buttons
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, rect)| *rect)
     }
 
     /// Commits active inline editors, applies a picture being placed and closes any open menu when
@@ -5974,6 +6122,25 @@ impl Viewer {
     /// Zoom, the share of the top page above the view, the space above it, the gap the layout has
     /// there, the view's height, and that page.
     #[cfg(test)]
+    pub(crate) fn split_anchor_for_test(&self) -> Anchor {
+        self.live_anchor()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn assert_split_landing(&self, mut anchor: Anchor) {
+        let geometry = self.geometry.as_ref().unwrap();
+        let page = anchor.page;
+        anchor.page = self.geometry_page(page);
+        assert_eq!(self.page_of(anchor.page - 1), page);
+        let expected = geometry.scroll_for_anchor(&anchor, None);
+        assert!(
+            (self.scroll.top - expected.top).abs() <= 1.0,
+            "expected clamped top {expected:?} for {anchor:?}, got {:?}",
+            self.scroll
+        );
+    }
+
+    #[cfg(test)]
     pub(crate) fn place_for_test(&self) -> ([f64; 6], usize) {
         let geometry = self.geometry.as_ref().unwrap();
         let top = self.scroll.top;
@@ -6027,6 +6194,11 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn zoom_scale_for_test(&self) -> f64 {
         self.scale(self.viewport)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn view_zoom_and_sidebar_for_test(&self) -> (Zoom, bool) {
+        (self.zoom, self.tab.sidebar.as_ref().is_some_and(|s| s.open))
     }
 
     #[cfg(test)]
@@ -6118,6 +6290,129 @@ impl Viewer {
             .map_or(0, |edits| edits.live().count())
     }
 
+    #[cfg(test)]
+    pub(crate) fn ledger_used_for_test(&self) -> u64 {
+        self.ledger.used()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tile_count_for_test(&self) -> usize {
+        self.document.as_ref().map_or(0, |doc| doc.tiles.len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reader_release_count_for_test(&self) -> usize {
+        self.document
+            .as_ref()
+            .map_or(0, |doc| doc.reader.release_count())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_last_complete_frame_for_test(&self) -> bool {
+        self.last_complete_frame.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn trigger_page_turn_hold_for_test(&mut self, page: usize) {
+        self.hold_for_jump(page);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_page_turn_hold_for_test(&self) -> bool {
+        self.page_turn_hold.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds_scan_loading_original_for_test(&self, image: &Arc<RenderImage>) -> bool {
+        self.scan.holds_loading_original(image) && self.holds_picture(image)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_cold_for_test(&self) -> bool {
+        self.document.is_none()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_page_reveal_complete_for_test(&self) -> bool {
+        let Some(doc) = &self.document else {
+            return false;
+        };
+        let visible = doc.tiles.viewport_plan();
+        if visible.is_empty() || !doc.tiles.viewport_ready() {
+            return false;
+        }
+        let mut pages = Vec::new();
+        for key in visible {
+            if !pages.contains(&key.page) {
+                pages.push(key.page);
+            }
+        }
+        pages.into_iter().all(|page| {
+            let keys: Vec<tiles::TileKey> =
+                visible.iter().filter(|k| k.page == page).cloned().collect();
+            matches!(
+                doc.tiles.reveal_page(&keys[0], &keys),
+                tiles::PageReveal::Complete(_)
+            )
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_memory_test_tiles_for_test(
+        &mut self,
+        extra_pages: &[u32],
+        preview_bytes: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.upload_planned_tiles_for_test(cx);
+        let ledger = &mut self.ledger;
+        let doc = self.document.as_mut().expect("document");
+        let visible: Vec<TileKey> = doc.tiles.viewport_plan().to_vec();
+        for key in &visible {
+            doc.tiles.painted(key, ledger);
+        }
+        let extra: Vec<(TileKey, Arc<RenderImage>)> = extra_pages
+            .iter()
+            .map(|&page| {
+                let image = page_picture(image::RgbaImage::from_pixel(
+                    4,
+                    4,
+                    image::Rgba([240, 240, 240, 255]),
+                ))
+                .unwrap();
+                (
+                    TileKey {
+                        document: doc.id,
+                        revision: doc.revision.clone(),
+                        appearance: doc.appearance,
+                        page,
+                        rotation: 0,
+                        scale: 1.0f64.to_bits(),
+                        raster: (512, 512),
+                        rect: [0, 0, 512, 512],
+                    },
+                    image,
+                )
+            })
+            .collect();
+        let extra_keys: Vec<TileKey> = extra.iter().map(|(k, _)| k.clone()).collect();
+        doc.tiles.seed_stand_ins(extra, doc.id, ledger);
+        for key in &extra_keys {
+            doc.tiles.painted(key, ledger);
+        }
+        if preview_bytes > 0 {
+            doc.preview_cached_jpegs
+                .insert(1, Arc::from(vec![0xABu8; preview_bytes]));
+            doc.preview_cached_jpeg_bytes = preview_bytes;
+        }
+        self.rested = doc.tiles.viewport_ready();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ahead_count_for_test(&self) -> usize {
+        self.ahead.len()
+    }
+
     /// Queues and completes pending visible page tiles through the real
     /// `Tiles::next_request` -> `Viewer::reply` pipeline so tests can prove an
     /// inactive `.cached()` pane repaints on finished page renders.
@@ -6140,7 +6435,14 @@ impl Viewer {
                 pixels: vec![0xff; 4 * 4 * 4],
                 reused: false,
             };
-            self.reply(doc_id, None, Ok(Reply::Tile(tile)), None, cx);
+            self.reply(
+                doc_id,
+                reader::RequestKind::Tile,
+                None,
+                Ok(Reply::Tile(tile)),
+                None,
+                cx,
+            );
             delivered += 1;
         }
         delivered
@@ -6235,56 +6537,125 @@ mod tests {
         );
     }
 
-    /// P0: a read-ahead tile the reader cancels after a jump, beside an owed
-    /// page-text read, frees its tile slot and leaves the read owed.
-    #[test]
-    fn a_cancelled_tile_beside_an_owed_text_read_frees_its_slot() {
-        use crate::{
-            ledger::{Ledger, Policy},
-            tiles::TileKey,
-        };
-        let mut ledger = Ledger::new(Policy {
-            cpu_bytes: 8 << 20,
-            gpu_bytes: 8 << 20,
-            in_flight: 1,
-            read_ahead: true,
-            read_ahead_pages: 1,
-            ..Policy::CONSTRAINED
+    /// A failed text read whose generation collides with a pending thumbnail
+    /// releases only the text read and never retires or refuses the thumbnail;
+    /// conversely a cancelled tile frees only the tile slot and leaves the text
+    /// read owed.
+    #[gpui::test]
+    fn failed_text_with_same_generation_as_pending_thumbnail_never_retires_thumbnail(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("colliding-text-and-thumb", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                let doc_id = doc.id;
+                let thumb = TileKey {
+                    document: doc_id,
+                    revision: doc.revision.clone(),
+                    appearance: 0,
+                    page: 2,
+                    rotation: 0,
+                    scale: 0.25f64.to_bits(),
+                    raster: (64, 64),
+                    rect: [0, 0, 64, 64],
+                };
+                doc.tiles.close(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.tiles.plan_with_rail(
+                    vec![],
+                    vec![thumb.clone()],
+                    vec![],
+                    vec![],
+                    &mut viewer.ledger,
+                );
+                assert_eq!(
+                    doc.tiles.next_rail_request(5, &viewer.ledger),
+                    Some(thumb.clone())
+                );
+                doc.text.place(std::iter::once(Placement {
+                    number: 1,
+                    matrix: [1., 0., 0., -1., 0., 792.],
+                    bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
+                    view: [0., 0., 612., 792.],
+                }));
+                assert!(doc.text.request(5, 1).is_some(), "text read is owed");
+
+                // The text read overtakes the queued thumbnail and fails with the
+                // same generation number 5.
+                viewer.reply(
+                    doc_id,
+                    reader::RequestKind::Text,
+                    None,
+                    Ok(Reply::Failed {
+                        generation: Some(5),
+                        error: Error::new("unsupported", "no text"),
+                    }),
+                    None,
+                    cx,
+                );
+                let doc = viewer.document.as_mut().unwrap();
+                assert!(
+                    !doc.text.reading(),
+                    "failed text read must release its owed slot"
+                );
+                assert_eq!(
+                    doc.tiles.pending(5),
+                    Some(&thumb),
+                    "pending thumbnail with colliding generation must stay tracked"
+                );
+                assert!(
+                    !doc.tiles.refused(&thumb),
+                    "text failure must never refuse the colliding thumbnail"
+                );
+
+                // Conversely, a cancelled tile with the same generation as an owed
+                // text read frees only the tile slot and leaves the text read owed.
+                let visible = TileKey {
+                    page: 1,
+                    scale: 1.0f64.to_bits(),
+                    ..thumb.clone()
+                };
+                doc.tiles.plan_with_rail(
+                    vec![visible.clone()],
+                    vec![],
+                    vec![],
+                    vec![],
+                    &mut viewer.ledger,
+                );
+                assert_eq!(
+                    doc.tiles.next_visible_request(7, &viewer.ledger),
+                    Some(visible.clone())
+                );
+                doc.text = Layer::default();
+                doc.text.place(std::iter::once(Placement {
+                    number: 1,
+                    matrix: [1., 0., 0., -1., 0., 792.],
+                    bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
+                    view: [0., 0., 612., 792.],
+                }));
+                assert!(doc.text.request(7, 1).is_some());
+                viewer.reply(
+                    doc_id,
+                    reader::RequestKind::Tile,
+                    None,
+                    Ok(Reply::Failed {
+                        generation: Some(7),
+                        error: Error::new("cancelled", "moved"),
+                    }),
+                    None,
+                    cx,
+                );
+                let doc = viewer.document.as_ref().unwrap();
+                assert_eq!(doc.tiles.in_flight_len(), 0, "cancelled tile slot freed");
+                assert!(
+                    doc.text.reading() && doc.text.awaits(7),
+                    "tile cancellation must leave the colliding text read owed"
+                );
+            });
         });
-        let key = TileKey {
-            document: 1,
-            revision: "r".into(),
-            appearance: 0,
-            page: 2,
-            rotation: 0,
-            scale: 1.0f64.to_bits(),
-            raster: (512, 512),
-            rect: [0, 0, 512, 512],
-        };
-        let mut tiles = Tiles::<u32>::default();
-        tiles.plan(vec![key.clone()], &mut ledger);
-        assert_eq!(tiles.next_request(5, &ledger), Some(key));
-        let mut text = Layer::default();
-        text.place(std::iter::once(Placement {
-            number: 1,
-            matrix: [1., 0., 0., -1., 0., 792.],
-            bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
-            view: [0., 0., 612., 792.],
-        }));
-        assert!(text.request(5, 1).is_some(), "the page-text read is owed");
-        // The jump cancels the tile: its failure is the tile's, not the read's.
-        assert!(!text_owns_failure(&tiles, &text, 5, "cancelled"));
-        // Any failure of an owed tile is the tile's too.
-        assert!(!text_owns_failure(&tiles, &text, 5, "render"));
-        tiles.delivered(5, false, &mut ledger);
-        assert_eq!(
-            tiles.in_flight_len(),
-            0,
-            "the slot is free for the next tile"
-        );
-        assert!(text.reading() && text.awaits(5), "the read is still owed");
-        // With no tile owed, a failure of the read's generation is the read's.
-        assert!(text_owns_failure(&tiles, &text, 5, "unsupported"));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -6660,13 +7031,13 @@ mod tests {
             viewer.prepare(bounds, 1.0, false, cx);
             assert_eq!(viewer.page, 502);
 
-            // Enabling equalizePageWidths clamps the 4094 pt outlier by 1/8 -> 511.75 pt (272%),
-            // unchanged from Stable L06.
+            // With equalizePageWidths the 4094 pt outlier takes the common width too,
+            // so every page still fills the view (301%).
             viewer.set_equalize_widths(true);
             viewer.prepare(bounds, 1.0, false, cx);
-            let expected_eq_fw = (1432.0 - 40.0) / (4094.0 / 8.0);
+            let expected_eq_fw = expected_ordinary_fw;
             assert!((viewer.scale(viewer.viewport) - expected_eq_fw).abs() < 1e-6);
-            assert_eq!(viewer.zoom_label(), "272%");
+            assert_eq!(viewer.zoom_label(), "301%");
             viewer.jump(2275);
             viewer.prepare(bounds, 1.0, false, cx);
             assert!((viewer.scale(viewer.viewport) - expected_eq_fw).abs() < 1e-6);
@@ -7101,6 +7472,7 @@ mod tests {
                     .unwrap();
                 viewer.reply(
                     key.document,
+                    reader::RequestKind::Tile,
                     None,
                     Ok(Reply::Failed {
                         generation: Some(101),
@@ -7138,7 +7510,7 @@ mod tests {
                 reader::Reader::stopped(document.grant.clone(), document.pages.clone(), wake);
             document.session = document.reader.subscribe().0;
             let refused = Error::new("io", "Cannot allocate memory");
-            viewer.reply(id, None, Err(refused), None, cx);
+            viewer.reply(id, reader::RequestKind::Tile, None, Err(refused), None, cx);
         });
         let asked = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
@@ -7176,7 +7548,14 @@ mod tests {
                     reused: false,
                     pixels: vec![200; (width * height * 4) as usize],
                 };
-                viewer.reply(key.document, None, Ok(Reply::PartialTile(tile)), None, cx);
+                viewer.reply(
+                    key.document,
+                    reader::RequestKind::Tile,
+                    None,
+                    Ok(Reply::PartialTile(tile)),
+                    None,
+                    cx,
+                );
                 generation += 1;
             }
             assert!(generation > 1000);
@@ -7215,6 +7594,7 @@ mod tests {
             assert_eq!(key.page, 1);
             viewer.reply(
                 key.document,
+                reader::RequestKind::Tile,
                 None,
                 Ok(Reply::Failed {
                     generation: Some(101),
@@ -7476,7 +7856,7 @@ mod tests {
                 payload: Vec::new(),
             });
             let read = Some(PageData::Text(inventory_partial()));
-            viewer.reply(id, None, reply, read, cx);
+            viewer.reply(id, reader::RequestKind::Text, None, reply, read, cx);
             let text = &viewer.document.as_ref().unwrap().text;
             assert_eq!(text.status(1), TextStatus::Partial);
         });
@@ -9199,6 +9579,7 @@ mod tests {
             let doc_id = viewer.document.as_ref().unwrap().id;
             viewer.reply(
                 doc_id,
+                reader::RequestKind::Tile,
                 None,
                 Ok(Reply::Tile(crate::engine::Tile {
                     generation: in_flight_gen,
@@ -9301,6 +9682,7 @@ mod tests {
                 viewer.backdate_last_input_for_test(Duration::from_secs(3));
                 viewer.reply(
                     id,
+                    reader::RequestKind::Tile,
                     None,
                     Ok(Reply::Tile(crate::engine::Tile {
                         generation: 501,
@@ -9373,7 +9755,14 @@ mod tests {
                     reused: false,
                     pixels: bgra.clone(),
                 };
-                viewer.reply(doc_id, None, Ok(Reply::PartialTile(tile)), None, cx);
+                viewer.reply(
+                    doc_id,
+                    reader::RequestKind::Tile,
+                    None,
+                    Ok(Reply::PartialTile(tile)),
+                    None,
+                    cx,
+                );
                 let doc = viewer.document.as_mut().unwrap();
                 assert!(!doc.preview_writing_pages.contains(&3));
                 assert!(doc.preview_skip_warm(3));
@@ -9408,6 +9797,7 @@ mod tests {
                 let id = doc.id;
                 viewer.reply(
                     id,
+                    reader::RequestKind::Tile,
                     None,
                     Ok(Reply::Tile(crate::engine::Tile {
                         generation: 502,
@@ -9447,6 +9837,7 @@ mod tests {
                 let stale_id = doc.id;
                 viewer.reply(
                     stale_id,
+                    reader::RequestKind::Tile,
                     None,
                     Ok(Reply::Tile(crate::engine::Tile {
                         generation: 503,
