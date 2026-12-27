@@ -1,6 +1,7 @@
 //! The profile owns one local activation endpoint. The second process sends
-//! file URLs, for opening or for the Combine list, or the count of a refused batch, never command-line options.
+//! paths, for opening or for the Combine list, or the count of a refused batch, never command-line options.
 //! No network listener, periodic timer or stored document list is needed.
+pub(super) mod files;
 pub(crate) mod handoff;
 #[cfg(test)]
 mod paired;
@@ -111,6 +112,10 @@ fn receive(
             .ok_or_else(|| fsio::invalid("not Stable"))?
             .receive(stream, sender);
     }
+    if &len == b"EVB2" {
+        stream.write_all(b"EVB2")?;
+        stream.read_exact(&mut len)?;
+    }
     let len = u32::from_le_bytes(len) as usize;
     if len > LIMIT {
         return Err(io::Error::other("oversized activation"));
@@ -119,7 +124,7 @@ fn receive(
     stream.read_exact(&mut bytes)?;
     let activation = serde_json::from_slice(&bytes)?;
     match &activation {
-        Activation::Urls(files) | Activation::Combine { combine: files }
+        Activation::Open(files) | Activation::Combine { combine: files }
             if files.len() <= MAX_FILES => {}
         Activation::OverLimit { attempted } if *attempted as usize > MAX_FILES => {}
         _ => return Err(io::Error::other("invalid activation count")),
@@ -136,39 +141,29 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
             attempted: u32::try_from(paths.len()).map_err(io::Error::other)?,
         }
     } else {
-        let urls = paths
-            .iter()
-            // One malformed argument is a rejected item, not a rejected batch.
-            // An empty string is never a valid file URL at the receiving end.
-            .map(|path| {
-                url::Url::from_file_path(path)
-                    .map(String::from)
-                    .unwrap_or_default()
-            })
-            .collect();
+        // A malformed CLI argument must not suppress valid siblings.
+        let files: Vec<_> = paths.iter().filter(|p| p.is_absolute()).cloned().collect();
+        if !paths.is_empty() && files.is_empty() {
+            return Err(fsio::invalid("no valid activation path"));
+        }
         if combine {
-            Activation::Combine { combine: urls }
+            Activation::Combine { combine: files }
         } else {
-            Activation::Urls(urls)
+            Activation::Open(files)
         }
     };
-    let bytes = serde_json::to_vec(&activation)?;
-    if bytes.len() > LIMIT {
-        return Err(io::Error::other("activation too large"));
-    }
+    let mut bytes = serde_json::to_vec(&activation)?;
     let timeout = if combine { COMBINE_TIMEOUT } else { TIMEOUT };
     let start = Instant::now();
-    let mut stream = loop {
+    let (mut stream, endpoint) = loop {
         // The first process can still be creating its socket. Once connected,
         // never retry a submission, even if the acknowledgement is lost.
         let opened = fs::read_to_string(ready).and_then(|id| {
             if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(io::Error::other("invalid instance identity"));
             }
-            connect(
-                &activation_path(&id),
-                timeout.saturating_sub(start.elapsed()),
-            )
+            let endpoint = activation_path(&id);
+            connect(&endpoint, timeout.saturating_sub(start.elapsed())).map(|s| (s, endpoint))
         });
         match opened {
             Ok(stream) => break stream,
@@ -177,6 +172,32 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
         }
     };
     deadline(&stream, timeout)?;
+    // Old readers close on an oversized length. Only this capability probe
+    // can reconnect, to the very same owner, before sending any files.
+    if let Activation::Open(files) | Activation::Combine { combine: files } = &activation
+        && !files.is_empty()
+    {
+        stream.write_all(b"EVB2")?;
+        let mut reply = [0; 4];
+        match stream.read_exact(&mut reply) {
+            Ok(()) if &reply == b"EVB2" => {}
+            Ok(()) => return Err(fsio::invalid("unknown activation protocol")),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                bytes = files::for_old_owner(files, combine)?;
+                stream = connect(&endpoint, timeout.saturating_sub(start.elapsed()))?;
+                deadline(&stream, timeout)?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if bytes.len() > LIMIT {
+        return Err(io::Error::other("activation too large"));
+    }
     stream.write_all(&(bytes.len() as u32).to_le_bytes())?;
     stream.write_all(&bytes)?;
     let mut ack = [0; 2];
@@ -455,7 +476,7 @@ mod tests {
         }
         let mut received = Vec::new();
         while let Ok(Activation::Combine { combine }) = rx.try_recv() {
-            received.extend(combine.iter().filter_map(|url| super::super::file_url(url)));
+            received.extend(combine);
         }
         drop(first);
         fs::remove_dir_all(&profile).unwrap();
@@ -464,8 +485,78 @@ mod tests {
         assert_eq!(received, pictures);
     }
 
+    #[cfg(windows)]
     #[test]
-    fn malformed_limit_markers_are_never_delivered_or_acknowledged() {
+    fn combine_retains_unc_and_non_unicode_names_exactly() {
+        use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+        let profile = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = mpsc::unbounded();
+        let _owner = Instance::claim(profile.path(), &[], false, tx)
+            .unwrap()
+            .unwrap();
+        let mut unpaired = PathBuf::from(r"C:\pictures");
+        unpaired.push(OsString::from_wide(&[0xd800, 46, 112, 110, 103]));
+        let names = [
+            PathBuf::from(r"\\localhost\share\Мои файлы\100% #1.png"),
+            PathBuf::from(format!(
+                r"\\?\UNC\localhost\share\{}scan.jpg",
+                r"folder\".repeat(80)
+            )),
+            unpaired,
+        ];
+        forward(&profile.path().join("native-instance"), &names, true).unwrap();
+        let Activation::Combine { combine } = rx.try_recv().unwrap() else {
+            panic!("missing Combine")
+        };
+        assert_eq!(combine, names);
+    }
+
+    #[test]
+    fn an_old_owner_receives_one_legacy_batch_after_declining_the_probe() {
+        let profile = tempfile::tempdir().unwrap();
+        let ready = profile.path().join("native-instance");
+        let id = fsio::random_hex(16);
+        fs::write(&ready, &id).unwrap();
+        let endpoint = activation_path(&id);
+        let listener = listen(&endpoint).unwrap();
+        let path = profile.path().join("100% #1 ܫ.png");
+        let expected = path.clone();
+        let owner = thread::spawn(move || {
+            for combine in [false, true] {
+                let mut len = [0; 4];
+                let (mut probe, _) = listener.accept().unwrap();
+                deadline(&probe, TIMEOUT).unwrap();
+                probe.read_exact(&mut len).unwrap();
+                assert!(u32::from_le_bytes(len) as usize > LIMIT);
+                drop(probe);
+                let (mut stream, _) = listener.accept().unwrap();
+                deadline(&stream, TIMEOUT).unwrap();
+                stream.read_exact(&mut len).unwrap();
+                let mut bytes = vec![0; u32::from_le_bytes(len) as usize];
+                stream.read_exact(&mut bytes).unwrap();
+                let message: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let urls = if combine {
+                    &message["combine"]
+                } else {
+                    &message
+                };
+                assert_eq!(urls.as_array().unwrap().len(), 1);
+                assert_eq!(
+                    super::super::file_url(urls[0].as_str().unwrap()).unwrap(),
+                    expected
+                );
+                stream.write_all(b"ok").unwrap();
+            }
+        });
+        for combine in [false, true] {
+            forward(&ready, std::slice::from_ref(&path), combine).unwrap();
+        }
+        owner.join().unwrap();
+        fs::remove_dir_all(endpoint.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn malformed_activations_are_never_delivered_or_acknowledged() {
         let profile = crate::store::testing::scratch("invalid-activation");
         let (tx, mut rx) = mpsc::unbounded();
         let first = Instance::claim(&profile, &[], false, tx).unwrap().unwrap();
@@ -477,6 +568,9 @@ mod tests {
             serde_json::json!({"attempted": 70, "urls": ["file:///extra.pdf"]}),
             serde_json::json!(vec!["file:///file.pdf"; MAX_FILES + 1]),
             serde_json::json!({"combine": vec!["file:///a.png"; MAX_FILES + 1]}),
+            serde_json::json!([""]),
+            serde_json::json!({"combine": ["https://example.com/a.png"]}),
+            serde_json::json!([std::ffi::OsString::from("relative.pdf")]),
             serde_json::Value::Null,
         ] {
             let bytes = serde_json::to_vec(&payload).unwrap();
@@ -625,7 +719,7 @@ mod tests {
             })
             .map(Result::unwrap);
             assert_eq!(starts.iter().flatten().count(), 1);
-            assert!(matches!(rx.try_recv(), Ok(Activation::Urls(urls)) if urls.len() == 1));
+            assert!(matches!(rx.try_recv(), Ok(Activation::Open(paths)) if paths.len() == 1));
         }
         fs::remove_dir_all(profile).unwrap();
     }
@@ -637,6 +731,8 @@ mod tests {
         let first = Instance::claim(&profile, &[], false, tx).unwrap().unwrap();
         let input = [
             profile.join("a #1.pdf"),
+            #[cfg(windows)]
+            PathBuf::from(r"\\localhost\share\Мои файлы\100% #1.pdf"),
             PathBuf::new(),
             profile.join("ܫܠܡܐ.djvu"),
         ];
@@ -646,14 +742,16 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let Some(Activation::Urls(batch)) = block_on(rx.next()) else {
+        let Some(Activation::Open(batch)) = block_on(rx.next()) else {
             panic!("activation missing")
         };
-        let paths: Vec<_> = batch
-            .iter()
-            .map(|item| super::super::file_url(item).unwrap_or_default())
-            .collect();
-        assert_eq!(paths, input);
+        assert_eq!(
+            batch,
+            input
+                .into_iter()
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect::<Vec<_>>()
+        );
         assert!(rx.try_recv().is_err());
         drop(rx);
         // A concurrent fork holds this same open file description until exec.

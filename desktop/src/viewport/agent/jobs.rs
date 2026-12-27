@@ -749,8 +749,15 @@ impl Viewer {
             }
             "page_ops.insert_pages" => {
                 let total = self.pages().len() as u32;
-                let after = number(input, "afterPage")
-                    .map_or(total, |p| p.trunc().clamp(0.0, f64::from(total)) as u32);
+                let after = match number(input, "afterPage") {
+                    None => total,
+                    Some(n) if n.fract() == 0.0 && n >= 0.0 && n <= f64::from(total) => n as u32,
+                    _ => {
+                        return Err(format!(
+                            "afterPage must be a whole number from 0 to {total}."
+                        ));
+                    }
+                };
                 self.agent_page_op(
                     Action::InsertPagesAfter,
                     json!({}),
@@ -814,6 +821,9 @@ mod tests {
             [0.5, 0.0, 0.5, 1.0]
         );
         assert!(crop_input(&object(json!({"region": "middle"}))).is_err());
+        for pages in [json!([0, 2.9, 999]), json!([1, 2.9]), json!([1, 5])] {
+            assert!(pages_input(&object(json!({"pages":pages})), "page_ops.crop", 4).is_err());
+        }
         assert_eq!(
             pages_input(&object(json!({"pages": [2, 2, 3]})), "page_ops.crop", 4).unwrap(),
             [2, 3]

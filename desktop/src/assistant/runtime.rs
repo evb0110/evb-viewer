@@ -43,13 +43,17 @@ pub enum CopiedTarget {
     Code(usize, usize),
 }
 
-/// A send or preset waiting for the hidden provider check to finish.
+/// Exact composer draft bound to a pending send so edits invalidate it (B3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftSnapshot(pub String, pub Vec<u64>);
+
+/// A send or preset waiting for provider choice (`instance: None`) or a hidden check (`Some(id)`).
 pub struct PendingSend {
-    pub instance: String,
+    pub instance: Option<String>,
     pub viewer: Entity<crate::viewport::Viewer>,
     pub window_id: u64,
     pub outgoing: super::chat::Outgoing,
-    pub from_composer: bool,
+    pub draft: Option<DraftSnapshot>,
 }
 
 pub struct Panel {
@@ -57,6 +61,13 @@ pub struct Panel {
     pub field: Entity<Field>,
     pub scroll: ScrollHandle,
     pub buttons: Vec<FocusHandle>,
+    /// Focus handles for inline provider chooser buttons, keyed by stable provider id.
+    pub chooser_focus: HashMap<String, FocusHandle>,
+    /// Focus the first chooser button on the next draw (only set when the user opens the panel
+    /// with a hinted provider or presses Send while awaiting a choice; never on draw alone).
+    pub focus_chooser: bool,
+    /// Cancels a pending composer send when the field text changes.
+    pub _field_watch: gpui::Subscription,
     /// Images pasted into this composer, not yet sent.
     pub images: Vec<super::panel::Pasted>,
     /// The composer's last refusal, shown until the next change.
@@ -111,7 +122,7 @@ pub struct Assistant {
     /// only the user puts another provider in its place.
     pub selected: Option<String>,
     /// That instance was removed, which is not the same as no choice yet: nothing is used by itself.
-    choose_again: bool,
+    pub(super) choose_again: bool,
     /// Whether each secret field of an instance has a usable value, read
     /// when the panel opens or a selection changes, never per frame. A field
     /// that is missing here is not read yet.
@@ -152,6 +163,10 @@ pub struct Assistant {
     pub favorites: HashMap<String, Vec<String>>,
     /// False when startup could not read or recognize the preferences file.
     preferences_writable: bool,
+    /// True when the last attempt to persist preferences failed.
+    preferences_save_failed: bool,
+    /// True once `selected` was explicitly chosen or migrated after legacy colliding IDs were checked (B1).
+    selected_confirmed: bool,
     jobs: mpsc::UnboundedSender<Job>,
     /// Do the jobs and take the providers' events. They end with this owner on its thread: a request
     /// thread that outlives it holds a sender, whose end must not wake them.
@@ -170,6 +185,11 @@ pub struct Assistant {
 }
 
 impl Assistant {
+    /// True when provider/model choices apply only to this session because preferences cannot be saved.
+    pub fn choice_session_only(&self) -> bool {
+        !self.preferences_writable || self.preferences_save_failed
+    }
+
     /// The instance a tab without its own choice shows: the user's last choice. Before the first one it
     /// is the only instance that is on. With several, or if the choice could not be read, it is none,
     /// and the user is asked, because the document's text goes to whoever is chosen.
@@ -196,6 +216,7 @@ impl Assistant {
         if default_gone {
             self.selected = None;
             self.choose_again = true;
+            self.selected_confirmed = false;
             persist_preferences(self);
         }
     }
@@ -503,6 +524,8 @@ fn install_inner(
         tab_choices: HashMap::new(),
         favorites: stored_prefs.favorites,
         preferences_writable,
+        preferences_save_failed: false,
+        selected_confirmed: stored_prefs.selected_confirmed,
         scopes: Scopes::default(),
         external: None,
         access: None,
@@ -1181,16 +1204,27 @@ pub fn selected_for(owner: &DocumentTab, cx: &App) -> Option<String> {
     match assistant.panels.get(owner) {
         Some(panel) if panel.choose_again => None,
         Some(panel) if panel.instance.is_some() => panel.instance.clone(),
+        Some(panel)
+            if panel
+                .pending_send
+                .as_ref()
+                .is_some_and(|p| p.instance.is_none()) =>
+        {
+            None
+        }
         _ => assistant.default_instance(),
     }
 }
 
-/// Chooses one tab's instance; other open tabs keep the one they showed.
+/// Chooses one tab's instance; other open tabs keep the one they showed,
+/// while tabs still awaiting an initial choice take the new selection unless
+/// they already have their own unbound pending question.
 pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
     let assistant = cx.global_mut::<Assistant>();
     let prior = assistant.default_instance();
     assistant.selected = Some(id.clone());
     assistant.choose_again = false;
+    assistant.selected_confirmed = true;
     persist_preferences(assistant);
     for (tab, panel) in &mut assistant.panels {
         if tab == owner {
@@ -1198,8 +1232,19 @@ pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
             panel.choose_again = false;
             panel.pending_send = None;
             panel.checking_requested = false;
-        } else if panel.instance.is_none() {
-            panel.instance = prior.clone();
+            panel.focus_chooser = false;
+        } else if panel.instance.is_none()
+            && !panel
+                .pending_send
+                .as_ref()
+                .is_some_and(|p| p.instance.is_none())
+        {
+            if prior.is_none() {
+                panel.choose_again = false;
+                panel.focus_chooser = false;
+            } else {
+                panel.instance = prior.clone();
+            }
         }
     }
     refresh_secrets(&id, cx);
@@ -1552,7 +1597,7 @@ fn saved(
             if panel
                 .pending_send
                 .as_ref()
-                .is_some_and(|p| p.instance == id)
+                .is_some_and(|p| p.instance.as_deref() == Some(id))
             {
                 panel.pending_send = None;
             }
@@ -1577,8 +1622,35 @@ pub fn load_instances(cx: &mut App) {
     let Some(profile) = assistant.profile.clone() else {
         return;
     };
-    match providers::load(&profile) {
-        providers::Load::Ok(instances) => {
+    match providers::load_resolved(&profile) {
+        Ok((instances, remapped)) => {
+            if !assistant.selected_confirmed
+                && let Some(sel) = assistant.selected.clone()
+            {
+                let mut targets: Vec<String> = remapped
+                    .into_iter()
+                    .filter(|(f, _)| f == &sel)
+                    .map(|(_, t)| t)
+                    .collect();
+                if !targets.is_empty() {
+                    if instances.iter().any(|i| i.id == sel) {
+                        targets.push(sel.clone());
+                    }
+                    if targets.len() == 1 {
+                        let target = targets.remove(0);
+                        assistant.selected = Some(target.clone());
+                        assistant.selected_confirmed = true;
+                        if !assistant.choices.contains_key(&target)
+                            && let Some(choice) = assistant.choices.get(&sel).cloned()
+                        {
+                            assistant.choices.insert(target, choice);
+                        }
+                        persist_preferences(assistant);
+                    } else {
+                        assistant.forget_choice(|used| used == sel);
+                    }
+                }
+            }
             // Also one that left the file in another way.
             assistant.forget_choice(|used| !instances.iter().any(|i| i.id == used));
             assistant.instances = Some(instances);
@@ -1600,11 +1672,43 @@ pub fn load_instances(cx: &mut App) {
                 refresh_secrets(&id, cx);
             }
         }
-        providers::Load::Unsupported(why) => {
+        Err(why) => {
             assistant.instances = Some(Vec::new());
             assistant.instances_error = Some(why);
         }
     }
+}
+
+/// Reloads providers and clears stale failure/sign-out caches on panel open or return from Settings.
+pub fn recheck_on_return(cx: &mut App) {
+    if !cx.has_global::<Assistant>() {
+        return;
+    }
+    load_instances(cx);
+    let a = cx.global_mut::<Assistant>();
+    a.panels
+        .values_mut()
+        .for_each(|p| p.dismissed_banner = None);
+    let stale: Vec<String> = a
+        .instances
+        .iter()
+        .flatten()
+        .filter(|i| {
+            i.enabled
+                && (matches!(a.catalogs.get(&i.id), Some(Catalog::Failed(_)))
+                    || a.statuses
+                        .get(&i.id)
+                        .is_some_and(|s| s.auth == Auth::SignedOut))
+        })
+        .map(|i| i.id.clone())
+        .collect();
+    for id in stale {
+        a.catalogs.remove(&id);
+        a.statuses.remove(&id);
+    }
+    #[cfg(not(test))]
+    probe_enabled(cx);
+    cx.refresh_windows();
 }
 
 /// The instance's models: what it reported, its custom models, less hidden ones.
@@ -1670,6 +1774,9 @@ pub fn update_choice(
     change(entry);
     let updated = entry.clone();
     assistant.choices.insert(instance_id.to_owned(), updated);
+    if let Some(panel) = assistant.panels.get_mut(owner) {
+        panel.pending_send = None;
+    }
     persist_preferences(assistant);
     trace(cx);
     cx.refresh_windows();
@@ -1687,7 +1794,7 @@ pub fn toggle_favorite(instance_id: &str, model_id: &str, cx: &mut App) {
     cx.refresh_windows();
 }
 
-fn persist_preferences(assistant: &Assistant) {
+fn persist_preferences(assistant: &mut Assistant) {
     if !assistant.preferences_writable {
         return;
     }
@@ -1697,10 +1804,15 @@ fn persist_preferences(assistant: &Assistant) {
     let mut prefs = models::Preferences::default();
     prefs.selected = assistant.selected.clone();
     prefs.choose_again = assistant.choose_again;
+    prefs.selected_confirmed = assistant.selected_confirmed;
     prefs.choices = assistant.choices.clone();
     prefs.favorites = assistant.favorites.clone();
-    if let Err(error) = prefs.save(profile) {
-        stderr_line!("evb-viewer-next: cannot save assistant preferences: {error}");
+    match prefs.save(profile) {
+        Ok(()) => assistant.preferences_save_failed = false,
+        Err(error) => {
+            assistant.preferences_save_failed = true;
+            stderr_line!("evb-viewer-next: cannot save assistant preferences: {error}");
+        }
     }
 }
 
@@ -1734,6 +1846,7 @@ pub fn probe(instance: &Instance, cx: &mut App) {
         let mut status = Status {
             version: None,
             auth: Auth::Unknown,
+            email: None,
             home: None,
             checked: Instant::now(),
         };
@@ -1761,6 +1874,10 @@ pub fn probe(instance: &Instance, cx: &mut App) {
             return;
         }
         status.checked = Instant::now();
+        status.email = match &result {
+            Ok(report) => report.email.clone(),
+            Err(_) => None,
+        };
         status.auth = match &result {
             Ok(report) => report.auth.clone(),
             Err(error) if account::is_signed_out(driver, error) => Auth::SignedOut,
@@ -1805,7 +1922,7 @@ pub(super) fn finish_probe(id: &str, status: Status, catalog: Catalog, cx: &mut 
             if panel
                 .pending_send
                 .as_ref()
-                .is_some_and(|p| p.instance == id)
+                .is_some_and(|p| p.instance.as_deref() == Some(id))
             {
                 if failed {
                     panel.dismissed_banner = None;

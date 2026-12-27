@@ -965,6 +965,7 @@ fn render_assistant_band(
         rail_content = rail_content.child(render_rail_row(
             state,
             instance,
+            &instances,
             index,
             selected_id.as_deref() == Some(instance.id.as_str()),
             layout,
@@ -1115,6 +1116,7 @@ fn render_assistant_band(
 fn render_rail_row(
     state: &Entity<AssistantSettingsState>,
     instance: &Instance,
+    all_instances: &[Instance],
     index: usize,
     selected: bool,
     layout: AssistantSectionLayout,
@@ -1124,7 +1126,11 @@ fn render_rail_row(
     let scale = layout.scale;
     let active = &cx.global::<Settings>().active;
     let strings = &active.strings;
-    let name = instance.label();
+    let empty_statuses = std::collections::HashMap::new();
+    let statuses = cx
+        .try_global::<Assistant>()
+        .map_or(&empty_statuses, |a| &a.statuses);
+    let name = crate::assistant::providers::clear_label(instance, all_instances, statuses, false);
     let status = provider_status(instance, cx.try_global::<Assistant>(), strings);
     let named = |key| strings.text(key).replace("{name}", &name);
     let row_debug = format!("settings-provider-row-{}", instance.id);
@@ -1484,6 +1490,7 @@ fn render_provider_detail(
             version_label(instance, layout, cx),
             layout,
             strings,
+            cx,
         ))
         .child(render_status_section(
             state,
@@ -1511,7 +1518,15 @@ fn render_detail_header(
     version: Option<gpui::Div>,
     layout: AssistantSectionLayout,
     strings: &Strings,
+    cx: &App,
 ) -> AnyElement {
+    let empty_statuses = std::collections::HashMap::new();
+    let (all_instances, statuses) = cx
+        .try_global::<Assistant>()
+        .map_or((&[][..], &empty_statuses), |a| {
+            (a.instances.as_deref().unwrap_or(&[]), &a.statuses)
+        });
+    let title = crate::assistant::providers::clear_label(instance, all_instances, statuses, false);
     let theme = layout.theme;
     let scale = layout.scale;
     let confirm = act(state, |s, window, cx| s.confirm_remove(window, cx));
@@ -1566,7 +1581,7 @@ fn render_detail_header(
                         .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.text)
-                        .child(instance.label()),
+                        .child(title),
                 )
                 .children(version),
         )
@@ -3222,6 +3237,7 @@ mod tests {
             let mut signed = crate::assistant::providers::account::Status {
                 version: Some("1.2.3".into()),
                 auth: Auth::SignedIn(Some("ChatGPT".into())),
+                email: None,
                 home: Some("/work".into()),
                 checked: Instant::now(),
             };

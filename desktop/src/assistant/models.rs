@@ -62,6 +62,9 @@ pub struct Preferences {
     /// The one chosen last was removed. Another account can get its id, so only the user chooses the
     /// next one.
     pub choose_again: bool,
+    /// True once `selected` was explicitly chosen or migrated after legacy colliding IDs were checked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub selected_confirmed: bool,
     pub choices: HashMap<String, Choice>,
     pub favorites: HashMap<String, Vec<String>>,
     /// False when an existing file could not be read, parsed, or recognized, so later choices
@@ -76,6 +79,7 @@ impl Default for Preferences {
             version: 1,
             selected: None,
             choose_again: false,
+            selected_confirmed: false,
             choices: HashMap::new(),
             favorites: HashMap::new(),
             writable: true,
@@ -149,6 +153,7 @@ impl Preferences {
         if merged.selected.is_none() && !merged.choose_again {
             merged.selected = source.selected;
             merged.choose_again = source.choose_again;
+            merged.selected_confirmed = source.selected_confirmed;
         }
         for (instance, choice) in source.choices {
             merged.choices.entry(instance).or_insert(choice);
