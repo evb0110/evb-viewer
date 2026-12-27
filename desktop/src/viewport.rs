@@ -2616,20 +2616,26 @@ impl Viewer {
     }
 
     /// A turn publishes its page to the engine at once, before layout and paint: work for
-    /// any other page leaves the queue, and what is asked or prepared for this row stays.
+    /// pages beyond the rows on either side leaves the queue, and what is asked or
+    /// prepared for this row and its neighbours stays.
     /// Of several clicks before a paint only the last one's row is kept.
     fn publish_turn(&mut self) {
         if self.continuous {
             return;
         }
-        let (first, last) = self.view_mode.row_bounds(self.page, self.pages().len());
-        let row = first as u32..=last as u32;
+        // The rows on either side stay too: the next plan reads them ahead
+        // again, and an abandoned decode is never revived.
+        let total = self.pages().len();
+        let (previous, next) = self.view_mode.turn_targets(self.page, total);
+        let first = previous.unwrap_or(self.page);
+        let last = next.map_or(self.page, |next| self.view_mode.row_bounds(next, total).1);
+        let rows = first as u32..=last as u32;
         let Some(document) = self.document.as_mut() else {
             return;
         };
         let keep: Vec<TileKey> = (self.planned.iter())
             .chain(&self.ahead)
-            .filter(|key| row.contains(&key.page))
+            .filter(|key| rows.contains(&key.page))
             .cloned()
             .collect();
         document.session.turn(&keep);
@@ -7484,10 +7490,11 @@ mod tests {
             viewer.prepare(bounds, 2.0, false, cx);
             let queued = opened.reader.queued_tiles();
             assert!(queued.iter().any(|(page, _)| *page == 3), "{queued:?}");
+            // Only the page shown and the rows beside it stay with the engine.
             let only = |page: u32| {
                 let queued = opened.reader.queued_tiles();
                 assert!(
-                    queued.iter().all(|(queued, _)| *queued == page),
+                    queued.iter().all(|(queued, _)| queued.abs_diff(page) <= 1),
                     "{queued:?}"
                 );
             };
@@ -7504,6 +7511,8 @@ mod tests {
             assert_eq!(viewer.page, 5);
             answer(viewer, &replies, cx);
             only(5);
+            let queued = opened.reader.queued_tiles();
+            assert!(queued.iter().all(|(page, _)| *page != 3), "{queued:?}");
             assert!(!viewer.retry_delayed());
             viewer.prepare(bounds, 2.0, false, cx);
             let queued = opened.reader.queued_tiles();

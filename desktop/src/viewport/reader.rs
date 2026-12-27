@@ -573,6 +573,8 @@ struct Batch {
     rests_until: Option<Instant>,
     /// How many requests went ahead of it while it waited.
     passed: u8,
+    /// When it was asked for.
+    since: Instant,
 }
 
 impl Batch {
@@ -583,7 +585,17 @@ impl Batch {
             failures: 0,
             rests_until: None,
             passed: 0,
+            since: Instant::now(),
         }
+    }
+
+    /// A tile of the page in view that has waited behind the engine longer than
+    /// a short drain. Tiles asked for during quick turns are withdrawn before
+    /// that, so only the page the reader stays on can end the process.
+    fn blocked_in_view(&self) -> bool {
+        self.demand.rank == Rank::Visible
+            && !self.demand.speculative()
+            && self.since.elapsed() >= CANCEL_DRAIN
     }
 
     /// Whether work at `place` may go ahead of this batch, which has not started.
@@ -794,6 +806,9 @@ impl Queue {
     }
 
     /// How long the engine may still work on `demand` after nobody wants it.
+    /// Restarting drops every prepared page, so it is short only while tiles
+    /// in view of another page really wait for it (`Batch::blocked_in_view`),
+    /// never for read-ahead or for the tiles of a page the reader is passing.
     fn cancel_drain(&self, demand: &Demand) -> Duration {
         let (abandoned, preview) = match &demand.work {
             Work::Pdf(tile, _) => (tile.page, tile.preview),
@@ -810,7 +825,7 @@ impl Queue {
                 if tile.page == abandoned {
                     return IDLE_CANCEL_DRAIN;
                 }
-                other_page = true;
+                other_page |= batch.blocked_in_view();
             }
         }
         if other_page {
@@ -2229,6 +2244,15 @@ mod tests {
         queue.submit(demand_for(3, false), interest(4).0);
         assert!(!prepared(&queue));
         let abandoned = queue.active.front().unwrap().demand.clone();
+        assert_eq!(
+            queue.cancel_drain(&abandoned),
+            IDLE_CANCEL_DRAIN,
+            "page 3 just came"
+        );
+        queue
+            .pending
+            .iter_mut()
+            .for_each(|batch| batch.since -= CANCEL_DRAIN);
         assert_eq!(queue.cancel_drain(&abandoned), CANCEL_DRAIN);
     }
 
@@ -2314,26 +2338,41 @@ mod tests {
     }
 
     /// Killing the engine drops its prepared pages, so an abandoned decode is
-    /// cut short only for somebody who waits for another page.
+    /// cut short only for tiles in view of another page that have waited
+    /// longer than the short drain: not for read-ahead, not for a thumbnail,
+    /// and not for a page the reader passes in quick turns.
     #[test]
-    fn only_a_view_waiting_for_another_page_cuts_an_abandoned_decode_short() {
-        let drain = |waiting: &[(u32, bool)]| {
+    fn only_a_page_in_view_kept_waiting_cuts_an_abandoned_decode_short() {
+        let drain = |waiting: &[(u32, bool, Rank)], waited: Duration| {
             let mut queue = Queue::default();
             let (view, _replies) = interest(1);
             let sender = view.sender.clone();
             queue.submit(demand_for(1, false), view);
             let abandoned = queue.next().unwrap();
             queue.withdraw(&sender, Some(&[]));
-            for (page, preview) in waiting {
+            for (page, preview, rank) in waiting {
                 let (view, _replies) = interest(2);
-                queue.submit(demand_for(*page, *preview), view);
+                let mut demand = demand_for(*page, *preview);
+                demand.rank = *rank;
+                queue.submit(demand, view);
             }
+            queue
+                .pending
+                .iter_mut()
+                .for_each(|batch| batch.since -= waited);
             queue.cancel_drain(&abandoned)
         };
-        assert_eq!(drain(&[]), IDLE_CANCEL_DRAIN);
-        assert_eq!(drain(&[(2, true)]), IDLE_CANCEL_DRAIN, "a thumbnail");
-        assert_eq!(drain(&[(2, false)]), CANCEL_DRAIN);
-        assert_eq!(drain(&[(2, false), (1, false)]), IDLE_CANCEL_DRAIN);
+        let view = Rank::Visible;
+        assert_eq!(drain(&[], CANCEL_DRAIN), IDLE_CANCEL_DRAIN);
+        let thumbnail = [(2, true, Rank::Thumbnail)];
+        assert_eq!(drain(&thumbnail, CANCEL_DRAIN), IDLE_CANCEL_DRAIN);
+        let ahead = [(2, false, Rank::Forward), (0, false, Rank::Back)];
+        assert_eq!(drain(&ahead, CANCEL_DRAIN), IDLE_CANCEL_DRAIN, "read-ahead");
+        let passing = Duration::from_millis(80);
+        assert_eq!(drain(&[(2, false, view)], passing), IDLE_CANCEL_DRAIN);
+        assert_eq!(drain(&[(2, false, view)], CANCEL_DRAIN), CANCEL_DRAIN);
+        let back = [(2, false, view), (1, false, view)];
+        assert_eq!(drain(&back, CANCEL_DRAIN), IDLE_CANCEL_DRAIN);
     }
 
     #[test]
