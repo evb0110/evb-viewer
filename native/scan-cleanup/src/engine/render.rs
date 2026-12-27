@@ -1062,6 +1062,8 @@ pub struct AnalysisOutputMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paper_skew_degrees: Option<f64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paper_turn_blocked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trim_margin_specks: bool,
     #[serde(default)]
     pub blank_verdict: BlankVerdict,

@@ -384,9 +384,8 @@ pub(crate) fn analyze_page(
                     LeafKind::Blank
                 )
             });
-        // Use the same content, tone and acquisition exclusions as the renderer.
-        // The selected angle travels with the frame, including an explicit hold.
-        let mut trim = trim_margin_specks;
+        // Seal the renderer’s angle, including an explicit hold.
+        let mut paper_turn_blocked = false;
         let paper_skew_degrees = clear_frame.then(|| {
             let pictures = union_optional_masks(
                 prepared.content_picture_mask.as_ref(),
@@ -403,40 +402,57 @@ pub(crate) fn analyze_page(
                 return 0.;
             }
             let turn = deskew_transform(w, h, skew);
-            let mut movement = 0.0_f64;
-            for x in [local_crop.x, local_crop.right()] {
-                for y in [local_crop.y, local_crop.bottom()] {
-                    let q = turn.apply(Point::new(x, y));
-                    movement = movement
-                        .max(((q.x - x) * prepared.scale_x).hypot((q.y - y) * prepared.scale_y));
-                }
-            }
-            if movement < 0.5 {
+            let displacement = |x, y| {
+                let q = turn.apply(Point::new(x, y));
+                ((q.x - x) * prepared.scale_x).hypot((q.y - y) * prepared.scale_y)
+            };
+            if [local_crop.x, local_crop.right()].into_iter().all(|x| {
+                displacement(x, local_crop.y).max(displacement(x, local_crop.bottom())) < 0.5
+            }) {
                 return 0.;
             }
-            // Even a detached mark outside the crop must survive. A rotation
-            // maps a row to a segment, so its two extreme ink samples suffice.
-            trim = false;
-            let safe = region.expand(-1., -1., -1., -1.);
+            // The projected half-pixel plus one interpolation sample. Each
+            // row inside this inset is a single interval, so scan inwards.
+            let pad = 1. + (turn.matrix[0][0].abs() + turn.matrix[0][1].abs()) / 2.;
+            let safe = region.expand(-pad, -pad, -pad, -pad);
+            let r = (options.dpi / 25.4).ceil() as usize;
             for y in 0..h {
                 let v = y * working.height() / h;
-                let supported = |x: usize| {
+                let center = |x: usize| Point::new(x as f64 + 0.5, y as f64 + 0.5);
+                let swept = |&x: &usize| !safe.contains(turn.apply(center(x)));
+                for x in (0..w)
+                    .take_while(swept)
+                    .chain((0..w).rev().take_while(swept))
+                {
                     let u = x * working.width() / w;
                     let hit = |m: &BinaryImage| m.get(u, v);
-                    !acquisition_edge_mask.as_ref().is_some_and(hit)
-                        && (source.get(x, y) < 255
-                            || analysis_ink.as_ref().is_some_and(hit)
-                            || faint_stroke_masks.iter().flatten().any(hit))
-                };
-                let Some(left) = (0..w).find(|&x| supported(x)) else {
-                    continue;
-                };
-                let right = (left..w).rfind(|&x| supported(x)).unwrap_or(left);
-                for x in [left, right + 1] {
-                    for edge in [y, y + 1] {
-                        if !safe.contains(turn.apply(Point::new(x as f64, edge as f64))) {
-                            return 0.;
-                        }
+                    let ink = analysis_ink.as_ref().is_some_and(hit);
+                    if trim_margin_specks && ink && !local_crop.contains(center(x)) {
+                        continue;
+                    }
+                    // A rail is continuous along its axis. Check raw contrast
+                    // there even inside an owned, downsampled analysis cell.
+                    let contrast = |a, b| {
+                        let local = working.get(a * working.width() / w, b * working.height() / h);
+                        let raw = source.get(a, b).saturating_sub(source.get(x, y));
+                        raw.max(local.saturating_sub(working.get(u, v)))
+                    };
+                    let vertical =
+                        contrast(x, y.saturating_sub(r)).max(contrast(x, (y + r).min(h - 1)));
+                    let horizontal =
+                        contrast(x.saturating_sub(r), y).max(contrast((x + r).min(w - 1), y));
+                    let owned = acquisition_edge_mask.as_ref().is_some_and(hit);
+                    let depth = if owned {
+                        vertical
+                            .max(contrast(x, h / 2))
+                            .min(horizontal.max(contrast(w / 2, y)))
+                    } else {
+                        vertical.max(horizontal)
+                    };
+                    let faint = faint_stroke_masks[0].as_ref().is_some_and(hit);
+                    if depth >= 14 || (ink && !owned) || faint {
+                        paper_turn_blocked = true;
+                        return 0.;
                     }
                 }
             }
@@ -444,7 +460,10 @@ pub(crate) fn analyze_page(
         });
         Ok(AnalysisOutputMetadata {
             paper_skew_degrees,
-            trim_margin_specks: trim,
+            paper_turn_blocked,
+            trim_margin_specks: trim_margin_specks
+                && paper_skew_degrees == Some(0.)
+                && !paper_turn_blocked,
             blank_verdict,
             half,
             source_region: region,

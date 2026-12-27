@@ -5312,10 +5312,39 @@ fn paper_turn_equalizes_a_damaged_sixth_sheet() -> Result<(), Box<dyn std::error
     check_paper_turn("book", true)
 }
 
+#[test]
+fn paper_turn_tinted_half() -> Result<(), Box<dyn std::error::Error>> {
+    check_paper_turn("half", true)
+}
+#[test]
+fn paper_turn_tinted_one() -> Result<(), Box<dyn std::error::Error>> {
+    check_paper_turn("one", true)
+}
+#[test]
+fn paper_turn_pale_corner() -> Result<(), Box<dyn std::error::Error>> {
+    check_paper_turn("pale", true)
+}
+#[test]
+fn paper_turn_punctuation_beside_a_rail() -> Result<(), Box<dyn std::error::Error>> {
+    for dpi in [200, 300] {
+        check_turn_at_dpi("punct", true, dpi)?;
+        check_turn_at_dpi("plain", true, dpi)?;
+    }
+    Ok(())
+}
+
 fn check_paper_turn(case: &str, equalize: bool) -> Result<(), Box<dyn std::error::Error>> {
+    check_turn_at_dpi(case, equalize, 0)
+}
+
+fn check_turn_at_dpi(
+    case: &str,
+    equalize: bool,
+    dpi: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
     use serde_json::{json, Value};
     let dir = std::env::temp_dir().join(format!(
-        "paper-turn-{case}-{equalize}-{}",
+        "paper-turn-{dpi}-{case}-{equalize}-{}",
         std::process::id()
     ));
     fs::create_dir_all(&dir)?;
@@ -5323,13 +5352,25 @@ fn check_paper_turn(case: &str, equalize: bool) -> Result<(), Box<dyn std::error
         src: dir.join("source.pdf"),
         dir,
     };
-    let angle: f64 = if case == "corner" { 2. } else { 0.5 };
+    let angle: f64 = match case {
+        "corner" | "pale" | "punct" | "plain" => 2.,
+        "one" => 1.,
+        _ => 0.5,
+    };
     let slope = angle.to_radians().tan();
     let body:String=(68..516).step_by(17).map(|y|format!("BT /F1 10 Tf 48 {y} Td (The morning sun was shining over the river and the trees beside the road.) Tj ET\n")).collect();
-    let count = if case == "book" { 6 } else { 1 };
+    let count = match case {
+        "book" => 6,
+        "half" | "one" => 3,
+        _ => 1,
+    };
     let pages: Vec<_> = (0..count)
         .map(|i| {
+            let paper = if matches!(case,"half"|"one") { [225.,240.,250.][i as usize]/255. } else { 1. };
             let extra = match case {
+                "pale" => "0.82 g 425 571 5 1 re f",
+                "plain" => "BT /F1 9 Tf 423 569 Td (:) Tj ET",
+                "punct" => "0.53 g 427 0 5 576 re f 0 g BT /F1 9 Tf 423 569 Td (:) Tj ET",
                 "rail" => "0.53 g 0 0 5 576 re f 0 g BT /F1 10 Tf 400 14 Td (27) Tj ET",
                 "corner" => "426 571 3 3 re f",
                 _ if i == 5 => "0 200 12 8 re f",
@@ -5339,14 +5380,32 @@ fn check_paper_turn(case: &str, equalize: bool) -> Result<(), Box<dyn std::error
                 432.,
                 576.,
                 format!(
-                    "q 1 -{slope} {slope} 1 {} {} cm\n{body}Q\n{extra}",
+                    "{paper} g 0 0 432 576 re f 0 g q 1 -{slope} {slope} 1 {} {} cm\n{body}Q\n{extra}",
                     -288. * slope,
                     216. * slope
                 ),
             )
         })
         .collect();
-    fs::write(&host.src, build_vector_pages_pdf(&pages))?;
+    let mut input = build_vector_pages_pdf(&pages);
+    if dpi > 0 {
+        let mut slice = evb_pdf_tile::SinglePageSlice::open(input)?;
+        let scale = f64::from(dpi) / 72.;
+        let rgba = slice
+            .render_tile(
+                6 * dpi,
+                8 * dpi,
+                evb_pdf_tile::TileBackground::OpaqueWhite,
+                [scale, 0., 0., -scale, 0., f64::from(8 * dpi)],
+            )
+            .and_then(evb_pdf_tile::Rendered::complete)?;
+        let rgb: Vec<_> = rgba
+            .chunks_exact(4)
+            .flat_map(|p| p[..3].iter().copied())
+            .collect();
+        input = build_image_and_text_pdf(&rgb, 6 * dpi, 8 * dpi, 432., 576., None, None);
+    }
+    fs::write(&host.src, input)?;
     let settings = json!({"layoutMode":"auto","outputMode":"grayscale","crop":true,"matchPageSize":equalize,"pageAlignment":"ink","preserveOriginalQuality":false,"marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
     let report = detect(
         &host,
@@ -5358,6 +5417,7 @@ fn check_paper_turn(case: &str, equalize: bool) -> Result<(), Box<dyn std::error
     let options = ConvertOptions {
         settings,
         detection: Some(true),
+        diagnostics: Some(true),
         ..Default::default()
     };
     let mut review = json!({"layoutDetectionComplete":true});
@@ -5384,13 +5444,33 @@ fn check_paper_turn(case: &str, equalize: bool) -> Result<(), Box<dyn std::error
         let png = host.scratch("output")?.unwrap();
         let im = evb_scan_cleanup::io::raster::decode_image_bytes(&png, 45_000_000, 40_000)?.rgb;
         let turn = meta["detectedSkewDegrees"].as_f64().unwrap();
+        if matches!(case, "corner" | "pale" | "punct" | "plain") {
+            assert_eq!(full["paperTurnBlocked"], true);
+        }
+        match case {
+            "half" => assert_eq!(turn, 0.4921875),
+            "one" => assert_eq!(turn, 0.99609375),
+            _ => (),
+        }
         let px = |key: &str| meta[key].as_u64().unwrap() as usize;
         let canvas = (px("canvasWidthPx"), px("canvasHeightPx"));
         let offset = (px("placementOffsetXPx"), px("placementOffsetYPx"));
         previews.push((im, turn, full["paperSkewDegrees"].as_f64(), canvas, offset));
         host.remove("output")?;
     }
-    convert(&host, &options)?;
+    let export = convert(&host, &options)?;
+    for (i, row) in export.per_page_stream_sizes.iter().enumerate() {
+        let m = &row["renderGeometry"]["forwardTransform"]["matrix"];
+        let degrees = m[1][0]
+            .as_f64()
+            .unwrap()
+            .atan2(m[0][0].as_f64().unwrap())
+            .to_degrees();
+        if dpi > 0 {
+            assert_eq!(row["sourceDpi"].as_f64(), Some(f64::from(dpi)));
+        }
+        assert!((degrees + previews[i].1).abs() < 0.001);
+    }
     let bytes = fs::read(host.dir.join("output"))?;
     let mut pdf = evb_pdf_page_ops::ScanSource::open(&bytes)?;
     let info: Value = serde_json::from_slice(&pdf.inspect(1, count)?)?;
@@ -5429,12 +5509,13 @@ fn check_paper_turn(case: &str, equalize: bool) -> Result<(), Box<dyn std::error
         for (index, b) in bounds.iter_mut().enumerate() {
             for v in 0..ph {
                 for u in 0..pw {
+                    let threshold = if case == "pale" { 235 } else { 160 };
                     let dark = if index == 1 {
-                        pixels[(v * pw + u) * 4] < 160
+                        pixels[(v * pw + u) * 4] < threshold
                     } else {
                         (dx..dx + im.width()).contains(&u)
                             && (dy..dy + im.height()).contains(&v)
-                            && im.get(u - dx, v - dy)[0] < 160
+                            && im.get(u - dx, v - dy)[0] < threshold
                     };
                     if dark {
                         b.0 = b.0.min(u);
@@ -5446,7 +5527,22 @@ fn check_paper_turn(case: &str, equalize: bool) -> Result<(), Box<dyn std::error
             }
             match case {
                 "rail" => assert!(b.2 > 830 && b.3 > 1150, "folio {b:?}"),
-                "corner" => assert!(b.2 > 885 && b.1 < 12, "mark {b:?}"),
+                // Rail cleanup can independently erase this colon at zero tilt.
+                // Check its geometry here and both dots on the rail-free control.
+                "punct" => assert_eq!(*turn, 0.),
+                "plain" => assert!(
+                    [3..8, 11..16]
+                        .into_iter()
+                        .all(
+                            |rows| rows.into_iter().any(|y| (880..889).any(|x| if index == 1 {
+                                pixels[(y * pw + x) * 4] < 120
+                            } else {
+                                im.get(x, y)[0] < 120
+                            }))
+                        ),
+                    "punctuation {index} {b:?}"
+                ),
+                "corner" | "pale" => assert!(b.2 > 885 && b.1 < 12, "mark {b:?}"),
                 _ if equalize && i < 5 => assert!(
                     b.0.abs_diff(100) < 5 && b.3.abs_diff(1058) < 5,
                     "body {b:?}"
@@ -5461,7 +5557,7 @@ fn check_paper_turn(case: &str, equalize: bool) -> Result<(), Box<dyn std::error
         );
         if equalize && i < 5 {
             assert_eq!(*planned, Some(*turn));
-            if case == "corner" {
+            if matches!(case, "corner" | "pale" | "punct" | "plain") {
                 assert_eq!(*turn, 0.)
             } else {
                 assert!((turn.abs() - angle).abs() < 0.12);

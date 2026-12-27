@@ -1296,6 +1296,7 @@ impl CanvasAccumulator {
             // Only body text establishes a format. Its paper must accommodate
             // the full extent of every compatible sheet on both axes.
             let vote = full["paperSkewDegrees"].is_number()
+                && full["paperTurnBlocked"] != true
                 && full["printLandmarks"]["bodyRows"].as_u64().unwrap_or(0) >= 4;
             self.formats.add(page.key, page.size, usize::from(vote));
             // The bounded vote tally can discard a sparse sheet that still needs paper.
@@ -2219,6 +2220,19 @@ mod tests {
             p.geometry.height_points = 4000.;
             p.geometry.source_dpi = 72.;
         });
+        assert!(plan.papers.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn blocked_turn_retains_paper_without_establishing_a_format() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        let mut acc = CanvasAccumulator::new(false);
+        for i in 0..4 {
+            let (p, mut r) = leaf(i, 500., 20);
+            r["pagePlanEvidence"]["outputs"]["full"]["paperTurnBlocked"] = json!(i == 3);
+            acc.add(&p, &r, &settings);
+        }
+        let plan = acc.finish_with_review(true).0.unwrap();
         assert!(plan.papers.iter().all(Option::is_none));
     }
 

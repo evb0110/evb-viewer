@@ -93,6 +93,7 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
             "textToneDiagnostics",
             "printLandmarks",
             "paperSkewDegrees",
+            "paperTurnBlocked",
             "trimMarginSpecks",
         ] {
             if !out[key].is_null() {
