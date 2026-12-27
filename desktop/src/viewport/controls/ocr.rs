@@ -47,6 +47,7 @@ enum Act {
     /// The language search field.
     Search,
     Languages,
+    Use(&'static str),
     Policy,
     Options,
     Start,
@@ -151,6 +152,8 @@ impl FooterAction {
     }
 }
 
+type DrawnStart = (Vec<&'static str>, u64, usize);
+
 pub(in crate::viewport) struct OcrDialog {
     page: Page,
     /// What the languages or options page stages until Done (`useOcrPopupEditor`).
@@ -178,6 +181,7 @@ pub(in crate::viewport) struct OcrDialog {
     keyboard_nav: bool,
     reveal_language: std::cell::Cell<bool>,
     suggestion: Option<session::Request>,
+    drawn: std::cell::RefCell<Option<DrawnStart>>,
     language_scroll: gpui::ScrollHandle,
     selected_scroll: gpui::ScrollHandle,
     _changes: Vec<Subscription>,
@@ -206,6 +210,33 @@ impl Viewer {
         self.shared().cloned()
     }
 
+    fn language_request(
+        &self,
+        doc: &mut SharedDocument,
+        cx: &mut Context<SharedDocument>,
+    ) -> Option<session::Request> {
+        let view = self
+            .document
+            .as_ref()
+            .filter(|v| v.path == doc.view_path())?;
+        let sample = doc
+            .ocr
+            .settings
+            .pages(self.page as u32, view.pages.len() as u32)
+            .and_then(|p| p.sample());
+        doc.suggest_ocr(view.revision.clone(), sample, cx)
+    }
+
+    fn refresh_language_request(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = self.ocr_document() {
+            let request = doc.update(cx, |doc, cx| self.language_request(doc, cx));
+            if let Some(dialog) = self.ocr_dialog_mut() {
+                dialog.suggestion = request;
+            }
+            cx.notify();
+        }
+    }
+
     /// A12: opens the dialog on the document's settings and run.
     pub(crate) fn open_ocr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document) = self.ocr_document() else {
@@ -223,11 +254,7 @@ impl Viewer {
                 doc.ocr.unseen = false;
             }
             doc.ocr.offer_languages(cx);
-            let request = self
-                .document
-                .as_ref()
-                .filter(|view| view.path == doc.view_path() && view.pages.len() >= 2)
-                .and_then(|view| doc.suggest_ocr(view.revision.clone(), cx));
+            let request = self.language_request(doc, cx);
             (
                 doc.ocr.settings.clone(),
                 doc.ocr.cached_states.clone(),
@@ -267,6 +294,7 @@ impl Viewer {
                     document.update(cx, |document, cx| {
                         if !document.ocr.active() && document.ocr.settings.custom != text {
                             document.ocr.settings.custom = text;
+                            document.ocr.revised();
                             cx.notify();
                         }
                     });
@@ -274,6 +302,15 @@ impl Viewer {
             }),
             cx.observe(&document, |viewer, _, cx| {
                 viewer.refresh_ocr_states(cx);
+                if viewer.pane_visible
+                    && viewer.ocr_document().is_some_and(|d| {
+                        let o = &d.read(cx).ocr;
+                        o.origin == session::Origin::Default
+                            && (o.sample.is_none() || o.pending.strong_count() > 0)
+                    })
+                {
+                    viewer.refresh_language_request(cx);
+                }
                 viewer.sync_ocr_choices(cx);
             }),
         ];
@@ -332,6 +369,7 @@ impl Viewer {
                 keyboard_nav: false,
                 reveal_language: Default::default(),
                 suggestion,
+                drawn: Default::default(),
                 language_scroll: Default::default(),
                 selected_scroll: Default::default(),
                 _changes: changes,
@@ -550,12 +588,16 @@ impl Viewer {
                 if form.page_range == PageRange::Custom {
                     targets.push(Act::CustomRange);
                 }
-                targets.extend([Act::Languages, Act::Policy, Act::Options]);
+                targets.push(Act::Languages);
+                targets.extend([Act::Policy, Act::Options]);
                 targets.push(Act::Close);
                 let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
                     && !custom_range_invalid(form, dialog.custom.read(cx).text(), total);
                 if states.is_some() && valid && !document.saving {
                     targets.push(Act::Start);
+                }
+                if let session::Origin::Proposal(code) = session.origin {
+                    targets.push(Act::Use(code));
                 }
             }
             (_, Page::Languages) => {
@@ -624,9 +666,12 @@ impl Viewer {
         if let Some(document) = self.ocr_document() {
             document.update(cx, |document, cx| {
                 if !document.ocr.active() {
-                    let before = document.ocr.settings.languages.clone();
+                    let before = document.ocr.settings.clone();
                     change(&mut document.ocr.settings);
-                    if document.ocr.settings.languages != before {
+                    if document.ocr.settings.page_range != before.page_range {
+                        document.ocr.revised();
+                    }
+                    if document.ocr.settings.languages != before.languages {
                         document.ocr.manual();
                     }
                     cx.notify();
@@ -808,7 +853,33 @@ impl Viewer {
             Act::Options => self.ocr_editor(Page::Options, window, cx),
             Act::EditorCancel => self.close_ocr_editor(false, window, cx),
             Act::EditorDone => self.close_ocr_editor(true, window, cx),
-            Act::Start => self.start_ocr(window, cx),
+            Act::Use(code) => {
+                if let Some(doc) = self.ocr_document() {
+                    doc.update(cx, |doc, cx| {
+                        if doc.ocr.origin == session::Origin::Proposal(code) {
+                            doc.ocr.settings.languages = vec![code];
+                            doc.ocr.origin = session::Origin::Accepted;
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+            Act::Start => {
+                let Some(doc) = self.ocr_document() else {
+                    return;
+                };
+                let Some(dialog) = self.ocr_dialog() else {
+                    return;
+                };
+                let ocr = &doc.read(cx).ocr;
+                if *dialog.drawn.borrow() != dialog.start_state(&ocr.settings)
+                    || dialog.states.wanted_key().is_some() && dialog.states.shown().is_some()
+                {
+                    cx.notify();
+                    return;
+                }
+                self.start_ocr(window, cx)
+            }
             Act::Stop => {
                 if let Some(document) = self.ocr_document() {
                     document.update(cx, |document, cx| document.cancel_ocr(cx));
@@ -857,6 +928,21 @@ impl Viewer {
         let total = self.pages().len() as u32;
         let current = self.page as u32;
         let shown = self.shown_generation();
+        let ocr = &document.read(cx).ocr;
+        if ocr.settings.page_range == PageRange::Custom
+            && custom != ocr.settings.custom
+            && matches!(
+                ocr.origin,
+                session::Origin::Suggested(_) | session::Origin::Proposal(_)
+            )
+        {
+            document.update(cx, |doc, cx| {
+                doc.ocr.settings.custom = custom;
+                doc.ocr.revised();
+                cx.notify();
+            });
+            return;
+        }
         let refusal = document.update(cx, |document, cx| {
             // The current page and the selection are where this view shows them (T3).
             if document.current(shown).is_err() {
@@ -1663,6 +1749,48 @@ impl Viewer {
                     cx,
                 ));
 
+                if let session::Origin::Proposal(code) = session.origin {
+                    let act = Act::Use(code);
+                    let language = [("language", chooser::name(code, &strings))];
+                    let label =
+                        session::fill(strings.text("ocr.languagePicker.useLanguage"), &language);
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(pad(tokens::SPACE_3XL))
+                            .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                            .text_color(theme.muted)
+                            .child(div().min_w_0().whitespace_normal().child(session::fill(
+                                strings.text("ocr.languagePicker.looksLike"),
+                                &language,
+                            )))
+                            .child(
+                                div()
+                                    .id(act.id())
+                                    .role(Role::Button)
+                                    .aria_label(label.clone())
+                                    .flex_none()
+                                    .px(pad(tokens::SPACE_3XL))
+                                    .py(pad(tokens::SPACE_SM))
+                                    .rounded(pad(tokens::CONTROL_RADIUS))
+                                    .text_color(theme.primary)
+                                    .control_states(theme.raised, false)
+                                    .when(active_target == Some(act), |s| {
+                                        s.aria_active_descendant().shadow(inset_focus_ring(
+                                            theme.primary,
+                                            tokens::DROP_INDICATOR_HEIGHT * scale,
+                                        ))
+                                    })
+                                    .on_click(cx.listener(move |v, _: &ClickEvent, w, cx| {
+                                        v.ocr_activate(act, w, cx)
+                                    }))
+                                    .child(label),
+                            ),
+                    );
+                }
+                ocr.drawn.replace(ocr.start_state(form));
                 let (policy_val, policy_help) = form.policy.label();
                 body = body.child(self.ocr_setting_row(
                     ocr,
@@ -2341,6 +2469,16 @@ impl Viewer {
 }
 
 impl OcrDialog {
+    fn start_state(&self, settings: &Choice) -> Option<DrawnStart> {
+        let states = self.states.shown()?;
+        let state = |code: &'static str| states.get(code).copied().unwrap_or(State::Missing);
+        Some((
+            settings.languages.clone(),
+            settings.download_bytes(&state),
+            settings.download_count(&state),
+        ))
+    }
+
     pub(super) fn focus(&self, cx: &App) -> Option<FocusHandle> {
         (self.page == Page::Languages).then(|| self.search.focus_handle(cx))
     }
@@ -2398,6 +2536,75 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_proposal_preserves_multiple_languages(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-many", cx);
+        cx.update(|_, cx| Settings::remember_ocr_languages(&["rus", "eng"], cx));
+        open(&view, cx);
+        cx.update(|_, cx| {
+            let shared = view.read(cx).ocr_document().unwrap();
+            shared.update(cx, |doc, _| {
+                doc.ocr.accept(
+                    &doc.ocr.pending.clone(),
+                    &serde_json::json!({"Suggested":"deu"}),
+                );
+                assert_eq!(doc.ocr.settings.languages, ["rus", "eng"]);
+            });
+            assert!(view.read(cx).ocr_targets(cx).contains(&Act::Use("deu")));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_new_range_retracts_the_previous_suggestion(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-range", cx);
+        open(&view, cx);
+        cx.update(|_, cx| {
+            let shared = view.read(cx).ocr_document().unwrap();
+            shared.update(cx, |doc, _| {
+                doc.ocr.accept(
+                    &doc.ocr.pending.clone(),
+                    &serde_json::json!({"Suggested":"deu"}),
+                )
+            });
+            assert_eq!(shared.read(cx).ocr.settings.languages, ["deu"]);
+            view.update(cx, |v, cx| {
+                v.edit_ocr(cx, |s| s.page_range = PageRange::Current)
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let shared = view.read(cx).ocr_document().unwrap();
+            assert_eq!(shared.read(cx).ocr.settings.languages, ["eng"]);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_changed_language_needs_another_start_click(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-frame", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let shared = view.read(cx).ocr_document().unwrap();
+            shared.update(cx, |doc, _| {
+                doc.ocr.accept(
+                    &doc.ocr.pending.clone(),
+                    &serde_json::json!({"Suggested":"deu"}),
+                )
+            });
+            crate::ocr::run::HOLD_UNTIL_CANCELLED.set(true);
+            view.update(cx, |v, cx| v.ocr_activate(Act::Start, window, cx));
+            assert!(view.read(cx).ocr_dialog_open() && !shared.read(cx).ocr.active());
+            window.draw(cx).clear(cx);
+            view.update(cx, |v, cx| v.ocr_activate(Act::Start, window, cx));
+            assert!(shared.read(cx).ocr.active());
+            shared.update(cx, |doc, cx| doc.cancel_ocr(cx));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_hidden_or_closed_dialog_cannot_receive_a_scan_question(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("scan-question", cx);
         cx.executor().allow_parking();
@@ -2426,6 +2633,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn starting_without_accepting_the_scan_keeps_english(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-ignore-scan", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        cx.update(|window, cx| {
+            let shared = view.read(cx).ocr_document().unwrap();
+            shared.update(cx, |doc, _| {
+                doc.ocr
+                    .accept(&doc.ocr.pending.clone(), &serde_json::json!({"Scan":"deu"}))
+            });
+            window.draw(cx).clear(cx);
+            crate::ocr::run::HOLD_UNTIL_CANCELLED.set(true);
+            view.update(cx, |v, cx| v.ocr_activate(Act::Start, window, cx));
+            assert_eq!(
+                shared.read(cx).ocr.run.as_ref().unwrap().settings.languages,
+                ["eng"]
+            );
+            shared.update(cx, |doc, cx| doc.cancel_ocr(cx));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_scan_asks_about_the_language_and_a_manual_change_wins(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("scan-question-manual", cx);
         cx.executor().allow_parking();
@@ -2437,7 +2667,10 @@ mod tests {
                     .accept(&doc.ocr.pending.clone(), &serde_json::json!({"Scan":"deu"}))
             });
             let strings = crate::shell::catalog::Strings::default();
-            assert_eq!(shared.read(cx).ocr.summary(&strings), "German?");
+            assert_eq!(shared.read(cx).ocr.summary(&strings), "English");
+            assert!(view.read(cx).ocr_targets(cx).contains(&Act::Use("deu")));
+            view.update(cx, |v, cx| v.ocr_activate(Act::Use("deu"), window, cx));
+            assert_eq!(shared.read(cx).ocr.summary(&strings), "German");
             view.update(cx, |v, cx| {
                 for act in [
                     Act::Languages,
@@ -2561,6 +2794,7 @@ mod tests {
         cx.executor().allow_parking();
         open(&view, cx);
         cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
             view.update(cx, |viewer, cx| viewer.ocr_activate(Act::Start, window, cx));
             let toast = |cx: &App| {
                 let weak = view.downgrade();

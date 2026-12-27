@@ -1,4 +1,4 @@
-//! Read-only language checks. Only the separate scan job receives an installed model.
+//! Read-only checks on two selected pages. Only the scan job receives a model.
 use super::{Host, OcrPdfSession, Result};
 use evb_ocr_policy::{language::identify, Script};
 use std::collections::HashSet;
@@ -12,14 +12,12 @@ pub enum LanguageEvidence {
     Scan(String),
 }
 
-pub(crate) fn inspect(host: &impl Host) -> Result<LanguageEvidence> {
+pub(crate) fn inspect(host: &impl Host, numbers: [u32; 2]) -> Result<LanguageEvidence> {
     let mut pdf = OcrPdfSession::open(host)?;
     let n = pdf.page_count();
-    if n == 0 {
+    if numbers[0] == 0 || numbers[0] >= numbers[1] || numbers[1] > n {
         return Ok(LanguageEvidence::Empty);
     }
-    let mut numbers = vec![1 + (n - 1) / 3, n - (n - 1) / 3];
-    numbers.dedup();
     let visible: Vec<_> = pdf
         .inspect_text_visibility(&numbers)?
         .into_iter()
@@ -52,7 +50,10 @@ pub(crate) fn inspect(host: &impl Host) -> Result<LanguageEvidence> {
 }
 
 fn body(page: &str) -> Vec<String> {
-    page.lines()
+    use unicode_normalization::UnicodeNormalization;
+    page.nfc()
+        .collect::<String>()
+        .lines()
         .map(|line| {
             line.split(|c: char| !c.is_alphabetic())
                 .filter(|s| !s.is_empty())
@@ -128,15 +129,13 @@ fn agreement(a: &str, b: &str, scan: bool) -> Option<&'static str> {
     })
 }
 
-/// The same two interior leaves as text inspection. Stop before a second
-/// recognition on slow hosts, sparse pages, or a change of power source.
-pub(crate) fn scan(host: &impl Host) -> Result<LanguageEvidence> {
+/// Only the two selected interior pages. The desktop limits the whole process.
+pub(crate) fn scan(host: &impl Host, pages: [u32; 2]) -> Result<LanguageEvidence> {
     let mut pdf = OcrPdfSession::open(host)?;
     let n = pdf.page_count();
-    if n < 4 || !on_mains() {
+    if pages[0] <= 1 || pages[0] >= pages[1] || pages[1] >= n {
         return Ok(LanguageEvidence::Empty);
     }
-    let pages = [1 + (n - 1) / 3, n - (n - 1) / 3];
     let visibility = pdf.inspect_text_visibility(&pages)?;
     if visibility.len() != 2
         || visibility.iter().any(|p| {
@@ -150,7 +149,6 @@ pub(crate) fn scan(host: &impl Host) -> Result<LanguageEvidence> {
     {
         return Ok(LanguageEvidence::Empty);
     }
-    let start = std::time::Instant::now();
     let model = evb_ocr::Model::from_bytes("eng", &host.input(1)?)?;
     let pool = super::PageThreads::new(1)?;
     let reader = evb_ocr::Recognizer::new(
@@ -162,9 +160,6 @@ pub(crate) fn scan(host: &impl Host) -> Result<LanguageEvidence> {
     )?;
     let mut texts = Vec::new();
     for page in pages {
-        if !texts.is_empty() && (start.elapsed().as_secs_f64() > 5. || !on_mains()) {
-            return Ok(LanguageEvidence::Empty);
-        }
         let dpi = pdf.bounded_page_dpi(page, 200.)?.unwrap_or(200.).min(200.);
         let (w, h, pixels) = pdf.prepare_page_raster(page, dpi)?.into_rgb()?;
         let (pixels, _) = evb_scan_cleanup::ocr::classify_ocr_paper(w, h, pixels)?;
@@ -173,6 +168,12 @@ pub(crate) fn scan(host: &impl Host) -> Result<LanguageEvidence> {
         let lines = pool.run(|threads| {
             reader.recognize_borrowed_with_threads(raster.as_ocr_image(), threads)
         })?;
+        // Require a majority of sure words on each page before trusting their script.
+        let words = lines.iter().flat_map(|l| &l.words);
+        let count = words.clone().count();
+        if count < 50 || words.filter(|w| w.confidence >= 75).count() * 2 <= count {
+            return Ok(LanguageEvidence::Uncertain);
+        }
         let text = lines
             .into_iter()
             .map(|line| {
@@ -184,9 +185,6 @@ pub(crate) fn scan(host: &impl Host) -> Result<LanguageEvidence> {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        if text.split_whitespace().count() < 50 {
-            return Ok(LanguageEvidence::Uncertain);
-        }
         texts.push(text);
     }
     Ok(
@@ -196,53 +194,16 @@ pub(crate) fn scan(host: &impl Host) -> Result<LanguageEvidence> {
     )
 }
 
-#[cfg(target_os = "macos")]
-fn on_mains() -> bool {
-    std::process::Command::new("/usr/bin/pmset")
-        .args(["-g", "batt"])
-        .output()
-        .is_ok_and(|p| {
-            p.status.success()
-                && String::from_utf8_lossy(&p.stdout)
-                    .lines()
-                    .next()
-                    .is_some_and(|s| s.contains("'AC Power'"))
-        })
-}
-
-#[cfg(target_os = "linux")]
-fn on_mains() -> bool {
-    let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
-        return false;
-    };
-    let mut battery = false;
-    for e in entries.flatten() {
-        let read = |name: &str| std::fs::read_to_string(e.path().join(name)).unwrap_or_default();
-        if read("type").trim() == "Battery" {
-            battery = true
-        } else if read("online").trim() == "1" {
-            return true;
-        }
-    }
-    !battery
-}
-
-#[cfg(target_os = "windows")]
-fn on_mains() -> bool {
-    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-    let mut status = SYSTEM_POWER_STATUS::default();
-    // SAFETY: the output pointer is valid for the duration of the call.
-    unsafe { GetSystemPowerStatus(&mut status) != 0 && status.ACLineStatus == 1 }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn on_mains() -> bool {
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn body_is_canonically_equivalent() {
+        assert_eq!(
+            body("Français très й"),
+            body("Franc\u{327}ais tre\u{300}s и\u{306}")
+        );
+    }
     #[test]
     fn independent_body_pages_must_agree() {
         let a="Jeder Mensch hat das Recht auf eine Ausbildung und auf freie Wahl der Arbeit. Die Kinder gehen in die Schule und die Eltern arbeiten in der Stadt. Am Abend lesen alle gemeinsam ein neues Buch. ";

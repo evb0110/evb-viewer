@@ -777,8 +777,8 @@ export default {
             multiLanguageNote:
                 'The primary language guides layout and reading order. Each additional writing system needs an extra recognition pass.',
             suggested: '{language} · suggested',
-            scanQuestion: '{language}?',
-            scanDetail: 'Is the text on these 2 scanned pages in {language}?',
+            looksLike: 'This looks like {language}.',
+            useLanguage: 'Use {language}',
             suggestionDetail: 'Suggested from the text of 2 pages',
             uncertain: '{language} · please check',
             inventoryLoading: 'Checking packs…',

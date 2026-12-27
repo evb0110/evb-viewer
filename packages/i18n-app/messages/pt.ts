@@ -1420,8 +1420,8 @@ export default {
             multiLanguageNote:
                 'O idioma principal orienta a disposição e a ordem de leitura. Cada sistema de escrita adicional exige uma passagem de reconhecimento extra.',
             suggested: '{language} · sugestão',
-            scanQuestion: '{language}?',
-            scanDetail: 'O idioma destas 2 páginas digitalizadas é {language}?',
+            looksLike: 'Parece {language}.',
+            useLanguage: 'Usar {language}',
             suggestionDetail: 'Sugestão baseada no texto de 2 páginas',
             uncertain: '{language} · confirme',
             inventoryLoading: 'A verificar…',

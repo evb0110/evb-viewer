@@ -17,12 +17,62 @@ use gpui::{AppContext as _, Context};
 use serde_json::json;
 use std::sync::Arc;
 
+#[cfg(target_os = "macos")]
+fn on_mains() -> bool {
+    std::process::Command::new("/usr/bin/pmset")
+        .args(["-g", "batt"])
+        .output()
+        .is_ok_and(|p| {
+            p.status.success()
+                && String::from_utf8_lossy(&p.stdout)
+                    .lines()
+                    .next()
+                    .is_some_and(|s| s.contains("'AC Power'"))
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn on_mains() -> bool {
+    let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
+        return false;
+    };
+    let mut battery = false;
+    for e in entries.flatten() {
+        let read = |name: &str| std::fs::read_to_string(e.path().join(name)).unwrap_or_default();
+        if read("type").trim() == "Battery" {
+            battery = true
+        } else if read("online").trim() == "1" {
+            return true;
+        }
+    }
+    !battery
+}
+
+#[cfg(target_os = "windows")]
+fn on_mains() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: the output pointer is valid for the duration of the call.
+    unsafe { GetSystemPowerStatus(&mut status) != 0 && status.ACLineStatus == 1 }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn on_mains() -> bool {
+    false
+}
+
 impl SharedDocument {
     pub fn suggest_ocr(
         &mut self,
         revision: Arc<str>,
+        sample: Option<[u32; 2]>,
         cx: &mut Context<Self>,
     ) -> Option<ocr_session::Request> {
+        if self.ocr.sample != sample {
+            self.ocr.revised();
+            self.ocr.sample = sample;
+        }
+        let sample = sample?;
         if self.ocr.origin != ocr_session::Origin::Default || self.ocr.status != Status::Idle {
             return None;
         }
@@ -35,6 +85,7 @@ impl SharedDocument {
         let (path, lease) = self.view_source();
         let worker = pending.clone();
         let models = ocr_session::models(cx);
+        let allow_scan = crate::viewport::speculative_admission_allowed(cx);
         let task = cx.background_spawn(async move {
             let _lease = lease;
             let stopped = || {
@@ -42,32 +93,64 @@ impl SharedDocument {
                     .upgrade()
                     .is_none_or(|r| !r.load(std::sync::atomic::Ordering::Relaxed))
             };
-            let current =
-                || crate::engine::file_revision(&path).is_ok_and(|r| r == revision.as_ref());
-            if stopped() || !current() {
+            let current = || {
+                use crate::store::reach;
+                let file = path.clone();
+                !stopped()
+                    && !reach::is_known_silent(&path)
+                    && reach::within(&path, reach::BRIEF, move || {
+                        crate::engine::file_revision(&file).ok()
+                    })
+                    .flatten()
+                    .as_deref()
+                        == Some(revision.as_ref())
+            };
+            if !current() {
                 return None;
             }
             let mut outcome = crate::engine::run_cancellable(
                 &[&path],
                 &crate::engine::Scratch::create().ok()?,
-                json!({"kind":"ocr-language"}),
+                json!({"kind":"ocr-language","options":sample}),
                 &stopped,
                 |_, _| {},
             )
             .ok()?;
+            let start = std::time::Instant::now();
             if outcome.report == "Empty"
+                && allow_scan
                 && !stopped()
-                && current()
+                && sample[0] > 1
+                && crate::ledger::resources::Resources::current()
+                    .worker(None)
+                    .0
+                    > 2
                 && models.state("eng") == crate::ocr::models::State::Installed
+                && current()
+                && crate::ledger::host_available_memory_or_last().is_some_and(|n| n >= 2 << 30)
             {
+                let supervisor = jobs::app().ok()?;
+                let scratch = crate::engine::Scratch::create().ok()?;
+                if !on_mains() {
+                    return None;
+                }
+                let _permit = supervisor.language_probe()?;
+                let cancel = || {
+                    stopped()
+                        || start.elapsed() >= std::time::Duration::from_secs(5)
+                        || supervisor.probe_interrupted()
+                };
                 outcome = crate::engine::run_cancellable(
                     &[&path, &models.path("eng")],
-                    &crate::engine::Scratch::create().ok()?,
-                    json!({"kind":"ocr-scan-language"}),
-                    &stopped,
+                    &scratch,
+                    json!({"kind":"ocr-scan-language","options":sample}),
+                    &cancel,
                     |_, _| {},
                 )
                 .ok()?;
+                if cancel() {
+                    return None;
+                }
             }
             current().then_some(outcome.report)
         });

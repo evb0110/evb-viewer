@@ -798,8 +798,8 @@ export default {
             multiLanguageNote:
                 'Основной язык задаёт разметку и порядок чтения. Для каждой дополнительной письменности нужен отдельный проход распознавания.',
             suggested: '{language} · предложено',
-            scanQuestion: '{language}?',
-            scanDetail: 'Язык текста на двух отсканированных страницах — {language}?',
+            looksLike: 'Похоже, это {language}.',
+            useLanguage: 'Выбрать {language}',
             suggestionDetail: 'Язык предложен по тексту двух страниц',
             uncertain: '{language} · проверьте',
             inventoryLoading: 'Проверка…',

@@ -209,6 +209,18 @@ impl Pages {
         }
     }
 
+    pub fn sample(&self) -> Option<[u32; 2]> {
+        let n = self.count();
+        if n < 2 {
+            return None;
+        }
+        let i = (n - 1) / 3;
+        Some([
+            self.numbers().nth(i as usize)?,
+            self.numbers().nth((n - 1 - i) as usize)?,
+        ])
+    }
+
     pub fn numbers(&self) -> impl Iterator<Item = u32> + use<> {
         let ranges = match self {
             Self::All { count } => vec![(1, *count)],
@@ -485,6 +497,15 @@ pub fn items(
         .collect();
     items.sort_by_key(|(rank, item)| (item.group, *rank));
     items.into_iter().map(|(_, item)| item).collect()
+}
+
+#[test]
+fn samples_stay_in_disjoint_ranges() {
+    assert_eq!(
+        custom_pages("5-6,20-23", 25).unwrap().sample(),
+        Some([6, 22])
+    );
+    assert_eq!(custom_pages("18", 25).unwrap().sample(), None);
 }
 
 #[cfg(test)]

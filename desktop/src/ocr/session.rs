@@ -78,7 +78,7 @@ pub enum Origin {
     Manual,
     Accepted,
     Suggested(Vec<&'static str>),
-    Scan(Vec<&'static str>),
+    Proposal(&'static str),
     Uncertain,
 }
 
@@ -90,6 +90,7 @@ pub struct Session {
     /// What the dialog edits: the next run's settings, never the last one's.
     pub settings: Settings,
     pub origin: Origin,
+    pub sample: Option<[u32; 2]>,
     pub pending: Weak<std::sync::atomic::AtomicBool>,
     pub status: Status,
     /// The last admitted run, running or finished.
@@ -143,8 +144,9 @@ impl Session {
     }
 
     pub fn revised(&mut self) {
+        self.sample = None;
         self.stop_suggesting();
-        if let Origin::Suggested(previous) | Origin::Scan(previous) = &mut self.origin {
+        if let Origin::Suggested(previous) = &mut self.origin {
             self.settings.languages = std::mem::take(previous);
         }
         if !matches!(self.origin, Origin::Manual | Origin::Accepted) {
@@ -162,11 +164,12 @@ impl Session {
         }
         self.stop_suggesting();
         if let Some(language) = report["Scan"].as_str().and_then(registry::language) {
-            self.origin = Origin::Scan(std::mem::replace(
-                &mut self.settings.languages,
-                vec![language.code],
-            ));
+            self.origin = Origin::Proposal(language.code);
         } else if let Some(language) = report["Suggested"].as_str().and_then(registry::language) {
+            if self.settings.languages.len() != 1 {
+                self.origin = Origin::Proposal(language.code);
+                return;
+            }
             self.origin = Origin::Suggested(std::mem::replace(
                 &mut self.settings.languages,
                 vec![language.code],
@@ -177,25 +180,17 @@ impl Session {
     }
 
     pub fn description(&self, strings: &Strings) -> Option<String> {
-        match self.origin {
-            Origin::Suggested(_) => Some(
-                strings
-                    .text("ocr.languagePicker.suggestionDetail")
-                    .to_owned(),
-            ),
-            Origin::Scan(_) => Some(fill(
-                strings.text("ocr.languagePicker.scanDetail"),
-                &[("language", self.settings.summary(strings))],
-            )),
-            _ => None,
-        }
+        matches!(self.origin, Origin::Suggested(_)).then(|| {
+            strings
+                .text("ocr.languagePicker.suggestionDetail")
+                .to_owned()
+        })
     }
 
     pub fn summary(&self, strings: &Strings) -> String {
         let language = self.settings.summary(strings);
         let key = match self.origin {
             Origin::Suggested(_) => "ocr.languagePicker.suggested",
-            Origin::Scan(_) => "ocr.languagePicker.scanQuestion",
             Origin::Uncertain => "ocr.languagePicker.uncertain",
             _ => return language,
         };
@@ -226,10 +221,7 @@ impl Session {
     /// Admits a run and shows it from its first phase.
     pub fn begin(&mut self, run: Arc<Run>) {
         self.stop_suggesting();
-        self.origin = if matches!(
-            self.origin,
-            Origin::Suggested(_) | Origin::Scan(_) | Origin::Accepted
-        ) {
+        self.origin = if matches!(self.origin, Origin::Suggested(_) | Origin::Accepted) {
             Origin::Accepted
         } else {
             Origin::Manual

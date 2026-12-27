@@ -1426,8 +1426,8 @@ export default {
             multiLanguageNote:
                 'Die primäre Sprache bestimmt Layout und Lesereihenfolge. Jedes weitere Schriftsystem erfordert einen zusätzlichen Erkennungsdurchlauf.',
             suggested: '{language} · Vorschlag',
-            scanQuestion: '{language}?',
-            scanDetail: 'Ist der Text auf den 2 gescannten Seiten auf {language}?',
+            looksLike: 'Das sieht nach {language} aus.',
+            useLanguage: '{language} verwenden',
             suggestionDetail: 'Anhand des Textes von 2 Seiten vorgeschlagen',
             uncertain: '{language} · bitte prüfen',
             inventoryLoading: 'Pakete prüfen…',
