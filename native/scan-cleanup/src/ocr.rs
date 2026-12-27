@@ -227,6 +227,39 @@ impl PlaneSink for CompositeSink {
     }
 }
 
+/// Check the raw page before cleanup can erase faint marks. Return ownership
+/// of its pixels so the recognizer needs no second full-size buffer.
+pub fn classify_ocr_paper(
+    width: usize,
+    height: usize,
+    pixels: Vec<u8>,
+) -> Result<(Vec<u8>, bool), NativeError> {
+    let raw = RgbImage::from_vec(width, height, pixels)
+        .ok_or_else(|| invalid("Invalid OCR RGB dimensions"))?;
+    let gray = InMemoryRgbSource {
+        width,
+        height,
+        rgb: raw.data(),
+    }
+    .to_gray()?;
+    let blank = width >= 8
+        && height >= 8
+        && crate::mode_select::is_blank_scan_candidate(&gray, Some(&raw))
+        && !crate::coherent_edges::has_unexplained_source_mark(&gray);
+    Ok((raw.into_data(), blank))
+}
+
+#[test]
+fn a_faint_folio_in_the_margin_is_not_empty_paper() {
+    let (mut rgb, empty) = classify_ocr_paper(3200, 400, vec![255; 3200 * 400 * 3]).unwrap();
+    assert!(empty);
+    for y in 10..15 {
+        let start = (y * 3200 + 1580) * 3;
+        rgb[start..start + 6].fill(235);
+    }
+    assert!(!classify_ocr_paper(3200, 400, rgb).unwrap().1);
+}
+
 /// Preprocesses one rendered RGB page raster directly in memory.
 pub fn preprocess_ocr_rgb(
     width: usize,
