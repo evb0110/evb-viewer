@@ -3,16 +3,65 @@
 use super::tokens;
 use gpui::{AnyElement, Div, div, prelude::*, px};
 
-pub(crate) const INSET: f32 = tokens::SPACE_12XL;
-pub(crate) const COLUMN_WIDTH: f32 = 400.0;
+const COLUMN_WIDTH: f32 = 400.0;
 
-pub(crate) fn column(scale: f32) -> Div {
-    div()
-        .w_full()
-        .max_w(px(COLUMN_WIDTH * scale))
-        .px(px(INSET * scale))
-        .min_w_0()
+#[derive(Clone, Copy)]
+pub(crate) struct Column {
+    inset: f32,
+    pub(crate) inner: f32,
+    scale: f32,
 }
+
+impl Column {
+    pub(crate) fn new(width: f32, scale: f32) -> Self {
+        let width = width.min(COLUMN_WIDTH * scale);
+        let inset = if width < 220. * scale {
+            tokens::SPACE_5XL
+        } else {
+            tokens::SPACE_12XL
+        } * scale;
+        Self {
+            inset,
+            inner: (width - 2. * inset).max(0.),
+            scale,
+        }
+    }
+
+    pub(crate) fn element(self) -> Div {
+        div()
+            .w_full()
+            .max_w(px(COLUMN_WIDTH * self.scale))
+            .px(px(self.inset))
+            .min_w_0()
+    }
+
+    pub(crate) fn toolbar(self, theme: &crate::shell::theme::Theme) -> Div {
+        let gap = px(tokens::SPACE_3XL * self.scale);
+        self.element()
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(gap)
+            .pb(gap)
+            .border_b_1()
+            .border_color(theme.border)
+    }
+
+    pub(crate) fn stacked(self) -> bool {
+        self.inner < 272. * self.scale
+    }
+
+    pub(crate) fn number(
+        self,
+        field: super::number_field::NumberFieldElement,
+    ) -> super::number_field::NumberFieldElement {
+        field.tight_steppers(self.inner < NUMBER_WIDTH * self.scale)
+    }
+}
+
+/// Space for two steppers, a three-digit number and its unit.
+pub(crate) const NUMBER_WIDTH: f32 = 116.;
 
 /// Size a field or action to its contents, retaining wrapping at the column edge.
 pub(crate) fn control(child: impl IntoElement) -> Div {
@@ -74,4 +123,37 @@ pub(crate) fn title(theme: &crate::shell::theme::Theme, scale: f32) -> Div {
         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme.strong)
+}
+
+/// The list fills the pane independently of the controls above it.
+pub(crate) fn list(id: &'static str, scroll: &gpui::ScrollHandle) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .px(px(15.))
+}
+
+/// Keep the outline in the layout even when focus or selection changes.
+pub(crate) fn row(
+    id: impl Into<gpui::ElementId>,
+    theme: &crate::shell::theme::Theme,
+    selected: bool,
+    focused: bool,
+) -> gpui::Stateful<Div> {
+    use super::ControlStates as _;
+    div()
+        .id(id)
+        .size_full()
+        .min_w_0()
+        .flex()
+        .overflow_hidden()
+        .rounded(px(tokens::CONTROL_RADIUS))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .control_states(theme.bar, selected)
+        .when(focused, |row| row.border_color(theme.primary))
 }

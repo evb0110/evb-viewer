@@ -1413,7 +1413,11 @@ impl Viewer {
         );
     }
 
-    fn selection_bar_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn selection_bar_element(
+        &self,
+        column: crate::ui::panel::Column,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let selected_count = self.rail.selection.pages.len();
         if selected_count == 0 {
             return None;
@@ -1468,7 +1472,8 @@ impl Viewer {
             };
 
         Some(
-            crate::ui::panel::column(scale)
+            column
+                .element()
                 .id("page-selection-bar")
                 .flex()
                 .flex_col()
@@ -1624,7 +1629,11 @@ impl Viewer {
     }
 
     /// The thumbnails of the open document, as the sidebar's page list.
-    pub(super) fn rail_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn rail_element(
+        &mut self,
+        column: crate::ui::panel::Column,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         self.sync_rail_sections();
         self.document.as_ref()?;
         let focus = self.tab.sidebar.as_ref()?.focuses.rail.clone();
@@ -1650,7 +1659,7 @@ impl Viewer {
         let retry_word = active.strings.text("common.retry").to_owned();
         let label = active.strings.text("sidebar.pages").to_owned();
         let opening_page = self.rail_opening_page();
-        let selection_bar = self.selection_bar_element(cx);
+        let selection_bar = self.selection_bar_element(column, cx);
         let drag_targets = self
             .rail
             .dropping

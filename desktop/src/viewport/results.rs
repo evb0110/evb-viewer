@@ -31,8 +31,6 @@ const PAGE_ROW: f32 = 36.;
 const HIT_ROW: f32 = 100.;
 /// The icon beside the text of an empty panel.
 const EMPTY_ICON: f32 = 18.;
-/// The list's inset on each side (`app-scroll-region--balanced`).
-pub(super) const GUTTER: f32 = 15.;
 /// Rows built beyond each edge of the list.
 pub(super) const OVERSCAN: f32 = 400.;
 
@@ -803,21 +801,13 @@ impl Viewer {
             .min_h_0()
             .on_key_down(cx.listener(Self::list_key))
             .child(
-                div()
-                    .id("search-results-rows")
-                    .debug_selector(|| "search-results-rows".into())
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&handle)
-                    .px(px(GUTTER))
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(px(total * scale))
-                            .children(built),
-                    ),
+                crate::ui::panel::list("search-results-rows", &handle).child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(total * scale))
+                        .children(built),
+                ),
             )
             .into_any_element()
     }
@@ -948,8 +938,7 @@ impl Viewer {
             .map(|sidebar| sidebar.focuses.list.clone());
         let focused = list_focus.clone();
         let ordinal = hit.match_index;
-        div()
-            .id(("search-result", ordinal))
+        crate::ui::panel::row(("search-result", ordinal), &theme, current, cursor && ring)
             .debug_selector(move || format!("search-hit-{ordinal}"))
             .role(Role::ListItem)
             .aria_label(format!("{page}, {title}: {excerpt}"))
@@ -957,18 +946,10 @@ impl Viewer {
             // AccessKit counts positions from 0 and reads the size from the list.
             .aria_position_in_set(ordinal)
             .when(cursor, |row| row.aria_active_descendant())
-            .size_full()
-            .overflow_hidden()
-            .flex()
             .flex_col()
             .gap(px(tokens::SPACE_SM * scale))
             .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
             .py(px(tokens::SPACE_2XL * scale))
-            .rounded(px(tokens::CONTROL_RADIUS))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .control_states(theme.bar, current)
-            .when(cursor && ring, |row| row.border_color(theme.primary))
             .map(crate::ui::navigation_cursor)
             .child(
                 div()

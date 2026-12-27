@@ -3450,7 +3450,11 @@ impl Viewer {
     }
 
     /// The Bookmarks tab's body.
-    pub(super) fn bookmarks_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn bookmarks_element(
+        &mut self,
+        column: crate::ui::panel::Column,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let row_height = BOOKMARK_ROW_HEIGHT * cx.global::<Settings>().active.scale();
         if let Some(outline) = self.outline() {
             outline.row_height = row_height;
@@ -3604,20 +3608,13 @@ impl Viewer {
                     viewer.set_display_mode(DisplayMode::ExpandCurrentPath, cx);
                 })),
             );
-        let mut controls = crate::ui::panel::column(scale)
+        let mut controls = column
+            .toolbar(&theme)
             .id("bookmark-controls")
             .debug_selector(|| "bookmark-controls".into())
             .role(Role::Toolbar)
             .aria_label(strings.text("bookmarks.controls").to_owned())
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(crate::ui::tokens::SPACE_3XL * scale))
-            .pt(px(7.0 * scale))
-            .pb_2()
-            .border_b_1()
-            .border_color(theme.border)
+            .pt(px(crate::ui::tokens::SPACE_3XL * scale))
             .child(display_group);
         if !is_djvu {
             let mut actions = div().flex().items_center().gap_1();
@@ -3748,7 +3745,8 @@ impl Viewer {
                     .is_some_and(|cache| cache.tree.is_empty())
         });
         let body = if count == 0 || first.is_some() {
-            let mut empty = crate::ui::panel::column(scale)
+            let mut empty = column
+                .element()
                 .id("bookmarks-empty")
                 .debug_selector(|| "bookmarks-empty".into())
                 .flex()

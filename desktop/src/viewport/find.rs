@@ -3378,6 +3378,7 @@ impl Viewer {
     pub(super) fn results_element(
         &mut self,
         ring: bool,
+        column: crate::ui::panel::Column,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -3549,19 +3550,7 @@ impl Viewer {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(
-                    crate::ui::panel::column(scale)
-                        .flex_none()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(crate::ui::tokens::SPACE_3XL * scale))
-                        .pb(px(crate::ui::tokens::SPACE_3XL * scale))
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .child(controls)
-                        .child(scope),
-                )
+                .child(column.toolbar(&theme).child(controls).child(scope))
                 .children(body)
                 .into_any_element(),
         )

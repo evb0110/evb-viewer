@@ -316,7 +316,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                         .when(ix > 0, |el| el.border_l_1().border_color(field_border))
                 })
                 .when(!is_tabs && !equal_widths && !single_row, |el| {
-                    el.flex_grow(1.0)
+                    el.max_w_full()
+                        .flex_grow(1.0)
                         .flex_shrink_0()
                         .min_h(px((CONTROL_HEIGHT_SM * scale - 2.).max(20.)))
                         .px(px(SPACE_3XL * scale))
@@ -337,7 +338,10 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .when(equal_widths || is_tabs, |el| {
                     el.whitespace_normal().text_center()
                 })
-                .when(!equal_widths && !is_tabs, |el| el.whitespace_nowrap())
+                .when(single_row || stacked, |el| el.whitespace_nowrap())
+                .when(!single_row && !stacked && !is_tabs && !equal_widths, |el| {
+                    el.whitespace_normal().text_center()
+                })
                 .when(!is_tabs && equal_widths && ix > 0, |el| {
                     el.border_l_1().border_color(field_border)
                 })
@@ -407,7 +411,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             segment = segment.child(
                 div()
                     .debug_selector(|| format!("{}-{ix}-label", self.id))
-                    .when(is_tabs, |el| el.min_w_0())
+                    .when(!single_row, |el| el.min_w_0())
                     .child(option.label.clone()),
             );
             // Inset focus outline matching Stable (`main.css:1078-1094`, `:focus-visible`):
