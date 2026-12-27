@@ -247,6 +247,7 @@ fn margin(pieces: &mut [Piece], syr: usize, axis: Axis, passes: &[Reading]) {
         && (end - r).abs() <= gap / 2.
         && (x - left).abs() <= gap / 2.
     {
+        edge.word.cuts = None;
         edge.word.bbox[2] = right;
         edge.extent = axis.measure(edge.word.bbox)
     }

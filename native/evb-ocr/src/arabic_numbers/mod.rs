@@ -367,6 +367,7 @@ mod tests {
                 language: "ara".into(),
                 spaces_before: 1,
                 characters: Vec::new(),
+                cuts: None,
             })
             .collect();
         let left = words.iter().map(|w| w.bbox.left).min().unwrap();
@@ -524,6 +525,24 @@ mod tests {
         };
         assert_eq!(dates("١٢/٣/١٩١٠"), "١٢/٣/١٩١٠");
         assert_eq!(dates("١٢/٢/١٩١١"), "١٢/٣/١٩١٠");
+    }
+
+    #[test]
+    fn number_repair_discards_the_old_digit_positions() {
+        let mut lines = vec![line(1, 100, &[("٣٧", 200)])];
+        lines[0].words[0].cuts = Some(Box::new([32000]));
+        let reads: Vec<_> = readings(&lines)
+            .into_iter()
+            .map(|r| read(&lines, r, 1.))
+            .collect();
+        let found = chosen(
+            vec![number("34", 200, 100), number("234", 0, 9000)],
+            &reads,
+            &ARABIC,
+        );
+        apply(&mut lines, &reads, &found, 1., Stop::default()).unwrap();
+        assert_eq!(lines[0].words[0].text, "٣٤");
+        assert!(lines[0].words[0].cuts.is_none());
     }
 
     #[test]

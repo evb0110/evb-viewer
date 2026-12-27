@@ -193,6 +193,7 @@ fn rebuild<'a>(
             .last_mut()
             .filter(|w| w.direction == dir && previous.is_some_and(|q| p.follows(q, work.axis)))
         {
+            w.cuts = None;
             w.text.push_str(&p.word.text);
             w.bbox = union(w.bbox, p.word.bbox);
             w.confidence = w.confidence.min(p.word.confidence);
@@ -202,9 +203,16 @@ fn rebuild<'a>(
             }
         } else {
             line.words.push(Word {
+                cuts: if dir == p.word.direction {
+                    p.word.cuts.clone()
+                } else {
+                    None
+                },
                 direction: dir,
                 lang,
-                ..p.word.clone()
+                text: p.word.text.clone(),
+                bbox: p.word.bbox,
+                confidence: p.word.confidence,
             });
             most = count
         }

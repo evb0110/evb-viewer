@@ -47,6 +47,10 @@ impl Baseline {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Word {
+    /// Interior grapheme boundaries in reading order, as fractions of
+    /// u16::MAX from the leading edge. Zero joins a multi-grapheme symbol.
+    #[serde(skip)]
+    pub cuts: Option<Box<[u16]>>,
     pub text: String,
     #[serde(rename = "box")]
     pub bbox: Rect,

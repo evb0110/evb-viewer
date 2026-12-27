@@ -230,6 +230,7 @@ pub(super) fn write(lines: &mut [Line], reads: &[Read], mut changes: Vec<&Change
         } = change;
         let read = &reads[*read];
         let word = &mut lines[read.line].words[read.word];
+        word.cuts = None;
         word.text.replace_range(at.clone(), text);
         if let Some(bbox) = wider {
             word.bbox = union(word.bbox, on_page(bbox, scale));
@@ -303,6 +304,7 @@ pub(super) fn insert(lines: &mut Vec<Line>, number: &Number, bbox: BBox) {
         language,
         spaces_before: 1,
         characters: Vec::new(),
+        cuts: None,
     };
     let level: Vec<usize> = (0..lines.len())
         .filter(|&i| shared(&lines[i].bbox, &bbox) > 0)

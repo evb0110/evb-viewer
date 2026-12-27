@@ -2,6 +2,7 @@
 //! Caller supplies an ordered model list including any enabled sublanguages.
 //! Raster coordinates are top-left, right and bottom exclusive.
 mod arabic_numbers;
+mod cuts;
 mod dictionary;
 mod projection;
 pub use dictionary::{read_lexicon, read_word_list};
@@ -25,7 +26,7 @@ use std::{
 
 /// Raise this whenever the same page may be read differently, so that saved
 /// results of an older reader are not mixed with new ones.
-pub const REVISION: u32 = 9;
+pub const REVISION: u32 = 11;
 
 /// Set from outside when the job is cancelled.
 #[derive(Clone, Copy, Default)]
@@ -200,6 +201,7 @@ pub struct Word {
     pub language: String,
     pub spaces_before: i32,
     pub characters: Vec<Character>,
+    cuts: Option<Box<[u16]>>,
 }
 #[derive(Debug)]
 pub struct Line {
@@ -344,13 +346,19 @@ impl Recognizer {
                     };
                     let line = lines.last_mut().ok_or("missing OCR line")?;
                     let place = line.words.len();
+                    let direction = it.word_direction();
                     line.words.push(Word {
+                        cuts: if area.orientation == Orientation::PageUp {
+                            cuts::measure(word, text, direction)
+                        } else {
+                            None
+                        },
                         text: text.to_owned(),
                         bbox: word.bbox,
                         confidence: word.confidence as u8,
                         language: word.lang.clone(),
                         spaces_before: it.blanks_before_word(),
-                        direction: it.word_direction(),
+                        direction,
                         characters,
                     });
                     if self.arabic {

@@ -10,6 +10,7 @@ fn rtl_word(text: &str, left: f64, right: f64, confidence: f64, lang: &str) -> W
         bbox: [left, 720.0, right, 780.0],
         confidence,
         direction: Direction::Rtl,
+        cuts: None,
         lang: Some(lang.to_owned()),
     }
 }

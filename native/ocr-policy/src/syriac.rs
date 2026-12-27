@@ -138,6 +138,7 @@ pub fn apply(page: &mut Page, alternate: &Page, region: Option<Region>) {
                             && other.confidence >= w.confidence + if weak { 5. } else { 10. }
                         {
                             return Word {
+                                cuts: None,
                                 bbox: w.bbox,
                                 ..(*other).clone()
                             };

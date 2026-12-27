@@ -104,6 +104,7 @@ impl Recognizer {
             for word in line.words {
                 text.words.push(Word {
                     text: word.text.nfc().collect(),
+                    cuts: word.cuts,
                     bbox: rect(word.bbox),
                     confidence: f64::from(word.confidence),
                     direction: match word.direction {

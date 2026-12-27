@@ -156,9 +156,16 @@ fn split(w: &Word, pass: usize, axis: Axis, passes: &[Reading], order: &mut usiz
                 owner: id,
                 order: *order,
                 word: Word {
+                    cuts: if boxes.len() == 1 && w.text == text {
+                        w.cuts.clone()
+                    } else {
+                        None
+                    },
                     bbox,
                     text,
-                    ..w.clone()
+                    confidence: w.confidence,
+                    direction: w.direction,
+                    lang: w.lang.clone(),
                 },
                 prev: boxes.get(i.wrapping_sub(1)).copied(),
                 next: boxes.get(i + 1).copied(),
@@ -691,6 +698,7 @@ mod tests {
 
     fn make_word(bbox: Rect) -> Word {
         Word {
+            cuts: None,
             text: "w".into(),
             bbox,
             confidence: 90.0,

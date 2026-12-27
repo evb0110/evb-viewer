@@ -18,6 +18,7 @@ fn reading(script: Script, lang: &str, places: &[&[(&str, f64)]]) -> Reading {
                 bbox: [left, 100., left + width, 140.],
                 confidence,
                 direction,
+                cuts: None,
                 lang: Some(lang.into()),
             });
         }

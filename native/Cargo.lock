@@ -512,6 +512,7 @@ dependencies = [
  "evb-ocr-policy",
  "evb-raster-io",
  "unicode-normalization",
+ "unicode-segmentation",
 ]
 
 [[package]]

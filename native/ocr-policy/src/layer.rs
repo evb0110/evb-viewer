@@ -56,6 +56,9 @@ pub struct LayerLine {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LayerWord {
+    /// See Word::cuts. Only used in memory until the PDF layer supports positions.
+    #[serde(skip)]
+    pub cuts: Option<Box<[u16]>>,
     pub text: String,
     pub bbox: Rect,
     pub direction: Direction,
@@ -273,7 +276,8 @@ pub fn build(pages: &[Page], r: &Raster, edits: &Edits, painted: &[Rect]) -> Lay
             for l in &p.lines {
                 let mut words = vec![];
                 for w in &l.words {
-                    let raw = edits.get(&ordinal).unwrap_or(&w.text);
+                    let edit = edits.get(&ordinal);
+                    let raw = edit.unwrap_or(&w.text);
                     ordinal += 1;
                     let Some(bbox) = clamp(w.bbox) else { continue };
                     let mut text = normalize_micro(raw, w.lang.as_deref());
@@ -281,6 +285,11 @@ pub fn build(pages: &[Page], r: &Raster, edits: &Edits, painted: &[Rect]) -> Lay
                     let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
                     if !text.is_empty() {
                         words.push(LayerWord {
+                            cuts: if bbox == w.bbox && text == w.text && edit.is_none() {
+                                w.cuts.clone()
+                            } else {
+                                None
+                            },
                             text: text.into(),
                             bbox,
                             direction: w.direction,

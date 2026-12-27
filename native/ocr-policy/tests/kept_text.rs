@@ -185,3 +185,30 @@ fn a_word_with_one_readable_letter_is_not_added_again() {
     assert_eq!(words([0.285, 0.09, 0.298, 0.115]), ["Mountain", "village"]);
     assert_eq!(words([0.302, 0.095, 0.316, 0.15]), ["Mountain", "village"]);
 }
+
+#[test]
+fn letter_boundaries_follow_translation_but_not_an_edit_or_crop() {
+    let mut sample = word("mi", [10., 10., 70., 30.], 95.);
+    sample.cuts = Some(Box::new([48000]));
+    let mut pages = [page(vec![vec![vec![sample.clone(), sample]]])];
+    evb_ocr_policy::layout::offset(&mut pages, 5., 7.);
+    let layer = |width| {
+        build(
+            &pages,
+            &Raster {
+                width,
+                height: 100.,
+                ..Default::default()
+            },
+            &[(1, "in".into())].into(),
+            &[],
+        )
+    };
+    let full = layer(100.);
+    let mut words = full.words();
+    assert_eq!(words.next().unwrap().cuts.as_deref(), Some(&[48000][..]));
+    let edited = words.next().unwrap();
+    assert_eq!(edited.text, "in");
+    assert_eq!(edited.cuts, None);
+    assert!(layer(65.).words().all(|w| w.cuts.is_none()));
+}
