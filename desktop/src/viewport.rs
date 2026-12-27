@@ -9253,7 +9253,7 @@ mod tests {
                         assert!(viewer.page_turn_hold.is_some());
                         viewer.select_match(0, cx);
                         assert_eq!(viewer.page, 1);
-                        assert_eq!(shown(&viewer.prepare(bounds, 2., false, cx)), new);
+                        assert_eq!(shown(&viewer.prepare(bounds, 2., false, cx)), shown(&new));
                     }
                 });
             }
