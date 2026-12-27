@@ -313,14 +313,21 @@ pub(super) fn inspect_journal(destination: &Path) -> io::Result<()> {
 }
 
 fn write_journal(destination: &Path, value: &Value) -> io::Result<()> {
+    use std::io::Write;
+
     let path = journal_path(destination);
     let temp = sibling_temp(&path);
+    super::reach::still_wanted()?;
+    let mut bytes = serde_json::to_vec(value)?;
+    bytes.push(b'\n');
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
     let written = (|| {
-        super::reach::still_wanted()?;
-        let mut bytes = serde_json::to_vec(value)?;
-        bytes.push(b'\n');
-        fs::write(&temp, bytes)?;
-        fsync_path(&temp);
+        file.write_all(&bytes)?;
+        fsio::sync_file(&file)?;
+        drop(file);
         {
             let _step = reach::step(&path);
             fsio::retry_windows(|| fs::rename(&temp, &path))?;
@@ -877,5 +884,38 @@ mod tests {
                 expected
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod journal_tests {
+    use super::*;
+    use crate::store::drill::testing as hooks;
+
+    #[test]
+    fn write_journal_keeps_an_existing_temp_file_and_cleans_its_own() {
+        let dir = crate::store::testing::scratch("journal-temp-collision");
+        let dest = dir.join("Book.pdf");
+        let journal = journal_path(&dest);
+        fsio::FIXED_HEX.set(Some(0xaa));
+        let temp = sibling_temp(&journal);
+        fs::write(&temp, b"stranger-journal-temp").unwrap();
+        let err = write_journal(&dest, &json!({"version": 1})).unwrap_err();
+        fsio::FIXED_HEX.set(None);
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&temp).unwrap(), b"stranger-journal-temp");
+        assert!(!journal.exists());
+
+        fs::remove_file(&temp).unwrap();
+        fsio::FIXED_HEX.set(Some(0xbb));
+        let own_temp = sibling_temp(&journal);
+        hooks::on("full-sync", || Err(io::Error::other(drill::Forced)));
+        let err = write_journal(&dest, &json!({"version": 1}));
+        hooks::clear();
+        fsio::FIXED_HEX.set(None);
+        assert!(err.is_err());
+        assert!(!own_temp.exists());
+        assert!(!journal.exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

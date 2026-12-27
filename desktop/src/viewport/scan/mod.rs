@@ -1050,6 +1050,14 @@ impl Viewer {
         self.scan.measured = None;
     }
 
+    /// Whether a Scan Cleanup drag that edits document options is under way.
+    pub(super) fn scan_dragging(&self) -> bool {
+        self.scan.drag.is_some()
+            || self.scan.cutter_drag.is_some()
+            || self.scan.zone_drag.is_some()
+            || self.scan.placement_drag.is_some()
+    }
+
     /// Ends every held gesture of the workspace: drags keep the last committed choice.
     pub(super) fn scan_cancel_pointer(&mut self) {
         self.scan_clear_compare_original();

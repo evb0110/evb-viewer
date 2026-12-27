@@ -2888,6 +2888,8 @@ export default {
                 'Une version antérieure de ce PDF a été conservée à côté sous le nom {path}. Si ce PDF est le bon, vous pouvez supprimer {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
             unclearVersionKept:
                 'Une version antérieure de ce PDF, ou d’un autre dont le nom ne diffère que par les majuscules, a été conservée sous le nom {path}. Comparez les fichiers avant de supprimer {path}. Cet avis revient à chaque ouverture de l’un des deux PDF jusqu’à ce que vous le fermiez.',
+            unverifiedVersionKept:
+                'Un fichier se trouve à l’emplacement {path}, où une version antérieure de ce PDF devait être conservée, mais EVB Viewer n’a pas pu vérifier qu’il s’agit bien de cette version. Comparez les deux fichiers avant d’agir. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
             browserStorageTitle: 'Le stockage du navegador est indisponible',
             browserStorageDescription: '« {name} » est ouvert en mémoire, mais ne réapparaîtra pas après rechargement.',
             xfaFormUnsupportedTitle: 'Formulaire XFA non pris en charge',

@@ -123,6 +123,8 @@ struct FakePlatform {
     residual: RefCell<Vec<Vec<PathBuf>>>,
     /// MCP proxies of the app, and how many more a client starts after that.
     proxies: Cell<(usize, usize)>,
+    /// Start the next proxy between `processes_inside` and `is_locked`.
+    proxy_starts_before_lock: Cell<bool>,
     /// How long the launcher last gave them to end.
     proxy_time: Cell<Duration>,
     locked: Cell<Option<&'static str>>,
@@ -152,6 +154,7 @@ impl FakePlatform {
             app: AppExit::Exited,
             residual: RefCell::new(Vec::new()),
             proxies: Cell::new((0, 0)),
+            proxy_starts_before_lock: Cell::new(false),
             proxy_time: Cell::new(Duration::MAX),
             locked: Cell::new(None),
             scope: Ok(Scope::ThisUser),
@@ -224,10 +227,21 @@ impl Platform for FakePlatform {
         assert!(timeout < last, "{timeout:?} after {last:?}");
         assert!(app_exe.ends_with(APP_EXECUTABLE));
         let (_, more) = self.proxies.get();
-        self.proxies.set((more.min(1), more.saturating_sub(1)));
+        if self.proxy_starts_before_lock.get() {
+            self.proxies.set((0, more));
+        } else {
+            self.proxies.set((more.min(1), more.saturating_sub(1)));
+        }
     }
 
     fn is_locked(&self, path: &Path) -> io::Result<bool> {
+        if self.proxy_starts_before_lock.get() && path.ends_with(APP_EXECUTABLE) {
+            let (running, more) = self.proxies.get();
+            if running == 0 && more > 0 {
+                self.proxies.set((1, more - 1));
+                return Ok(true);
+            }
+        }
         Ok(self.locked.get().is_some_and(|name| path.ends_with(name)))
     }
 
@@ -1042,6 +1056,19 @@ fn an_update_ends_the_mcp_proxies_that_hold_the_folder() {
         assert_eq!(outcome, Outcome::Installed, "{more}");
         assert!(platform.ran_installer());
     }
+}
+
+#[test]
+fn a_proxy_reconnecting_before_the_lock_probe_does_not_defer_the_update() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    platform.proxies.set((1, 1000));
+    platform.proxy_starts_before_lock.set(true);
+
+    let outcome = fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+
+    assert_eq!(outcome, Outcome::Installed);
+    assert!(platform.ran_installer());
 }
 
 #[test]

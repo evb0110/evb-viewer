@@ -2900,6 +2900,8 @@ export default {
                 'Eine frühere Fassung dieses PDFs wurde daneben als {path} aufbewahrt. Ist dieses PDF richtig, können Sie {path} löschen. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
             unclearVersionKept:
                 'Eine frühere Fassung dieses PDFs oder eines PDFs, dessen Name sich nur in der Groß- und Kleinschreibung unterscheidet, wurde als {path} aufbewahrt. Vergleichen Sie die Dateien, bevor Sie {path} löschen. Dieser Hinweis erscheint bei jedem Öffnen eines der beiden PDFs erneut, bis Sie ihn schließen.',
+            unverifiedVersionKept:
+                'Unter {path} befindet sich eine Datei an der Stelle, an der eine frühere Fassung dieses PDFs aufbewahrt werden sollte, aber EVB Viewer konnte nicht prüfen, ob es diese Fassung ist. Vergleichen Sie die beiden Dateien, bevor Sie etwas unternehmen. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
             browserStorageTitle: 'Browserspeicher ist nicht verfügbar',
             browserStorageDescription: '„{name}“ ist im Arbeitsspeicher geöffnet, erscheint nach dem Neuladen aber nicht wieder.',
             xfaFormUnsupportedTitle: 'XFA-Formular nicht unterstützt',

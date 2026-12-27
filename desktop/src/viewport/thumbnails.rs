@@ -562,6 +562,16 @@ impl Rail {
         self.dropping
     }
 
+    #[cfg(test)]
+    pub(super) fn set_thumb_drag_for_test(&mut self, grab: Option<f64>) {
+        self.thumb_drag = grab;
+    }
+
+    #[cfg(test)]
+    pub(super) fn thumb_drag_for_test(&self) -> Option<f64> {
+        self.thumb_drag
+    }
+
     pub(super) fn blank_rows(&self) -> usize {
         self.blank_rows
     }
@@ -586,8 +596,10 @@ impl Rail {
     fn finish_reorder(&mut self) -> Option<(usize, u32)> {
         self.drag_pointer_y = None;
         self.auto_scroll_task = None;
-        let (page, _) = self.press.take()?;
-        let slot = self.dropping.take()?;
+        let press = self.press.take();
+        let dropping = self.dropping.take();
+        let (page, _) = press?;
+        let slot = dropping?;
         self.dragged = true;
         Some((page, slot))
     }

@@ -442,6 +442,10 @@ pub(super) struct Outline {
 }
 
 impl Outline {
+    pub(super) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     /// The one row drawn as current.
     fn current_row(&self, active_paths: &BTreeSet<Path>) -> Option<Path> {
         match &self.marked {
@@ -1794,7 +1798,9 @@ impl Viewer {
         let applied = match edits.set_metadata(next) {
             Ok(true) => {
                 let new_gen = edits.generation();
-                self.commit_edits(edits, cx);
+                if !self.commit_edits(edits, cx) {
+                    return false;
+                }
                 if let Some(outline) = self.outline() {
                     match outcome.ops.first() {
                         Some(EditOp::Add { .. }) => {
@@ -3058,6 +3064,45 @@ impl Viewer {
         self.finish_rename_with(true, false, window, cx);
     }
 
+    /// Keeps an unfocused composing bookmark rename before update-restart draft proof.
+    pub(super) fn keep_unfocused_composing_rename(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keep = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|s| s.outline.rename.as_ref())
+            .is_some_and(|rename| {
+                rename.field.read(cx).is_composing()
+                    && !rename.field.focus_handle(cx).is_focused(window)
+            });
+        if keep {
+            self.keep_rename(window, cx);
+        }
+    }
+
+    /// Opens the first bookmark for renaming and returns its inline field.
+    #[cfg(test)]
+    pub(crate) fn start_bookmark_rename_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Entity<Field> {
+        self.toggle_sidebar(window, cx);
+        self.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
+        let _ = self.sync_outline();
+        self.outline().expect("outline").selection = Selection::single(Some(vec![0]));
+        self.start_rename(window, cx);
+        self.outline()
+            .and_then(|outline| outline.rename.as_ref())
+            .expect("the title is open")
+            .field
+            .clone()
+    }
+
     /// Opens the first bookmark for renaming and types over its title.
     #[cfg(test)]
     pub(crate) fn type_bookmark_title(
@@ -3067,13 +3112,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         use gpui::EntityInputHandler as _;
-        self.toggle_sidebar(window, cx);
-        self.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
-        let _ = self.sync_outline();
-        self.outline().expect("outline").selection = Selection::single(Some(vec![0]));
-        self.start_rename(window, cx);
-        let rename = self.outline().and_then(|outline| outline.rename.as_ref());
-        let field = rename.expect("the title is open").field.clone();
+        let field = self.start_bookmark_rename_for_test(window, cx);
         field.update(cx, |field, cx| {
             field.replace_text_in_range(None, title, window, cx);
         });

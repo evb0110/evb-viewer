@@ -1617,6 +1617,9 @@ fn in_front_window(
     run: fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>),
     cx: &mut App,
 ) {
+    if crate::application::update::sealed(cx) {
+        return;
+    }
     with_front_window(cx, move |cx| {
         if let Some(handle) = front(cx) {
             let _ = handle.update(cx, |workspace, window, cx| {
@@ -2209,6 +2212,9 @@ fn write_kept_note(notice: KeptOriginal, cx: &mut App) {
     let Some(profile) = profile(cx) else {
         return;
     };
+    if kept_notices::is_dismissed(&profile, &notice) {
+        return;
+    }
     let (written, noted) = oneshot::channel();
     let notes = &mut cx.global_mut::<Session>().kept_notes;
     notes.retain(|(_, noted)| !matches!(noted.peek(), Some(Ok(true))));
@@ -2307,6 +2313,9 @@ pub fn quit_anyway(cx: &mut App) {
 
 fn start_quit(allow_unpreserved: bool, cx: &mut App) {
     crate::application::update::interrupt_install(cx);
+    if crate::application::update::sealed(cx) {
+        return;
+    }
     let session = cx.global_mut::<Session>();
     if let Some(quitting) = &mut session.quitting {
         if allow_unpreserved {
@@ -2851,7 +2860,7 @@ pub fn cancel_quit(cx: &mut App) {
 /// Unsaved work that is on disk comes back with them. Only a document whose
 /// drafts could not be written asks, through the existing `prepare_close` flow.
 pub fn begin_update_restart(on_ready: impl FnOnce(bool, &mut App) + 'static, cx: &mut App) {
-    if !can_restart(cx) {
+    if !can_restart(cx) || is_changing(cx) {
         on_ready(false, cx);
         return;
     }
@@ -2906,7 +2915,7 @@ pub(crate) fn update_restart_reopen_finished(ok: bool, cx: &mut App) {
         };
         wait.snapshot.clone()
     };
-    if WorkSnapshot::capture(cx) != snapshot {
+    if WorkSnapshot::capture(cx) != snapshot || is_changing(cx) {
         if let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
             fail_restarting(restarting, cx);
         }
@@ -2947,6 +2956,10 @@ fn continue_update_restart(cx: &mut App) {
     let Some(mut restarting) = cx.global_mut::<Session>().restarting.take() else {
         return;
     };
+    if is_changing(cx) {
+        fail_restarting(restarting, cx);
+        return;
+    }
     match restart_state(cx) {
         crate::viewport::RestartState::Busy => {
             fail_restarting(restarting, cx);
@@ -3006,6 +3019,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     // Without the windows' checkpoints no answer lets the next start bring the tabs back. And nobody may be
     // there to ask about a refusal that the next start would allow again.
     if !preserved.workspace
+        || is_changing(cx)
         || cx
             .global::<crate::shell::settings::Settings>()
             .refusal_unsaved()
@@ -3066,6 +3080,31 @@ pub fn cancel_update_restart(cx: &mut App) {
         });
     }
     crate::application::update::cancel_restart(cx);
+}
+
+/// Whether any window currently has a document-changing gesture or focused IME
+/// composition under way that update preservation must wait for.
+pub(crate) fn is_changing(cx: &mut App) -> bool {
+    crate::field::any_composing(cx)
+        || (cx.has_global::<Session>()
+            && workspaces(cx).into_iter().any(|handle| {
+                handle
+                    .read(cx)
+                    .is_ok_and(|workspace| workspace.is_changing(cx))
+            }))
+}
+
+/// Focuses the handover cover across every window once an update restart enters
+/// `Rechecking` and editing is sealed.
+pub(crate) fn seal_for_update_restart(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.seal_for_update_restart(window, cx);
+        });
+    }
 }
 
 /// Drops pending update-restart answers without invoking updater cancellation

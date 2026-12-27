@@ -647,6 +647,13 @@ fn submit_external(paths: Vec<PathBuf>, cx: &mut App) {
 fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) {
     update::set_empty_start(false, cx);
     update::interrupt_install(cx);
+    if update::sealed(cx) {
+        crate::app_log::info(&format!(
+            "combine activation refused: update handoff already committed ({} file(s))",
+            paths.len()
+        ));
+        return;
+    }
     let paths = distinct(paths);
     if paths.len() > MAX_FILES {
         report_limit(paths.len(), true, cx);
@@ -680,6 +687,13 @@ fn submit_with(
     // Do not acknowledge a forwarded open only to quit before presenting it.
     update::set_empty_start(false, cx);
     update::interrupt_install(cx);
+    if update::sealed(cx) {
+        crate::app_log::info(&format!(
+            "activation refused: update handoff already committed ({} file(s))",
+            paths.len()
+        ));
+        return false;
+    }
     let workspace = cx.global_mut::<Workspace>();
     workspace.ahead.opening(&paths);
     let last = match workspace
@@ -1177,6 +1191,9 @@ pub fn run(
     let takes_over_next = crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable;
     let installed_profile = owner.as_ref().and_then(|owner| owner.installed_profile());
     let mut chosen = installed_profile.map(crate::store::installed::Chosen::find);
+    if let Some(profile) = &profile {
+        crate::store::kept_notices::begin(profile);
+    }
     // Before the first step on a file of the user, which is one of the takeover below.
     if matches!(chosen, Some(Ok(_))) {
         crate::store::Store::begin_name_locks()?;

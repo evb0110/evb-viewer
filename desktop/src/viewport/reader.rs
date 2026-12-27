@@ -674,6 +674,22 @@ impl Queue {
         deliver(batch.views, Ok(reply), None);
     }
 
+    /// Hands `result` to the views of `batch`. A failure, or a cancellation of
+    /// work a view still wants, which no withdrawal explains, rests the work
+    /// like a lost process, so it is never asked again in a tight loop. Not
+    /// for a refused preview, which its view leaves out next time.
+    fn answer(&mut self, batch: Batch, result: Result<Reply, Error>, rejected: Option<String>) {
+        if let (Work::Release(watermark), Ok(Reply::Released)) = (&batch.demand.work, &result) {
+            self.released_seq = self.released_seq.max(*watermark);
+        }
+        match &result {
+            Err(error) if (error.code != "cancelled" || batch.wanted()) && rejected.is_none() => {
+                self.lost_process(batch, error)
+            }
+            _ => deliver(batch.views, result, rejected),
+        }
+    }
+
     fn next(&mut self) -> Option<Arc<Demand>> {
         let batch = self.pending.remove(self.ready()?)?;
         let demand = batch.demand.clone();
@@ -1277,7 +1293,7 @@ fn run(
                     in_flight.clear();
                     // Re-queue still-wanted pipelined entries onto the fresh session.
                     let mut guard = queue.lock().unwrap();
-                    if error.code == "cancelled" {
+                    if error.code == "cancelled" && !front_batch.wanted() {
                         deliver(front_batch.views, result, None);
                     } else {
                         guard.lost_process(front_batch, &error);
@@ -1319,16 +1335,7 @@ fn run(
             }
             let mut guard = queue.lock().unwrap();
             let batch = guard.active.pop_front().unwrap();
-            if let (Work::Release(watermark), Ok(Reply::Released)) = (&batch.demand.work, &result) {
-                guard.released_seq = guard.released_seq.max(*watermark);
-            }
-            match &result {
-                // Without a refused preview, which its view leaves out next time.
-                Err(error) if error.code != "cancelled" && rejected.is_none() => {
-                    guard.lost_process(batch, error)
-                }
-                _ => deliver(batch.views, result, rejected),
-            }
+            guard.answer(batch, result, rejected);
         }
     }
     let _ = session.close();
@@ -2346,9 +2353,7 @@ mod tests {
 
         // Release A completes: its acknowledgement advances released_seq only to w_a.
         let completed_a = queue.active.pop_front().unwrap();
-        if let Work::Release(w) = completed_a.demand.work {
-            queue.released_seq = queue.released_seq.max(w);
-        }
+        queue.answer(completed_a, Ok(Reply::Released), None);
         assert_eq!(queue.released_seq, w_a);
 
         // If Release B had not been queued (simulate dropping its view), Tile B
@@ -2386,5 +2391,47 @@ mod tests {
             queue.needs_release(),
             "dropping the view that queued an unexecuted release must leave the reader dirty"
         );
+    }
+
+    /// The engine cancels only work nobody wants. If it cancels work a view
+    /// still wants, that work rests like after a lost process and is asked
+    /// again a few times, then its view hears of a failure: it never spins.
+    /// A view that withdrew hears "cancelled".
+    #[test]
+    fn a_cancellation_of_wanted_work_rests_and_never_spins() {
+        let cancelled = || Err(Error::new("cancelled", "interrupted"));
+        let mut queue = Queue::default();
+        let (view, replies) = interest(1);
+        queue.submit(demand_for(1, false), view);
+        for _ in &START_PAUSES {
+            queue.next().unwrap();
+            let batch = queue.active.pop_front().unwrap();
+            queue.answer(batch, cancelled(), None);
+            assert!(replies.try_recv().is_err(), "its view waits");
+            let waiting = queue.pending.front_mut().unwrap();
+            assert!(waiting.rests_until.is_some(), "it rests");
+            waiting.rests_until = None;
+        }
+        queue.next().unwrap();
+        let batch = queue.active.pop_front().unwrap();
+        queue.answer(batch, cancelled(), None);
+        assert!(queue.pending.is_empty());
+        assert!(matches!(
+            replies.try_recv().unwrap().reply,
+            Ok(Reply::Failed { error, .. }) if error.code == "process-lost"
+        ));
+
+        let (view, replies) = interest(2);
+        let sender = view.sender.clone();
+        queue.submit(demand_for(2, false), view);
+        queue.next().unwrap();
+        queue.withdraw(&sender, Some(&[]));
+        let batch = queue.active.pop_front().unwrap();
+        queue.answer(batch, cancelled(), None);
+        assert!(queue.pending.is_empty());
+        assert!(matches!(
+            replies.try_recv().unwrap().reply,
+            Ok(Reply::Failed { error, .. }) if error.code == "cancelled"
+        ));
     }
 }
