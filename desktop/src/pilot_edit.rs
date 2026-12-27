@@ -20,7 +20,7 @@ use crate::{
             Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation, Name,
             SaveOptions, SaveResult, Source,
         },
-        kept_notices::{KeptCause, KeptOriginal},
+        kept_notices::KeptOriginal,
         lease,
         publication::{Destination, Expected},
         reach,
@@ -1933,6 +1933,7 @@ impl PilotEdit {
     }
 
     /// Whether the live annotation `id` carries a locked reply in the source PDF.
+    #[cfg(test)]
     pub(crate) fn has_locked_reply_id(&self, id: &str) -> bool {
         self.get(id)
             .is_some_and(|entity| self.has_locked_reply(entity))
@@ -2559,9 +2560,14 @@ impl PilotEdit {
         Ok(())
     }
 
+    /// Whether `id` may be deleted from this history, returning the refusal reason if not.
+    pub(crate) fn check_delete(&self, id: &str) -> Result<(), Error> {
+        self.check_thread_delete(self.editable_entity(id)?)
+    }
+
     /// Deletes a live annotation as one undoable command.
     pub fn remove(&mut self, id: &str) -> Result<(), Error> {
-        self.check_thread_delete(self.editable_entity(id)?)?;
+        self.check_delete(id)?;
         Arc::make_mut(&mut self.history)
             .delete(id, now())
             .map_err(|error| Error::new("history", error))?;
@@ -4202,12 +4208,9 @@ fn publish(
             ..
         }) => {
             slot.replaced.store(false, Ordering::Relaxed);
-            if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push(KeptOriginal::new(
-                    dest,
-                    kept.clone(),
-                    KeptCause::OtherProgram,
-                ));
+            let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
+            if let Some(kept) = kept_original {
+                kept_originals.push(kept);
             }
             (
                 Outcome::Published(
@@ -4220,7 +4223,7 @@ fn publish(
                     },
                 ),
                 // The window also shows `kept_originals`, so that notice is not lost.
-                Ok(match (kept_original, acknowledgment_error) {
+                Ok(match (kept_path, acknowledgment_error) {
                     _ if lost_rights => Saved::LostRights,
                     (Some(kept), _) => Saved::KeptOriginal(kept),
                     (None, Some(_)) => Saved::Unacknowledged,
@@ -4230,18 +4233,15 @@ fn publish(
             )
         }
         Ok(SaveResult::Conflict { kept_original, .. }) => {
-            if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push(KeptOriginal::new(
-                    dest,
-                    kept.clone(),
-                    KeptCause::OtherProgram,
-                ));
+            let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
+            if let Some(kept) = kept_original {
+                kept_originals.push(kept);
             }
             (
                 unsaved(bindings),
                 Err(Error::new(
                     "conflict",
-                    match kept_original {
+                    match kept_path {
                         Some(kept) => format!(
                             "The file changed in another program; its version was kept as {}. Use Save As.",
                             kept.file_name().unwrap_or_default().to_string_lossy()

@@ -377,6 +377,47 @@ fn everything_moves_beside_what_is_there() {
 }
 
 #[test]
+fn run_reports_newest_placed_takeover_receipt() {
+    let empty = Pair::at(scratch("next-empty"));
+    fs::create_dir(&empty.profile).unwrap();
+    let mut chosen = Chosen::find_in(&empty.profile, None, &empty.state).unwrap();
+    let none = run_in(
+        &empty.next,
+        &empty.profile,
+        &mut chosen,
+        plenty,
+        &mut Recovered::default(),
+    )
+    .unwrap();
+    assert_eq!(none.takeover_receipt, None);
+
+    let pair = Pair::filled();
+    let mut chosen = Chosen::find_in(&pair.profile, None, &pair.state).unwrap();
+    let first = run_in(
+        &pair.next,
+        &pair.profile,
+        &mut chosen,
+        plenty,
+        &mut Recovered::default(),
+    )
+    .unwrap();
+    let id = pair.records()[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(first.takeover_receipt.as_deref(), Some(id.as_str()));
+    drop(chosen);
+
+    let mut chosen = Chosen::find_in(&pair.profile, None, &pair.state).unwrap();
+    let later = run_in(
+        &pair.next,
+        &pair.profile,
+        &mut chosen,
+        plenty,
+        &mut Recovered::default(),
+    )
+    .unwrap();
+    assert_eq!(later.takeover_receipt.as_deref(), Some(id.as_str()));
+}
+
+#[test]
 fn a_failure_at_any_step_leaves_the_work_with_one_owner_and_the_next_start_completes_it() {
     for step in [
         "next-file",
@@ -1029,7 +1070,12 @@ fn every_kept_copy_is_known_under_its_new_name() {
     write(&theirs.join(BOARD), b"%PDF-1.7 drawn by hand");
     for (copy, cause) in copies {
         write(&theirs.join(copy), copy.as_bytes());
-        kept_notices::remember(&pair.next, &notice(&theirs, copy, cause)).unwrap();
+        let notice = notice(&theirs, copy, cause);
+        // The first as a Save leaves it that was cut right after.
+        match cause {
+            KeptCause::FailedSave => drop(kept_notices::note(&pair.next, &notice).unwrap()),
+            _ => kept_notices::remember(&pair.next, &notice).unwrap(),
+        }
     }
     let ours = boards(&pair.profile);
     write(&ours.join(BOARD), b"%PDF-1.7 drawn by hand");
@@ -1041,7 +1087,103 @@ fn every_kept_copy_is_known_under_its_new_name() {
     assert_eq!(found.len(), 4, "{found:?}");
     assert!(found.contains(&own));
     for (copy, cause) in copies {
-        assert!(found.contains(&notice(&ours, copy, cause)), "{found:?}");
+        // `one.pdf` was written by `note` alone without a version fact, so it reports as unverified.
+        let expected = if cause == KeptCause::FailedSave {
+            KeptCause::Unverified
+        } else {
+            cause
+        };
+        assert!(found.contains(&notice(&ours, copy, expected)), "{found:?}");
+    }
+}
+
+/// The takeover is cut after the list was written, and the next one reads the same list again. Its entries can be
+/// of a build that wrote no receipts, and the list here can have the same copy without one.
+#[test]
+fn a_notice_dismissed_after_a_cut_import_does_not_come_back() {
+    for has_receipt in [false, true] {
+        for is_here_already in [false, true] {
+            for is_dismissed_between in [false, true] {
+                let pair = Pair::filled();
+                let (book, kept) = (
+                    pair.base.join("Told.pdf"),
+                    pair.base.join("Told (original).pdf"),
+                );
+                write(&book, b"%PDF-1.7 told");
+                write(&kept, b"%PDF-1.7 before");
+                let entry = json!({ kept_notices::normalize_key(&book): text(&kept) }).to_string();
+                let list = kept_notices::path(&pair.next);
+                if has_receipt {
+                    fs::remove_file(&list).unwrap();
+                    let notice = KeptOriginal::new(&book, kept.clone(), KeptCause::OtherProgram);
+                    kept_notices::remember(&pair.next, &notice).unwrap();
+                } else {
+                    write(&list, entry.as_bytes());
+                }
+                if is_here_already {
+                    write(&kept_notices::path(&pair.profile), entry.as_bytes());
+                }
+                let find = || kept_notices::find(&pair.profile, &book);
+                let dismiss = || kept_notices::forget(&pair.profile, &find()[0]).unwrap();
+
+                hooks::on("next-merged", || Err(io::ErrorKind::Interrupted.into()));
+                assert!(pair.run().is_err());
+                hooks::clear();
+                assert_eq!(find().len(), 1);
+                if is_dismissed_between {
+                    dismiss();
+                }
+                assert!(pair.run().unwrap());
+                assert_eq!(find().len(), usize::from(!is_dismissed_between));
+                if !is_dismissed_between {
+                    dismiss();
+                }
+                let case = (has_receipt, is_here_already, is_dismissed_between);
+                assert_eq!(find(), [], "{case:?}");
+            }
+        }
+    }
+}
+
+/// Dismissing a legacy imported notice suppresses only that verified version: a newer version under the same
+/// name, or an unreadable/missing file whose version cannot be established during the retry, is shown.
+#[test]
+fn a_dismissed_legacy_notice_does_not_hide_a_new_or_unverified_version() {
+    for is_unverified in [false, true] {
+        let pair = Pair::filled();
+        let (book, kept) = (
+            pair.base.join("Told.pdf"),
+            pair.base.join("Told (original).pdf"),
+        );
+        write(&book, b"%PDF-1.7 told");
+        write(&kept, b"%PDF-1.7 before");
+        let entry = json!({ kept_notices::normalize_key(&book): text(&kept) }).to_string();
+        write(&kept_notices::path(&pair.next), entry.as_bytes());
+        let find = || kept_notices::find(&pair.profile, &book);
+        let dismiss = || kept_notices::forget(&pair.profile, &find()[0]).unwrap();
+
+        hooks::on("next-merged", || Err(io::ErrorKind::Interrupted.into()));
+        assert!(pair.run().is_err());
+        hooks::clear();
+        assert_eq!(find().len(), 1);
+        dismiss();
+        assert_eq!(find(), []);
+
+        let away = pair.base.join("away.pdf");
+        if is_unverified {
+            fs::rename(&kept, &away).unwrap();
+        } else {
+            write(&kept, b"%PDF-1.7 newer");
+        }
+        assert!(pair.run().unwrap());
+        if is_unverified {
+            fs::rename(&away, &kept).unwrap();
+        }
+        assert_eq!(
+            find().len(),
+            1,
+            "is_unverified={is_unverified}: dismissed legacy notice must not suppress a new or unverified copy"
+        );
     }
 }
 

@@ -8,14 +8,14 @@
 //! in [`SegmentedControl::on_change`].
 use super::tokens::{
     self, CONTROL_HEIGHT_SM, CONTROL_ICON_SM, CONTROL_RADIUS, DROP_INDICATOR_HEIGHT,
-    OPACITY_DISABLED, SPACE_3XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM,
+    LINE_HEIGHT_TEXT, OPACITY_DISABLED, SPACE_3XL, SPACE_LG, SPACE_SM, TEXT_SIZE_BODY_SM,
 };
 use crate::shell::{settings::Settings, theme::Theme};
 use crate::ui::ControlStates as _;
 use gpui::{
     App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px, rgba, svg,
+    prelude::FluentBuilder, px, relative, rgba, svg,
 };
 use std::rc::Rc;
 
@@ -71,8 +71,10 @@ pub struct SegmentedControl<T: Clone + PartialEq + 'static> {
     selected: T,
     variant: SegmentedVariant,
     equal_widths: bool,
+    single_row: bool,
     stacked: bool,
     disabled: bool,
+    focus_handles: Option<Vec<FocusHandle>>,
     on_change: Option<ChangeHandler<T>>,
 }
 
@@ -90,8 +92,10 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
             selected,
             variant: SegmentedVariant::Group,
             equal_widths: false,
+            single_row: false,
             stacked: false,
             disabled: false,
+            focus_handles: None,
             on_change: None,
         }
     }
@@ -117,6 +121,13 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
         self
     }
 
+    /// Keeps segments on one non-wrapping row with natural label widths and crisp interior
+    /// dividers (no negative border-collapse margins, suitable for single-row toolbars).
+    pub fn single_row(mut self) -> Self {
+        self.single_row = true;
+        self
+    }
+
     /// One compact full-width row per option, as Stable's card radio group.
     pub fn stacked(mut self) -> Self {
         self.stacked = true;
@@ -125,6 +136,13 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Uses caller-owned per-segment focus handles so parent layout transitions can
+    /// focus the active segment directly without colliding across panes.
+    pub fn focus_handles(mut self, handles: Vec<FocusHandle>) -> Self {
+        self.focus_handles = Some(handles);
         self
     }
 
@@ -187,16 +205,25 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
 
         let handles: Vec<FocusHandle> = (0..self.options.len())
             .map(|ix| {
-                let key = (self.id.clone(), SharedString::from(ix.to_string()));
                 let is_tab_stop = !group_disabled && ix == selected_ix;
-                let state = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle());
-                state.read(cx).clone().tab_stop(is_tab_stop)
+                let handle = self
+                    .focus_handles
+                    .as_ref()
+                    .and_then(|supplied| supplied.get(ix))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let key = (self.id.clone(), SharedString::from(ix.to_string()));
+                        let state = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle());
+                        state.read(cx).clone()
+                    });
+                handle.tab_stop(is_tab_stop)
             })
             .collect();
 
         let equal_widths = self.equal_widths;
         let is_tabs = self.variant == SegmentedVariant::Tabs;
         let stacked = self.stacked && !is_tabs;
+        let single_row = self.single_row && !is_tabs && !stacked && !equal_widths;
         let mut row = div()
             .id(self.id.clone())
             .role(if is_tabs {
@@ -206,7 +233,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             })
             .aria_label(self.label)
             .flex()
-            .when(!equal_widths && !is_tabs, |el| el.flex_wrap())
+            .when(!equal_widths && !is_tabs && !single_row, |el| {
+                el.flex_wrap()
+            })
             .w_full()
             .min_h(px(CONTROL_HEIGHT_SM * scale))
             .overflow_hidden()
@@ -279,7 +308,14 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .when(!is_tabs && equal_widths, |el| {
                     el.flex_1().min_w_0().px(px(SPACE_LG * scale))
                 })
-                .when(!is_tabs && !equal_widths, |el| {
+                .when(single_row, |el| {
+                    el.flex_grow(1.0)
+                        .flex_shrink_0()
+                        .min_h(px((CONTROL_HEIGHT_SM * scale - 2.).max(20.)))
+                        .px(px(SPACE_3XL * scale))
+                        .when(ix > 0, |el| el.border_l_1().border_color(field_border))
+                })
+                .when(!is_tabs && !equal_widths && !single_row, |el| {
                     el.flex_grow(1.0)
                         .flex_shrink_0()
                         .min_h(px((CONTROL_HEIGHT_SM * scale - 2.).max(20.)))
@@ -296,6 +332,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .py(px(SPACE_SM * scale))
                 .text_color(fg)
                 .text_size(px(TEXT_SIZE_BODY_SM * scale))
+                .line_height(relative(LINE_HEIGHT_TEXT))
                 .font_weight(segment_label_weight(self.variant, is_selected))
                 .when(equal_widths || is_tabs, |el| {
                     el.whitespace_normal().text_center()

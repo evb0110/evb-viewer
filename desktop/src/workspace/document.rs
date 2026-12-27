@@ -152,6 +152,14 @@ pub struct SharedDocument {
     pub failed_save: Option<SaveFailure>,
     /// A failed copy still needs a decision on close, even if an explicit Save also failed.
     pub unresolved_copy: bool,
+    /// How often a reader has chosen where a copy goes, in any view.
+    copy_choices: u64,
+    /// `chooser_turns` when the Save that runs began.
+    chooser_at_save: u64,
+    /// Whether another view opened a chooser, chose a copy, or was refused while the last Save ran.
+    was_overtaken: bool,
+    /// Monotonic number of chooser, choice, Save, and refusal attempts on this document.
+    chooser_turns: u64,
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
@@ -351,6 +359,10 @@ impl SharedDocument {
             saved_without_waiting: false,
             failed_save: None,
             unresolved_copy: false,
+            copy_choices: 0,
+            chooser_at_save: 0,
+            was_overtaken: false,
+            chooser_turns: 0,
             views: 0,
             scan_views: Vec::new(),
             notes: NoteDrafts::new(),
@@ -383,17 +395,22 @@ impl SharedDocument {
         PathBuf::from(format!("document-{}/store", self.key))
     }
 
-    /// Whether a Save has run for so long that its drive may never answer. A Quit goes on without it and asks
-    /// nothing: `DuringSave` keeps the unsaved work, and the next start finds out what became of the file.
+    /// Whether a Save has run for so long that its drive may never answer. A Quit can leave it behind once
+    /// `DuringSave` keeps the complete unsaved work, and the next start finds out what became of the file.
     pub fn save_hangs(&self) -> bool {
         self.saving && self.saving_since.elapsed() >= LONG_SAVE
     }
 
-    /// Whether the unsaved work as it is now, not as an earlier `flush_drafts` found it, is on the disk beside
-    /// the Save.
+    /// Whether the complete unsaved work as it is now, not a partial draft or an earlier `flush_drafts`, is
+    /// on the disk beside the Save.
     pub fn is_kept_beside_save(&self) -> bool {
-        let wanted = self.edits.as_ref().map(|edits| self.drafting(edits));
-        self.drafts.stored == wanted
+        !self.drafts.partial
+            && self.drafts.failure.is_none()
+            && self.drafts.queued.is_none()
+            && self.edits.as_ref().is_some_and(|edits| {
+                !edits.recovering_drafts()
+                    && self.drafts.stored.as_ref() == Some(&self.drafting(edits))
+            })
             && self
                 .during_save
                 .as_ref()
@@ -419,18 +436,56 @@ impl SharedDocument {
         }
     }
 
+    /// The number of a chooser that just opened, in any view. Earlier retries lose their authority.
+    pub fn open_chooser(&mut self, cx: &mut Context<Self>) -> u64 {
+        self.chooser_turns += 1;
+        self.disarm_retry(cx);
+        self.chooser_turns
+    }
+
+    /// The current chooser number, after a choice or Save was admitted.
+    pub fn current_chooser(&self) -> u64 {
+        self.chooser_turns
+    }
+
+    /// Whether no newer chooser, choice, Save, or refusal has started since `chooser`.
+    pub fn is_newest_chooser(&self, chooser: u64) -> bool {
+        self.chooser_turns == chooser
+    }
+
+    /// The serial of a choice where a copy goes, made just now. An older one no longer publishes, and any
+    /// earlier Save failure loses its Retry authority.
+    pub fn admit_copy(&mut self, cx: &mut Context<Self>) -> u64 {
+        self.copy_choices += 1;
+        self.chooser_turns += 1;
+        self.disarm_retry(cx);
+        self.copy_choices
+    }
+
+    pub fn is_newest_copy(&self, serial: u64) -> bool {
+        self.copy_choices == serial
+    }
+
+    /// Whether the reader has gone on in another view since the Save that has just ended began. Its failure is told
+    /// by its own view then, and neither replaces what is known since nor asks for anything.
+    pub fn was_overtaken(&self) -> bool {
+        self.was_overtaken
+    }
+
     pub fn refuse_save(
         &mut self,
         kind: SaveKind,
         owner: Option<(gpui::EntityId, u64)>,
         cx: &mut Context<Self>,
     ) {
+        self.chooser_turns += 1;
         self.unresolved_copy |= matches!(kind, SaveKind::SaveAs | SaveKind::NewCopy);
         self.failed_save = Some(SaveFailure::new(kind, owner, cx));
         cx.notify();
     }
 
     pub fn clear_save_failure(&mut self, cx: &mut Context<Self>) {
+        self.chooser_turns += 1;
         self.unresolved_copy = false;
         self.failed_save = None;
         cx.notify();
@@ -900,7 +955,15 @@ impl SharedDocument {
     }
 
     /// Replaces the history after a change made in one view; every view projects it.
-    pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) {
+    pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) -> bool {
+        if crate::application::update::sealed(cx) {
+            session::log(
+                serde_json::json!({"event": "edit-held", "reason": "update-restart"}),
+                cx,
+            );
+            cx.notify();
+            return false;
+        }
         // Editing waits while a page operation runs; its result replaces the live state.
         if self.paging {
             session::log(
@@ -908,7 +971,7 @@ impl SharedDocument {
                 cx,
             );
             cx.notify();
-            return;
+            return false;
         }
         // Commit an admitted composition and its edit in one draft write.
         self.notes.remove(tab);
@@ -948,6 +1011,7 @@ impl SharedDocument {
             self.refresh_previews(cx);
         }
         cx.notify();
+        true
     }
 
     /// One shaping worker for the current shared history, not one per linked
@@ -999,6 +1063,9 @@ impl SharedDocument {
     /// including a view in another window, cannot erase a different draft.
     pub fn set_note(&mut self, tab: &str, note: Option<NoteDraft>, cx: &mut Context<Self>) {
         let note = note.filter(NoteDraft::worth_recovering);
+        if note.is_some() && crate::application::update::sealed(cx) {
+            return;
+        }
         if self.notes.get(tab) == note.as_ref() {
             return;
         }
@@ -1026,6 +1093,9 @@ impl SharedDocument {
         generation: u64,
         cx: &mut Context<Self>,
     ) -> Result<std::sync::Arc<()>, Error> {
+        if crate::application::update::sealed(cx) {
+            return Err(Error::new("busy", "updates.restartingStatus"));
+        }
         self.current(generation)?;
         if self.paging {
             return Err(Error::new(
@@ -1058,6 +1128,9 @@ impl SharedDocument {
         placed: Option<Annotation>,
         cx: &mut Context<Self>,
     ) {
+        if placed.is_some() && crate::application::update::sealed(cx) {
+            return;
+        }
         let weak = std::sync::Arc::downgrade(lease);
         let Some(index) = self
             .pictures
@@ -1103,6 +1176,9 @@ impl SharedDocument {
         author: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<PilotEdit, Error> {
+        if crate::application::update::sealed(cx) {
+            return Err(Error::new("busy", "updates.restartingStatus"));
+        }
         if self.paging {
             return Err(Error::new(
                 "busy",
@@ -1183,10 +1259,14 @@ impl SharedDocument {
         base: &std::sync::Arc<crate::ocr::review::Draft>,
         change: impl FnOnce(&mut crate::ocr::review::Draft),
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        if crate::application::update::sealed(cx) {
+            return false;
+        }
         self.review.edit_shared(page, base, change);
         self.persist_drafts(cx);
         cx.notify();
+        true
     }
 
     /// Work the crash checkpoint keeps, including drafts that a PDF Save cannot apply.
@@ -1249,7 +1329,19 @@ impl SharedDocument {
         let written = files::run_apart(cx.background_executor(), move || during.write());
         cx.spawn(async move |this, cx| {
             if written.await {
-                let _ = sender.send(true);
+                let _ = this.update(cx, |document, _| {
+                    let partial = document
+                        .drafts
+                        .queued
+                        .as_ref()
+                        .map_or(document.drafts.partial, |queued| queued.partial);
+                    let complete = !partial
+                        && !document
+                            .edits
+                            .as_ref()
+                            .is_some_and(PilotEdit::recovering_drafts);
+                    let _ = sender.send(complete);
+                });
                 return;
             }
             let _ = this.update(cx, |document, _| {
@@ -1381,12 +1473,15 @@ impl SharedDocument {
         }
         let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
         let (number, needs_writer) = during.update(edits, wanted.notes.clone());
-        self.drafts.stored = None;
+        let dropped_stored = self.drafts.stored.take().is_some();
         self.drafts.queued = Some(Queued {
             number,
             content: wanted,
             partial: !complete,
         });
+        if dropped_stored {
+            cx.notify();
+        }
         if needs_writer {
             cx.background_executor()
                 .spawn(async move { during.write() })
@@ -1496,6 +1591,9 @@ impl SharedDocument {
         if self.saving {
             return None;
         }
+        if crate::application::update::sealed(cx) {
+            return Some(Err(Error::new("restarting", "updates.restartingStatus")));
+        }
         if self.has_open_picture() {
             return Some(Err(Error::new(
                 "busy",
@@ -1573,8 +1671,12 @@ impl SharedDocument {
         if self.saving {
             self.saving_since = std::time::Instant::now();
             self.saving_intent = Some(intent.kind());
+            self.was_overtaken = false;
+            self.chooser_turns += 1;
+            self.chooser_at_save = self.chooser_turns;
             self.failed_save = None;
             let stored = self.drafts.stored.take();
+            let partial = self.drafts.partial;
             self.drafts.reset();
             self.know_scan_source(cx);
             if let (Ok(ticket), Some(edits)) = (&ticket, &self.edits) {
@@ -1583,7 +1685,7 @@ impl SharedDocument {
                 // The Save's worker writes it as soon as it has the directory.
                 let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
                 let (number, _) = during.update(edits, wanted.notes.clone());
-                if stored.as_ref() == Some(&wanted) {
+                if !partial && complete && stored.as_ref() == Some(&wanted) {
                     during.mark_stored();
                     self.drafts.stored = stored;
                 } else {
@@ -1629,10 +1731,15 @@ impl SharedDocument {
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
         let projection = edits.projection();
-        if result.is_ok() {
-            self.clear_save_failure(cx);
-        } else if let Some(kind) = intent {
-            self.refuse_save(kind, None, cx);
+        // `begin_save` took what failed before and recorded its chooser turn. Anything since overtakes it.
+        self.was_overtaken =
+            self.failed_save.is_some() || self.chooser_turns != self.chooser_at_save;
+        if !self.was_overtaken {
+            if result.is_ok() {
+                self.clear_save_failure(cx);
+            } else if let Some(kind) = intent {
+                self.refuse_save(kind, None, cx);
+            }
         }
         // A Save that wrote nothing (refused before any commit, such as `save-as` for a document with no
         // file) leaves the bytes as they were: the views keep them, and a Save As it led to still finds

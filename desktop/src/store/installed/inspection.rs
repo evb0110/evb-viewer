@@ -327,23 +327,55 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
         return Ok(());
     }
     external(destination)?;
-    external(&publication::displaced_path(destination))?;
+    let displaced = publication::displaced_path(destination);
+    if !(record.is_owed() && reach::is_known_silent(&displaced)) {
+        external(&displaced)?;
+    }
     external(&replace::journal_path(destination))?;
     replace::inspect_journal(destination)?;
     if let Some(temp) = record.temp.as_deref().map(Path::new) {
-        if temp.parent() != destination.parent()
-            || !temp
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(replace::is_sibling_temp_name)
-        {
+        if !publication::owns_temp(record, temp) {
             return Err(fsio::invalid(
                 "staging file does not belong to this publication",
             ));
         }
-        external(temp)?;
+        if record.is_owed() && !publication::owns_source(record, temp) {
+            if !reach::is_known_silent(temp)
+                && let Err(error) = external(temp)
+            {
+                log::warn!(
+                    "recovery of an earlier version is deferred because its visible name is unavailable: {error}"
+                );
+            }
+        } else if !(record.is_owed() && reach::is_known_silent(temp)) {
+            external(temp)?;
+        }
+    }
+    if let Some((from, _)) = record.kept_from() {
+        let from = Path::new(from);
+        if !publication::owns_source(record, from) {
+            return Err(fsio::invalid(
+                "kept version source does not belong to this publication",
+            ));
+        }
+        if !(record.is_owed() && reach::is_known_silent(from)) {
+            external(from)?;
+        }
     }
     Ok(())
+}
+
+fn pending_paths(manifest: &manifest::Manifest) -> impl Iterator<Item = PathBuf> + '_ {
+    manifest
+        .pending_publish
+        .iter()
+        .chain(manifest.unsettled.iter().flatten())
+        .flat_map(|record| {
+            std::iter::once(Path::new(&record.destination))
+                .chain(publication::owed_files(record).into_iter().flatten())
+        })
+        .filter(|path| path.is_absolute())
+        .map(Path::to_path_buf)
 }
 
 /// The user's files that the document in `dir` belongs to, for a look at their drives before anything
@@ -355,18 +387,38 @@ pub(super) fn destinations(dir: &Path) -> Vec<PathBuf> {
     else {
         return Vec::new();
     };
-    let pending = manifest
-        .pending_publish
-        .iter()
-        .chain(manifest.unsettled.iter().flatten())
-        .map(|record| &record.destination);
     manifest
         .destination
         .iter()
-        .chain(pending)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
+        .chain(pending_paths(&manifest))
         .collect()
+}
+
+/// The user's files whose bytes startup recovery actually needs to read for document `id`.
+/// Reads only local store records so no user drive is touched before `reach::silent_with_reads`.
+fn bytes_needed(root: &Path, id: &str) -> Vec<PathBuf> {
+    let dir = root.join(DOCUMENTS_DIR).join(id);
+    let manifest = manifest_of(&dir)
+        .map(|adopted| adopted.manifest)
+        .or_else(|_| {
+            read(&dir.join(MANIFEST_NAME))
+                .and_then(|bytes| manifest::decode_bytes(&bytes).map_err(fsio::invalid))
+        });
+    let Ok(manifest) = manifest else {
+        return Vec::new();
+    };
+    let mut needed: Vec<PathBuf> = pending_paths(&manifest).collect();
+    let has_local_copy = manifest.current.is_some() || taken_copy(&dir, &manifest).is_some();
+    let needs_protection = manifest.pages_missing() && signed::read(root, id).is_none();
+    if (!has_local_copy || needs_protection)
+        && let Some(destination) = manifest.destination.as_deref().map(PathBuf::from)
+        && destination.is_absolute()
+    {
+        needed.push(destination);
+    }
+    needed
 }
 
 /// The whole copy of the opened bytes that a takeover left without its commit. The next one uses it, so the
@@ -522,7 +574,8 @@ pub(super) fn inspect(root: &Path) -> Checked {
         .iter()
         .filter_map(|name| window(&root.join(WORKSPACES_DIR).join(name)).ok())
         .flat_map(|(stored, _)| stored.sources());
-    reach::silent(files.values().flatten().cloned().chain(shown));
+    let read_bytes = candidates.iter().flat_map(|id| bytes_needed(root, id));
+    reach::silent_with_reads(files.values().flatten().cloned().chain(shown), read_bytes);
     let mut ids = BTreeSet::new();
     for id in candidates {
         let dir = documents.join(&id);

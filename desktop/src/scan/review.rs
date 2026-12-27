@@ -746,6 +746,9 @@ impl OcrOffer {
 #[derive(Default)]
 pub struct Review {
     pub options: Options,
+    /// Monotonic counter bumped whenever choices, detection records, detection end state, or
+    /// size warnings change so top-row UI summaries stay O(1) across repeated frames.
+    revision: u64,
     undo: Vec<EditDelta>,
     redo: Vec<EditDelta>,
     /// The last finished detection. Read it through `current`.
@@ -767,6 +770,9 @@ pub struct Review {
     /// A cleanup run waiting for detection to finish before starting (PR-S04).
     pub queued_run: Option<QueuedRun>,
     pub ran: Option<RunEnd>,
+    /// Monotonic counter identifying each recorded `ran` outcome so a stale Dismiss cannot
+    /// clear a newer failure.
+    ran_serial: u64,
     /// Document generation that `matched_size_reviews` and `size_warnings` were built for.
     size_review_generation: u64,
     /// Settled matched-size reviews from detection and base previews, keyed by signature.
@@ -880,6 +886,7 @@ impl Review {
             self.undo.remove(0);
         }
         self.redo.clear();
+        self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
         true
     }
@@ -908,6 +915,7 @@ impl Review {
         }
         self.note_prefs_change(&before);
         self.invalidate_processed();
+        self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
         true
     }
@@ -926,6 +934,7 @@ impl Review {
         }
         self.note_prefs_change(&before);
         self.invalidate_processed();
+        self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
         true
     }
@@ -977,6 +986,7 @@ impl Review {
         self.invalidate_processed();
         self.matched_size_reviews.clear();
         self.acknowledged_size_keys.clear();
+        self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
         carried
     }
@@ -1059,6 +1069,7 @@ impl Review {
         for delta in self.undo.iter_mut().chain(&mut self.redo) {
             delta.rebase_on_loaded(base, &loaded, gone);
         }
+        self.revision = self.revision.wrapping_add(1);
         self.rebuild_size_warnings();
     }
 
@@ -1124,12 +1135,34 @@ impl Review {
                 .is_some_and(|d| d.basis.generation == generation && d.detection == signature)
     }
 
+    /// Monotonic revision of choices, detection records/end state, and size warnings.
+    pub fn state_revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Identity of the currently stored detection records, or `0` when none are stored.
+    pub fn records_ptr(&self) -> usize {
+        self.records
+            .as_ref()
+            .map_or(0, |records| Arc::as_ptr(records) as usize)
+    }
+
+    /// Identity of the active size-warning projection for `generation`, or `0` when stale.
+    pub fn size_warnings_ptr(&self, generation: u64) -> usize {
+        if self.size_review_generation == generation {
+            Arc::as_ptr(&self.size_warnings) as usize
+        } else {
+            0
+        }
+    }
+
     /// Starts tracking a detection of `basis` for the target choices; a running one is stopped.
     pub fn begin(&mut self, basis: Basis, total: u32) -> &Detecting {
         self.stop();
         self.expire_queued_run(basis.generation);
         self.serial += 1;
         self.ended = None;
+        self.revision = self.revision.wrapping_add(1);
         self.plan_checking(0, total);
         let detection = self
             .detection_options(basis.generation)
@@ -1198,9 +1231,13 @@ impl Review {
                     self.insert_matched_size_review(records.basis.generation, signature, review);
                 }
                 self.records = Some(Arc::new(records));
+                self.revision = self.revision.wrapping_add(1);
                 self.rebuild_size_warnings();
             }
-            Err(ended) => self.ended = Some((detecting.basis, detecting.detection, ended)),
+            Err(ended) => {
+                self.ended = Some((detecting.basis, detecting.detection, ended));
+                self.revision = self.revision.wrapping_add(1);
+            }
         }
         true
     }
@@ -1231,32 +1268,34 @@ impl Review {
         }
     }
 
-    fn rebuild_size_warnings(&mut self) {
-        if !self.options.match_page_size {
-            self.size_warnings = Arc::new(SizeWarnings::default());
-            return;
-        }
-        let sig = matched_size_signature(&self.options);
-        let review = if let Some(index) = self
-            .matched_size_reviews
-            .iter()
-            .position(|(s, _)| *s == sig)
-        {
-            // Undo can bring back a cached measurement. Keep the last one shown at the end.
-            self.matched_size_reviews[index..].rotate_left(1);
-            self.matched_size_reviews.last().map(|(_, review)| review)
+    fn rebuild_size_warnings(&mut self) -> bool {
+        let next = if !self.options.match_page_size {
+            SizeWarnings::default()
         } else {
-            None
+            let sig = matched_size_signature(&self.options);
+            let review = if let Some(index) = self
+                .matched_size_reviews
+                .iter()
+                .position(|(s, _)| *s == sig)
+            {
+                // Undo can bring back a cached measurement. Keep the last one shown at the end.
+                self.matched_size_reviews[index..].rotate_left(1);
+                self.matched_size_reviews.last().map(|(_, review)| review)
+            } else {
+                None
+            };
+            SizeWarnings::build(review, &self.options, &self.acknowledged_size_keys)
         };
-        self.size_warnings = Arc::new(SizeWarnings::build(
-            review,
-            &self.options,
-            &self.acknowledged_size_keys,
-        ));
+        if next == *self.size_warnings {
+            return false;
+        }
+        self.size_warnings = Arc::new(next);
+        self.revision = self.revision.wrapping_add(1);
+        true
     }
 
     /// Records a settled matched-size review from a fresh base preview for `generation` and
-    /// `signature`, refreshing the shared warning projection once.
+    /// `signature`, refreshing the shared warning projection only when the measurement changed.
     pub fn record_matched_size_review(
         &mut self,
         generation: u64,
@@ -1266,9 +1305,37 @@ impl Review {
         if !review.settled {
             return false;
         }
+        if self.size_review_generation == generation
+            && self
+                .matched_size_reviews
+                .iter()
+                .any(|(sig, existing)| *sig == signature && *existing == review)
+        {
+            return false;
+        }
+        let gen_changed = self.size_review_generation != generation;
         self.insert_matched_size_review(generation, signature, review);
-        self.rebuild_size_warnings();
+        let warnings_changed = self.rebuild_size_warnings();
+        if gen_changed && !warnings_changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
         true
+    }
+
+    /// Whether `generation` has a settled matched-size review matching the current options.
+    pub fn has_settled_matched_size(&self, generation: u64) -> bool {
+        self.options.match_page_size
+            && self.size_review_generation == generation
+            && self
+                .size_warnings
+                .review
+                .as_ref()
+                .is_some_and(|review| review.settled)
+    }
+
+    /// Borrowed size warnings for `generation` without allocating when stale.
+    pub fn size_warnings_ref(&self, generation: u64) -> Option<&SizeWarnings> {
+        (self.size_review_generation == generation).then_some(self.size_warnings.as_ref())
     }
 
     /// Only the dimensions in Settings keep the last measurement while a crop is measured.
@@ -1330,6 +1397,31 @@ impl Review {
         self.queued_run.take().is_some()
     }
 
+    /// Records a cleanup outcome with a fresh identity serial.
+    pub fn set_ran(&mut self, end: RunEnd) {
+        self.ran = Some(end);
+        self.ran_serial = self.ran_serial.wrapping_add(1);
+    }
+
+    /// Returns `(serial, key, detail)` if the recorded cleanup outcome is a failure.
+    pub fn ran_failure(&self) -> Option<(u64, &'static str, Option<&str>)> {
+        match &self.ran {
+            Some(RunEnd::Failed(key, detail)) => Some((self.ran_serial, *key, detail.as_deref())),
+            _ => None,
+        }
+    }
+
+    /// Dismisses the recorded run failure only when it still matches `(serial, key)`.
+    pub fn dismiss_failed_run(&mut self, serial: u64, key: &'static str) -> bool {
+        if self.ran_serial == serial && matches!(self.ran, Some(RunEnd::Failed(k, _)) if k == key) {
+            self.ran = None;
+            self.ran_serial = self.ran_serial.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Drops a queued cleanup whose admitted bytes were superseded by a newer generation,
     /// releasing its read lease immediately and recording the changed-source refusal.
     pub fn expire_queued_run(&mut self, generation: u64) -> bool {
@@ -1339,7 +1431,7 @@ impl Review {
             .is_some_and(|queued| queued.basis.generation != generation)
         {
             self.queued_run = None;
-            self.ran = Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None));
+            self.set_ran(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None));
             return true;
         }
         false
@@ -1488,7 +1580,7 @@ impl Review {
         } else {
             self.processed_pages.clear();
         }
-        self.ran = Some(end);
+        self.set_ran(end);
         true
     }
 
@@ -1532,6 +1624,7 @@ impl Review {
         if self.detecting.as_ref().is_some_and(|d| d.stop.stopped()) {
             self.detecting = None;
         }
+        self.revision = self.revision.wrapping_add(1);
     }
 }
 
@@ -2682,5 +2775,52 @@ mod tests {
                 assert_eq!(review.options, end, "seed {seed}, redone");
             }
         }
+    }
+
+    #[test]
+    fn unchanged_matched_size_review_does_not_bump_revision() {
+        let mut review = Review::default();
+        let sig = matched_size_signature(&review.options);
+        let measured = MatchedSizeReview {
+            settled: true,
+            target_width_points: Some(420.0),
+            target_height_points: Some(595.0),
+            ..Default::default()
+        };
+
+        assert!(!review.has_settled_matched_size(1));
+        assert!(review.record_matched_size_review(1, sig.clone(), measured.clone()));
+        assert!(review.has_settled_matched_size(1));
+        let rev_after_first = review.state_revision();
+        let ptr_after_first = review.size_warnings_ptr(1);
+
+        // Recording the exact same settled measurement again (e.g., on every base preview while
+        // paging through a book) must be a no-op with zero revision or Arc churn.
+        assert!(!review.record_matched_size_review(1, sig.clone(), measured.clone()));
+        assert_eq!(review.state_revision(), rev_after_first);
+        assert_eq!(review.size_warnings_ptr(1), ptr_after_first);
+
+        // A genuinely changed measurement bumps revision and refreshes the warnings pointer.
+        let changed = MatchedSizeReview {
+            target_width_points: Some(430.0),
+            ..measured
+        };
+        assert!(review.record_matched_size_review(1, sig, changed));
+        assert_ne!(review.state_revision(), rev_after_first);
+        assert_ne!(review.size_warnings_ptr(1), ptr_after_first);
+
+        // Unsettled reviews are ignored and never claim settlement.
+        let unsettled = MatchedSizeReview {
+            settled: false,
+            target_width_points: Some(440.0),
+            ..Default::default()
+        };
+        let rev_before_unsettled = review.state_revision();
+        assert!(!review.record_matched_size_review(
+            1,
+            matched_size_signature(&review.options),
+            unsettled
+        ));
+        assert_eq!(review.state_revision(), rev_before_unsettled);
     }
 }

@@ -32,7 +32,11 @@ pub struct MergeWindowInto {
 pub fn install(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| session::quit(cx));
     cx.on_action(|action: &OpenRecent, cx| session::open_recent(action.path.clone(), cx));
-    cx.on_action(|_: &RemoveUnavailableRecent, cx| session::remove_gone_recent(cx));
+    cx.on_action(|_: &RemoveUnavailableRecent, cx| {
+        if !update::sealed(cx) {
+            session::remove_gone_recent(cx);
+        }
+    });
 }
 
 /// Builds the full menu context from the active workspace window, recent files

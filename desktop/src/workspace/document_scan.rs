@@ -176,6 +176,9 @@ impl SharedDocument {
         shown_revision: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
+        if crate::application::update::sealed(cx) {
+            return Err("updates.restartingStatus");
+        }
         if self.scan.run.is_some() || self.scan.has_queued_run() {
             return Err("scanCleanup.errors.alreadyRunning");
         }
@@ -541,7 +544,7 @@ impl SharedDocument {
             session::log(json!({"event": "scan-run-stop-requested"}), cx);
             cx.notify();
         } else if self.scan.cancel_queued_run() {
-            self.scan.ran = Some(RunEnd::Stopped);
+            self.scan.set_ran(RunEnd::Stopped);
             self.scan_progress.clear();
             session::log(
                 json!({"event": "scan-run-stop-requested", "queued": true}),
@@ -697,7 +700,8 @@ impl SharedDocument {
         );
         if settled && let Some(queued) = self.scan.queued_run.take() {
             if queued.basis.generation != self.generation {
-                self.scan.ran = Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None));
+                self.scan
+                    .set_ran(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None));
             } else {
                 match outcome_kind {
                     DetectionOutcome::Ready => {
@@ -740,14 +744,15 @@ impl SharedDocument {
                             Ok(())
                         })();
                         if let Err(key) = launched {
-                            self.scan.ran = Some(RunEnd::Failed(key, None));
+                            self.scan.set_ran(RunEnd::Failed(key, None));
                         }
                     }
                     DetectionOutcome::Stopped => {
-                        self.scan.ran = Some(RunEnd::Stopped);
+                        self.scan.set_ran(RunEnd::Stopped);
                     }
                     DetectionOutcome::Failed => {
-                        self.scan.ran = Some(RunEnd::Failed("scanCleanup.detectAll.failed", None));
+                        self.scan
+                            .set_ran(RunEnd::Failed("scanCleanup.detectAll.failed", None));
                     }
                 }
             }
@@ -1582,7 +1587,10 @@ impl SharedDocument {
         pages: u32,
         edit: impl FnOnce(&mut crate::scan::settings::Options),
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        if crate::application::update::sealed(cx) {
+            return false;
+        }
         let held = self.scan_geometry_held(cx);
         let edited = self.scan.edit(|options| {
             let mut next = options.clone();
@@ -1596,9 +1604,13 @@ impl SharedDocument {
             self.save_scan(cx);
             cx.notify();
         }
+        edited
     }
 
-    pub fn step_scan(&mut self, pages: u32, redo: bool, cx: &mut Context<Self>) {
+    pub fn step_scan(&mut self, pages: u32, redo: bool, cx: &mut Context<Self>) -> bool {
+        if crate::application::update::sealed(cx) {
+            return false;
+        }
         let stepped = if redo {
             self.scan.redo()
         } else {
@@ -1609,6 +1621,7 @@ impl SharedDocument {
             self.save_scan(cx);
             cx.notify();
         }
+        stepped
     }
 }
 

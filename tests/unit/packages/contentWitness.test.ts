@@ -115,6 +115,36 @@ describe.each(['node', 'subtle', 'pure-js'] as const)('content-v2 on %s SHA-256'
         await hasher.update(bytes.subarray(offset));
         expect(await hasher.finish()).toBe(reference(bytes));
     });
+
+    it('resumes from a 64 KiB prefix checkpoint with byte-identical output across appends', async () => {
+        const base = bytesOf(BLOCK * 3 + 19);
+        const append1 = bytesOf(512);
+        const append2 = bytesOf(BLOCK + 37);
+        const combined1 = new Uint8Array(base.byteLength + append1.byteLength);
+        combined1.set(base, 0);
+        combined1.set(append1, base.byteLength);
+        const combined2 = new Uint8Array(combined1.byteLength + append2.byteLength);
+        combined2.set(combined1, 0);
+        combined2.set(append2, combined1.byteLength);
+
+        useBackend(backend);
+        const first = createContentHasher();
+        await first.update(base);
+        expect(await first.finish()).toBe(reference(base));
+        const cp1 = first.checkpoint();
+        expect(cp1?.offset).toBe(BLOCK * 3);
+
+        const second = createContentHasher(cp1!);
+        await second.update(combined1.subarray(cp1!.offset));
+        expect(await second.finish()).toBe(reference(combined1));
+        const cp2 = second.checkpoint();
+        expect(cp2?.offset).toBe(BLOCK * 3);
+
+        const third = createContentHasher(cp2!);
+        await third.update(combined2.subarray(cp2!.offset));
+        expect(await third.finish()).toBe(reference(combined2));
+        expect(third.checkpoint()?.offset).toBe(BLOCK * 4);
+    });
 });
 
 describe('content-v2 hashing that fails', () => {

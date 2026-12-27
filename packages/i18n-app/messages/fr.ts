@@ -38,20 +38,36 @@ export default {
             changedOn: '{name} : oui',
             changedOff: '{name} : non',
             tabs: {
-                document: 'Document',
+                document: 'Toutes les pages',
                 page: 'Page {page}',
                 pages: '{count} pages',
             },
             scope: {
                 pageCustomized: 'Cette page comporte des réglages personnalisés',
             },
-            applyThisPageTo: 'Copier les réglages de cette page vers…',
+            applyThisPageTo: 'Utiliser ces réglages pour',
             rotation: 'Rotation',
             rotationDegrees: '{value}°',
             mixed: '— Mixte',
             override: 'Réglage propre',
             resetToDocument: 'Réinitialiser selon le document',
             manualSplit: 'Ligne de séparation',
+            divider: 'Séparateur',
+            movedByHand: 'Déplacé à la main',
+            findAutomatically: 'Trouver automatiquement',
+            changedHere: 'Modifié ici : {changes}',
+            changedFields: {
+                output: 'sortie',
+                layout: 'mise en page',
+                rotation: 'rotation',
+                margins: 'marges',
+                divider: 'séparateur',
+                crop: 'recadrage',
+                zones: 'zones',
+                deskew: 'angle',
+                placement: 'placement',
+                excluded: 'exclue',
+            },
             contentBox: 'Zone de contenu',
             automatic: 'Automatique',
             manual: 'Manuel',
@@ -71,7 +87,7 @@ export default {
             applyScopes: {
                 menuLabel: 'Copier vers',
                 allPages: 'Toutes les pages',
-                fromHere: 'À partir de cette page',
+                fromHere: 'Pages à partir d’ici',
                 selectedPages: 'Pages sélectionnées',
                 everyOther: 'Une page sur deux',
             },
@@ -247,6 +263,11 @@ export default {
             },
             outputModeFollowDocument: 'Suivre le document',
             outputModeFollowDocumentWithMode: 'Suivre le document · {mode}',
+            changed: 'Modifiée',
+            sameAsAllPages: 'Comme toutes les pages',
+            outputChosenForPage: '« {mode} » a été choisi pour cette page.',
+            outputAllPagesUse: 'Toutes les pages utilisent « {mode} ».',
+            outputForThisPage: '« {mode} » pour cette page',
             processed: 'Traité',
             processing: 'Traitement de la page {page}',
             sourceLoading: 'Chargement des pages sources…',
@@ -420,6 +441,7 @@ export default {
         imageOnly: 'Les pages sont reconstruites en images.',
         details: 'Détails',
         cleanUp: 'Nettoyer',
+        stop: 'Arrêter',
         cleanUpPage: 'Nettoyer la page {page}',
         cleanUpPages: 'Nettoyer {count} pages',
         cleanUpAll: plural({
@@ -432,7 +454,7 @@ export default {
         }),
         start: {
             copy: 'Crée une copie nettoyée. L’original reste inchangé.',
-            checking: 'Vérification des pages : {done} sur {total}. Vous pouvez déjà commencer.',
+            checking: 'Vérification des pages : {done} sur {total}',
             step: 'Vérification des pages',
             ready: 'Prêt. Lancez le nettoyage ou ajustez d’abord une page.',
             worthALook: plural({
@@ -440,8 +462,7 @@ export default {
                 other: '{count} pages méritent un coup d’œil',
             }),
         },
-        estimateExact: 'Pages sources : {input} → pages de sortie : {output}',
-        estimateAbout: 'Pages sources : {input} → pages de sortie : environ {output}',
+        estimateExact: '{input} scans deviennent {output} pages',
         detectAll: {
             action: 'Vérifier toutes les pages',
             cancelDetection: 'Arrêter la vérification des pages — les pages déjà vérifiées conservent leur résultat',
@@ -1472,6 +1493,10 @@ export default {
         complete: 'OCR terminé. La recherche dans le PDF est maintenant possible.',
         partialComplete: 'OCR terminé avec des avertissements',
         existingTextKept: 'Pages ayant conservé leur texte existant : {count}',
+        noTextPagesOne: 'Aucun texte trouvé sur la page {page}.',
+        noTextPagesMany: 'Aucun texte trouvé sur {count} pages : {pages}.',
+        noTextPagesMore: 'Aucun texte trouvé sur {count} pages : {pages} et {more} autres.',
+        noTextPagesCount: 'Pages sans texte reconnu : {count}',
         noPagesToProcess: 'Aucune page ne nécessitait d’OCR',
         exportDocx: 'Exporter un document Word',
         start: 'Lancer l’OCR',
@@ -2357,6 +2382,7 @@ export default {
         saveOriginal: 'Enregistrer dans {name}',
         saveChanges: 'Enregistrer les modifications',
         savingChanges: 'Enregistrement en cours',
+        checkingOriginalFile: 'Vérification du fichier d’origine…',
         fileSizeUnknown: 'Taille : -',
         fileSizeValue: 'Taille : {size}',
         zoomValue: 'Zoom : {zoom} %',
@@ -2866,6 +2892,8 @@ export default {
                 'Une version antérieure de ce PDF a été conservée à côté sous le nom {path}. Si ce PDF est le bon, vous pouvez supprimer {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
             unclearVersionKept:
                 'Une version antérieure de ce PDF, ou d’un autre dont le nom ne diffère que par les majuscules, a été conservée sous le nom {path}. Comparez les fichiers avant de supprimer {path}. Cet avis revient à chaque ouverture de l’un des deux PDF jusqu’à ce que vous le fermiez.',
+            unverifiedVersionKept:
+                'Un fichier se trouve à l’emplacement {path}, où une version antérieure de ce PDF devait être conservée, mais EVB Viewer n’a pas pu vérifier qu’il s’agit bien de cette version. Comparez les deux fichiers avant d’agir. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
             browserStorageTitle: 'Le stockage du navegador est indisponible',
             browserStorageDescription: '« {name} » est ouvert en mémoire, mais ne réapparaîtra pas après rechargement.',
             xfaFormUnsupportedTitle: 'Formulaire XFA non pris en charge',
@@ -2915,9 +2943,13 @@ export default {
             fileReadOnly:
                 'Ce PDF est en lecture seule ou verrouillé, EVB Viewer n’a donc pas pu l’enregistrer. Retirez au fichier l’attribut lecture seule ou le verrouillage et enregistrez de nouveau, ou choisissez « Enregistrer sous » pour enregistrer vos modifications dans un nouveau fichier.',
             takesLong:
-                'L’enregistrement de {fileName} prend du temps. Son lecteur ne répond peut-être pas. En attendant, cet onglet ne peut rien enregistrer, même sous un autre nom. Pour continuer, quittez l’application et relancez-la : vos modifications sont conservées sur cet ordinateur et reviendront.',
+                'L’enregistrement de {fileName} prend plus de temps que prévu. Vos modifications ne sont pas encore protégées sur cet ordinateur et l’application continue d’essayer.',
+            takesLongKept:
+                'L’enregistrement de {fileName} prend plus de temps que prévu. En attendant, cet onglet ne peut rien enregistrer, même sous un autre nom. Vos modifications sont conservées sur cet ordinateur : vous pouvez quitter l’application et la relancer, et elles reviendront.',
             driveSilent:
                 'Le lecteur de ce fichier ne répond pas ; rien n’a été écrit. Vos modifications sont toujours ouvertes. Réessayez lorsqu’il répondra, ou utilisez « Enregistrer sous » sur un autre disque.',
+            choiceTimedOut:
+                'La vérification n’a pas pu se terminer à temps ; rien n’a été écrit. Vos modifications sont toujours ouvertes. Réessayez ou utilisez « Enregistrer sous » sur un autre disque.',
             fileBusy:
                 'Le fichier est utilisé par un autre programme, il n’a donc pas pu être écrit. Fermez ce programme et réessayez, ou choisissez « Enregistrer sous » pour enregistrer vos modifications ailleurs.',
             diskFull: 'Le disque est plein. Libérez de l’espace ou utilisez « Enregistrer sous » sur un autre disque.',
@@ -3437,6 +3469,7 @@ export default {
         completeTitle: 'Votre travail dans EVB Viewer Next se trouve maintenant dans EVB Viewer.',
         completeDescription: 'Vous pouvez supprimer EVB Viewer Next.',
         checkPersonalFiles: 'Avant de la supprimer, vérifiez si l’application contient des fichiers personnels.',
+        chooseDefaultBeforeRemoving: 'Avant de la supprimer, choisissez EVB Viewer pour les fichiers PDF dans Paramètres > Général.',
         checkFolder:
             'Le dossier {path} contient des éléments étrangers à l’application. Déplacez vos fichiers ailleurs avant de désinstaller EVB Viewer Next.',
         unreadable:

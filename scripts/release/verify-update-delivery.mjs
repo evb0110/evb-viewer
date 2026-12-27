@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
 import { DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL } from '../../packages/contracts/updateMirrorDefaults.mjs';
-import { builtDesktopApp, readDesktopFeed } from './desktopReleaseFiles.mjs';
+import { builtDesktopApp, readDesktopFeed, shippedUpdaterLimits } from './desktopReleaseFiles.mjs';
 import { MIRROR_EXCLUDED_ASSETS } from './publish-release-mirror.mjs';
 import { isReleaseTagForChannel } from './releaseTag.mjs';
 
@@ -21,8 +21,8 @@ const SOURCES = {
     website: 'https://evb-viewer.com/api/releases/latest',
 };
 const ATTEMPTS = 4;
-/** Electron 0.1.637 refuses a longer answer (`fetchLatestReleaseMetadataVersion.ts`). */
-const WEBSITE_ANSWER_LIMIT = 16 * 1024;
+/** Electron 0.1.637 refuses a longer answer (`fetchLatestReleaseMetadataVersion.ts`); 0.2.0 reads up to 64 KiB. */
+const WEBSITE_ANSWER_LIMIT = Math.min(16 * 1024, shippedUpdaterLimits.landingBytes);
 // 404 too: GitHub needs a moment before it serves the files of a new release.
 const TRANSIENT = new Set([404, 429, 500, 502, 503, 504]);
 

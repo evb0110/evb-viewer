@@ -65,7 +65,7 @@ pub struct OfferContext {
 
 /// Persisted policy state projected from `settings.json` (`suppressDefaultViewerPrompt` and
 /// `defaultViewerPrompt`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PromptPolicyState {
     pub suppressed: bool,
     pub prompt: DefaultViewerPromptState,
@@ -81,6 +81,22 @@ impl PromptPolicyState {
         } else {
             false
         }
+    }
+
+    /// Records one interactive start and re-arms the offer once for a new placed takeover receipt.
+    pub fn prepare_start(&mut self, takeover_receipt: Option<&str>) -> bool {
+        let mut changed = self.record_start();
+        if let Some(id) = takeover_receipt
+            && self.prompt.takeover_receipt.as_deref() != Some(id)
+        {
+            self.suppressed = false;
+            self.prompt.starts = self.prompt.starts.max(MIN_STARTS_FOR_OFFER);
+            self.prompt.dismissals = MAX_DISMISSALS_BEFORE_STOP - 1;
+            self.prompt.last_dismissed_at_ms = None;
+            self.prompt.takeover_receipt = Some(id.to_owned());
+            changed = true;
+        }
+        changed
     }
 
     /// Pure rule deciding whether the default-app offer toast may be shown right now.
@@ -188,23 +204,37 @@ fn policy_from_settings(cx: &App) -> (PromptPolicyState, bool) {
     (
         PromptPolicyState {
             suppressed: settings.active.suppress_default_viewer_prompt,
-            prompt: settings.active.default_viewer_prompt,
+            prompt: settings.active.default_viewer_prompt.clone(),
         },
         settings.can_persist(),
     )
 }
 
+fn persist_policy(prev: &PromptPolicyState, next: PromptPolicyState, cx: &mut App) {
+    if next != *prev {
+        Settings::set_preference(
+            PreferenceEdit::DefaultViewerPrompt(next.prompt, next.suppressed),
+            cx,
+        );
+    }
+}
+
+fn sync_start_policy(takeover_receipt: Option<&str>, cx: &mut App) {
+    let (mut policy, writable) = policy_from_settings(cx);
+    let prev = policy.clone();
+    if writable && policy.prepare_start(takeover_receipt) {
+        persist_policy(&prev, policy, cx);
+    }
+}
+
 /// Installs the global default-app owner once during application startup.
 /// Never blocks the first window: OS queries and macOS copy cleanup run off the UI thread.
-pub fn install(interactive: bool, cx: &mut App) {
+pub fn install(interactive: bool, takeover_receipt: Option<&str>, cx: &mut App) {
     cx.set_global(DefaultApp::new(interactive));
     if !interactive {
         return;
     }
-    let (mut policy, writable) = policy_from_settings(cx);
-    if writable && policy.record_start() {
-        Settings::set_preference(PreferenceEdit::DefaultViewerPrompt(policy.prompt), cx);
-    }
+    sync_start_policy(takeover_receipt, cx);
     refresh_status(cx);
     #[cfg(target_os = "macos")]
     spawn_macos_unregister_other_copies(cx);
@@ -362,19 +392,10 @@ pub fn maybe_show_offer(cx: &mut App) {
 /// Records the user's answer from the offer toast and runs `make_default` when chosen.
 pub fn answer_offer(answer: OfferAnswer, cx: &mut App) {
     let (mut policy, writable) = policy_from_settings(cx);
-    let prev_suppressed = policy.suppressed;
-    let prev_prompt = policy.prompt;
+    let prev = policy.clone();
     policy.apply_answer(answer, now_epoch_ms());
     if writable {
-        if policy.prompt != prev_prompt {
-            Settings::set_preference(PreferenceEdit::DefaultViewerPrompt(policy.prompt), cx);
-        }
-        if policy.suppressed != prev_suppressed {
-            Settings::set_preference(
-                PreferenceEdit::SuppressDefaultViewerPrompt(policy.suppressed),
-                cx,
-            );
-        }
+        persist_policy(&prev, policy, cx);
     }
     if answer == OfferAnswer::SetAsDefault {
         request_make_default(cx);
@@ -525,6 +546,12 @@ pub(crate) fn install_for_test(interactive: bool, status: Status, cx: &mut App) 
 }
 
 #[cfg(test)]
+pub(crate) fn refresh_requests_for_test(cx: &App) -> usize {
+    cx.try_global::<DefaultApp>()
+        .map_or(0, |state| state.refresh_requests_for_test)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -600,6 +627,7 @@ mod tests {
                 starts: 2,
                 dismissals: 0,
                 last_dismissed_at_ms: None,
+                takeover_receipt: None,
             },
         };
 
@@ -643,6 +671,7 @@ mod tests {
                     starts: 2,
                     dismissals: 0,
                     last_dismissed_at_ms: None,
+                    takeover_receipt: None,
                 },
             };
             assert!(policy.should_offer(base_ctx(t0)));
@@ -695,6 +724,111 @@ mod tests {
         assert!(!policy.should_offer(base_ctx(1_760_000_000_000)));
         assert!(policy.record_start());
         assert!(policy.should_offer(base_ctx(1_760_000_000_000)));
+    }
+
+    #[test]
+    fn takeover_receipt_rearms_offer_once() {
+        let t0 = 1_760_000_000_000i64;
+        let mut cases = [PromptPolicyState::default(), PromptPolicyState::default()];
+        cases[0].apply_answer(OfferAnswer::DontAskAgain, t0);
+        cases[1].prompt.starts = MIN_STARTS_FOR_OFFER;
+        cases[1].apply_answer(OfferAnswer::NotNow, t0);
+        let later = base_ctx(t0 + DISMISS_COOLDOWN_MS);
+        for mut p in cases {
+            assert!(!p.should_offer(base_ctx(t0)) && p.prepare_start(Some("r1")));
+            assert!(p.should_offer(base_ctx(t0)));
+            assert!(!p.should_offer(OfferContext {
+                status: Status::Default,
+                ..base_ctx(t0)
+            }));
+            p.apply_answer(OfferAnswer::NotNow, t0);
+            assert!(p.suppressed && !p.prepare_start(Some("r1")) && !p.should_offer(later));
+            assert!(p.prepare_start(Some("r2")) && p.should_offer(later));
+        }
+    }
+
+    #[gpui::test]
+    fn takeover_rearm_and_answer_persist_in_one_atomic_write(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::{Forced, testing as drill};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let seed = serde_json::json!({
+            "version": 2,
+            "suppressDefaultViewerPrompt": true,
+            "defaultViewerPrompt": {
+                "starts": 2,
+                "dismissals": 3,
+                "lastDismissedAtMs": 1_760_000_000_000i64,
+            }
+        });
+        std::fs::write(
+            dir.path().join("settings.json"),
+            serde_json::to_vec(&seed).unwrap(),
+        )
+        .unwrap();
+
+        // Stop before the first durable write: neither receipt nor re-arming lands on disk.
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        drill::on("manifest-temp-written", || {
+            Err(std::io::Error::other(Forced))
+        });
+        cx.update(|cx| sync_start_policy(Some("r1"), cx));
+        cx.run_until_parked();
+        drill::clear();
+        let before = Settings::load(Some(dir.path())).active;
+        assert!(before.suppress_default_viewer_prompt);
+        assert_eq!(before.default_viewer_prompt.takeover_receipt, None);
+
+        // Stop right after the first durable write: receipt and re-armed state land together.
+        let writes = Arc::new(AtomicUsize::new(0));
+        let seen = writes.clone();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        drill::on("atomic-directory-sync", move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Err(std::io::Error::other(Forced))
+        });
+        cx.update(|cx| sync_start_policy(Some("r1"), cx));
+        cx.run_until_parked();
+        drill::clear();
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        let rearmed = Settings::load(Some(dir.path())).active;
+        assert!(!rearmed.suppress_default_viewer_prompt);
+        assert_eq!(
+            rearmed.default_viewer_prompt.takeover_receipt.as_deref(),
+            Some("r1")
+        );
+        assert_eq!(
+            rearmed.default_viewer_prompt.dismissals,
+            MAX_DISMISSALS_BEFORE_STOP - 1
+        );
+        assert_eq!(rearmed.default_viewer_prompt.last_dismissed_at_ms, None);
+
+        // Answering Not Now on the final dismissal also persists prompt and suppression together.
+        writes.store(0, Ordering::SeqCst);
+        let seen = writes.clone();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        drill::on("atomic-directory-sync", move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Err(std::io::Error::other(Forced))
+        });
+        cx.update(|cx| answer_offer(OfferAnswer::NotNow, cx));
+        cx.run_until_parked();
+        drill::clear();
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        let answered = Settings::load(Some(dir.path())).active;
+        assert!(answered.suppress_default_viewer_prompt);
+        assert_eq!(
+            answered.default_viewer_prompt.dismissals,
+            MAX_DISMISSALS_BEFORE_STOP
+        );
+        assert_eq!(
+            answered.default_viewer_prompt.takeover_receipt.as_deref(),
+            Some("r1")
+        );
     }
 
     #[test]
