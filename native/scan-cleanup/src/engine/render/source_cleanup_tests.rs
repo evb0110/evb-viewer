@@ -2645,3 +2645,51 @@ fn divider_twenty_pieces_bridge_only_empty_paper() {
         assert!(mask.get(659, i * 55 + 25), "piece {i}");
     }
 }
+
+fn divider_letter(start: usize, end: usize) {
+    let mut sheet = inclined_sheet(0., 14);
+    for y in 0..800 {
+        sheet.row_mut(y)[570..593].fill(255);
+        sheet.row_mut(y)[607..630].fill(255);
+    }
+    sheet.set(592, 100, 0);
+    for y in 396..408 {
+        sheet.row_mut(y)[start..end].fill(0);
+    }
+    let (split, out) = prior_trial(
+        &sheet,
+        crate::split::single_page(1200, 800),
+        LayoutMode::Auto,
+        None,
+        Some(spread_book(1200, 800)),
+    );
+    if start < 593 {
+        assert!(split.cutter_x.is_none());
+        assert!(out
+            .ownership_mask
+            .is_none_or(|m| (396..408).all(|y| (start..end).all(|x| !m.get(x, y)))));
+        return;
+    }
+    let cut = split
+        .cutter_x
+        .expect("one-sided letter leaves the core available");
+    assert!((593.0..607.0).contains(&cut));
+    let mask = out.ownership_mask.unwrap();
+    for y in 396..408 {
+        assert!((start..end).all(|x| !mask.get(x, y)));
+        assert_eq!(mask.get(600, y), start == 608, "{start} row {y}");
+    }
+    assert!(mask.get(600, 100));
+}
+#[test]
+fn divider_letter_joined() {
+    divider_letter(607, 615)
+}
+#[test]
+fn divider_letter_one_pixel_away() {
+    divider_letter(608, 616)
+}
+#[test]
+fn divider_letter_crossing() {
+    divider_letter(585, 615)
+}

@@ -358,21 +358,20 @@ pub(super) fn resolve(
             let mid = proposal
                 .filter(|_| split.classification != LayoutClassification::PageWithOffcut)?;
             let mut trial_mask = trial.mask(width, height);
-            let physical = measure_support(&trial_mask);
             trial.add_cut_support(&mut trial_mask);
-            let candidates = trial
+            let proof = measure_support(&trial_mask.or(&cutter_owned));
+            let x = trial
                 .core
                 .clone()
                 .map(|x| (x as f64 / scale_x).round() * scale_x)
-                .filter(permitted);
-            let nearest = |proof: &ProtectedSupport| {
-                candidates
-                    .clone()
-                    .filter(|&x| proof.cut_clear(x))
-                    .min_by(|a, b| (a - mid).abs().total_cmp(&(b - mid).abs()))
-            };
-            let x = nearest(&physical)
-                .or_else(|| nearest(&measure_support(&trial_mask.or(&cutter_owned))))?;
+                .filter(permitted)
+                .filter(|&x| proof.cut_clear(x))
+                .max_by(|&a, &b| {
+                    trial
+                        .coverage(a)
+                        .cmp(&trial.coverage(b))
+                        .then_with(|| (b - mid).abs().total_cmp(&(a - mid).abs()))
+                })?;
             *split = crate::split::observed_spread_at(full_width, full_height, x / scale_x, 0.95);
             split.decision_basis = if matches!(options.layout, LayoutMode::Auto) {
                 LayoutDecisionBasis::CohortReconciled

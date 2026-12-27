@@ -458,6 +458,13 @@ impl VerticalOwnership {
         self.ribbons.sort_by_key(|r| (r[0].y, r[0].left));
     }
 
+    pub(crate) fn coverage(&self, x: f64) -> usize {
+        let (l, r, tilt) = self.line;
+        (0..self.divider_rows.len())
+            .filter(|&y| (l..r).contains(&(x - (tilt * y as f64 / 1000.).round())))
+            .count()
+    }
+
     pub(crate) fn beside_cut(
         &mut self,
         cut: usize,
@@ -681,7 +688,8 @@ pub(crate) fn measure_tracks(search: &TrackSearch<'_>) -> (VerticalOwnership, Ve
     acquisition_labels[0] = false;
     for track in &accepted {
         let Protection {
-            rows,
+            mut rows,
+            near_print,
             authored,
             unambiguous,
         } = protect_rows(
@@ -693,6 +701,11 @@ pub(crate) fn measure_tracks(search: &TrackSearch<'_>) -> (VerticalOwnership, Ve
             track,
             x_height,
         );
+        for (y, span) in &mut rows {
+            if near_print[*y] {
+                *span = None;
+            }
+        }
         owner.track_support.extend(unambiguous);
         let mut chain_gaps: Vec<(usize, usize)> = track
             .track
@@ -755,7 +768,7 @@ pub(crate) fn measure_tracks(search: &TrackSearch<'_>) -> (VerticalOwnership, Ve
 
 /// Vote with packed starts of consecutive black pixels. A connected letter
 /// adds possible lines on its own rows but cannot cancel a binding vote.
-fn core_line(search: &TrackSearch<'_>, k: usize, coverage: f64) -> Option<(usize, i32)> {
+fn core_line(search: &TrackSearch<'_>, k: usize, coverage: f64) -> Option<(usize, i32, usize)> {
     let (w, h) = (search.raw.width(), search.raw.height());
     let lo = w * 44 / 100;
     let hi = w - lo;
@@ -797,7 +810,7 @@ fn core_line(search: &TrackSearch<'_>, k: usize, coverage: f64) -> Option<(usize
             break;
         }
     }
-    (best.0 as f64 >= coverage * h as f64).then_some((best.1, best.2))
+    (best.0 as f64 >= coverage * h as f64).then_some((best.1, best.2, best.0))
 }
 
 fn divider_core(
@@ -815,7 +828,7 @@ fn divider_core(
         return None;
     }
     let pixels = |n: f64| (n * search.dpi / 150.0).round().max(2.0) as usize;
-    let (axis, slope) =
+    let (axis, slope, votes) =
         core_line(search, pixels(3.0), 0.60).or_else(|| core_line(search, pixels(2.0), 0.85))?;
     let center = |y: usize| {
         axis.saturating_add_signed((slope as f64 * (y as f64 - h * 0.5) / 1000.0).round() as isize)
@@ -927,49 +940,54 @@ fn divider_core(
     }
     let core = |y| (l + shift(y).round()) as usize..(r + shift(y).round()) as usize;
     let envelope = trunk_quantile_envelope(track, pixels(20.), 1, 2);
-    // Only exact, unprotected intervals may authorize either operation.
     let mut rows: Vec<RowInterval> = (0..height).map(|y| (y, None)).collect();
-    // Texture suggests a position only. Certify individual dark
-    // runs on unprotected rows, never the space between them.
-    let [left, right] = grain_hint(search, &center, pixels(14.0));
+    // Cutting assigns ink to a leaf. Only the measured, tilted core can
+    // support a cut through a contact. A crossing stroke stays protected.
     for (i, run) in track.runs.iter().enumerate() {
         let y = run.y;
-        let l = center(y) - left;
-        let r = center(y) + right + 1;
+        let band = core(y);
+        let (a, b) = envelope[i];
+        let contact = run.width() as f64 > b - a + 3.;
+        let crossing = contact
+            && (y == first || y == last || run.left + 3 < a as usize && run.right > b as usize + 3);
+        if crossing {
+            continue;
+        }
+        if votes * 10 >= height * 9 && run.width() * 2 >= band.len() {
+            for x in band.clone() {
+                if search.raw.get(x, y) < 128
+                    && !search.manual_protected.is_some_and(|m| m.get(x, y))
+                    && !search
+                        .color
+                        .is_some_and(|im| is_raw_chromatic(im.get(x, y)))
+                {
+                    owner.track_support.push((y, x, x + 1));
+                }
+            }
+        }
         let Some((start, end)) = protection.rows[i].1 else {
             continue;
         };
-        let (a, b) = envelope[i];
-        let contact = usize::from(run.width() as f64 > b - a + 3.);
+        if protection.near_print[y]
+            && !(band.contains(&run.left)
+                && band.contains(&run.right)
+                && [run.left - 1, run.right + 1]
+                    .into_iter()
+                    .all(|x| search.raw.get(x, y) >= 224))
+        {
+            continue;
+        }
+        let contact = usize::from(contact);
         let start = start
             .max(run.left)
-            .max(core(y).start)
+            .max(band.start)
             .max(a as usize + contact);
         let end = end
             .min(run.right + 1)
-            .min(core(y).end)
+            .min(band.end)
             .min(b as usize + 1 - contact);
         if start < end {
             rows[y].1 = Some((start, end));
-        }
-        for x in l..r {
-            let id = map.label_at(x, y) as usize;
-            if id == 0
-                || protection.authored[id]
-                || search.raw.get(x, y) >= 128
-                || search.manual_protected.is_some_and(|m| m.get(x, y))
-                || search
-                    .color
-                    .is_some_and(|im| is_raw_chromatic(im.get(x, y)))
-            {
-                continue;
-            }
-            let c = &map.components()[id - 1];
-            if (start..end).contains(&x)
-                || c.area <= pixels(2.0) && !crate::content::is_glyph_sized(c, x_height)
-            {
-                owner.track_support.push((y, x, x + 1));
-            }
         }
     }
     owner.divider_x = Some((l + r) * 0.5 + shift(height / 2));
@@ -1042,27 +1060,6 @@ fn fit_divider(owner: &mut VerticalOwnership, width: usize, scale: &Scale) {
     }
     candidates.sort_by_key(|r| std::cmp::Reverse(r[1].y - r[0].y));
     owner.select(candidates);
-}
-
-fn grain_hint(
-    search: &TrackSearch<'_>,
-    center: &impl Fn(usize) -> usize,
-    reach: usize,
-) -> [usize; 2] {
-    let h = search.raw.height();
-    let persistent = |dx| {
-        let dark = |&y: &usize| search.raw.get(center(y).saturating_add_signed(dx), y) < 128;
-        let occupied = |&b: &usize| {
-            let band = b * h / 8..(b + 1) * h / 8;
-            band.clone().filter(dark).count() * 20 >= band.len()
-        };
-        (0..8).filter(occupied).count() >= 7
-    };
-    [-1, 1].map(|sign| {
-        (1..=reach.min(search.raw.width() / 4))
-            .take_while(|&d| persistent(sign * d as isize))
-            .count()
-    })
 }
 
 /// The outer acquisition zone of each side as one ribbon: the outer sides of
@@ -2523,6 +2520,7 @@ fn deduplicate(accepted: &mut Vec<OwnedTrack>, scale: &Scale) {
 type RowInterval = (usize, Option<(usize, usize)>);
 
 struct Protection {
+    near_print: Vec<bool>,
     rows: Vec<RowInterval>,
     /// Per component label: authored ink the envelope may never cover.
     authored: Vec<bool>,
@@ -3059,6 +3057,7 @@ fn protect_rows(
                 && component.top <= track_bottom + reach
         })
         .collect();
+    let mut near_print = vec![false; height];
     let mut authored = vec![false; components.components().len() + 1];
     for component in &nearby {
         let halo = if owned.track.kind == TrackKind::Binding
@@ -3091,7 +3090,9 @@ fn protect_rows(
             });
         if is_authored {
             authored[component.label as usize] = true;
-            protect(component.top, component.bottom, halo_pad);
+            near_print[component.top.saturating_sub(halo_pad)
+                ..=(component.bottom + halo_pad).min(height - 1)]
+                .fill(true);
         }
     }
     // Authored ink anywhere the bridged envelope could reach.
@@ -3136,6 +3137,7 @@ fn protect_rows(
         })
         .collect();
     Protection {
+        near_print,
         rows,
         authored,
         unambiguous,
