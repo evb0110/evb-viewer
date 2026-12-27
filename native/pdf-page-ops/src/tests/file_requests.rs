@@ -1448,3 +1448,44 @@ fn extract_pages_reports_and_optionally_omits_document_attachments_and_metadata(
         assert!(!extract(&bytes, &[2], payload).is_empty());
     }
 }
+
+#[test]
+fn opening_metadata_preserves_geometry_when_the_optional_catalog_is_broken() {
+    let operation: FileOperation = serde_json::from_str(r#""readOpeningMetadata""#).unwrap();
+    let run = |op, bytes: &[u8]| {
+        FileRequestRunner::new(MemoryHost::new(vec![bytes.to_vec()])).execute(FileRequest {
+            operation: op,
+            source_count: 1,
+            after_page: 0,
+            pages: &[],
+            payload: &[],
+        })
+    };
+    let mut doc = Document::load_mem(&test_pdf_bytes()).unwrap();
+    let catalog = doc.catalog_mut().unwrap();
+    catalog.set("OpenAction", Object::string_literal("chapter"));
+    catalog.set("Names", Object::Reference((9999, 0)));
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    assert!(run(FileOperation::ReadOpeningCatalog, &bytes).is_err());
+    let sizes: serde_json::Value =
+        serde_json::from_slice(&run(FileOperation::ReadPageSizes, &bytes).unwrap().data).unwrap();
+    let reply: serde_json::Value =
+        serde_json::from_slice(&run(operation, &bytes).unwrap().data).unwrap();
+    assert_eq!(reply["sizes"], sizes);
+    assert!(reply["catalog"].is_null());
+    for bytes in [
+        encrypt_fixture_bytes("secret"),
+        b"%PDF-1.4\nbroken xref".to_vec(),
+    ] {
+        let code = |op| {
+            run(op, &bytes)
+                .err()
+                .unwrap()
+                .downcast::<crate::NativeError>()
+                .unwrap()
+                .code
+        };
+        assert_eq!(code(operation), code(FileOperation::ReadPageSizes));
+    }
+}

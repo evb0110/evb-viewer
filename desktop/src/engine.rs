@@ -138,6 +138,9 @@ impl From<io::Error> for Error {
     }
 }
 
+#[cfg(test)]
+pub(crate) static OPEN_STARTS: AtomicU64 = AtomicU64::new(0);
+
 /// Reads the page count and page sizes of one PDF through the real engine.
 /// Decodes straight into `PageSizes` from the pipe without building a `Value` tree.
 pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
@@ -429,6 +432,13 @@ fn run_typed<R: DeserializeOwned + Send>(
     line.push(b'\n');
     let mut engine =
         Engine::spawn_with_options(&engine_path()?, "run", launch_options_for_job(&job))?;
+    #[cfg(test)]
+    if matches!(
+        job["options"]["operation"].as_str(),
+        Some("readPageSizes" | "readOpeningCatalog" | "readOpeningMetadata")
+    ) {
+        OPEN_STARTS.fetch_add(1, Ordering::Relaxed);
+    }
     #[cfg(test)]
     watch::tell(|| watch::Seen::Started(job_name(&job)));
     let mut stdin = engine.child.stdin.take().expect("piped stdin");
@@ -1344,6 +1354,8 @@ impl ViewProcess {
             "view",
             crate::windows_job::LaunchOptions::default(),
         )?;
+        #[cfg(test)]
+        OPEN_STARTS.fetch_add(1, Ordering::Relaxed);
         let stdin = engine.child.stdin.take().expect("piped stdin");
         let stdout = engine.child.stdout.take().expect("piped stdout");
         thread::Builder::new()

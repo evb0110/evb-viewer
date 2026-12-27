@@ -5774,6 +5774,65 @@ pub(super) mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[gpui::test]
+    #[ignore = "run alone with evb-engine beside the test binary"]
+    fn opening_metadata_and_first_sharp_frame(cx: &mut TestAppContext) {
+        use crate::engine::OPEN_STARTS;
+        cx.executor().allow_parking();
+        let dir = crate::store::testing::scratch("opening-metadata");
+        install(cx, Some(dir.clone()), None);
+        let path = std::env::var_os("EVB_OPEN_SAMPLE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let file = dir.join("small.pdf");
+                fs::write(&file, crate::whiteboard::build_blank_pdf(2)).unwrap();
+                file
+            });
+        let readers = cx.update(|cx| cx.global::<session::Session>().readers.clone());
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(test_options(), "first-sharp".into(), window, cx)
+        });
+        OPEN_STARTS.store(0, Ordering::Relaxed);
+        let start = std::time::Instant::now();
+        let result = Opened::open(path.clone(), None, readers.clone(), None);
+        let starts = OPEN_STARTS.load(Ordering::Relaxed);
+        if let Err(error) = &result {
+            eprintln!("OPEN_REFUSAL {:?} {starts} {}", start.elapsed(), error.code);
+            assert_eq!(error.code, "encrypted");
+            return;
+        }
+        view.update(cx, |v, cx| {
+            v.status = crate::viewport::Status::Opening;
+            v.options.file = Some(path.clone());
+            v.opened(v.next_document, result, cx);
+        });
+        loop {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            if cx.read(|cx| {
+                let v = view.read(cx);
+                v.rested && !v.rested_unavailable && v.opening_page_ready()
+            }) {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "no complete sharp frame"
+            );
+            std::thread::yield_now();
+        }
+        eprintln!("OPEN_SHARP_US {} {starts}", start.elapsed().as_micros());
+        let before = OPEN_STARTS.load(Ordering::Relaxed);
+        let second = Opened::open(path, None, readers, None).unwrap();
+        assert_eq!(OPEN_STARTS.load(Ordering::Relaxed), before);
+        assert_eq!(
+            second.pages.len(),
+            cx.read(|cx| view.read(cx).pages().len())
+        );
+        let _ = fs::remove_dir_all(dir);
+        assert_eq!(starts, 2, "one metadata process and one persistent view");
+    }
+
     /// Opening leaves the bookmarks out for speed; the import must still read them.
     #[gpui::test]
     #[ignore = "requires evb-engine beside the test executable"]
