@@ -283,6 +283,8 @@ fn file_len(path: &Path) -> io::Result<u64> {
 }
 
 fn open_rw(path: &Path) -> io::Result<File> {
+    #[cfg(test)]
+    drill::point("open-rw")?;
     fsio::retry_windows(|| OpenOptions::new().read(true).write(true).open(path))
 }
 
@@ -2965,7 +2967,7 @@ fn move_into_store(file: &Path, target: &Path) -> io::Result<()> {
     if !is_linked {
         fsio::copy_new_working(file, target)?;
     }
-    if let Err(error) = fsio::sync_file(&open_rw(target)?) {
+    if let Err(error) = open_rw(target).and_then(|file| fsio::sync_file(&file)) {
         let _ = fsio::remove(target);
         return Err(error);
     }

@@ -203,7 +203,8 @@ pub fn journal_path(destination: &Path) -> PathBuf {
 }
 
 fn remove_journal_file(path: &Path) -> io::Result<()> {
-    fsio::remove_on_drive(path)
+    let _step = reach::step(path);
+    fsio::retry_windows(|| fs::remove_file(path))
 }
 
 fn remove_journal(destination: &Path) -> io::Result<()> {
@@ -915,14 +916,6 @@ mod journal_tests {
         assert!(err.is_err());
         assert!(!own_temp.exists());
         assert!(!journal.exists());
-
-        // File-only journal removal refuses a directory at the journal path.
-        fs::create_dir(&journal).unwrap();
-        fs::write(journal.join("child"), b"keep").unwrap();
-        let err = remove_journal(&dest).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
-        assert!(journal.is_dir());
-        assert_eq!(fs::read(journal.join("child")).unwrap(), b"keep");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

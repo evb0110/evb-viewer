@@ -4811,6 +4811,25 @@ fn move_into_store_keeps_the_source_copy_when_flush_fails() {
 }
 
 #[test]
+fn move_into_store_cleans_target_when_reopen_fails() {
+    let fixture = Fixture::new("move-into-store-reopen");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let r1 = fixture.doc_dir().join("r1.pdf");
+    let copy = doc.copy_path();
+    fs::write(&copy, ORIGINAL).unwrap();
+
+    // A failed reopen of r1.pdf must clean r1.pdf, keep the source copy, and let retry succeed.
+    hooks::on("open-rw", || Err(io::Error::other(drill::Forced)));
+    assert!(doc.adopt_copy(&copy).is_err());
+    hooks::clear();
+    assert!(!r1.exists());
+    assert_eq!(fs::read(&copy).unwrap(), ORIGINAL);
+    doc.adopt_copy(&copy).unwrap();
+    assert_eq!(fs::read(&r1).unwrap(), ORIGINAL);
+}
+
+#[test]
 fn move_to_copy_keeps_an_existing_entry_and_cleans_its_own() {
     let fixture = Fixture::new("move-to-copy-exclusive");
     let book = fixture.file("Book.pdf", ORIGINAL);
