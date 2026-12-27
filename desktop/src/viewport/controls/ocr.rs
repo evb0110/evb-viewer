@@ -2280,7 +2280,7 @@ mod tests {
                                 info: true,
                                 page: Some(2),
                             }],
-                            omitted: 0,
+                            ..Default::default()
                         },
                     });
                     document.ocr.unseen = true;
