@@ -767,6 +767,38 @@ fn recovered_note_updates_its_own_object_once() {
 }
 
 #[test]
+fn recovered_note_needs_its_page_and_object_even_when_the_name_matches() {
+    let original = read_of_the_same_bytes().remove(0);
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(vec![original.clone()], "2").unwrap();
+    edits
+        .update(
+            &original.identity.id,
+            Map::from_iter([("contents".into(), json!("local"))]),
+        )
+        .unwrap();
+    for (page, reference) in [(1, "5 0 R"), (0, "5 1 R")] {
+        let mut other = original.clone();
+        other.page_index = page;
+        other.identity.pdf_ref = Some(reference.into());
+        let mut later = other.clone();
+        later.identity.id = format!("pdf:{page}:0");
+        later.identity.pdf_ref = Some("9 0 R".into());
+        let restored = recover_notes(&edits, vec![other, later]);
+        assert_eq!(restored.live().count(), 3);
+        let pending: Vec<_> = restored.pending().collect();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].fields["contents"], "local");
+        assert!(pending[0].identity.pdf_ref.is_none());
+        assert!(restored.live().any(|note| {
+            note.identity.pdf_ref.as_deref() == Some(reference)
+                && note.page_index == page
+                && note.fields["contents"] == "hello note"
+        }));
+    }
+}
+
+#[test]
 fn undoing_a_saved_note_deletion_never_claims_its_namesake_on_another_page() {
     for edit_survivor in [false, true] {
         let first = read_of_the_same_bytes().remove(0);

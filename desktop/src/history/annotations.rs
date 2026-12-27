@@ -1348,16 +1348,32 @@ impl AnnotationStore {
             HashMap<super::semantic::ReconcileKey, BTreeSet<String>>,
         > = None;
         let mut parsed_by_id: Vec<(String, Entity)> = Vec::with_capacity(parsed.len());
-        for mut entity in parsed {
+        // /NM is page-local. After a saved deletion its name can pass to a
+        // different note while Undo still owns the original history id.
+        let needs_object = |e: &Entity| {
+            e.kind == Kind::Note && (recovering || (e.is_dirty() && e.identity.pdf_ref.is_none()))
+        };
+        let mut displaced = BTreeSet::<&str>::new();
+        let mut parsed = parsed.into_iter();
+        while let Some(mut entity) = parsed.next() {
             entity.detach_image_data();
             let mut id = entity.id().to_owned();
-            if !scoped.is_empty() && !self.entities.contains_key(&id) {
+            let named = self.get(&id);
+            let same_note = |e: &Entity| {
+                entity.kind == Kind::Note
+                    && entity.page_index == e.page_index
+                    && e.identity.pdf_ref.is_some()
+                    && e.identity.pdf_ref == entity.identity.pdf_ref
+            };
+            if !scoped.is_empty() && named.is_none_or(|e| needs_object(e) && !same_note(e)) {
+                displaced.extend(named.map(Entity::id));
                 let by_reference = entity.identity.pdf_ref.as_deref().and_then(|pdf_ref| {
                     let pdf_ref = pdf_ref.trim();
                     (!pdf_ref.is_empty())
                         .then(|| {
                             self.list().find(|current| {
-                                !current.deleted
+                                (!current.deleted || (recovering && current.kind == Kind::Note))
+                                    && (!needs_object(current) || same_note(current))
                                     && !indices.contains_key(current.id())
                                     && current.identity.pdf_ref.as_deref() == Some(pdf_ref)
                             })
@@ -1377,6 +1393,7 @@ impl AnnotationStore {
                                 !self.read_whole_document && self.retained.contains_key(id);
                             let rebind_shape = current.kind == Kind::Shape && !new_stroke;
                             if current.deleted
+                                || needs_object(current)
                                 || indices.contains_key(id)
                                 || (current.persisted_revision < 0 && !rebind_shape)
                             {
@@ -1406,8 +1423,21 @@ impl AnnotationStore {
                 });
                 if let Some(matched) = matched {
                     id = matched;
-                    entity.identity.id = id.clone();
+                } else if named.is_some() {
+                    // Reserve names of later file entries too.
+                    let mut suffix = parsed_by_id.len();
+                    loop {
+                        id = format!("pdf:{}:{suffix}", entity.page_index);
+                        if !self.entities.contains_key(&id)
+                            && !indices.contains_key(&id)
+                            && !parsed.as_slice().iter().any(|other| other.id() == id)
+                        {
+                            break;
+                        }
+                        suffix += 1;
+                    }
                 }
+                entity.identity.id.clone_from(&id);
             }
             if indices.insert(id.clone(), parsed_by_id.len()).is_some() {
                 return Err(Error::DuplicateParse(id));
@@ -1527,7 +1557,12 @@ impl AnnotationStore {
                     && current.identity.pdf_ref.is_none()
                     && current.materialized;
                 if current.is_dirty() && !materialized_local_shape_tombstone {
-                    next.push(current.clone());
+                    let mut pending = current.clone();
+                    if !current.deleted && displaced.contains(id.as_str()) {
+                        pending.identity.pdf_ref = None;
+                        pending.persisted_revision = -1;
+                    }
+                    next.push(pending);
                     next_saved.push((id.clone(), saved));
                 } else {
                     forgotten.insert(id.clone());
