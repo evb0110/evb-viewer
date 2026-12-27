@@ -317,18 +317,30 @@ pub(crate) fn analyze_page(
             && half == PageHalf::Full
             && options.rotation == OrthogonalRotation::None
             && options.crop_content;
+        // The acquisition mask already excludes protected print. An owned
+        // scanner rail changes the pixels to clean, not the physical frame.
+        let clear = |x: usize, y: usize| {
+            let value = source.get(x, y);
+            if value >= 225 {
+                return true;
+            }
+            let u = x * working.width() / w;
+            let v = y * working.height() / h;
+            acquisition_edge_mask.as_ref().is_some_and(|m| m.get(u, v))
+                || (value >= 200 && working.get(u, v) >= 225)
+        };
         let clear_frame = measure_sheet
             && w > 4
             && h > 4
             && (0..2).all(|i| {
-                (0..w).all(|x| source.get(x, i) >= 225 && source.get(x, h - 1 - i) >= 225)
-                    && (0..h).all(|y| source.get(i, y) >= 225 && source.get(w - 1 - i, y) >= 225)
-            })
-            && acquisition_edge_mask
-                .as_ref()
-                .is_none_or(|mask| mask.count_black() == 0);
+                (0..w).all(|x| clear(x, i) && clear(x, h - 1 - i))
+                    && (0..h).all(|y| clear(i, y) && clear(w - 1 - i, y))
+            });
         // Trim only dust at the original position. A larger outside mark may be print.
         let trim_margin_specks = clear_frame
+            && acquisition_edge_mask
+                .as_ref()
+                .is_none_or(|mask| mask.count_black() == 0)
             && analysis_ink.is_some_and(|ink| {
                 let outside = |l: usize, t: usize, r: usize, b: usize| {
                     (l as f64) < local_crop.x * prepared.scale_x
@@ -379,12 +391,28 @@ pub(crate) fn analyze_page(
                 content_picture_mask.as_ref(),
             )
         });
-        // Abstention permits keeping the paper but must not suppress final deskew.
-        let zero = skew.is_some_and(|s| s.angle_degrees == 0.);
+        // Keep the centre of rotation on the original paper. A supported
+        // turn below half an analysis sample cannot reliably move print.
+        // Abstention keeps the frame but leaves final deskew enabled.
+        let (straight, fits) = skew.map_or((false, false), |s| {
+            let turn = deskew_transform(w, h, s);
+            let mut movement = 0.0_f64;
+            let mut inside = true;
+            for x in [local_crop.x, local_crop.right()] {
+                for y in [local_crop.y, local_crop.bottom()] {
+                    let q = turn.apply(Point::new(x, y));
+                    inside &= region.contains(q);
+                    movement = movement
+                        .max(((q.x - x) * prepared.scale_x).hypot((q.y - y) * prepared.scale_y));
+                }
+            }
+            let straight = s.accepted && movement < 0.5;
+            (straight, straight || inside)
+        });
         Ok(AnalysisOutputMetadata {
-            intact_straight_frame: clear_frame && zero,
-            trim_margin_specks: trim_margin_specks && zero,
-            straight_confirmed: zero && skew.is_some_and(|s| s.accepted),
+            intact_straight_frame: clear_frame && fits,
+            trim_margin_specks: trim_margin_specks && skew.is_some_and(|s| !s.accepted || straight),
+            straight_confirmed: straight,
             blank_verdict,
             half,
             source_region: region,
@@ -2406,12 +2434,40 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 let leaf_manual = page_manual_protected
                     .as_ref()
                     .map(|mask| domain_plane(mask, crop, crop_binary));
-                let verdict = detect_acquisition_edge_bars(
+                let mut verdict = detect_acquisition_edge_bars(
                     &leaf_rotated,
                     effective_dpi,
                     allowed_acquisition_sides(half),
                     leaf_manual.as_deref(),
                 );
+                // A flat grey scanner strip can have too little tonal variation
+                // for the shaded-bed detector. Own only its full-width rows,
+                // never a connected digit or rule continuing onto the paper.
+                let (w, h) = (leaf_rotated.width(), leaf_rotated.height());
+                if half == PageHalf::Full && leaf_manual.is_none() && w >= 32 && h >= 120 {
+                    for bottom in [false, true] {
+                        let row = |i| if bottom { h - 1 - i } else { i };
+                        let grey = leaf_rotated.get(0, row(0));
+                        if !(90..225).contains(&grey) {
+                            continue;
+                        }
+                        let depth = (0..=h / 40)
+                            .take_while(|&i| leaf_rotated.row(row(i)).iter().all(|&v| v == grey))
+                            .count();
+                        if (3..=h / 40).contains(&depth)
+                            && leaf_rotated
+                                .row(row(depth))
+                                .iter()
+                                .filter(|&&v| v < 225)
+                                .count()
+                                <= w / 50
+                        {
+                            for i in 0..depth {
+                                verdict.mask.set_row_range(row(i), 0, w - 1);
+                            }
+                        }
+                    }
+                }
                 (!verdict.is_empty()).then(|| Arc::new(verdict.mask))
             };
             let leaf_masks: Vec<Option<Arc<BinaryImage>>> =

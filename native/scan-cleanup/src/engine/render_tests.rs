@@ -11,6 +11,114 @@ mod tests {
     use std::{io::Cursor, sync::atomic::AtomicBool};
 
     #[test]
+    fn measured_paper_keeps_a_digit_and_rule_touching_a_horizontal_bar_without_crop() {
+        let options = CleanupOptions {
+            dpi: 150.,
+            crop_content: false,
+            match_page_size: false,
+            manual_skew_degrees: Some(0.),
+            layout: crate::LayoutMode::Single,
+            margins_mm: None,
+            margins_pixels: Some([0.; 4]),
+            output_mode: OutputMode::Bw,
+            ..Default::default()
+        };
+        for bottom in [false, true] {
+            let mut scan = rotated_text_page(0.);
+            let row = |i| if bottom { 279 - i } else { i };
+            for i in 0..6 {
+                for x in 0..360 {
+                    scan.set(x, row(i), 136);
+                }
+            }
+            for i in 6..24 {
+                scan.set(90, row(i), 0);
+                scan.set(210, row(i), 0);
+                scan.set(211, row(i), 0);
+            }
+            for x in 86..96 {
+                scan.set(x, row(23), 0);
+            }
+            let output = clean_page(&scan, &options, 0).unwrap().outputs.remove(0);
+            let image = output.image.to_gray();
+            let scale = image.width() / 360;
+            assert_eq!((image.width(), image.height()), (360 * scale, 280 * scale));
+            let pixel =
+                |x: usize, y: usize| image.get(x * scale + scale / 2, y * scale + scale / 2);
+            assert!(pixel(150, row(3)) > 200);
+            for i in 9..23 {
+                assert!(pixel(90, row(i)) < 128, "digit {bottom} {i}");
+                assert!(pixel(210, row(i)) < 128, "rule {bottom} {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn measured_paper_distinguishes_a_scanner_edge_from_cut_print() {
+        let options = CleanupOptions {
+            dpi: 150.,
+            measure_paper: true,
+            crop_content: true,
+            match_page_size: true,
+            layout: crate::LayoutMode::Single,
+            ..Default::default()
+        };
+        let intact = |image: &GrayImage| {
+            analyze_page(image, &options).unwrap().outputs[0].intact_straight_frame
+        };
+        let mut page = GrayImage::new(720, 960, 255);
+        for y in (115..840).step_by(32) {
+            for x in (87..630).step_by(13) {
+                for i in 0..12 {
+                    for j in 0..7 {
+                        if !(2..=9).contains(&i) || j < 2 {
+                            page.set(x + j, y + i, 24);
+                        }
+                    }
+                }
+            }
+        }
+        for side in 0..4 {
+            let mut scan = page.clone();
+            for i in 0..9 {
+                for j in 0..if side < 2 { 960 } else { 720 } {
+                    let (x, y) = [(i, j), (719 - i, j), (j, i), (j, 959 - i)][side];
+                    scan.set(x, y, 136);
+                }
+            }
+            assert!(intact(&scan), "side {side}");
+        }
+        for y in (115..840).step_by(32) {
+            for i in 0..11 {
+                page.set(i, y, 24);
+                page.set(i, y + 1, 24);
+                page.set(i, y + 10, 24);
+                page.set(9, y + i, 24);
+            }
+        }
+        assert!(!intact(&page));
+    }
+
+    #[test]
+    fn measured_paper_leaves_a_real_turn_to_the_full_frame_renderer() {
+        let options = CleanupOptions {
+            dpi: 150.,
+            measure_paper: true,
+            crop_content: true,
+            match_page_size: true,
+            layout: crate::LayoutMode::Single,
+            ..Default::default()
+        };
+        for angle in [0.0, 2.0] {
+            let page = rotated_text_page(angle);
+            let analysis = analyze_page(&page, &options).unwrap();
+            let leaf = &analysis.outputs[0];
+            assert!(leaf.intact_straight_frame, "{angle}");
+            assert_eq!(leaf.straight_confirmed, angle == 0., "{angle}");
+        }
+    }
+
+    #[test]
     fn canceled_render_policy_returns_a_typed_error_before_rendering() {
         let canceled = AtomicBool::new(true);
         let source = GrayImage::new(12, 10, 220);

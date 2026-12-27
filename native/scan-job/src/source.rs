@@ -1159,7 +1159,7 @@ fn intact(p: &Page, record: &V) -> bool {
         && p.options
             .source_cleanup_geometry
             .as_ref()
-            .is_some_and(|g| g.vertical_ownership.is_empty() && g.leaf_boundaries.is_none())
+            .is_some_and(|g| g.leaf_boundaries.is_none())
 }
 
 fn paper_extent(p: &Page, record: &V, size: Size) -> Size {
