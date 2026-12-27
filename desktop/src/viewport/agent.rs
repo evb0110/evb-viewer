@@ -215,6 +215,11 @@ const LOCKED: &[&str] = &[
 ];
 
 impl Viewer {
+    // Dispatch can commit an inline edit before it reaches document history.
+    fn agent_history_pending(&self, cx: &App) -> bool {
+        self.editor.editing() || self.is_typing_bookmark_title() || self.has_typed_value(cx)
+    }
+
     pub fn agent_tab(&self, cx: &App) -> AgentTab {
         let shared = self.shared().map(|s| s.read(cx));
         let document = self.document.as_ref();
@@ -228,7 +233,9 @@ impl Viewer {
             path,
             opening: matches!(self.status, Status::Opening),
             failed: matches!(self.status, Status::Failed(_)),
-            undo: shared.and_then(|s| s.edits.as_ref()?.step_label(false)),
+            undo: shared
+                .filter(|_| !self.agent_history_pending(cx))
+                .and_then(|s| s.edits.as_ref()?.step_label(false)),
             dirty: self.unsaved(cx),
             saving: shared.is_some_and(|s| s.saving),
             current_page: document.map(|_| self.page as u64),
@@ -404,6 +411,9 @@ impl Viewer {
         if LOCKED.contains(&id) && self.agent_locked(cx) {
             return Ok(Run::Done(busy()));
         }
+        if matches!(id, "history.undo" | "history.redo") && self.agent_history_pending(cx) {
+            return Err("Finish or cancel the open edit before using Undo or Redo.".into());
+        }
         let rotation = match id {
             "page_ops.rotate_cw_selected" | "page_ops.rotate_ccw_selected" => {
                 let clockwise = id == "page_ops.rotate_cw_selected";
@@ -501,10 +511,10 @@ impl Viewer {
                 let redo = id == "history.redo";
                 let edits = self.document.as_ref().and_then(|d| d.edits.as_ref());
                 let name = if redo { "Redo" } else { "Undo" };
-                let step = edits
-                    .and_then(|e| e.step_label(redo))
-                    .ok_or_else(|| format!("{name} is not currently available."))?;
-                let before = edits.map(PilotEdit::generation);
+                let before = edits
+                    .filter(|e| if redo { e.can_redo() } else { e.can_undo() })
+                    .ok_or_else(|| format!("{name} is not currently available."))?
+                    .content();
                 let read = self.shared().map_or(0, |shared| shared.read(cx).generation);
                 self.agent_dispatch(
                     Action::Reader(if redo { Reader::Redo } else { Reader::Undo }),
@@ -513,9 +523,13 @@ impl Viewer {
                 )?;
                 let answer = move |view: &Self, cx: &App| {
                     let edits = view.shared().and_then(|s| s.read(cx).edits.as_ref());
-                    if edits.map(PilotEdit::generation) == before {
-                        return Err(format!("{name} did not replay a history step."));
-                    }
+                    // After exactly one replay the opposite cursor names the command just crossed.
+                    let step = edits
+                        .filter(|e| e.content() == before + 1)
+                        .and_then(|e| e.step_label(!redo))
+                        .ok_or_else(|| {
+                            format!("Could not confirm the {name} step. Re-read the document.")
+                        })?;
                     Ok(json!({
                         "step": step,
                         "canUndo": edits.is_some_and(PilotEdit::can_undo),
@@ -537,14 +551,24 @@ impl Viewer {
                     .read(cx)
                     .agent_step()
                     .ok_or_else(|| format!("{name} did not start a history step."))?;
+                let receipt = commit.clone();
                 let viewer = cx.entity();
                 Ok(Run::Change(
                     Wait {
                         poll: Box::new(move |cx| {
                             let view = viewer.read(cx);
-                            let running =
-                                view.shared().is_some_and(|shared| shared.read(cx).paging);
-                            (!running).then(|| answer(view, cx))
+                            if view.shared().is_some_and(|s| s.read(cx).paging) {
+                                return None;
+                            }
+                            if receipt
+                                .get()
+                                .is_none_or(|c| c.before != before || c.after != before + 1)
+                            {
+                                return Some(Err(format!(
+                                    "{name} did not confirm a history step."
+                                )));
+                            }
+                            Some(answer(view, cx))
                         }),
                         timeout: crate::assistant::limits::PAGE_OP_TIMEOUT,
                     },

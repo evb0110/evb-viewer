@@ -3274,7 +3274,6 @@ impl Viewer {
         });
     }
 
-    #[cfg(test)]
     pub(crate) fn is_typing_bookmark_title(&self) -> bool {
         let sidebar = self.tab.sidebar.as_ref();
         sidebar.is_some_and(|sidebar| sidebar.outline.rename.is_some())
