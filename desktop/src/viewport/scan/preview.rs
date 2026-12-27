@@ -893,8 +893,8 @@ impl Viewer {
     }
 
     /// Clears rebuildable scan caches and retires every painted original whose last owner left.
-    pub(in crate::viewport) fn scan_clear_caches(&mut self) -> u64 {
-        let (freed, raw, rendered) = self.scan.clear_caches();
+    pub(in crate::viewport) fn scan_clear_caches(&mut self, keep_visible_detail: bool) -> u64 {
+        let (freed, raw, rendered) = self.scan.clear_caches(keep_visible_detail);
         self.scan_retire_originals(raw);
         self.scan_retire_rendered(rendered);
         freed
@@ -3817,6 +3817,19 @@ mod actual_size_tests {
 #[cfg(test)]
 mod loading_original_tests {
     use super::*;
+
+    impl Viewer {
+        pub(crate) fn open_scan_with_loading_original_for_test(
+            &mut self,
+            cx: &gpui::App,
+        ) -> Arc<RenderImage> {
+            let image = seed_whole_page_tile(self, 1, 1600, 2000, false, u64::MAX);
+            self.scan.open = true;
+            self.scan.page = 1;
+            self.scan_sync_loading_original(cx);
+            image
+        }
+    }
 
     fn seed_whole_page_tile(
         viewer: &mut Viewer,

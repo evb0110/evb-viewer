@@ -1380,13 +1380,18 @@ impl PlaneDecoder {
 /// transforms run concurrently on separate rayon threads, cutting the
 /// reconstruction wall time from Y+Cb+Cr sequential to max(Y, Cb, Cr) —
 /// roughly 1.5-2x faster on large pages, where Y dominates.
-pub(super) fn reconstruct_planes(
+/// Reconstruct the three colour planes, checking `cancel` between planes.
+pub(super) fn reconstruct_planes_cancellable(
     y_dec: &PlaneDecoder,
     cb_dec: &PlaneDecoder,
     cr_dec: &PlaneDecoder,
     sub: usize,
     chroma_sub: usize,
-) -> (FlatPlane, FlatPlane, FlatPlane) {
+    cancel: &CancelHandle,
+) -> Result<(FlatPlane, FlatPlane, FlatPlane), Iw44Error> {
+    if cancel.is_cancelled() {
+        return Err(Iw44Error::Cancelled);
+    }
     #[cfg(feature = "parallel")]
     {
         let (y, (cb, cr)) = rayon::join(
@@ -1398,16 +1403,46 @@ pub(super) fn reconstruct_planes(
                 )
             },
         );
-        (y, cb, cr)
+        if cancel.is_cancelled() {
+            return Err(Iw44Error::Cancelled);
+        }
+        Ok((y, cb, cr))
     }
     #[cfg(not(feature = "parallel"))]
     {
-        (
-            y_dec.reconstruct(sub),
-            cb_dec.reconstruct(chroma_sub),
-            cr_dec.reconstruct(chroma_sub),
-        )
+        let y = y_dec.reconstruct(sub);
+        if cancel.is_cancelled() {
+            return Err(Iw44Error::Cancelled);
+        }
+        let cb = cb_dec.reconstruct(chroma_sub);
+        if cancel.is_cancelled() {
+            return Err(Iw44Error::Cancelled);
+        }
+        let cr = cr_dec.reconstruct(chroma_sub);
+        if cancel.is_cancelled() {
+            return Err(Iw44Error::Cancelled);
+        }
+        Ok((y, cb, cr))
     }
+}
+
+#[allow(dead_code)]
+pub(super) fn reconstruct_planes(
+    y_dec: &PlaneDecoder,
+    cb_dec: &PlaneDecoder,
+    cr_dec: &PlaneDecoder,
+    sub: usize,
+    chroma_sub: usize,
+) -> (FlatPlane, FlatPlane, FlatPlane) {
+    reconstruct_planes_cancellable(
+        y_dec,
+        cb_dec,
+        cr_dec,
+        sub,
+        chroma_sub,
+        &CancelHandle::none(),
+    )
+    .expect("uncancellable plane reconstruction cannot cancel")
 }
 
 /// Write image rows `rows` of a full-resolution colour page into `out`.
@@ -1422,7 +1457,7 @@ pub(super) fn reconstruct_planes(
 /// one row per two image rows, and `c_row0` counts those half rows. DjVu stores rows bottom-to-top, so image row `r` is the output row
 /// `ph - 1 - r` of the whole picture, and the first row of `out`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn convert_rgb_rows(
+pub(super) fn convert_rgb_rows_cancellable(
     chroma_half: bool,
     y: &FlatPlane,
     y_row0: usize,
@@ -1435,7 +1470,8 @@ pub(super) fn convert_rgb_rows(
     pw: usize,
     ph: usize,
     out: &mut [u8],
-) {
+    cancel: &CancelHandle,
+) -> Result<(), Iw44Error> {
     let out_lo = ph - rows.end;
     debug_assert_eq!(out.len(), rows.len() * pw * 4);
     debug_assert!(cols.start <= cols.end && cols.end <= pw);
@@ -1473,17 +1509,59 @@ pub(super) fn convert_rgb_rows(
 
     #[cfg(feature = "parallel")]
     {
+        if cancel.is_cancelled() {
+            return Err(Iw44Error::Cancelled);
+        }
         use rayon::prelude::*;
         out.par_chunks_mut(pw * 4)
             .enumerate()
             .for_each(|(i, row_data)| convert_row(ph - 1 - (out_lo + i), row_data));
+        if cancel.is_cancelled() {
+            return Err(Iw44Error::Cancelled);
+        }
     }
     #[cfg(not(feature = "parallel"))]
     {
         for (i, row_data) in out.chunks_mut(pw * 4).enumerate() {
+            if (i & 63) == 0 && cancel.is_cancelled() {
+                return Err(Iw44Error::Cancelled);
+            }
             convert_row(ph - 1 - (out_lo + i), row_data); // DjVu rows are bottom-to-top
         }
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(super) fn convert_rgb_rows(
+    chroma_half: bool,
+    y: &FlatPlane,
+    y_row0: usize,
+    cb: &FlatPlane,
+    cr: &FlatPlane,
+    c_row0: usize,
+    cols_origin: (usize, usize),
+    rows: core::ops::Range<usize>,
+    cols: core::ops::Range<usize>,
+    pw: usize,
+    ph: usize,
+    out: &mut [u8],
+) {
+    let _ = convert_rgb_rows_cancellable(
+        chroma_half,
+        y,
+        y_row0,
+        cb,
+        cr,
+        c_row0,
+        cols_origin,
+        rows,
+        cols,
+        pw,
+        ph,
+        out,
+        &CancelHandle::none(),
+    );
 }
 
 /// Planes smaller than this reconstruct whole: banding would cost work and

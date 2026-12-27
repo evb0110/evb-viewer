@@ -94,6 +94,79 @@ pub enum Iw44Error {
     /// silently decoded into the wrong refinement slot.
     #[error("IW44 chunk does not bear expected serial number")]
     UnexpectedSerial,
+
+    /// Decoding or reconstruction was cancelled cooperatively.
+    #[error("IW44 decode cancelled")]
+    Cancelled,
+}
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    static CANCEL_CHECK: std::cell::RefCell<Option<std::sync::Arc<dyn Fn() -> bool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Restores the previous thread-local IW44 cancellation hook when dropped.
+#[cfg(feature = "std")]
+pub struct CancelGuard {
+    previous: Option<std::sync::Arc<dyn Fn() -> bool>>,
+}
+
+#[cfg(feature = "std")]
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        CANCEL_CHECK.with(|slot| {
+            *slot.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+/// Installs a cooperative cancellation check on the current thread for the
+/// lifetime of the returned guard.
+#[cfg(feature = "std")]
+pub fn push_cancel_check(check: std::sync::Arc<dyn Fn() -> bool>) -> CancelGuard {
+    let previous = CANCEL_CHECK.with(|slot| slot.borrow_mut().replace(check));
+    CancelGuard { previous }
+}
+
+#[cfg(feature = "std")]
+pub(crate) struct CancelHandle(Option<std::sync::Arc<dyn Fn() -> bool>>);
+
+#[cfg(feature = "std")]
+impl CancelHandle {
+    pub(crate) fn current() -> Self {
+        Self(CANCEL_CHECK.with(|slot| slot.borrow().clone()))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn none() -> Self {
+        Self(None)
+    }
+
+    #[inline]
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.0.as_deref().is_some_and(|check| check())
+    }
+}
+
+#[cfg(not(feature = "std"))]
+pub(crate) struct CancelHandle;
+
+#[cfg(not(feature = "std"))]
+impl CancelHandle {
+    pub(crate) fn current() -> Self {
+        Self
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn none() -> Self {
+        Self
+    }
+
+    #[inline]
+    pub(crate) fn is_cancelled(&self) -> bool {
+        false
+    }
 }
 
 /// The decoder's output pixmap is bounded like its input planes.

@@ -708,12 +708,23 @@ impl Workspace {
     /// Empties rebuildable scan preview, raw original, and zoomed detail tile caches while keeping
     /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed
     /// along with the drained raw originals and rendered previews for GPU texture retirement.
-    pub(super) fn clear_caches(&mut self) -> (u64, Vec<Arc<RenderImage>>, Vec<Arc<Rendered>>) {
+    /// With `keep_visible_detail` the zoomed high-DPI tiles of an open workspace stay, so a
+    /// pressured window keeps its sharp picture.
+    pub(super) fn clear_caches(
+        &mut self,
+        keep_visible_detail: bool,
+    ) -> (u64, Vec<Arc<RenderImage>>, Vec<Arc<Rendered>>) {
+        let retain_detail = keep_visible_detail && self.open;
         let mut retained = std::collections::HashSet::new();
         if let Some(shown) = self.shown_rendered() {
             retained.insert(Arc::as_ptr(&shown.original) as usize);
             for output in &shown.outputs {
                 retained.insert(Arc::as_ptr(&output.image) as usize);
+            }
+        }
+        if retain_detail && let Some(Some(tiles)) = self.detail.shown() {
+            for tile in tiles {
+                retained.insert(Arc::as_ptr(&tile.image) as usize);
             }
         }
         let mut seen = retained;
@@ -732,7 +743,7 @@ impl Workspace {
                 count(&output.image);
             }
         }
-        if let Some(Some(tiles)) = self.detail.shown() {
+        if !retain_detail && let Some(Some(tiles)) = self.detail.shown() {
             for tile in tiles {
                 count(&tile.image);
             }
@@ -740,7 +751,9 @@ impl Workspace {
         let evicted_raw = self.raw_cache.drain_values();
         let evicted_rendered = self.preview_cache.drain_values();
         self.toolbar_cache.clear();
-        self.clear_detail();
+        if !retain_detail {
+            self.clear_detail();
+        }
         (freed, evicted_raw, evicted_rendered)
     }
 
@@ -853,7 +866,7 @@ impl Viewer {
         let shown = self.scan.preview.take_shown().and_then(|s| s.rendered);
         let _ = self.scan_clear_drags();
         self.scan.preview.forget();
-        let _ = self.scan_clear_caches();
+        let _ = self.scan_clear_caches(false);
         self.scan_retire_rendered(shown);
         if let Some(shared) = self.shared().cloned() {
             let view = cx.weak_entity();

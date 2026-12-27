@@ -1093,7 +1093,7 @@ impl WorkspaceWindow {
         if !placed || self.model.pane_of(&id).is_none() {
             self.model.insert(id.clone(), pane.as_deref(), true);
         }
-        self.record_activation(&id);
+        self.record_activation(&id, cx);
         self.sync_chrome(window, cx);
         self.sync_context(cx);
         self.sync_menus(window, cx);
@@ -1127,7 +1127,13 @@ impl WorkspaceWindow {
         &self.chrome
     }
 
-    fn record_activation(&mut self, tab: &str) {
+    fn record_activation(&mut self, tab: &str, cx: &Context<Self>) {
+        crate::app_log::interaction(|| crate::app_log::Event::Activated {
+            window: cx.entity_id().as_u64(),
+            view: self
+                .active_viewer()
+                .map(|viewer| viewer.entity_id().as_u64()),
+        });
         self.activation_order.retain(|id| id != tab);
         self.activation_order.insert(0, tab.to_owned());
     }
@@ -1136,6 +1142,9 @@ impl WorkspaceWindow {
     /// visible (`Hot`) cold tabs and releases unprotected background (`Cold`)
     /// tabs beyond the tier's warm-viewer budget.
     fn reconcile_tab_lifecycle(&mut self, cx: &mut Context<Self>) {
+        cx.defer(|cx| {
+            let _ = session::maybe_release_on_low_available(cx);
+        });
         let policy = cx.global::<Settings>().active.tab_memory_policy;
         let tier = pool_tier(cx);
         let visible: std::collections::HashSet<&str> = self
@@ -1282,7 +1291,7 @@ impl WorkspaceWindow {
         if let Some(pane) = self.model.pane_of(tab) {
             self.tab_shown.get_mut().remove(&pane.id);
         }
-        self.record_activation(tab);
+        self.record_activation(tab, cx);
         self.focus_active(window, cx);
         self.sync_chrome(window, cx);
         self.sync_context(cx);
@@ -3716,7 +3725,7 @@ impl WorkspaceWindow {
                 };
                 if self.model.move_to(&tab_id, &new_pane, None) {
                     self.carry_assistant_open(was_open, &tab_id, cx);
-                    self.record_activation(&tab_id);
+                    self.record_activation(&tab_id, cx);
                     self.focus_active(window, cx);
                     self.sync_chrome(window, cx);
                     self.sync_context(cx);

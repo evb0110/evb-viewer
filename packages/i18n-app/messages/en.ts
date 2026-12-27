@@ -2149,6 +2149,8 @@ export default {
         wrappedToFirst: 'Continued from the first result',
         wrappedToLast: 'Continued from the last result',
         page: 'Page {page}',
+        collapseAll: 'Collapse all',
+        expandAll: 'Expand all',
         pageWithCount: plural({
             one: 'Page {page} ({count} match)',
             other: 'Page {page} ({count} matches)',

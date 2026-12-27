@@ -3,7 +3,10 @@
 //! tiles of one page share one decode, and composed tiles equal the full-page
 //! render by construction. Pages too large to retain are rendered per
 //! rectangle by the decoder instead.
-use crate::{render, DjVuPage, Error, Mode, PixelFormat, Raster, Rectangle, RenderOptions, Result};
+use crate::{
+    render_cancellable, DjVuPage, Error, Mode, PixelFormat, Raster, Rectangle, RenderOptions,
+    Result,
+};
 use std::sync::Arc;
 
 /// One converted page: the page number, mode and upright target size.
@@ -37,6 +40,8 @@ pub struct TileCache {
     /// Least recently used first. `None` records a page without the layer.
     entries: Vec<(TileKey, Option<Arc<Raster>>)>,
     decodes: u64,
+    #[cfg(test)]
+    peak_reserved: usize,
 }
 
 impl TileCache {
@@ -46,7 +51,14 @@ impl TileCache {
             budget,
             entries: Vec::new(),
             decodes: 0,
+            #[cfg(test)]
+            peak_reserved: 0,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn peak_reserved_bytes(&self) -> usize {
+        self.peak_reserved
     }
 
     /// Calls to the decoder's renderer since the session opened.
@@ -76,6 +88,26 @@ impl TileCache {
         rect: Rectangle,
         page: impl FnOnce() -> Result<&'p DjVuPage>,
     ) -> Result<Tile> {
+        self.tile_cancellable(key, rotation, rect, page, || false)
+    }
+
+    /// Like [`tile`](Self::tile), polling `cancelled` cooperatively during
+    /// conversion and tile extraction. A cancelled page is never cached;
+    /// previously cached pages are evicted before decoding only when the new
+    /// conversion would not fit within the cache budget alongside them, and a
+    /// finished page is kept.
+    pub fn tile_cancellable<'p>(
+        &mut self,
+        key: TileKey,
+        rotation: u16,
+        rect: Rectangle,
+        page: impl FnOnce() -> Result<&'p DjVuPage>,
+        cancelled: impl Fn() -> bool + 'static,
+    ) -> Result<Tile> {
+        let check: Arc<dyn Fn() -> bool> = Arc::new(cancelled);
+        if check() {
+            return Err(Error::Cancelled);
+        }
         let (w, h) = (key.width, key.height);
         let (display_w, display_h) = match rotation {
             0 | 180 => (w, h),
@@ -122,7 +154,7 @@ impl TileCache {
             raster: source,
             origin,
             stride,
-        }) = self.covering(key, upright, page)?
+        }) = self.covering(key, upright, page, check.clone())?
         else {
             return Ok(Tile {
                 bytes: vec![255; width * height * 4],
@@ -134,6 +166,9 @@ impl TileCache {
             .try_reserve_exact(width * height * 4)
             .map_err(|_| Error::Invalid("DjVu tile allocation failed"))?;
         for row in 0..height {
+            if (row & 63) == 0 && check() {
+                return Err(Error::Cancelled);
+            }
             for col in 0..width {
                 // Upright coordinates of display pixel (x + col, y + row).
                 let (dx, dy) = (x + col, y + row);
@@ -160,6 +195,7 @@ impl TileCache {
         key: TileKey,
         upright: Rectangle,
         page: impl FnOnce() -> Result<&'p DjVuPage>,
+        cancelled: Arc<dyn Fn() -> bool>,
     ) -> Result<Option<Covering>> {
         let whole = |raster| Covering {
             raster,
@@ -171,6 +207,9 @@ impl TileCache {
             let raster = entry.1.clone();
             self.entries.push(entry);
             return Ok(raster.map(whole));
+        }
+        if cancelled() {
+            return Err(Error::Cancelled);
         }
         let bytes = key
             .width
@@ -186,17 +225,25 @@ impl TileCache {
             rect: (!retain).then_some(upright),
         };
         let page = page()?;
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
         if retain {
-            // Make room first, so the old images and the new one are never
-            // held together.
-            let mut retained = self.retained_bytes() + bytes;
-            while retained > self.budget && !self.entries.is_empty() {
-                let (_, evicted) = self.entries.remove(0);
-                retained -= evicted.map_or(0, |r| r.bytes.len());
+            // Make room before allocating the new conversion whenever old
+            // pictures and the new one would exceed the budget together, so
+            // peak reserved memory never doubles past `self.budget`. If both
+            // fit, existing pictures stay cached through a cancellation.
+            let limit = self.budget - bytes;
+            while self.retained_bytes() > limit && !self.entries.is_empty() {
+                self.entries.remove(0);
+            }
+            #[cfg(test)]
+            {
+                self.peak_reserved = self.peak_reserved.max(self.retained_bytes() + bytes);
             }
         }
         self.decodes += 1;
-        let raster = render(page, &options)?.map(Arc::new);
+        let raster = render_cancellable(page, &options, move || cancelled())?.map(Arc::new);
         if !retain {
             return Ok(raster.map(|raster| Covering {
                 stride: raster.width * 3,
@@ -205,6 +252,10 @@ impl TileCache {
             }));
         }
         self.entries.push((key, raster.clone()));
+        #[cfg(test)]
+        {
+            self.peak_reserved = self.peak_reserved.max(self.retained_bytes());
+        }
         Ok(raster.map(whole))
     }
 }
@@ -212,7 +263,7 @@ impl TileCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Document;
+    use crate::{render, Document};
     use std::path::Path;
 
     fn fixture(name: &str) -> Vec<u8> {
@@ -379,5 +430,357 @@ mod tests {
         assert_eq!(cache.decodes(), 4);
         cache.release();
         assert_eq!(cache.retained_bytes(), 0);
+    }
+
+    fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len() + (payload.len() & 1));
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        out.extend_from_slice(payload);
+        if payload.len() & 1 != 0 {
+            out.push(0);
+        }
+        out
+    }
+
+    fn form(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + body.len() + (body.len() & 1));
+        out.extend_from_slice(b"FORM");
+        out.extend_from_slice(&((4 + body.len()) as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        if body.len() & 1 != 0 {
+            out.push(0);
+        }
+        out
+    }
+
+    /// Builds a 2-page bundled DJVM whose pages share a `Djbz` dictionary and
+    /// place >100 JB2 symbols each so cold JB2 decoding passes the 64-record
+    /// cancellation checkpoint inside `djvu-jb2`.
+    fn build_shared_djbz_two_page_djvm() -> Vec<u8> {
+        use djvu_rs::Bitmap;
+
+        let make_glyph = |pattern: u8| {
+            let mut bm = Bitmap::new(6, 8);
+            for y in 0..8 {
+                for x in 0..6 {
+                    let on = match pattern {
+                        0 => x == 0 || x == 5 || y == 0 || y == 7,
+                        1 => x == 2 || x == 3 || y == 3 || y == 4,
+                        _ => (x + y) % 2 == 0,
+                    };
+                    if on {
+                        bm.set(x, y, true);
+                    }
+                }
+            }
+            bm
+        };
+        let shared_symbols = vec![make_glyph(0), make_glyph(1), make_glyph(2)];
+        let blit = |dst: &mut Bitmap, glyph: &Bitmap, ox: u32, oy: u32| {
+            for y in 0..glyph.height {
+                for x in 0..glyph.width {
+                    if glyph.get(x, y) {
+                        dst.set(ox + x, oy + y, true);
+                    }
+                }
+            }
+        };
+        let make_page_bitmap = |variant: usize| {
+            let mut bm = Bitmap::new(240, 180);
+            for row in 0..10u32 {
+                for col in 0..12u32 {
+                    let idx = (row as usize + col as usize + variant) % shared_symbols.len();
+                    blit(&mut bm, &shared_symbols[idx], 8 + col * 18, 8 + row * 16);
+                }
+            }
+            bm
+        };
+        let djbz_bytes = djvu_rs::jb2::encode::encode_jb2_djbz(&shared_symbols);
+        let sjbz1 = djvu_rs::jb2::encode::encode_jb2_dict_with_shared(
+            &make_page_bitmap(0),
+            &shared_symbols,
+        );
+        let sjbz2 = djvu_rs::jb2::encode::encode_jb2_dict_with_shared(
+            &make_page_bitmap(1),
+            &shared_symbols,
+        );
+
+        let dict_form = form(b"DJVI", &chunk(b"Djbz", &djbz_bytes));
+        let make_page_form = |sjbz: &[u8]| {
+            let mut info = [240u16.to_be_bytes(), 180u16.to_be_bytes()].concat();
+            info.extend_from_slice(&[26, 0, 44, 1, 22, 1]); // v26, 300 DPI, gamma 2.2
+            let mut body = Vec::new();
+            body.extend_from_slice(&chunk(b"INFO", &info));
+            body.extend_from_slice(&chunk(b"INCL", b"dict.djbz"));
+            body.extend_from_slice(&chunk(b"Sjbz", sjbz));
+            form(b"DJVU", &body)
+        };
+        let page1_form = make_page_form(&sjbz1);
+        let page2_form = make_page_form(&sjbz2);
+
+        let forms = [&dict_form, &page1_form, &page2_form];
+        let mut dirm_plain = Vec::new();
+        for f in forms {
+            let size = f.len();
+            dirm_plain.extend_from_slice(&[
+                ((size >> 16) & 0xFF) as u8,
+                ((size >> 8) & 0xFF) as u8,
+                (size & 0xFF) as u8,
+            ]);
+        }
+        dirm_plain.extend_from_slice(&[0, 1, 1]); // include, page, page
+        dirm_plain.extend_from_slice(b"dict.djbz\0page1.djvu\0page2.djvu\0");
+        let dirm_bzz = djvu_rs::bzz_encode::bzz_encode(&dirm_plain);
+
+        let dirm_payload_len = 3 + 4 * forms.len() + dirm_bzz.len();
+        let dirm_padded = dirm_payload_len + (dirm_payload_len & 1);
+        let mut dirm = Vec::with_capacity(dirm_payload_len);
+        dirm.push(0x81); // bundled, version 1
+        dirm.extend_from_slice(&(forms.len() as u16).to_be_bytes());
+        let mut off = 16 + 8 + dirm_padded;
+        for f in forms {
+            dirm.extend_from_slice(&(off as u32).to_be_bytes());
+            off += f.len() + (f.len() & 1);
+        }
+        dirm.extend_from_slice(&dirm_bzz);
+
+        let mut body = Vec::new();
+        body.extend_from_slice(&chunk(b"DIRM", &dirm));
+        for f in forms {
+            body.extend_from_slice(f);
+            if f.len() & 1 != 0 {
+                body.push(0);
+            }
+        }
+        let mut out = Vec::with_capacity(16 + body.len());
+        out.extend_from_slice(b"AT&T");
+        out.extend_from_slice(&form(b"DJVM", &body));
+        out
+    }
+
+    #[test]
+    fn cancelled_conversion_honors_budget_peak_and_keeps_cached_when_both_fit() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut document = Document::open(&fixture("photo-art.djvu")).unwrap();
+        let page = document.page(1, |_| unreachable!()).unwrap();
+        let rect = Rectangle {
+            x: 0,
+            y: 0,
+            width: 16,
+            height: 16,
+        };
+        let key_a = TileKey {
+            page: 1,
+            mode: Mode::Color,
+            width: 120,
+            height: 90,
+        };
+        let key_b = TileKey {
+            page: 1,
+            mode: Mode::Color,
+            width: 118,
+            height: 90,
+        };
+        let key_small = TileKey {
+            page: 1,
+            mode: Mode::Color,
+            width: 32,
+            height: 24,
+        };
+        let target_bytes = key_a.width * key_a.height * 3;
+        let small_bytes = key_small.width * key_small.height * 3;
+
+        // 1. Tight budget (fits only one full conversion): evicts BEFORE
+        // decoding so peak reserved memory never doubles past `budget`, both
+        // when the new conversion finishes and when it cancels mid-decode.
+        let mut tight = TileCache::new(target_bytes);
+        tight.tile(key_a, 0, rect, || Ok(page)).unwrap();
+        assert_eq!(tight.retained_bytes(), target_bytes);
+        tight.tile(key_b, 0, rect, || Ok(page)).unwrap();
+        assert!(
+            tight.peak_reserved_bytes() <= target_bytes,
+            "peak reserved {} exceeded tight budget {}",
+            tight.peak_reserved_bytes(),
+            target_bytes
+        );
+
+        let polls = Arc::new(AtomicUsize::new(0));
+        let polls_check = polls.clone();
+        let cancelled = tight.tile_cancellable(
+            key_a,
+            0,
+            rect,
+            || Ok(page),
+            move || polls_check.fetch_add(1, Ordering::AcqRel) >= 5,
+        );
+        assert!(matches!(cancelled, Err(Error::Cancelled)));
+        assert!(
+            tight.peak_reserved_bytes() <= target_bytes,
+            "peak reserved {} exceeded tight budget {} on cancel",
+            tight.peak_reserved_bytes(),
+            target_bytes
+        );
+        assert_eq!(
+            tight.retained_bytes(),
+            0,
+            "tight budget must evict before decoding and never cache the cancelled page"
+        );
+
+        // 2. Roomy budget (both old and new fit together): existing cached page
+        // stays intact through a cancellation without extra decodes.
+        let roomy_budget = small_bytes + target_bytes;
+        let mut roomy = TileCache::new(roomy_budget);
+        let kept_tile = roomy.tile(key_small, 0, rect, || Ok(page)).unwrap();
+        assert_eq!(roomy.retained_bytes(), small_bytes);
+
+        let polls = Arc::new(AtomicUsize::new(0));
+        let polls_check = polls.clone();
+        let cancelled = roomy.tile_cancellable(
+            key_a,
+            0,
+            rect,
+            || Ok(page),
+            move || polls_check.fetch_add(1, Ordering::AcqRel) >= 5,
+        );
+        assert!(matches!(cancelled, Err(Error::Cancelled)));
+        assert!(roomy.peak_reserved_bytes() <= roomy_budget);
+        assert_eq!(roomy.retained_bytes(), small_bytes);
+        let decodes_after = roomy.decodes();
+        let kept_again = roomy.tile(key_small, 0, rect, || Ok(page)).unwrap();
+        assert_eq!(kept_again.bytes, kept_tile.bytes);
+        assert_eq!(roomy.decodes(), decodes_after);
+    }
+
+    #[test]
+    fn cold_iw44_and_jb2_cancel_never_poison_page_or_shared_dictionary() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // 1. Cold IW44 cancel on a fresh, never-warmed document.
+        let iw44_bytes = fixture("photo-art.djvu");
+        let iw44_key = TileKey {
+            page: 1,
+            mode: Mode::Color,
+            width: 240,
+            height: 180,
+        };
+        let iw44_full = Rectangle {
+            x: 0,
+            y: 0,
+            width: iw44_key.width,
+            height: iw44_key.height,
+        };
+        let mut iw44_doc = Document::open(&iw44_bytes).unwrap();
+        let mut iw44_cache = TileCache::new(iw44_key.width * iw44_key.height * 3);
+        let polls = Arc::new(AtomicUsize::new(0));
+        let polls_check = polls.clone();
+        // 5 wrapper checks precede `djvu-iw44::decode_chunk`; threshold 10
+        // cancels strictly inside the cold IW44 slice decoder.
+        let cancelled = iw44_cache.tile_cancellable(
+            iw44_key,
+            0,
+            iw44_full,
+            || iw44_doc.page(1, |_| unreachable!()),
+            move || polls_check.fetch_add(1, Ordering::AcqRel) >= 10,
+        );
+        assert!(matches!(cancelled, Err(Error::Cancelled)));
+        assert!(
+            polls.load(Ordering::Acquire) > 10,
+            "cancel must fire inside cold IW44 decode, got {} polls",
+            polls.load(Ordering::Acquire)
+        );
+        assert_eq!(iw44_cache.retained_bytes(), 0);
+
+        let retried = iw44_cache
+            .tile(iw44_key, 0, iw44_full, || {
+                iw44_doc.page(1, |_| unreachable!())
+            })
+            .unwrap();
+        assert!(retried.present);
+
+        // Compare against an independent uncancelled document.
+        let mut iw44_oracle_doc = Document::open(&iw44_bytes).unwrap();
+        let iw44_oracle_page = iw44_oracle_doc.page(1, |_| unreachable!()).unwrap();
+        let (_, _, iw44_want) = display(&oracle(iw44_oracle_page, iw44_key).unwrap(), 0);
+        assert_eq!(retried.bytes, iw44_want);
+
+        // 2. Cold JB2 cancel on a fresh 2-page DJVM sharing a Djbz dictionary.
+        let djvm_bytes = build_shared_djbz_two_page_djvm();
+        let jb2_key1 = TileKey {
+            page: 1,
+            mode: Mode::Color,
+            width: 120,
+            height: 90,
+        };
+        let jb2_key2 = TileKey {
+            page: 2,
+            ..jb2_key1
+        };
+        let jb2_full = Rectangle {
+            x: 0,
+            y: 0,
+            width: jb2_key1.width,
+            height: jb2_key1.height,
+        };
+        let mut jb2_doc = Document::open(&djvm_bytes).unwrap();
+        let mut jb2_cache = TileCache::new(jb2_key1.width * jb2_key1.height * 3 * 2);
+        let polls = Arc::new(AtomicUsize::new(0));
+        let polls_check = polls.clone();
+        // Wrapper checks (5) + JB2 entry (1) + record 0 (1) = 7 polls before
+        // record 64; threshold 7 cancels strictly inside cold JB2 decoding
+        // after the shared Djbz dictionary has been decoded.
+        let cancelled = jb2_cache.tile_cancellable(
+            jb2_key1,
+            0,
+            jb2_full,
+            || jb2_doc.page(1, |_| unreachable!()),
+            move || polls_check.fetch_add(1, Ordering::AcqRel) >= 7,
+        );
+        assert!(matches!(cancelled, Err(Error::Cancelled)));
+        assert!(
+            polls.load(Ordering::Acquire) > 7,
+            "cancel must fire inside cold JB2 decode, got {} polls",
+            polls.load(Ordering::Acquire)
+        );
+        assert_eq!(jb2_cache.retained_bytes(), 0);
+
+        let page1_retry = jb2_cache
+            .tile(jb2_key1, 0, jb2_full, || {
+                jb2_doc.page(1, |_| unreachable!())
+            })
+            .unwrap();
+        let page2_shared = jb2_cache
+            .tile(jb2_key2, 0, jb2_full, || {
+                jb2_doc.page(2, |_| unreachable!())
+            })
+            .unwrap();
+        assert!(page1_retry.present && page2_shared.present);
+
+        // Compare both pages against an independent uncancelled document.
+        let mut jb2_oracle_doc = Document::open(&djvm_bytes).unwrap();
+        let (_, _, want1) = display(
+            &oracle(
+                jb2_oracle_doc.page(1, |_| unreachable!()).unwrap(),
+                jb2_key1,
+            )
+            .unwrap(),
+            0,
+        );
+        let (_, _, want2) = display(
+            &oracle(
+                jb2_oracle_doc.page(2, |_| unreachable!()).unwrap(),
+                jb2_key2,
+            )
+            .unwrap(),
+            0,
+        );
+        assert_eq!(page1_retry.bytes, want1);
+        assert_eq!(page2_shared.bytes, want2);
+        assert_ne!(
+            want1, want2,
+            "page 2 must render its own glyphs from the shared Djbz dictionary"
+        );
     }
 }
