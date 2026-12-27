@@ -632,6 +632,71 @@ fn display_only_endobj_recovery_draws_on_screen_and_is_refused_by_export_print_o
         convert["type"], "error",
         "Scan Cleanup must refuse Display-only sole-endobj recovery: {convert}"
     );
+
+    // 6. Sparse Paint (readPageDisplayList) refuses sole-endobj /Contents.
+    let paint = scan.run(json!({"kind": "pdf-operation", "options": {
+        "operation": "readPageDisplayList", "pages": [1],
+    }}));
+    assert_eq!(
+        paint["type"], "error",
+        "readPageDisplayList (PageRead::Paint) must refuse Display-only sole-endobj recovery: {paint}"
+    );
+
+    // 7. Sparse Image (decodePageImageFile) refuses sole-endobj image stream.
+    let img_dir = std::env::temp_dir().join(format!(
+        "evb-damaged-unverified-image-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&img_dir);
+    fs::create_dir(&img_dir).unwrap();
+    let mut bad_img = format!(
+        "<</Type/XObject/Subtype/Image/Width {side}/Height {side}\
+         /BitsPerComponent 8/ColorSpace/DeviceGray/Filter/FlateDecode/Length 99999>>\nstream\n"
+    )
+    .into_bytes();
+    bad_img.extend_from_slice(&scan.data);
+    let img_objects = [
+        b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
+        format!(
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 {points} {points}]\
+             /Contents 4 0 R/Resources<</XObject<</I 5 0 R>>>>>>"
+        )
+        .into_bytes(),
+        stream("", content.as_bytes()),
+        bad_img,
+    ];
+    let mut img_pdf = b"%PDF-1.7\n".to_vec();
+    let mut img_offsets = Vec::new();
+    for (index, object) in img_objects.iter().enumerate() {
+        img_offsets.push(img_pdf.len());
+        writeln!(img_pdf, "{} 0 obj", index + 1).unwrap();
+        img_pdf.extend_from_slice(object);
+        img_pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let img_start = img_pdf.len();
+    write!(img_pdf, "xref\n0 6\n0000000000 65535 f \n").unwrap();
+    for offset in img_offsets {
+        writeln!(img_pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    write!(
+        img_pdf,
+        "trailer<</Size 6/Root 1 0 R>>\nstartxref\n{img_start}\n%%EOF\n"
+    )
+    .unwrap();
+    fs::write(img_dir.join("scan.pdf"), img_pdf).unwrap();
+    let img_scan = Scan {
+        dir: img_dir,
+        data: scan.data.clone(),
+    };
+    let decode_img = img_scan.run(json!({"kind": "pdf-operation", "options": {
+        "operation": "decodePageImageFile",
+        "payload": {"pageNumber": 1, "resource": "I"},
+    }}));
+    assert_eq!(
+        decode_img["type"], "error",
+        "decodePageImageFile (PageRead::Image) must refuse Display-only sole-endobj image stream: {decode_img}"
+    );
 }
 
 #[test]
@@ -752,5 +817,19 @@ fn complete_user_pdf_with_foreign_evb_partial_exports_prints_ocrs_and_scans_norm
     assert_eq!(
         convert["type"], "result",
         "Scan Cleanup must ignore foreign /EVBPartial: {convert}"
+    );
+
+    // 6. Direct sparse image output succeeds.
+    let decode_img = scan.run(json!({"kind": "pdf-operation", "options": {
+        "operation": "decodePageImageFile",
+        "payload": {"pageNumber": 1, "resource": "I"},
+    }}));
+    assert_eq!(
+        decode_img["type"], "result",
+        "decodePageImageFile must ignore foreign /EVBPartial: {decode_img}"
+    );
+    assert_eq!(
+        decode_img["result"]["report"]["data"]["status"], "decoded",
+        "decodePageImageFile must decode complete foreign-marker image: {decode_img}"
     );
 }
