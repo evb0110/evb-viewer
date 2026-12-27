@@ -517,8 +517,25 @@ fn detect_content_at_analysis_scale(
     // Only the part outside the measured strip can extend the shipped crop.
     // Keep it out of the size vote by using this map only for the census.
     let mut detached = Vec::new();
+    let mut conserved_marks = Vec::new();
     let mut rail_map = rail_map;
     if matches!(purpose, ContentAnalysisPurpose::Crop { .. }) {
+        let minimum = (calibration.effective_dpi / 25.4).round() as usize;
+        let (w, h) = (working.width(), working.height());
+        let qualifies = |component: &Component| {
+            let rect = component_bounds(component);
+            let long = rect.width().max(rect.height());
+            if long < minimum || touches_raster_edge(component, w, h) {
+                return false;
+            }
+            // The scanner bed may sit inside an outer paper margin.
+            let frame = (rect.width() * 2 >= w
+                && (rect.top < h.div_ceil(40) || rect.bottom + h.div_ceil(40) >= h))
+                || (rect.height() * 2 >= h
+                    && (rect.left < w.div_ceil(40) || rect.right + w.div_ceil(40) >= w));
+            !filled_spot(component) && !frame
+        };
+        let mut original = Vec::new();
         let artifacts = crop_artifacts.as_ref().unwrap_or(&borders);
         if artifacts.count_black() > 0 {
             let mut residual = rail_source.subtract(artifacts);
@@ -552,23 +569,22 @@ fn detect_content_at_analysis_scale(
                 partial = partial.subtract(certified);
             }
             residual = residual.or(&partial);
+            // Keep the original census outside certified ink. Inferred rim and
+            // grain evidence may reject only newly recovered marks.
+            let counted =
+                rail_map.retain(|c| covered[c.label as usize] * 2 < c.area && qualifies(c));
             rail_map = ComponentMap::from_binary(&residual);
+            original = rail_map.mask_counts_by_component(&counted);
         }
-        let minimum = (calibration.effective_dpi / 25.4).round() as usize;
-        let (w, h) = (working.width(), working.height());
         for component in rail_map.components() {
-            let rect = component_bounds(component);
-            let long = rect.width().max(rect.height());
-            if long < minimum || touches_raster_edge(component, w, h) {
-                continue;
-            }
-            // The scanner bed may sit inside an outer paper margin.
-            let frame = (rect.width() * 2 >= w
-                && (rect.top < h.div_ceil(40) || rect.bottom + h.div_ceil(40) >= h))
-                || (rect.height() * 2 >= h
-                    && (rect.left < w.div_ceil(40) || rect.right + w.div_ceil(40) >= w));
-            if !filled_spot(component) && !frame {
-                detached.push((rect, component.label, component.area));
+            let mark = (component_bounds(component), component.label, component.area);
+            if original
+                .get(component.label as usize)
+                .is_some_and(|&n| n > 0)
+            {
+                conserved_marks.push(mark);
+            } else if qualifies(component) {
+                detached.push(mark);
             }
         }
         // Only crop evidence discounts repeated bed grain at 20% coverage.
@@ -744,6 +760,7 @@ fn detect_content_at_analysis_scale(
         let owned = rim_labels(&rail_map, rim);
         detached.retain(|&(_, label, _)| !owned[label as usize]);
     }
+    detached.append(&mut conserved_marks);
     let clustered = cluster_content_blocks(
         &map,
         &candidates,
@@ -6537,6 +6554,14 @@ mod tests {
             let crop = crop_of(&printed);
             assert!(crop.y <= 41., "{marks:?} cropped to {crop:?}");
         }
+    }
+
+    #[test]
+    fn minority_acquisition_contacts_keep_the_detached_stroke() {
+        let page = two_column_page(&[(1148, 700, 1, 8), (1146, 702, 2, 1), (1146, 706, 2, 1)]);
+        let mask = acquisition_bordering((1240, 1650), &[(1146, 702, 1, 1), (1146, 706, 1, 1)]);
+        let crop = crop_of_with_acquisition(&page, &mask);
+        assert!(crop.right() >= 1149., "lost stroke: {crop:?}");
     }
 
     fn crop_of(page: &GrayImage) -> Rect {
