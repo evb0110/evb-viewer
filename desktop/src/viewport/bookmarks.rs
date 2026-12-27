@@ -6725,7 +6725,8 @@ mod tests {
                 cx.notify();
             });
             cx.run_until_parked();
-            click(&view, "Corner", Default::default(), cx);
+            press_title(0, 1, cx);
+            cx.run_until_parked();
             cx.read(|cx| {
                 let viewer = view.read(cx);
                 let g = viewer.geometry.as_ref().unwrap();

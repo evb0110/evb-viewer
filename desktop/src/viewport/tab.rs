@@ -230,6 +230,11 @@ impl ViewState {
         self.page
     }
 
+    #[cfg(test)]
+    pub(super) fn link_destination(&self) -> Anchor {
+        self.anchor.expect("link tab destination")
+    }
+
     pub(super) fn go_to(&mut self, anchor: Anchor) {
         self.page = anchor.page;
         self.anchor = Some(anchor);

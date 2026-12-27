@@ -737,7 +737,7 @@ mod pointer_tests {
                 let doc = viewer.document.as_mut().unwrap();
                 let place = doc.text.placement(1).unwrap();
                 let annotations = if link {
-                    json!([{"subtype":"Link","id":"a","rect":[100,680,150,720],"dest":[1]}])
+                    json!([{"subtype":"Link","id":"a","rect":[100,680,150,720],"dest":[1,{"name":"XYZ"},459,594,null]}])
                 } else {
                     json!([])
                 };
@@ -1274,6 +1274,9 @@ mod pointer_tests {
             let opened = opened.clone();
             cx.subscribe(&view, move |_, event: &super::super::TabEvent, _| {
                 if let super::super::TabEvent::OpenView { view, .. } = event {
+                    let anchor = view.link_destination();
+                    assert_eq!(anchor.page_x_fraction, 0.75);
+                    assert_eq!(anchor.page_y_fraction, 0.25);
                     opened.borrow_mut().push(view.page());
                 }
             })
