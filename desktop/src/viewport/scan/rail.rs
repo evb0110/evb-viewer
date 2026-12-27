@@ -568,7 +568,7 @@ impl Viewer {
                 let mut keep = Vec::with_capacity(visible.len() + overscan.len());
                 keep.extend(visible.iter().cloned());
                 keep.extend(overscan.iter().cloned());
-                document.session.plan(&keep);
+                document.session.plan(&keep, None);
                 document.tiles.plan_with_rail(
                     Vec::new(),
                     visible,
