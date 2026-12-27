@@ -2498,8 +2498,6 @@ mod viewer_source {
             1,
             "{label}: slice"
         );
-        load_viewer_page_source(pdf, len, 1)
-            .unwrap_or_else(|e| panic!("{label}: op52 Paint read failed: {e}"));
     }
 
     fn assert_non_viewer_paths_reject(pdf: &[u8], label: &str) {
@@ -2526,6 +2524,10 @@ mod viewer_source {
                 .and_then(|mut s| s.ensure_pages_loaded(&[1]).map(|_| ()))
                 .is_err(),
             "{label}: ScanCleanupSourceSession"
+        );
+        assert!(
+            load_viewer_page_source(pdf, len, 1).is_err(),
+            "{label}: op52"
         );
     }
 
