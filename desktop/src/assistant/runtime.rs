@@ -165,8 +165,8 @@ pub struct Assistant {
     preferences_writable: bool,
     /// True when the last attempt to persist preferences failed.
     preferences_save_failed: bool,
-    /// True after the initial `providers.json` load reconciled any legacy colliding selection (B1).
-    legacy_selection_checked: bool,
+    /// True once `selected` was explicitly chosen or migrated after legacy colliding IDs were checked (B1).
+    selected_confirmed: bool,
     jobs: mpsc::UnboundedSender<Job>,
     /// Do the jobs and take the providers' events. They end with this owner on its thread: a request
     /// thread that outlives it holds a sender, whose end must not wake them.
@@ -216,6 +216,7 @@ impl Assistant {
         if default_gone {
             self.selected = None;
             self.choose_again = true;
+            self.selected_confirmed = false;
             persist_preferences(self);
         }
     }
@@ -524,7 +525,7 @@ fn install_inner(
         favorites: stored_prefs.favorites,
         preferences_writable,
         preferences_save_failed: false,
-        legacy_selection_checked: false,
+        selected_confirmed: stored_prefs.selected_confirmed,
         scopes: Scopes::default(),
         external: None,
         access: None,
@@ -1223,6 +1224,7 @@ pub fn select_instance(owner: &DocumentTab, id: String, cx: &mut App) {
     let prior = assistant.default_instance();
     assistant.selected = Some(id.clone());
     assistant.choose_again = false;
+    assistant.selected_confirmed = true;
     persist_preferences(assistant);
     for (tab, panel) in &mut assistant.panels {
         if tab == owner {
@@ -1622,7 +1624,7 @@ pub fn load_instances(cx: &mut App) {
     };
     match providers::load_resolved(&profile) {
         Ok((instances, remapped)) => {
-            if !std::mem::replace(&mut assistant.legacy_selection_checked, true)
+            if !assistant.selected_confirmed
                 && let Some(sel) = assistant.selected.clone()
             {
                 let mut targets: Vec<String> = remapped
@@ -1637,6 +1639,7 @@ pub fn load_instances(cx: &mut App) {
                     if targets.len() == 1 {
                         let target = targets.remove(0);
                         assistant.selected = Some(target.clone());
+                        assistant.selected_confirmed = true;
                         if !assistant.choices.contains_key(&target)
                             && let Some(choice) = assistant.choices.get(&sel).cloned()
                         {
@@ -1801,6 +1804,7 @@ fn persist_preferences(assistant: &mut Assistant) {
     let mut prefs = models::Preferences::default();
     prefs.selected = assistant.selected.clone();
     prefs.choose_again = assistant.choose_again;
+    prefs.selected_confirmed = assistant.selected_confirmed;
     prefs.choices = assistant.choices.clone();
     prefs.favorites = assistant.favorites.clone();
     match prefs.save(profile) {

@@ -3419,3 +3419,58 @@ fn two_pending_sends_keep_second_tab_chooser_until_chosen_or_edited(cx: &mut gpu
         assert_eq!(sent3, 0);
     });
 }
+
+#[gpui::test]
+fn legacy_colliding_id_persists_inline_choice_across_restarts_and_asks_if_unanswered(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    use crate::assistant::providers::store_path;
+
+    for choice in [None, Some("claude"), Some("codex_mislabelled")] {
+        let dir = tempfile::tempdir().unwrap();
+        let prof = dir.path().to_path_buf();
+        std::fs::create_dir_all(prof.join("assistant")).unwrap();
+        std::fs::write(
+            store_path(&prof),
+            r#"{"version":1,"instances":[{"id":"claude","driver":"codex","displayName":"Mislabelled","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            models::Preferences::path(&prof),
+            r#"{"version":1,"selected":"claude","choices":{"claude":{"model":"claude-sonnet"}}}"#,
+        )
+        .unwrap();
+
+        // Start 1: ambiguous legacy colliding record asks inline.
+        let (_tmp1, owner1, _key1, host1, visual1) = setup_send_harness(cx, "tab-b1-restart-1");
+        visual1.update(|w, cx| {
+            runtime::install_with(Some(prof.clone()), false, Vec::new(), cx);
+            runtime::load_instances(cx);
+            let viewer = host1.read(cx).viewer.clone();
+            ensure(&owner1, cx);
+            set_open(&owner1, Some(&viewer), true, w, cx);
+            assert_eq!(runtime::selected_for(&owner1, cx), None);
+            assert!(header::awaiting_choice(&owner1, cx));
+            if let Some(pick) = choice {
+                header::choose_inline(&owner1, pick.into(), w, cx);
+                assert_eq!(runtime::selected_for(&owner1, cx).as_deref(), Some(pick));
+                assert!(!header::awaiting_choice(&owner1, cx));
+            }
+            runtime::shutdown(cx);
+        });
+
+        // Start 2 with the exact same profile (legacy record still in providers.json).
+        let (_tmp2, owner2, _key2, host2, visual2) = setup_send_harness(cx, "tab-b1-restart-2");
+        visual2.update(|w, cx| {
+            runtime::install_with(Some(prof.clone()), false, Vec::new(), cx);
+            runtime::load_instances(cx);
+            let viewer = host2.read(cx).viewer.clone();
+            ensure(&owner2, cx);
+            set_open(&owner2, Some(&viewer), true, w, cx);
+            assert_eq!(runtime::selected_for(&owner2, cx).as_deref(), choice);
+            assert_eq!(header::awaiting_choice(&owner2, cx), choice.is_none());
+            runtime::shutdown(cx);
+        });
+    }
+}
