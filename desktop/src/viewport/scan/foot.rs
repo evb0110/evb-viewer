@@ -55,7 +55,7 @@ impl Scope {
 
 /// Identifies one displayed failure so an older Dismiss button cannot clear a later failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FailureToken {
+pub(super) enum FailureToken {
     Refused { serial: u64, key: &'static str },
     Run { serial: u64, key: &'static str },
 }
@@ -200,7 +200,7 @@ struct ScopeSummary {
 
 /// Exact scope and document/selection identity displayed on the primary Clean up button.
 #[derive(Clone)]
-struct DisplayedRunScope {
+pub(super) struct DisplayedRunScope {
     document_id: Option<EntityId>,
     generation: u64,
     total_pages: u32,
@@ -1054,7 +1054,25 @@ impl Viewer {
         cx.notify();
     }
 
-    fn scan_dismiss_failure(&mut self, target: FailureToken, cx: &mut Context<Self>) {
+    #[cfg(test)]
+    pub(super) fn scan_displayed_run_scope_for_test(&mut self, cx: &App) -> DisplayedRunScope {
+        self.scan_toolbar_summary(cx).2
+    }
+
+    #[cfg(test)]
+    pub(super) fn scan_displayed_failure_token_for_test(
+        &mut self,
+        cx: &App,
+    ) -> Option<FailureToken> {
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let (summary, _, _) = self.scan_toolbar_summary(cx);
+        match self.scan_top_bar_state(&summary, &strings, cx) {
+            TopBarState::Failed(token) => Some(token),
+            _ => None,
+        }
+    }
+
+    pub(super) fn scan_dismiss_failure(&mut self, target: FailureToken, cx: &mut Context<Self>) {
         match target {
             FailureToken::Refused { serial, key } => {
                 if self.scan.refused_serial == serial && self.scan.refused == Some(key) {
@@ -1079,7 +1097,7 @@ impl Viewer {
     /// generation, total pages, selection revision, scope, and frozen page list) still matches,
     /// and admits cleanup at once with the just-committed options (or refreshes without starting
     /// if the set of pages changed).
-    fn scan_start_displayed_run(
+    pub(super) fn scan_start_displayed_run(
         &mut self,
         displayed: &DisplayedRunScope,
         cx: &mut Context<Self>,

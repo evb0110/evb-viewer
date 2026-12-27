@@ -3074,6 +3074,9 @@ fn retry_is_idempotent_and_dismiss_only_clears_its_own_failure(cx: &mut TestAppC
     let (dir, view, cx) = open("foot-retry-dismiss-owner", PAGES, cx);
 
     // 1. Narrow popover Retry must NOT stop an active detection started before redraw.
+    //    (Note: `simulate_click` calls `window.refresh()` + `run_until_parked()` on MouseDown,
+    //    which would redraw before MouseUp; invoke the earlier frame's handler directly to test
+    //    a genuine stale-frame press alongside the UI popover state.)
     cx.simulate_resize(size(px(460.), px(720.)));
     draw(cx);
     check(&view, cx, 1);
@@ -3085,25 +3088,34 @@ fn retry_is_idempotent_and_dismiss_only_clears_its_own_failure(cx: &mut TestAppC
     assert!(shown(cx, "scan-retry"));
 
     // Linked pane starts a fresh check on the shared document before this pane redraws.
-    cx.update(|_, cx| {
+    let active_serial = cx.update(|_, cx| {
         let shared = view.read(cx).shared().unwrap().clone();
         shared.update(cx, |doc, _| {
             let generation = doc.generation;
             doc.scan.retry();
             let serial = doc.scan.begin(basis(generation), PAGES as u32).serial;
             doc.scan.progress(serial, 1, PAGES as u32);
-        });
+            serial
+        })
     });
-    click(cx, "scan-retry");
+    cx.update(|window, cx| {
+        if let Some(pop) = view.read(cx).scan.toolbar_error_popover.clone() {
+            pop.update(cx, |p, cx| p.close(false, window, cx));
+        }
+        view.update(cx, |v, cx| v.scan_retry_detection(cx));
+    });
+    draw(cx);
     assert!(
         review(&view, cx, |r| {
-            r.detecting.as_ref().is_some_and(|d| !d.stop.stopped())
+            r.detecting
+                .as_ref()
+                .is_some_and(|d| d.serial == active_serial && !d.stop.stopped())
         }),
         "stale compact Retry must never stop another pane's running check"
     );
     assert!(!shown(cx, "scan-error-popover-content"));
 
-    // 2. Wide inline Retry is equally idempotent.
+    // 2. Wide inline Retry is equally idempotent on an already-running check.
     cx.simulate_resize(size(px(1280.), px(800.)));
     draw(cx);
     scan(&view, cx, |review, _| {
@@ -3111,18 +3123,21 @@ fn retry_is_idempotent_and_dismiss_only_clears_its_own_failure(cx: &mut TestAppC
         assert!(review.settle(serial, Err(Ended::Failed("engine".into()))));
     });
     assert!(shown(cx, "scan-retry"));
-    cx.update(|_, cx| {
+    let second_serial = cx.update(|_, cx| {
         let shared = view.read(cx).shared().unwrap().clone();
         shared.update(cx, |doc, _| {
             let generation = doc.generation;
             doc.scan.retry();
-            doc.scan.begin(basis(generation), PAGES as u32);
-        });
+            doc.scan.begin(basis(generation), PAGES as u32).serial
+        })
     });
-    click(cx, "scan-retry");
+    cx.update(|_, cx| view.update(cx, |v, cx| v.scan_retry_detection(cx)));
+    draw(cx);
     assert!(
         review(&view, cx, |r| {
-            r.detecting.as_ref().is_some_and(|d| !d.stop.stopped())
+            r.detecting
+                .as_ref()
+                .is_some_and(|d| d.serial == second_serial && !d.stop.stopped())
         }),
         "stale inline Retry must never stop another pane's running check"
     );
@@ -3137,15 +3152,25 @@ fn retry_is_idempotent_and_dismiss_only_clears_its_own_failure(cx: &mut TestAppC
     });
     click(cx, "scan-error-trigger");
     assert!(shown(cx, "scan-dismiss-error"));
+    let old_run_token = cx
+        .update(|_, cx| view.update(cx, |v, cx| v.scan_displayed_failure_token_for_test(cx)))
+        .expect("earlier frame displayed run failure token");
 
-    // A later run fails with the same key before this popover redraws.
+    // A later run fails with the same key before this popover redraws; invoke the earlier
+    // frame's Dismiss token directly so no intermediate MouseDown redraw replaces it.
     cx.update(|_, cx| {
         let shared = view.read(cx).shared().unwrap().clone();
         shared.update(cx, |doc, _| {
             doc.scan.set_ran(RunEnd::Failed("scanCleanup.errors.io"));
         });
     });
-    click(cx, "scan-dismiss-error");
+    cx.update(|window, cx| {
+        if let Some(pop) = view.read(cx).scan.toolbar_error_popover.clone() {
+            pop.update(cx, |p, cx| p.close(false, window, cx));
+        }
+        view.update(cx, |v, cx| v.scan_dismiss_failure(old_run_token, cx));
+    });
+    draw(cx);
     assert_eq!(
         review(&view, cx, |r| r.ran.clone()),
         Some(RunEnd::Failed("scanCleanup.errors.io")),
@@ -3169,12 +3194,21 @@ fn retry_is_idempotent_and_dismiss_only_clears_its_own_failure(cx: &mut TestAppC
     draw(cx);
     click(cx, "scan-error-trigger");
     assert!(shown(cx, "scan-dismiss-error"));
+    let old_refused_token = cx
+        .update(|_, cx| view.update(cx, |v, cx| v.scan_displayed_failure_token_for_test(cx)))
+        .expect("earlier frame displayed refusal token");
     cx.update(|_, cx| {
         view.update(cx, |v, _| {
             v.scan_set_refused(Some("scanCleanup.noDocument"));
         });
     });
-    click(cx, "scan-dismiss-error");
+    cx.update(|window, cx| {
+        if let Some(pop) = view.read(cx).scan.toolbar_error_popover.clone() {
+            pop.update(cx, |p, cx| p.close(false, window, cx));
+        }
+        view.update(cx, |v, cx| v.scan_dismiss_failure(old_refused_token, cx));
+    });
+    draw(cx);
     assert_eq!(
         cx.read(|cx| view.read(cx).scan.refused),
         Some("scanCleanup.noDocument"),
@@ -3194,16 +3228,21 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     editable(&view, cx);
 
     // 1. Old whole-book button after a 2-page selection before redraw refreshes instead of
-    //    starting the whole book.
+    //    starting the whole book. Capture the earlier frame's DisplayedRunScope directly because
+    //    `simulate_click` redraws between MouseDown and MouseUp.
     assert!(shown(cx, "scan-cleanup"));
+    let old_whole =
+        cx.update(|_, cx| view.update(cx, |v, cx| v.scan_displayed_run_scope_for_test(cx)));
     cx.update(|_, cx| {
         view.update(cx, |v, _| {
             v.scan.selected.replace(BTreeSet::from([2, 4]));
         });
     });
-    click(cx, "scan-cleanup");
+    let started =
+        cx.update(|_, cx| view.update(cx, |v, cx| v.scan_start_displayed_run(&old_whole, cx)));
+    draw(cx);
     assert!(
-        !review(&view, cx, Review::has_queued_run),
+        !started && !review(&view, cx, Review::has_queued_run),
         "stale whole-book button must refresh rather than run after selection changed"
     );
     // Clicking the refreshed selected-pages button admits the exact agreed subset.
@@ -3218,14 +3257,18 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     //    instead of running a 1-page partial cleanup.
     click(cx, "scan-stoprun");
     assert!(shown(cx, "scan-cleanup"));
+    let old_selected =
+        cx.update(|_, cx| view.update(cx, |v, cx| v.scan_displayed_run_scope_for_test(cx)));
     cx.update(|_, cx| {
         view.update(cx, |v, _| {
             v.scan.selected.replace(BTreeSet::from([2]));
         });
     });
-    click(cx, "scan-cleanup");
+    let started =
+        cx.update(|_, cx| view.update(cx, |v, cx| v.scan_start_displayed_run(&old_selected, cx)));
+    draw(cx);
     assert!(
-        !review(&view, cx, Review::has_queued_run),
+        !started && !review(&view, cx, Review::has_queued_run),
         "stale selected-pages button must refresh rather than run a 1-page subset"
     );
 
@@ -3239,15 +3282,19 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
         });
     });
     draw(cx);
+    let old_three =
+        cx.update(|_, cx| view.update(cx, |v, cx| v.scan_displayed_run_scope_for_test(cx)));
     cx.update(|_, cx| {
         let shared = view.read(cx).shared().unwrap().clone();
         shared.update(cx, |doc, _| {
             doc.scan.edit(|o| o.edit_page(3, |p| p.excluded = true));
         });
     });
-    click(cx, "scan-cleanup");
+    let started =
+        cx.update(|_, cx| view.update(cx, |v, cx| v.scan_start_displayed_run(&old_three, cx)));
+    draw(cx);
     assert!(
-        !review(&view, cx, Review::has_queued_run),
+        !started && !review(&view, cx, Review::has_queued_run),
         "stale button must refresh after included pages changed"
     );
     click(cx, "scan-cleanup");
@@ -3310,6 +3357,8 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     //    one click when the set of pages promised by the button did not change.
     click(cx, "scan-stoprun");
     assert!(shown(cx, "scan-cleanup"));
+    let before_detect =
+        cx.update(|_, cx| view.update(cx, |v, cx| v.scan_displayed_run_scope_for_test(cx)));
     cx.update(|_, cx| {
         let shared = view.read(cx).shared().unwrap().clone();
         shared.update(cx, |doc, _| {
@@ -3320,9 +3369,11 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
             assert_ne!(doc.scan.state_revision(), before_rev);
         });
     });
-    click(cx, "scan-cleanup");
+    let started =
+        cx.update(|_, cx| view.update(cx, |v, cx| v.scan_start_displayed_run(&before_detect, cx)));
+    draw(cx);
     assert!(
-        review(&view, cx, Review::has_queued_run),
+        started && review(&view, cx, Review::has_queued_run),
         "detection raising review revision between frame and click must still start on one click"
     );
     assert_eq!(
