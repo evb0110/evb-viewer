@@ -183,6 +183,13 @@ pub(crate) fn analyze_content_evidence_calibrated_with_wolf(
     }
 }
 
+// A filled spot or hole has no stroke. Keep even a solid stem.
+pub(crate) fn filled_spot(component: &Component) -> bool {
+    let w = component.right - component.left + 1;
+    let h = component.bottom - component.top + 1;
+    w.min(h) * 2 >= w.max(h) && component.area * 4 >= 3 * w * h
+}
+
 fn detect_content_at_analysis_scale(
     working: &GrayImage,
     picture_mask: Option<&BinaryImage>,
@@ -523,18 +530,15 @@ fn detect_content_at_analysis_scale(
         for component in rail_map.components() {
             let rect = component_bounds(component);
             let long = rect.width().max(rect.height());
-            let short = rect.width().min(rect.height());
             if long < minimum || touches_raster_edge(component, w, h) {
                 continue;
             }
-            // A filled spot or hole has no stroke. Keep even a solid stem.
-            let spot = short * 2 >= long && component.area * 4 >= 3 * long * short;
             // The scanner bed may sit inside an outer paper margin.
             let frame = (rect.width() * 2 >= w
                 && (rect.top < h.div_ceil(40) || rect.bottom + h.div_ceil(40) >= h))
                 || (rect.height() * 2 >= h
                     && (rect.left < w.div_ceil(40) || rect.right + w.div_ceil(40) >= w));
-            if !spot && !frame {
+            if !filled_spot(component) && !frame {
                 detached.push((rect, component.label, component.area));
             }
         }
@@ -6050,6 +6054,64 @@ mod tests {
         draw_glyph_line(&mut image, 540, 1360, 1, 6, 12, 10);
         let crop = check(&image);
         assert!(crop.right() < 920. && crop.bottom() >= 1372.);
+    }
+
+    #[test]
+    fn margin_dust_cannot_authorize_removing_unrelated_writing() {
+        let options = crate::CleanupOptions {
+            dpi: 150.,
+            measure_paper: true,
+            crop_content: true,
+            match_page_size: true,
+            layout: crate::LayoutMode::Single,
+            ..Default::default()
+        };
+        let mut trimmed = Vec::new();
+        for case in [
+            "tick",
+            "tick and dust",
+            "adjacent",
+            "comma",
+            "light and dust",
+        ] {
+            let light = case == "light and dust";
+            let mut image = GrayImage::new(1069, 1423, if light { 230 } else { 255 });
+            for row in 0..24 {
+                draw_glyph_line(&mut image, 178, 160 + row * 46, 44, 6, 12, 10);
+            }
+            if case != "tick" && case != "comma" {
+                for y in 1138..1141 {
+                    image.row_mut(y)[984..987].fill(127);
+                }
+                image.set(985, 1139, 0);
+            }
+            if case == "comma" {
+                for y in 510..513 {
+                    image.row_mut(y)[82..85].fill(24);
+                }
+                image.set(83, 513, 24);
+                image.set(82, 514, 24);
+            } else {
+                let (x, y) = if case == "adjacent" {
+                    (978, 1120)
+                } else {
+                    (82, 510)
+                };
+                for row in y..y + 15 {
+                    image.row_mut(row)[x..x + 2].fill(240);
+                }
+                for row in y + 11..y + 13 {
+                    image.row_mut(row)[x - 4..x].fill(240);
+                }
+            }
+            let page = crate::engine::render::analyze_page(&image, &options).unwrap();
+            let leaf = &page.outputs[0];
+            assert!(leaf.intact_straight_frame, "{case}");
+            if leaf.trim_margin_specks {
+                trimmed.push(case);
+            }
+        }
+        assert!(trimmed.is_empty(), "{trimmed:?}");
     }
 
     #[test]
