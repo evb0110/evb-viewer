@@ -1476,6 +1476,10 @@ export default {
         complete: 'OCR abgeschlossen. Das PDF ist jetzt durchsuchbar.',
         partialComplete: 'OCR mit Warnungen abgeschlossen',
         existingTextKept: 'Seiten, die ihren vorhandenen Text behalten haben: {count}',
+        noTextPagesOne: 'Auf Seite {page} wurde kein Text gefunden.',
+        noTextPagesMany: 'Auf {count} Seiten wurde kein Text gefunden: {pages}.',
+        noTextPagesMore: 'Auf {count} Seiten wurde kein Text gefunden: {pages} und {more} weitere.',
+        noTextPagesCount: 'Seiten ohne erkannten Text: {count}',
         noPagesToProcess: 'Für keine Seite war OCR erforderlich',
         exportDocx: 'Word-Dokument exportieren',
         start: 'OCR starten',
@@ -3466,6 +3470,7 @@ export default {
         completeTitle: 'Ihre Arbeit aus EVB Viewer Next ist jetzt in EVB Viewer.',
         completeDescription: 'Sie können EVB Viewer Next löschen.',
         checkPersonalFiles: 'Prüfen Sie vor dem Löschen, ob die App eigene Dateien von Ihnen enthält.',
+        chooseDefaultBeforeRemoving: 'Wählen Sie vor dem Entfernen EVB Viewer für PDF-Dateien unter Einstellungen > Allgemein.',
         checkFolder:
             'Der Ordner {path} enthält Einträge, die nicht zur App gehören. Verschieben Sie Ihre Dateien vor der Deinstallation von EVB Viewer Next in einen anderen Ordner.',
         unreadable:

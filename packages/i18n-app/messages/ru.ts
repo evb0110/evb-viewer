@@ -867,6 +867,10 @@ export default {
         complete: 'Распознавание завершено. Теперь по PDF можно искать.',
         partialComplete: 'OCR завершён с предупреждениями',
         existingTextKept: 'Страниц, сохранивших прежний текст: {count}',
+        noTextPagesOne: 'На странице {page} текст не найден.',
+        noTextPagesMany: 'Текст не найден на {count} стр.: {pages}.',
+        noTextPagesMore: 'Текст не найден на {count} стр.: {pages} и ещё {more}.',
+        noTextPagesCount: 'Страниц без распознанного текста: {count}',
         noPagesToProcess: 'OCR не требуется ни для одной страницы',
         exportDocx: 'Экспортировать документ Word',
         start: 'Запустить OCR',
@@ -3496,6 +3500,7 @@ export default {
         completeTitle: 'Ваша работа из EVB Viewer Next теперь в EVB Viewer.',
         completeDescription: 'Можно удалить EVB Viewer Next.',
         checkPersonalFiles: 'Перед удалением проверьте, нет ли в приложении ваших файлов.',
+        chooseDefaultBeforeRemoving: 'Перед удалением выберите EVB Viewer для файлов PDF в разделе «Настройки > Общие».',
         checkFolder:
             'В папке {path} есть файлы или папки, которые не входят в состав приложения. Перед удалением EVB Viewer Next перенесите свои файлы в другую папку.',
         unreadable:
