@@ -6959,6 +6959,100 @@ mod tests {
     }
 
     #[gpui::test]
+    fn back_after_deletion_uses_the_next_surviving_page(cx: &mut gpui::TestAppContext) {
+        use crate::history::pages::PageMap;
+        use crate::workspace::navigation::Step;
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.viewport = (600., 400.);
+            viewer.zoom = crate::viewport::Zoom::Manual(8.);
+            viewer.jump_to_page_fraction(2, 0.72, cx);
+            let before = viewer.reading_point(false).unwrap();
+            viewer.explicit_jump(4, cx);
+            let map = PageMap::delete(4, &[1]).unwrap();
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages.remove(1);
+            doc.pages_generation += 1;
+            viewer
+                .tab
+                .history
+                .follow(&|p| map.locate((p - 1) as u32) as usize + 1);
+            viewer.jump(3);
+            viewer.navigate(Step::Back, cx);
+            assert_eq!(viewer.page, 2);
+            let after = viewer.reading_point(false).unwrap();
+            assert!((after[0] - before[0]).abs() < 0.1 && (after[1] - before[1]).abs() < 0.1);
+            viewer.navigate(Step::Forward, cx);
+            assert_eq!(viewer.page, 3);
+        });
+    }
+
+    #[gpui::test]
+    fn back_and_forward_keep_the_bookmarked_point_through_turns(cx: &mut gpui::TestAppContext) {
+        use crate::engine::{DjvuDocument, DjvuPageSize};
+        use crate::layout::{ViewMode, Zoom};
+        use crate::workspace::navigation::Step;
+        for djvu in [false, true] {
+            crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+                if djvu {
+                    let size = DjvuPageSize {
+                        width: 600,
+                        height: 800,
+                        dpi: 96,
+                        rotation: 0,
+                    };
+                    let (source, pages) = crate::viewport_djvu::Djvu::new(DjvuDocument {
+                        epoch: 1,
+                        page_count: 4,
+                        doc_type: "single".into(),
+                        pages: vec![Some(size); 4],
+                    })
+                    .unwrap();
+                    let doc = viewer.document.as_mut().unwrap();
+                    doc.source = Source::Djvu(source);
+                    doc.pages = pages;
+                    doc.pages_generation += 1;
+                }
+                viewer.viewport = (600., 400.);
+                viewer.view_mode = ViewMode::Facing;
+                viewer.continuous = true;
+                viewer.zoom = Zoom::Manual(10.);
+                viewer.jump(2);
+                let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+                viewer.scroll.left = rect.left + rect.width * 0.32;
+                viewer.scroll.top = rect.top + rect.height * 0.78;
+                let start = viewer.reading_point(false).unwrap();
+                let item = json!({"title":"Low","pageIndex":3,"pageYRatio":0.8,"items":[],
+                    "originalDestination":{"kind":"XYZ","coordinates":[180,120,null]}});
+                viewer.go_to_bookmark(&rows(&[item], &BTreeSet::new())[0], cx);
+                assert_eq!(viewer.page, 4);
+                if djvu {
+                    viewer.rotate(1);
+                } else {
+                    let doc = viewer.document.as_mut().unwrap();
+                    doc.pages[1].rotation = 90;
+                    doc.pages_generation += 1;
+                }
+                let end = viewer.reading_point(false).unwrap();
+                let check = |v: &Viewer, page, expected: [f64; 2]| {
+                    assert_eq!(v.page, page);
+                    let actual = v.reading_point(false).unwrap();
+                    for (got, want) in actual.into_iter().zip(expected) {
+                        assert!(
+                            (got - want).abs() < 0.1,
+                            "page {page}: {actual:?} vs {expected:?}"
+                        );
+                    }
+                };
+                viewer.navigate(Step::Back, cx);
+                check(viewer, 2, start);
+                viewer.rotate(1);
+                viewer.navigate(Step::Forward, cx);
+                check(viewer, 4, end);
+            });
+        }
+    }
+
+    #[gpui::test]
     #[ignore = "requires evb-engine, qpdf and the page process test directories"]
     fn qpdf_reads_the_turned_bookmarks_window_edges(cx: &mut gpui::TestAppContext) {
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
