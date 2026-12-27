@@ -305,6 +305,21 @@ impl Manifest {
         }
     }
 
+    // Older stores preserve unknown fields and still see the conversion's clean baseline.
+    pub(super) fn set_picture(&mut self, path: &Path) {
+        self.extra.insert(
+            "evbViewedPicture".into(),
+            signed::encode(&signed::capture(path)),
+        );
+    }
+
+    pub(crate) fn picture(&self) -> Option<signed::Protected> {
+        if self.destination.is_some() {
+            return None;
+        }
+        signed::decode(self.extra.get("evbViewedPicture")?)
+    }
+
     /// `isDirty`: drafts exist, a publish is unresolved, or the current bytes are not known to be the baseline.
     pub fn is_dirty(&self) -> bool {
         self.drafts.is_some() || self.needs_publication()

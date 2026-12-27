@@ -418,11 +418,10 @@ impl Slot {
         let state = document.state();
         let published_destination = state.destination.is_some();
         Shown {
-            picture: state
-                .protected_original
-                .as_ref()
-                .filter(|_| !published_destination)
-                .map(|original| PathBuf::from(&original.raw_path)),
+            picture: document
+                .snapshot()
+                .picture()
+                .map(|original| original.raw_path.into()),
             destination: state.destination.map(PathBuf::from),
             published_destination,
             directory: Some(state.id),

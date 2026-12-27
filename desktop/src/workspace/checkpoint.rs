@@ -99,6 +99,8 @@ pub struct TabState {
     /// Native: this tab was still opening in a checkpoint marked `restoring`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub opening: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picture: bool,
     /// Native: this tab only waited for its password in a checkpoint marked `restoring`. It stopped nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asks_password: bool,
@@ -379,11 +381,12 @@ impl Checkpoints {
                 // A draft write or the last Undo can win the race with the window checkpoint.
                 if manifest.destination.is_none()
                     && !manifest.is_dirty()
-                    && let Some(original) = signed::read(root, id)
+                    && let Some(original) = manifest.picture()
                 {
                     tab.file_name = Path::new(&original.raw_path)
                         .file_name()
                         .map(|s| s.to_string_lossy().into_owned());
+                    tab.picture = true;
                     tab.source_ref = Some(original.raw_path);
                     tab.requires_save_as_on_first_save = None;
                     continue;
@@ -407,6 +410,7 @@ impl Checkpoints {
                 }
                 tab.requires_save_as_on_first_save =
                     (manifest.destination.is_none() || protected).then_some(true);
+                tab.picture = false;
                 tab.source_ref = manifest.destination;
             }
             // The tab shows its file. The record of discarded work waits for its Save alone.

@@ -199,6 +199,7 @@ pub enum Name<'a> {
     Ext(&'a str),
     /// The file name the document is created under; its extension, or `bin`, names the revision files.
     File(&'a str),
+    Picture(&'a str, &'a Path),
 }
 
 pub enum Init<'a> {
@@ -411,7 +412,9 @@ impl DocumentDirectory {
     ) -> Result<Self, StoreError> {
         let (ext, file_name) = match name {
             Name::Ext(ext) => (ext.to_string(), None),
-            Name::File(file) => (extension_of(file), Some(file.to_string())),
+            Name::File(file) | Name::Picture(file, _) => {
+                (extension_of(file), Some(file.to_string()))
+            }
         };
         if !manifest::is_ext(&ext) {
             return Err(StoreError::Invalid(format!(
@@ -424,7 +427,10 @@ impl DocumentDirectory {
                 "invalid document directory id: {id}"
             )));
         }
-        let base = Manifest::new(ext.clone(), file_name);
+        let mut base = Manifest::new(ext.clone(), file_name);
+        if let Name::Picture(_, path) = name {
+            base.set_picture(path);
+        }
         let mut doc = Self::blank(store, id, base.clone());
         if !fsio::list(&doc.dir)?.is_empty() {
             return Err(StoreError::Invalid(format!(
@@ -1936,6 +1942,13 @@ impl DocumentDirectory {
                 Err(error) if fsio::is_missing(&error) => Ok(()),
                 Err(error) => Err(error.into()),
             };
+        }
+        if self
+            .manifest
+            .picture()
+            .is_some_and(|image| signed::is_same(target, &image))
+        {
+            return Err(StoreError::NameTaken);
         }
         if let Some(protected) = &self.protected
             && signed::is_same(target, protected)

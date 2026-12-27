@@ -1728,27 +1728,16 @@ impl Viewer {
             .and_then(|owner| owner.read(cx).lease_for(&path));
         #[cfg(test)]
         let gate = readers.take_start_gate();
-        let store = cx
-            .global::<crate::workspace::session::Session>()
-            .store
-            .clone();
         let task = files::run(path.clone(), cx.background_executor(), move || {
-            use crate::pilot_edit::combine;
-            let grant = Grant::acquire(path.clone())?;
-            // Restored tabs bypass the interactive image-open queue.
-            if lease.is_none() && grant.format.is_some_and(combine::image_format) {
-                let store = store.ok_or_else(|| Error::new("store", "No document store"))?;
-                let sources = std::slice::from_ref(&path);
-                let (_scratch, pdf, _) = combine::one_pdf(sources)?;
-                let picture = crate::pilot_edit::PilotEdit::viewed_picture(&store, &path, &pdf)?;
-                let lease = picture
-                    .working()
-                    .map(Arc::new)
-                    .ok_or_else(|| Error::new("image", "Missing converted picture"))?;
-                let opened = Opened::open(lease.path.clone(), edits, readers, Some(lease))?;
-                return Ok((opened, Some((combine::combined_name(sources), picture))));
+            let grant = Grant::acquire(path)?;
+            if lease.is_none()
+                && grant
+                    .format
+                    .is_some_and(crate::pilot_edit::combine::image_format)
+            {
+                return Ok(None);
             }
-            Opened::from_grant(grant, edits, readers, lease).map(|opened| (opened, None))
+            Opened::from_grant(grant, edits, readers, lease).map(Some)
         });
         cx.spawn(async move |this, cx| {
             #[cfg(test)]
@@ -1756,26 +1745,53 @@ impl Viewer {
                 let _ = gate.await;
             }
             let opened = task.await;
-            let _ = this.update(cx, |viewer, cx| {
-                if id != viewer.next_document {
-                    return;
-                }
-                let opened = opened.map(|(opened, picture)| {
-                    if let Some((name, edits)) = picture {
-                        viewer.set_owner(crate::workspace::document::recovered(
-                            name,
-                            edits,
-                            Default::default(),
-                            cx,
-                        ));
-                    }
-                    opened
-                });
-                viewer.opened(id, opened, cx);
+            let _ = this.update(cx, |viewer, cx| match opened.transpose() {
+                Some(result) => viewer.opened(id, result, cx),
+                None if id == viewer.next_document => viewer.restore_picture(id, cx),
+                None => {}
             });
         })
         .detach();
         cx.notify();
+    }
+
+    fn restore_picture(&mut self, id: u64, cx: &mut Context<Self>) {
+        use crate::workspace::session;
+        let Some(path) = self.options.file.clone() else {
+            return;
+        };
+        let this = cx.weak_entity();
+        let restore: session::ImageRestore = Box::new(move |made, cx| {
+            let mut result = Some(made);
+            let _ = this.update(cx, |viewer, cx| {
+                if id != viewer.next_document {
+                    return;
+                }
+                match result.take().unwrap() {
+                    Ok((edits, name)) => {
+                        let owner = crate::workspace::document::recovered(
+                            name,
+                            edits,
+                            Default::default(),
+                            cx,
+                        );
+                        let path = owner.read(cx).view_path();
+                        viewer.set_owner(owner);
+                        viewer.start_open(path, cx);
+                    }
+                    Err(Some(error)) => viewer.opened(id, Err(error), cx),
+                    Err(None) => {
+                        viewer.status = Status::Empty;
+                        viewer.open_failed(cx);
+                        cx.notify();
+                    }
+                }
+            });
+            if let Some(Ok((edits, _))) = result {
+                let _ = edits.retire(true);
+            }
+        });
+        session::convert_image(path, None, false, Some(restore), cx);
     }
 
     fn opened(&mut self, id: u64, opened: Result<Opened, Error>, cx: &mut Context<Self>) {

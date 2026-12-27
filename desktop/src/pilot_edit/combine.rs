@@ -498,6 +498,7 @@ impl PilotEdit {
         Self::from_conversion(store, name, bytes, None)
     }
 
+    /// Takes ownership of the disposable conversion, never the source picture.
     pub(crate) fn viewed_picture(store: &Store, image: &Path, bytes: &Path) -> Result<Self, Error> {
         Self::from_conversion(
             store,
@@ -520,22 +521,18 @@ impl PilotEdit {
             .ok_or_else(|| Error::new("name", "The document has no file name"))?;
         let directory = if let Some(image) = image {
             // The untouched conversion is the undo baseline, never a publication destination.
-            let mut directory = DocumentDirectory::create(
+            DocumentDirectory::create(
                 store,
-                Name::File(&file),
+                Name::Picture(&file, image),
                 None,
                 Init::Source {
-                    source: Source::Path(bytes),
+                    source: Source::Move(bytes),
                     imported: true,
                     open_only: false,
                     destination: None,
                 },
             )
-            .map_err(store_error)?;
-            directory
-                .protect_signed_original(image)
-                .map_err(store_error)?;
-            directory
+            .map_err(store_error)?
         } else {
             DocumentDirectory::generated(store, &file, None, bytes).map_err(store_error)?
         };

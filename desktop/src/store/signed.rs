@@ -115,6 +115,10 @@ fn decimal(value: &Value) -> Option<u64> {
 pub fn read(root: &Path, id: &str) -> Option<Protected> {
     let value: Value =
         crate::bounded_json::from_slice(&std::fs::read(record_path(root, id)?).ok()?).ok()?;
+    decode(&value)
+}
+
+pub(super) fn decode(value: &Value) -> Option<Protected> {
     let text = |key: &str| value.get(key)?.as_str().map(str::to_string);
     let optional = |key: &str| match value.get(key) {
         Some(Value::Null) => Some(None),
@@ -145,7 +149,7 @@ pub fn write(root: &Path, id: &str, protected: &Protected) -> std::io::Result<()
     fsio::write_atomic(&path, &serde_json::to_vec(&encode(protected))?)
 }
 
-fn encode(protected: &Protected) -> Value {
+pub(super) fn encode(protected: &Protected) -> Value {
     json!({
         "version": 1,
         "rawPath": protected.raw_path,

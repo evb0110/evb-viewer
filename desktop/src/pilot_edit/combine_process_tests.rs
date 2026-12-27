@@ -1031,3 +1031,43 @@ fn viewed_picture_preserves_all_tiff_pages() {
     assert_eq!(widths(&edits.working().unwrap().path).len(), 2);
     assert!(!edits.dirty() && edits.needs_save_as());
 }
+
+#[test]
+#[ignore = "paired image-open timing with evb-engine, EVB_PAGES_CHECK_DIR and EVB_NEXT_STORE_DIR"]
+fn viewed_picture_open_timings() {
+    let (docs, store) = root("picture-timing");
+    let jpeg = docs.join("12mp.jpg");
+    image(&jpeg, 4000, 3000);
+    let tiff = docs.join("50.tif");
+    long_tiff(&tiff, 50);
+    for source in [jpeg, tiff] {
+        let sources = std::slice::from_ref(&source);
+        let mut times = [Vec::new(), Vec::new()];
+        for pair in 0..=6 {
+            for index in [pair % 2, 1 - pair % 2] {
+                let start = Instant::now();
+                let (_scratch, pdf, _) = combine::one_pdf(sources).unwrap();
+                let edits = if index == 0 {
+                    PilotEdit::generated_in(&store, combine::combined_name(sources), &pdf)
+                } else {
+                    PilotEdit::viewed_picture(&store, &source, &pdf)
+                }
+                .unwrap();
+                let elapsed = start.elapsed();
+                if pair != 0 {
+                    times[index].push(elapsed);
+                }
+                assert_eq!(edits.dirty(), index == 0);
+                edits.retire(true).unwrap();
+            }
+        }
+        for (label, mut samples) in ["generated", "viewed"].into_iter().zip(times) {
+            samples.sort();
+            eprintln!(
+                "{source:?} {label} median {:?} worst {:?} samples {samples:?}",
+                (samples[2] + samples[3]) / 2,
+                samples[5]
+            );
+        }
+    }
+}

@@ -647,6 +647,7 @@ fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::Test
             false,
             stop.clone(),
             events,
+            None,
             cx,
         );
     });
@@ -736,7 +737,8 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
     let options = cx.update(|cx| {
         let options = test_session(cx);
         cx.global_mut::<Session>().profile = Some(root.join("profile"));
-        follow_image(source.clone(), None, false, stop.clone(), events, cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&root).unwrap());
+        follow_image(source.clone(), None, false, stop.clone(), events, None, cx);
         options
     });
     cx.run_until_parked();
@@ -796,6 +798,13 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
             if opened {
                 let viewer = tabs[0].3.read(cx);
                 assert_eq!(viewer.title(cx), "scan.tif");
+                assert_eq!(viewer.agent_tab(cx).file_name.as_deref(), Some("scan.tif"));
+                let export = viewer.output_source_for_test(cx).unwrap();
+                assert_eq!(export.destination, source);
+                assert_eq!(
+                    export.snapshot_bytes_for_test().unwrap(),
+                    crate::whiteboard::build_blank_pdf(1)
+                );
                 assert!(!viewer.unsaved(cx));
                 let state = viewer.checkpoint_tab("tab", "pane", cx);
                 assert_eq!(state.source_ref.as_deref(), source.to_str());
@@ -3399,13 +3408,27 @@ fn a_recovered_copy_electron_decrypted_stays_protected(cx: &mut gpui::TestAppCon
 
 #[gpui::test]
 fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::TestAppContext) {
+    deferred_restore(false, cx);
+}
+
+#[gpui::test]
+fn viewed_picture_restores_only_on_activation_even_with_plenty_of_memory(
+    cx: &mut gpui::TestAppContext,
+) {
+    // The picture was replaced by a PDF while the viewer was closed.
+    deferred_restore(true, cx);
+}
+
+fn deferred_restore(picture: bool, cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hidden.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let grant = crate::application::grant::Grant::acquire(path.clone()).unwrap();
     let _reader = cx.update(|cx| {
         let mut options = test_session(cx);
-        options.memory = Some(1 << 30);
+        if !picture {
+            options.memory = Some(1 << 30);
+        }
         let stored = Stored {
             directories: BTreeMap::new(),
             workspace: checkpoint::Workspace {
@@ -3423,6 +3446,7 @@ fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::Tes
                 tabs: vec![
                     checkpoint::TabState::blank("blank".into(), Some("pane".into())),
                     checkpoint::TabState {
+                        picture,
                         tab_id: "hidden".into(),
                         pane_id: Some("pane".into()),
                         source_ref: Some(path.to_string_lossy().into_owned()),
@@ -19063,4 +19087,32 @@ fn mcp_commands_do_not_bring_inactive_window_forward(cx: &mut gpui::TestAppConte
         "External MCP must never take focus from an inactive window"
     );
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn viewed_picture_fifty_clean_closes_and_a_crash_leave_no_recovery_or_notice() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let pdf = root.path().join("converted.pdf");
+    for i in 0..=50 {
+        std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let picture = root.path().join(format!("{i}.png"));
+        std::fs::write(&picture, b"picture").unwrap();
+        let edits = PilotEdit::viewed_picture(&store, &picture, &pdf).unwrap();
+        let dir = edits.working().unwrap().path.parent().unwrap().to_owned();
+        assert!(dir.exists());
+        assert!(crate::store::signed::read(store.root(), &edits.directory_id().unwrap()).is_none());
+        if i < 50 {
+            assert!(edits.retire(false).unwrap().is_empty());
+        } else {
+            drop(edits);
+            let restored = claim(&checkpoints).unwrap();
+            assert!(restored.recovered.is_empty());
+            assert!(restored.kept_originals.is_empty());
+            assert_eq!(restored.claim.documents(), 0);
+        }
+        assert!(!dir.exists(), "picture {i}");
+        assert_eq!(std::fs::read(picture).unwrap(), b"picture");
+    }
 }

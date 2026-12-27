@@ -677,7 +677,8 @@ impl Viewer {
             Some(shared) => Some(shared.read(cx).view_path()),
             None => path,
         };
-        if super::pool_tier(cx) == Tier::Constrained
+        if (cold_checkpoint.as_ref().is_some_and(|tab| tab.picture)
+            || super::pool_tier(cx) == Tier::Constrained)
             && let (Some(checkpoint), Some(path), Some(view)) = (cold_checkpoint, &path, &view)
         {
             viewer.tab.cold = Some(ColdTab {
@@ -1453,9 +1454,13 @@ impl Viewer {
     pub fn checkpoint_tab(&self, tab: &str, pane: &str, cx: &gpui::App) -> TabState {
         let mut state = self.shown_state(tab, pane, cx);
         if let Some(path) = self.shared().and_then(|doc| doc.read(cx).clean_picture()) {
+            state.picture = true;
             state.source_ref = Some(path.to_string_lossy().into_owned());
             state.file_name = Some(self.title(cx));
             state.requires_save_as_on_first_save = None;
+        }
+        if self.tab.cold.is_some() && self.tab.restoring.as_ref().is_some_and(|tab| tab.picture) {
+            state.picture = true;
         }
         state.holders = self.tab.holders;
         state.lost_directory = self

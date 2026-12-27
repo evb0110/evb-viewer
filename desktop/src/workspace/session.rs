@@ -1889,20 +1889,40 @@ pub(crate) fn open_image_in(
     external: bool,
     cx: &mut App,
 ) {
+    convert_image(path, target, external, None, cx);
+}
+
+pub(crate) type ImageResult = Result<(PilotEdit, PathBuf), Option<Error>>;
+pub(crate) type ImageRestore = Box<dyn FnOnce(ImageResult, &mut App)>;
+
+pub(crate) fn convert_image(
+    path: PathBuf,
+    target: Option<crate::application::OpenTarget>,
+    external: bool,
+    restore: Option<ImageRestore>,
+    cx: &mut App,
+) {
     let Some(store) = cx.global::<Session>().store.clone() else {
-        show_error_with_reason("errors.file.open", Some(path), None, target, external, cx);
+        if let Some(restore) = restore {
+            restore(Err(Some(Error::new("store", "No document store"))), cx);
+        } else {
+            show_error_with_reason("errors.file.open", Some(path), None, target, external, cx);
+        }
         return;
     };
     let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
     let stop = Stop::default();
     let (image, stopped) = (path.clone(), stop.clone());
-    files::run_detached(path.clone(), cx.background_executor(), move || {
+    let worker = files::run_apart(cx.background_executor(), move || {
         let made = || {
             let sources = std::slice::from_ref(&image);
-            let (_scratch, pdf, _) =
+            let (scratch, pdf, _) =
                 combine::one_pdf_reporting(sources, &stopped, &mut |progress| {
                     reporter.progress(progress)
                 })?;
+            // Only the engine's disposable output may be moved into the store.
+            let _scratch =
+                scratch.ok_or_else(|| Some(Error::new("image", "Expected a converted picture")))?;
             let name = combine::combined_name(sources);
             let edits = PilotEdit::viewed_picture(&store, &image, &pdf).map_err(Some)?;
             Ok((edits, name))
@@ -1910,13 +1930,14 @@ pub(crate) fn open_image_in(
         let made = made();
         reporter.done(made);
     });
-    follow_image(path, target, external, stop, events, cx);
+    cx.background_executor().spawn(worker).detach();
+    follow_image(path, target, external, stop, events, restore, cx);
 }
 
 /// An image that is still being read after this long says so.
 const IMAGE_NOTICE: Duration = Duration::from_millis(400);
 
-type ImageRan = Ran<Result<(PilotEdit, PathBuf), Option<Error>>>;
+type ImageRan = Ran<ImageResult>;
 
 /// Shows where the conversion of `path` is, with Cancel, and opens what it made.
 fn follow_image(
@@ -1925,6 +1946,7 @@ fn follow_image(
     external: bool,
     stop: Stop,
     events: impl Stream<Item = ImageRan> + Unpin + 'static,
+    restore: Option<ImageRestore>,
     cx: &mut App,
 ) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1947,7 +1969,7 @@ fn follow_image(
                 },
                 _ = wait => {
                     due = true;
-                    if cx.update(|cx| target_window(target.as_ref(), cx).0.is_none()) {
+                    if restore.is_none() && cx.update(|cx| target_window(target.as_ref(), cx).0.is_none()) {
                         let (ready, opened) = oneshot::channel();
                         cx.update(|cx| {
                             let options = cx.global::<Session>().options.clone();
@@ -1986,6 +2008,15 @@ fn follow_image(
         cx.update(|cx| {
             if let Some(toasts) = shown.and_then(|window| toasts_of(window, cx)) {
                 toasts.update(cx, |host, cx| host.remove(&id, cx));
+            }
+            if let Some(restore) = restore {
+                if stop.stopped() {
+                    if let Ok((edits, _)) = made { let _ = edits.retire(true); }
+                    restore(Err(None), cx);
+                } else {
+                    restore(made, cx);
+                }
+                return;
             }
             match made {
                 // A Cancel that came while the result was being kept still wins: nothing opens.

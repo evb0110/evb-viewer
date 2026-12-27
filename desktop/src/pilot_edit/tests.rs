@@ -5198,3 +5198,36 @@ fn viewed_picture_first_note_recovers_and_undo_returns_to_the_picture() {
     assert!(back.save(Some(&image), &revision, &[page()]).is_err());
     assert!(!image.exists());
 }
+
+#[test]
+fn viewed_picture_save_as_refuses_alias_without_signed_wording() {
+    use crate::store::directory::SaveOptions;
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let image = root.path().join("scan.png");
+    let alias = root.path().join("alias.pdf");
+    let pdf = root.path().join("converted.pdf");
+    std::fs::write(&image, b"original").unwrap();
+    std::fs::hard_link(&image, &alias).unwrap();
+    std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let edits = PilotEdit::viewed_picture(&store, &image, &pdf).unwrap();
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    let mut dir = DocumentDirectory::open(&store, &id).unwrap();
+    assert!(dir.state().protected_original.is_none());
+    for target in [&image, &alias] {
+        let error = dir
+            .save(SaveOptions {
+                expected: Some(1),
+                save_as: Some(target),
+                ..Default::default()
+            })
+            .err()
+            .unwrap();
+        assert!(matches!(
+            error,
+            StoreError::ReservedTarget(_) | StoreError::NameTaken
+        ));
+        assert_eq!(std::fs::read(target).unwrap(), b"original");
+    }
+}
