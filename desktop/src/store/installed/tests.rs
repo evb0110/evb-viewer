@@ -3982,7 +3982,7 @@ fn obstructed_visible_name_on_owed_receipt_opens_document_and_defers_receipt() {
         let book = fsio::resolve_destination(&files.join("Book.pdf")).unwrap();
         fs::write(&book, original_bytes).unwrap();
         let kept = book.with_file_name("Book (original).pdf");
-        let displaced = files.join(".0123456789abcdef.tmp");
+        let displaced = book.with_file_name(".0123456789abcdef.tmp");
 
         let store = Store {
             root: copy.root.clone(),
@@ -4027,7 +4027,7 @@ fn obstructed_visible_name_on_owed_receipt_opens_document_and_defers_receipt() {
             Obstruction::SymlinkToSource => std::os::unix::fs::symlink(&displaced, &kept).unwrap(),
             #[cfg(unix)]
             Obstruction::DanglingSymlink => {
-                std::os::unix::fs::symlink(files.join("missing.pdf"), &kept).unwrap()
+                std::os::unix::fs::symlink(book.with_file_name("missing.pdf"), &kept).unwrap()
             }
         }
 
