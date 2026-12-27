@@ -1374,7 +1374,9 @@ impl Viewer {
         seed.note = None;
         if let Some(view) = seed.view.as_mut() {
             view.zoom = Zoom::FitWidth;
-            view.sidebar = None;
+            if let Some(sidebar) = view.sidebar.as_mut() {
+                sidebar.0 = false;
+            }
         }
         Some(seed)
     }
