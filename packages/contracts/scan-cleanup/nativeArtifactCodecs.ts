@@ -149,6 +149,7 @@ const contentDiagnosticsSchema = v.looseObject({
         bounds: v.optional(contentDiagnosticRectSchema),
     }),
     shippedBounds: v.optional(contentDiagnosticRectSchema),
+    sizeVotingBounds: v.optional(contentDiagnosticRectSchema),
     acceptedTrims: v.optional(
         v.pipe(
             v.array(

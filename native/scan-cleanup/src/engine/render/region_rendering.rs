@@ -173,6 +173,7 @@ pub(crate) fn render_detail_page(
     tile_options.manual_content_boxes = Default::default();
     tile_options.automatic_skew_degrees = Default::default();
     tile_options.automatic_content_boxes = Default::default();
+    tile_options.size_voting_content_boxes = Default::default();
     tile_options.annotation_rects = Default::default();
     tile_options.manual_zones = Default::default();
     // The tile has already replayed illumination above. Preserve the base
