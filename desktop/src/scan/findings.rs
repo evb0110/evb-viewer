@@ -3,8 +3,7 @@
 //! `ScanCleanupPageFindings.vue`.
 use super::{
     job::{
-        Layout, MatchedSizeEntry, MatchedSizeReview, PageRecord, Records, SizeReviewAxes,
-        SizeReviewRole,
+        Layout, MatchedSizeEntry, MatchedSizeReview, PageRecord, SizeReviewAxes, SizeReviewRole,
     },
     settings::{Half, Options, PageLayout, PageOverride, Split},
 };
@@ -201,9 +200,10 @@ pub fn is_page_flagged(
 }
 
 /// All 1-based page numbers that currently have at least one open finding.
+#[cfg(test)]
 pub fn flagged_pages(
     total_pages: u32,
-    records: Option<&Records>,
+    records: Option<&super::job::Records>,
     options: &Options,
     size_warnings: &SizeWarnings,
 ) -> Vec<u32> {

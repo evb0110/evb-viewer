@@ -4171,7 +4171,7 @@ fn an_older_save_that_succeeds_keeps_a_newer_save_as_failure_and_retry(
         assert_eq!(b.read(cx).editor.busy, Some(BusyKind::Picker));
     });
 
-    // Now B's slow-share check returns drive-silent.
+    // Now B's slow-share check expires without finishing in time.
     release_b_check.send(()).unwrap();
     cx.run_until_parked();
     drive.answer();
@@ -4193,7 +4193,7 @@ fn an_older_save_that_succeeds_keeps_a_newer_save_as_failure_and_retry(
         let viewer_b = b.read(cx);
         assert_eq!(
             viewer_b.editor.notice.as_ref().map(|notice| notice.key()),
-            Some("errors.save.driveSilent")
+            Some("errors.save.choiceTimedOut")
         );
         assert_eq!(viewer_b.editor.failed, Some(failed));
     });
@@ -4409,8 +4409,18 @@ fn a_chosen_name_whose_drive_stops_is_given_up(cx: &mut gpui::TestAppContext) {
     drills::next_start(&picked);
     cx.read(|cx| {
         let viewer = view.read(cx);
-        let notice = viewer.editor.notice.as_ref().map(|notice| notice.key());
-        assert_eq!(notice, Some("errors.save.driveSilent"));
+        let notice = viewer.editor.notice.as_ref();
+        assert_eq!(
+            notice.map(|notice| notice.key()),
+            Some("errors.save.choiceTimedOut")
+        );
+        let strings = &cx.global::<super::Settings>().active.strings;
+        let rendered = notice.unwrap().render(strings);
+        assert!(
+            rendered.contains("did not finish in time")
+                && !rendered.contains("drive of this file does not answer"),
+            "chooser timeout must say the check did not finish in time: {rendered}"
+        );
         assert!(!viewer.editor.busy());
         assert_eq!(viewer.editor.last_publish_target, None);
         let failed = viewer.shared().unwrap().read(cx).failed_save;

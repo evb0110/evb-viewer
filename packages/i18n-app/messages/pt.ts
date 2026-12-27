@@ -38,20 +38,36 @@ export default {
             changedOn: '{name}: sim',
             changedOff: '{name}: não',
             tabs: {
-                document: 'Documento',
+                document: 'Todas as páginas',
                 page: 'Página {page}',
                 pages: '{count} páginas',
             },
             scope: {
                 pageCustomized: 'Esta página tem definições personalizadas',
             },
-            applyThisPageTo: 'Copiar as definições desta página para…',
+            applyThisPageTo: 'Usar estas definições para',
             rotation: 'Rotação',
             rotationDegrees: '{value}°',
             mixed: '— Misto',
             override: 'Definição específica',
             resetToDocument: 'Repor a partir do documento',
             manualSplit: 'Linha divisória',
+            divider: 'Divisor',
+            movedByHand: 'Movido à mão',
+            findAutomatically: 'Encontrar automaticamente',
+            changedHere: 'Alterado aqui: {changes}',
+            changedFields: {
+                output: 'saída',
+                layout: 'disposição',
+                rotation: 'rotação',
+                margins: 'margens',
+                divider: 'divisor',
+                crop: 'recorte',
+                zones: 'zonas',
+                deskew: 'ângulo',
+                placement: 'colocação',
+                excluded: 'excluída',
+            },
             contentBox: 'Caixa de conteúdo',
             automatic: 'Automático',
             manual: 'Manual',
@@ -71,7 +87,7 @@ export default {
             applyScopes: {
                 menuLabel: 'Copiar para',
                 allPages: 'Todas as páginas',
-                fromHere: 'A partir desta página',
+                fromHere: 'Páginas a partir daqui',
                 selectedPages: 'Páginas selecionadas',
                 everyOther: 'Uma página em cada duas',
             },
@@ -247,6 +263,11 @@ export default {
             },
             outputModeFollowDocument: 'Seguir o documento',
             outputModeFollowDocumentWithMode: 'Seguir o documento · {mode}',
+            changed: 'Alterada',
+            sameAsAllPages: 'Igual a todas as páginas',
+            outputChosenForPage: 'Foi escolhido «{mode}» para esta página.',
+            outputAllPagesUse: 'Todas as páginas usam «{mode}».',
+            outputForThisPage: '«{mode}» para esta página',
             processed: 'Processado',
             processing: 'A processar página {page}',
             sourceLoading: 'A carregar páginas de origem…',
@@ -419,6 +440,7 @@ export default {
         imageOnly: 'As páginas são reconstruídas como imagens.',
         details: 'Detalhes',
         cleanUp: 'Limpar',
+        stop: 'Parar',
         cleanUpPage: 'Limpar página {page}',
         cleanUpPages: 'Limpar {count} páginas',
         cleanUpAll: plural({
@@ -431,7 +453,7 @@ export default {
         }),
         start: {
             copy: 'Cria uma cópia limpa. O original não é alterado.',
-            checking: 'A verificar páginas: {done} de {total}. Já pode começar.',
+            checking: 'A verificar páginas: {done} de {total}',
             step: 'A verificar páginas',
             ready: 'Pronto. Inicie a limpeza ou ajuste primeiro uma página.',
             worthALook: plural({
@@ -439,8 +461,7 @@ export default {
                 other: 'Vale a pena ver {count} páginas',
             }),
         },
-        estimateExact: 'Páginas de origem: {input} → páginas de saída: {output}',
-        estimateAbout: 'Páginas de origem: {input} → páginas de saída: cerca de {output}',
+        estimateExact: '{input} digitalizações passam a {output} páginas',
         detectAll: {
             action: 'Verificar todas as páginas',
             cancelDetection: 'Parar a verificação de páginas — as páginas já verificadas mantêm o resultado',
@@ -2898,9 +2919,13 @@ export default {
             fileReadOnly:
                 'Este PDF é só de leitura ou está bloqueado, por isso o EVB Viewer não o conseguiu guardar. Desative a opção só de leitura ou o bloqueio do ficheiro e guarde novamente, ou escolha «Guardar como» para guardar as alterações num novo ficheiro.',
             takesLong:
-                'Guardar {fileName} está a demorar. A unidade pode não estar a responder. Até lá, este separador não pode guardar, nem com outro nome. Para continuar, saia da aplicação e inicie-a de novo: as suas alterações estão guardadas neste computador e voltam a aparecer.',
+                'Guardar {fileName} está a demorar mais do que o esperado. As suas alterações ainda não estão protegidas neste computador e a aplicação continua a tentar.',
+            takesLongKept:
+                'Guardar {fileName} está a demorar mais do que o esperado. Até terminar, este separador não pode guardar, nem com outro nome. As suas alterações estão guardadas neste computador, por isso pode sair da aplicação e iniciá-la de novo que elas voltam a aparecer.',
             driveSilent:
                 'A unidade deste ficheiro não responde, por isso nada foi escrito. As suas alterações continuam abertas. Tente novamente quando ela responder ou use «Guardar como» noutro disco.',
+            choiceTimedOut:
+                'A verificação não terminou a tempo, por isso nada foi escrito. As suas alterações continuam abertas. Tente novamente ou use «Guardar como» noutro disco.',
             fileBusy:
                 'O ficheiro está em uso por outro programa, por isso não foi possível escrevê-lo. Feche esse programa e tente novamente, ou escolha «Guardar como» para guardar as alterações noutro local.',
             diskFull: 'O disco está cheio. Liberte espaço ou use «Guardar como» noutro disco.',
@@ -3410,6 +3435,7 @@ export default {
         completeTitle: 'O seu trabalho do EVB Viewer Next está agora no EVB Viewer.',
         completeDescription: 'Pode eliminar o EVB Viewer Next.',
         checkPersonalFiles: 'Antes de eliminar a aplicação, verifique se contém ficheiros pessoais.',
+        chooseDefaultBeforeRemoving: 'Antes de eliminar a aplicação, escolha o EVB Viewer para ficheiros PDF em Definições > Geral.',
         checkFolder:
             'A pasta {path} contém itens que não fazem parte da aplicação. Mova os seus ficheiros para outra pasta antes de desinstalar o EVB Viewer Next.',
         unreadable:

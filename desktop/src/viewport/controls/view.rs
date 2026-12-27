@@ -2336,7 +2336,15 @@ impl Viewer {
         }
 
         if self.save_hangs(cx) {
-            let notice = text(cx, "errors.save.takesLong").replace("{fileName}", &self.title(cx));
+            let kept = self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).is_kept_beside_save());
+            let key = if kept {
+                "errors.save.takesLongKept"
+            } else {
+                "errors.save.takesLong"
+            };
+            let notice = text(cx, key).replace("{fileName}", &self.title(cx));
             let id = format!("viewer-long-save-{tab_id}");
             let item = ToastItem::new(id, ToastTone::Warning, notice);
             items.push(item.lifetime(ToastLifetime::Persistent).dismissible(false));
@@ -2830,6 +2838,7 @@ impl Viewer {
                     | "errors.save.permissionDenied"
                     | "errors.save.fileBusy"
                     | "errors.save.driveSilent"
+                    | "errors.save.choiceTimedOut"
                     | "errors.save.writeFailed"
                     | "errors.save.otherFailure"
             )

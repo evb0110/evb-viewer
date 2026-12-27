@@ -200,6 +200,7 @@ pub(super) fn scan_rail_row_summary(
     own: &PageOverride,
     record: Option<&job::PageRecord>,
     run_state: PageRunState,
+    customized: bool,
     strings: &crate::shell::catalog::Strings,
 ) -> String {
     if own.excluded {
@@ -232,6 +233,9 @@ pub(super) fn scan_rail_row_summary(
     if own.rotation_degrees != 0 {
         parts.push(format!("{}°", own.rotation_degrees));
     }
+    if customized {
+        parts.push(strings.text("scanCleanup.pages.changed").to_owned());
+    }
     parts.join(" · ")
 }
 
@@ -257,6 +261,7 @@ impl Viewer {
     /// Applies a wheel scroll delta to the scan-cleanup thumbnail rail using the
     /// shared reader wheel normalization (`wheel::pixel_delta`).
     pub(in crate::viewport) fn scroll_scan_rail_wheel(&mut self, delta: gpui::ScrollDelta) -> f32 {
+        self.scan_consume_auto_switch();
         let delta = super::super::wheel::pixel_delta(delta);
         self.scan.rail.scroll -= f32::from(delta.y);
         self.scan.rail.scroll
@@ -267,21 +272,12 @@ impl Viewer {
         self.scan.open && self.scan.rail.wanted_visible.contains(key)
     }
 
-    pub(super) fn scan_rail_displayed(&self, cx: &App) -> (Vec<u32>, Vec<u32>) {
+    pub(super) fn scan_rail_displayed(&mut self, cx: &App) -> (Vec<u32>, std::sync::Arc<Vec<u32>>) {
         let total = self.scan_page_count();
-        let (records, options, size_warnings, detecting) = self
+        let flagged = self.scan_flagged_pages(cx);
+        let detecting = self
             .shared()
-            .map(|shared| {
-                let document = shared.read(cx);
-                (
-                    document.scan.current(document.generation).cloned(),
-                    document.scan.options.clone(),
-                    document.scan.size_warnings(document.generation),
-                    document.scan.detecting.is_some(),
-                )
-            })
-            .unwrap_or_default();
-        let flagged = findings::flagged_pages(total, records.as_deref(), &options, &size_warnings);
+            .is_some_and(|shared| shared.read(cx).scan.detecting.is_some());
         let filtered = self.scan.rail.needs_review_only && (!flagged.is_empty() || detecting);
         let displayed = scan_rail_displayed_pages(total, &flagged, filtered, self.scan.page);
         (displayed, flagged)
@@ -382,7 +378,6 @@ impl Viewer {
         self.scan.rail.label_height =
             ScanRail::label_height_at(cx.global::<Settings>().active.scale());
         let inner = f64::from(f32::from(bounds.size.width) - 2.0 * SCAN_RAIL_INSET).max(1.0);
-        let options = self.scan_options(cx);
         let (displayed, flagged) = self.scan_rail_displayed(cx);
         let detecting = self
             .shared()
@@ -431,8 +426,11 @@ impl Viewer {
 
         let mut y = f64::from(SCAN_RAIL_TOP);
         let mut tops = Vec::with_capacity(displayed.len());
+        let shared = self.shared().cloned();
         for &page in &displayed {
-            let extra_rot = options.page(page).rotation_degrees;
+            let extra_rot = shared.as_ref().map_or(0, |s| {
+                s.read(cx).scan.options.page_ref(page).rotation_degrees
+            });
             let thumb_h = self
                 .pages()
                 .get(page.saturating_sub(1) as usize)
@@ -539,7 +537,9 @@ impl Viewer {
             let total_h = self.scan.rail.row_total_height(height);
             let is_visible = top + total_h >= scroll && top <= scroll + visible;
             let in_render_band = render_range.contains(&position);
-            let extra_rot = options.page(page).rotation_degrees;
+            let extra_rot = shared.as_ref().map_or(0, |s| {
+                s.read(cx).scan.options.page_ref(page).rotation_degrees
+            });
             let key = if in_render_band {
                 self.scan_thumbnail_key_for(page, extra_rot, request_bucket_w)
             } else {
@@ -629,6 +629,7 @@ impl Viewer {
         modifiers: Modifiers,
         cx: &mut Context<Self>,
     ) {
+        self.scan_consume_auto_switch();
         self.scan_commit_active_numbers(cx);
         let total = self.scan_page_count();
         let page = page.clamp(1, total);
@@ -705,7 +706,7 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn scan_page_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn scan_page_list(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity();
         let settings = &cx.global::<Settings>().active;
         let strings = settings.strings.clone();
@@ -713,13 +714,13 @@ impl Viewer {
         let palette = crate::ui::contrast::palette(settings.dark);
         let s = move |v: f32| px(v * scale);
 
-        let (records, options, size_warnings, detecting, running) = self
+        let (records, _, _) = self.scan_preview_plan(cx);
+        let flagged = self.scan_flagged_pages(cx);
+        let (size_warnings, detecting, running) = self
             .shared()
             .map(|shared| {
                 let document = shared.read(cx);
                 (
-                    document.scan.current(document.generation).cloned(),
-                    document.scan.options.clone(),
                     document.scan.size_warnings(document.generation),
                     document.scan.detecting.is_some(),
                     document.scan.run.is_some() || document.scan.has_queued_run(),
@@ -727,11 +728,20 @@ impl Viewer {
             })
             .unwrap_or_default();
         let total = self.scan_page_count();
-        let (displayed, flagged) = self.scan_rail_displayed(cx);
         let flagged_count = flagged.len();
         let filtered = self.scan.rail.needs_review_only && (!flagged.is_empty() || detecting);
+        let displayed_len = if filtered {
+            if self.scan.page >= 1 && self.scan.page <= total && !flagged.contains(&self.scan.page)
+            {
+                flagged_count + 1
+            } else {
+                flagged_count
+            }
+        } else {
+            total as usize
+        };
         let (count_text, count_aria) =
-            scan_rail_count_badge(displayed.len(), total, filtered, &strings);
+            scan_rail_count_badge(displayed_len, total, filtered, &strings);
         let show_needs_review = flagged_count > 0 || self.scan.rail.needs_review_only;
         let needs_review_label = fill(
             strings.text("scanCleanup.pages.needsReview"),
@@ -802,6 +812,7 @@ impl Viewer {
                             window.prevent_default()
                         })
                         .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                            viewer.scan_consume_auto_switch();
                             viewer.scan.rail.needs_review_only =
                                 !viewer.scan.rail.needs_review_only;
                             viewer.scan.rail.followed_page = 0;
@@ -831,14 +842,14 @@ impl Viewer {
             .flex()
             .flex_col()
             .justify_center()
-            .min_h(s(tokens::SCAN_HEADER_HEIGHT))
+            .min_h(s(tokens::CONTROL_HEIGHT_SM + tokens::SPACE_7XL))
             .gap(s(tokens::SPACE_XS))
             .px(s(if narrow_rail {
                 tokens::SPACE_LG
             } else {
                 tokens::SPACE_5XL
             }))
-            .py(s(tokens::SPACE_XS))
+            .py(s(tokens::SPACE_SM))
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.chrome)
@@ -906,6 +917,9 @@ impl Viewer {
         let rows = move |viewer: &Viewer, cx: &mut Context<Viewer>| -> Vec<AnyElement> {
             let (theme, entity) = (&theme_copy, &row_entity);
             let label_height = px(viewer.scan.rail.label_height);
+            let shared_doc = viewer.shared().map(|shared| shared.read(cx));
+            let default_options = Options::default();
+            let options = shared_doc.map_or(&default_options, |doc| &doc.scan.options);
             viewer
                 .scan
                 .rail
@@ -915,10 +929,9 @@ impl Viewer {
                     let page = item.page;
                     let record = records.as_ref().and_then(|r| r.page(page));
                     let size_review = size_warnings.entry_for(page);
-                    let own = options.page(page);
-                    let mut run_state = viewer
-                        .shared()
-                        .map(|shared| shared.read(cx).scan.page_run_state(page, own.excluded))
+                    let own = options.page_ref(page);
+                    let mut run_state = shared_doc
+                        .map(|doc| doc.scan.page_run_state(page, own.excluded))
                         .unwrap_or(PageRunState::Idle);
                     // The rail and the preview say the same of the shown page.
                     if run_state == PageRunState::Idle
@@ -928,12 +941,13 @@ impl Viewer {
                     {
                         run_state = PageRunState::Detecting;
                     }
-                    let page_findings = findings::page_findings(record, &own, size_review);
+                    let page_findings = findings::page_findings(record, own, size_review);
                     let customized = options.page_overrides.contains_key(&page);
                     let is_leader = page == viewer.scan.page;
                     let is_selected = is_leader || viewer.scan.selected.contains(&page);
-                    let summary =
-                        scan_rail_row_summary(&options, &own, record, run_state, &strings);
+                    let summary = scan_rail_row_summary(
+                        options, own, record, run_state, customized, &strings,
+                    );
                     let attention_text = page_findings.first().map(|&f| {
                         strings
                             .text(findings::summary_key(f, size_review))
@@ -1000,22 +1014,6 @@ impl Viewer {
                     let at = item.bounds.origin - viewer.scan.rail.origin;
 
                     let mut markers = div().flex().items_center().gap(s(tokens::SPACE_SM));
-                    if customized {
-                        let custom_label = strings
-                            .text("scanCleanup.settings.scope.pageCustomized")
-                            .to_owned();
-                        markers = markers.child(
-                            div()
-                                .id(("scan-page-customized", page as usize))
-                                .role(Role::Image)
-                                .aria_label(SharedString::from(custom_label.clone()))
-                                .app_tooltip(custom_label, "")
-                                .size(s(6.0))
-                                .rounded_full()
-                                .bg(theme.primary)
-                                .flex_none(),
-                        );
-                    }
                     match run_state {
                         PageRunState::Detecting | PageRunState::Processing => {
                             if let Some(active_label) = run_label.clone() {
@@ -1276,11 +1274,15 @@ impl Viewer {
                                 )
                                 .child(
                                     div()
+                                        .id(("scan-row-summary", page as usize))
                                         .w_full()
                                         .text_center()
                                         .text_size(s(tokens::TEXT_SIZE_CAPTION))
                                         .text_color(scan_rail_caption_color(theme))
                                         .truncate()
+                                        .when(!summary.is_empty(), |el| {
+                                            el.app_tooltip(summary.clone(), "")
+                                        })
                                         .child(summary),
                                 ),
                         )
@@ -1293,7 +1295,7 @@ impl Viewer {
             .id("scan-pages")
             .role(Role::List)
             .aria_label(SharedString::from(title))
-            .aria_size_of_set(displayed.len())
+            .aria_size_of_set(displayed_len)
             .relative()
             .flex_1()
             .min_h_0()
@@ -1317,6 +1319,7 @@ impl Viewer {
                     let Some(bar) = viewer.scan.rail.bar() else {
                         return;
                     };
+                    viewer.scan_consume_auto_switch();
                     let y = f64::from(f32::from(event.position.y - shown.origin.y));
                     let delta = bar.page_delta(y);
                     if delta == 0.0 {

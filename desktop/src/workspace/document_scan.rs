@@ -536,7 +536,7 @@ impl SharedDocument {
             session::log(json!({"event": "scan-run-stop-requested"}), cx);
             cx.notify();
         } else if self.scan.cancel_queued_run() {
-            self.scan.ran = Some(RunEnd::Stopped);
+            self.scan.set_ran(RunEnd::Stopped);
             self.scan_progress.clear();
             session::log(
                 json!({"event": "scan-run-stop-requested", "queued": true}),
@@ -692,7 +692,8 @@ impl SharedDocument {
         );
         if settled && let Some(queued) = self.scan.queued_run.take() {
             if queued.basis.generation != self.generation {
-                self.scan.ran = Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"));
+                self.scan
+                    .set_ran(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"));
             } else {
                 match outcome_kind {
                     DetectionOutcome::Ready => {
@@ -735,14 +736,15 @@ impl SharedDocument {
                             Ok(())
                         })();
                         if let Err(key) = launched {
-                            self.scan.ran = Some(RunEnd::Failed(key));
+                            self.scan.set_ran(RunEnd::Failed(key));
                         }
                     }
                     DetectionOutcome::Stopped => {
-                        self.scan.ran = Some(RunEnd::Stopped);
+                        self.scan.set_ran(RunEnd::Stopped);
                     }
                     DetectionOutcome::Failed => {
-                        self.scan.ran = Some(RunEnd::Failed("scanCleanup.detectAll.failed"));
+                        self.scan
+                            .set_ran(RunEnd::Failed("scanCleanup.detectAll.failed"));
                     }
                 }
             }

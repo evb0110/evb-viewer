@@ -191,9 +191,10 @@ impl RenderOnce for Disclosure {
             None => self.label,
         };
 
+        let trigger_selector = format!("{}-trigger", self.id);
         let mut trigger = div()
             .id((self.id.clone(), "trigger"))
-            .debug_selector(|| format!("{}-trigger", self.id))
+            .debug_selector(move || trigger_selector.clone())
             .role(Role::Button)
             .aria_label(spoken)
             .aria_expanded(open)
@@ -206,12 +207,9 @@ impl RenderOnce for Disclosure {
             })
             .min_w_0()
             .min_h(s(CONTROL_HEIGHT_XS))
-            .px(s(SPACE_XS))
             .py(s(SPACE_XS))
             .gap(s(SPACE_SM))
             .rounded(s(RADIUS_XS))
-            .border_1()
-            .border_color(gpui::transparent_black())
             .text_size(s(TEXT_SIZE_BODY_SM))
             .line_height(relative(LINE_HEIGHT_TEXT))
             .font_weight(FontWeight::MEDIUM)
@@ -229,9 +227,8 @@ impl RenderOnce for Disclosure {
             .when(!disabled, |el| el.hover(move |st| st.text_color(hover_fg)))
             .when(focused && !disabled, |el| {
                 el.shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), theme.primary)
-                        .spread_radius(s(DROP_INDICATOR_HEIGHT))
-                        .inset(),
+                    BoxShadow::new(px(0.), px(0.), theme.primary.opacity(0.35))
+                        .spread_radius(s(DROP_INDICATOR_HEIGHT)),
                 ])
             })
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -267,7 +264,6 @@ impl RenderOnce for Disclosure {
             let selector = format!("{}-note", self.id);
             div()
                 .debug_selector(move || selector.clone())
-                .px(s(SPACE_XS))
                 .text_size(s(TEXT_SIZE_KICKER))
                 .line_height(relative(LINE_HEIGHT_BODY))
                 .text_color(theme.muted)

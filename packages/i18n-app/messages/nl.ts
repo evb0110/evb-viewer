@@ -38,20 +38,36 @@ export default {
             changedOn: '‘{name}’ staat aan',
             changedOff: '‘{name}’ staat uit',
             tabs: {
-                document: 'Document',
+                document: 'Alle pagina’s',
                 page: 'Pagina {page}',
                 pages: '{count} pagina’s',
             },
             scope: {
                 pageCustomized: 'Deze pagina heeft aangepaste instellingen',
             },
-            applyThisPageTo: 'Instellingen van deze pagina kopiëren naar…',
+            applyThisPageTo: 'Gebruik deze instellingen voor',
             rotation: 'Rotatie',
             rotationDegrees: '{value}°',
             mixed: '— Gemengd',
             override: 'Overschrijving',
             resetToDocument: 'Terugzetten naar documentinstelling',
             manualSplit: 'Scheidingslijn',
+            divider: 'Scheidingslijn',
+            movedByHand: 'Handmatig verplaatst',
+            findAutomatically: 'Automatisch zoeken',
+            changedHere: 'Hier gewijzigd: {changes}',
+            changedFields: {
+                output: 'uitvoer',
+                layout: 'indeling',
+                rotation: 'rotatie',
+                margins: 'marges',
+                divider: 'scheidingslijn',
+                crop: 'uitsnede',
+                zones: 'zones',
+                deskew: 'hoek',
+                placement: 'plaatsing',
+                excluded: 'uitgesloten',
+            },
             contentBox: 'Inhoudsvak',
             automatic: 'Automatisch',
             manual: 'Handmatig',
@@ -71,7 +87,7 @@ export default {
             applyScopes: {
                 menuLabel: 'Kopiëren naar',
                 allPages: 'Alle pagina’s',
-                fromHere: 'Vanaf deze pagina',
+                fromHere: 'Pagina’s vanaf hier',
                 selectedPages: 'Geselecteerde pagina’s',
                 everyOther: 'Om de pagina',
             },
@@ -248,6 +264,11 @@ export default {
             },
             outputModeFollowDocument: 'Document volgen',
             outputModeFollowDocumentWithMode: 'Document volgen · {mode}',
+            changed: 'Gewijzigd',
+            sameAsAllPages: 'Hetzelfde als alle pagina’s',
+            outputChosenForPage: 'Voor deze pagina is ‘{mode}’ gekozen.',
+            outputAllPagesUse: 'Alle pagina’s gebruiken ‘{mode}’.',
+            outputForThisPage: '‘{mode}’ voor deze pagina',
             processed: 'Verwerkt',
             processing: 'Pagina {page} verwerken',
             sourceLoading: 'Bronpagina’s laden…',
@@ -422,6 +443,7 @@ export default {
         imageOnly: 'Pagina’s worden opnieuw opgebouwd als afbeeldingen.',
         details: 'Details',
         cleanUp: 'Opschonen',
+        stop: 'Stoppen',
         cleanUpPage: 'Pagina {page} opschonen',
         cleanUpPages: '{count} pagina’s opschonen',
         cleanUpAll: plural({
@@ -434,7 +456,7 @@ export default {
         }),
         start: {
             copy: 'Maakt een opgeschoonde kopie. Het origineel blijft ongewijzigd.',
-            checking: 'Pagina’s controleren: {done} van {total}. U kunt nu al beginnen.',
+            checking: 'Pagina’s controleren: {done} van {total}',
             step: 'Pagina’s controleren',
             ready: 'Klaar. Start het opschonen of pas eerst een pagina aan.',
             worthALook: plural({
@@ -442,8 +464,7 @@ export default {
                 other: '{count} pagina’s zijn het bekijken waard',
             }),
         },
-        estimateExact: 'Bronpagina’s: {input} → uitvoerpagina’s: {output}',
-        estimateAbout: 'Bronpagina’s: {input} → uitvoerpagina’s: ongeveer {output}',
+        estimateExact: '{input} scans worden {output} pagina’s',
         detectAll: {
             action: 'Alle pagina’s controleren',
             cancelDetection: 'Stoppen met pagina’s controleren — al gecontroleerde pagina’s behouden hun resultaat',
@@ -2904,9 +2925,13 @@ export default {
             fileReadOnly:
                 'Deze PDF is alleen-lezen of vergrendeld, daarom kon EVB Viewer hem niet opslaan. Zet alleen-lezen of de vergrendeling van het bestand uit en sla opnieuw op, of kies ‘Opslaan als’ om uw wijzigingen als nieuw bestand op te slaan.',
             takesLong:
-                'Het opslaan van {fileName} duurt lang. Het station antwoordt misschien niet. Tot die tijd kan dit tabblad niet opslaan, ook niet onder een andere naam. Sluit de app af en start deze opnieuw om verder te gaan: uw wijzigingen zijn op deze computer bewaard en komen terug.',
+                'Het opslaan van {fileName} duurt langer dan verwacht. Uw wijzigingen zijn nog niet op deze computer beschermd en de app blijft het proberen.',
+            takesLongKept:
+                'Het opslaan van {fileName} duurt langer dan verwacht. Tot die tijd kan dit tabblad niet opslaan, ook niet onder een andere naam. Uw wijzigingen zijn op deze computer bewaard; u kunt de app afsluiten en opnieuw starten, dan komen ze terug.',
             driveSilent:
                 'Het station van dit bestand antwoordt niet, dus er is niets geschreven. Uw wijzigingen zijn nog geopend. Probeer het opnieuw wanneer het antwoordt, of gebruik ‘Opslaan als’ op een andere schijf.',
+            choiceTimedOut:
+                'De controle was niet op tijd klaar, dus er is niets geschreven. Uw wijzigingen zijn nog geopend. Probeer het opnieuw of gebruik ‘Opslaan als’ op een andere schijf.',
             fileBusy:
                 'Het bestand wordt gebruikt door een ander programma, daarom kon het niet worden geschreven. Sluit dat programma en probeer het opnieuw, of kies ‘Opslaan als’ om uw wijzigingen elders op te slaan.',
             diskFull: 'De schijf is vol. Maak ruimte vrij of gebruik ‘Opslaan als’ op een andere schijf.',
@@ -3418,6 +3443,7 @@ export default {
         completeTitle: 'Uw werk uit EVB Viewer Next staat nu in EVB Viewer.',
         completeDescription: 'U kunt EVB Viewer Next verwijderen.',
         checkPersonalFiles: 'Controleer voor het verwijderen of de app persoonlijke bestanden bevat.',
+        chooseDefaultBeforeRemoving: 'Kies voor het verwijderen EVB Viewer voor PDF-bestanden onder Instellingen > Algemeen.',
         checkFolder:
             'De map {path} bevat onderdelen die niet bij de app horen. Verplaats uw bestanden naar een andere map voordat u EVB Viewer Next verwijdert.',
         unreadable:
