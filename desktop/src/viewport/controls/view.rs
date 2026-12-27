@@ -3202,9 +3202,10 @@ impl Viewer {
                                 .text_color(theme.muted),
                         )
                         .when(!icon_only_actions, |b| b.child(remove_gone))
-                        .on_click(|_: &ClickEvent, _, cx| {
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                            viewer.view_event("remove-unavailable-recent");
                             session::remove_gone_recent(cx);
-                        }),
+                        })),
                 )
             })
             .when(!entries.is_empty(), |row| {
@@ -3238,6 +3239,11 @@ impl Viewer {
                         .on_click(cx.listener(|viewer, click: &ClickEvent, window, cx| {
                             // Ignore a rapid double click that could otherwise land on Clear.
                             if click.click_count() > 1 {
+                                viewer.command_event(
+                                    Action::ClearRecent,
+                                    Origin::Toolbar,
+                                    "ignored-double-click",
+                                );
                                 return;
                             }
                             viewer.dispatch(Action::ClearRecent, Origin::Toolbar, None, window, cx);
