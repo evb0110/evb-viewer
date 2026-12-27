@@ -1046,9 +1046,27 @@ pub struct PageClassificationResult {
     pub output_mode_recommendation: Option<OutputModeRecommendation>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BlankVerdict {
+    Blank,
+    Kept,
+    #[default]
+    Unknown,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalysisOutputMetadata {
+    /// Measured on the untrimmed sheet, before any paper is removed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub intact_straight_frame: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trim_margin_specks: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub straight_confirmed: bool,
+    #[serde(default)]
+    pub blank_verdict: BlankVerdict,
     pub half: PageHalf,
     #[serde(with = "pixel_rect_serde")]
     pub source_region: Rect,
@@ -1639,9 +1657,6 @@ const FOLD_EDGE_RAIL_MIN_SINGLE_HEIGHT_MM: f64 = 8.0;
 const FOLD_EDGE_RAIL_MIN_CHAIN_SPAN_MM: f64 = 20.0;
 const FOLD_EDGE_RAIL_MIN_CHAIN_COVERAGE_MM: f64 = 6.0;
 const FOLD_EDGE_RAIL_MAX_SINGLE_FILL: f64 = 0.85;
-const FOLD_EDGE_BLANK_SPECK_MAX_MAJOR_MM: f64 = 2.0;
-const FOLD_EDGE_BLANK_SPECK_MAX_MINOR_MM: f64 = 1.25;
-const FOLD_EDGE_BLANK_SPECK_MAX_AREA_MM2: f64 = 0.5;
 
 fn manual_picture_crop_authority(
     options: &CleanupOptions,
@@ -3021,6 +3036,7 @@ fn filter_soft_shallow_bleed_components(
         None,
         text_mask,
         text_vicinity_mask,
+        None,
         dpi,
         local_route,
     )
@@ -3036,6 +3052,7 @@ fn filter_soft_shallow_bleed_components_with_shared(
     paper_reference_slot: Option<&mut Option<u8>>,
     text_mask: Option<&BinaryImage>,
     text_vicinity_mask: Option<&BinaryImage>,
+    manual_protected_mask: Option<&BinaryImage>,
     dpi: f64,
     local_route: bool,
 ) -> BinaryImage {
@@ -3048,6 +3065,8 @@ fn filter_soft_shallow_bleed_components_with_shared(
     debug_assert!(text_mask
         .is_none_or(|mask| { mask.width() == binary.width() && mask.height() == binary.height() }));
     debug_assert!(text_vicinity_mask
+        .is_none_or(|mask| { mask.width() == binary.width() && mask.height() == binary.height() }));
+    debug_assert!(manual_protected_mask
         .is_none_or(|mask| { mask.width() == binary.width() && mask.height() == binary.height() }));
     if binary.count_black() == 0 {
         return binary.clone();
@@ -3100,9 +3119,10 @@ fn filter_soft_shallow_bleed_components_with_shared(
             let sample = raw_row[x];
             r_sum += u64::from(sample);
             if !is_prot
-                && protected_picture
+                && (protected_picture
                     .as_ref()
                     .is_some_and(|mask| mask.get(x, y))
+                    || manual_protected_mask.is_some_and(|mask| mask.get(x, y)))
             {
                 is_prot = true;
             }
@@ -3162,6 +3182,7 @@ fn filter_soft_shallow_bleed_components_with_shared(
     for component in components.components() {
         let label = component.label as usize;
         keep_component[label] = if protected[label]
+            || text_overlap[label] > 0
             || underline_components[label]
             || gradient_counts[label] == 0
             || raw_counts[label] == 0
@@ -3208,6 +3229,8 @@ fn filter_soft_shallow_bleed_components_with_shared(
         for x in x0..x1 {
             if raw_row[x] < shallow_floor
                 || grad_row[x] >= crispness_u8
+                || text_mask.is_some_and(|mask| mask.get(x, y))
+                || manual_protected_mask.is_some_and(|mask| mask.get(x, y))
                 || protected_picture
                     .as_ref()
                     .is_some_and(|mask| mask.get(x, y))

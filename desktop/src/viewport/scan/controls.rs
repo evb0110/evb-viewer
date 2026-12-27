@@ -2,9 +2,7 @@
 //! findings cards, and mixed-scope edits.
 
 use super::super::{Viewer, unit::Unit};
-use super::{
-    EditScope, PreviewViewMode, SettingsTab, Side, ZoneToolMode, overlays::FIXED_ALIGNMENTS, text,
-};
+use super::{EditScope, PreviewViewMode, SettingsTab, Side, overlays::FIXED_ALIGNMENTS, text};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     ocr::session::fill,
@@ -31,6 +29,7 @@ use crate::{
         NumberCommitted, NumberField, NumberFieldConfig, Popover, PopoverAlign, PopoverSide,
         SegmentOption, SegmentedControl, Select, SelectChanged, SelectOption, Slider,
         SliderChanged, SliderRange, SliderReleased, TooltipExt as _, menu_layer, number_field,
+        panel::{self, setting_row},
         popover, select, slider, tokens,
     },
 };
@@ -120,6 +119,7 @@ impl DocOutputChoice {
 
 /// Settings-panel-private GPUI control entities owned by `controls.rs`.
 pub(super) struct ScanControlsUi {
+    pub(super) page_number: Entity<NumberField>,
     scroll: ScrollHandle,
     // Document controls
     pub(super) doc_output: Entity<Select<DocOutputChoice>>,
@@ -982,14 +982,14 @@ fn page_output_options(
     items
 }
 
-/// Room for the steppers, a number of three digits and its unit.
-const MARGIN_FIELD_WIDTH: f32 = 116.0;
-
 /// Two sides on a row, or one where two would hide their numbers behind the unit.
 fn margin_side_grid([top, bottom, left, right]: [gpui::Div; 4], scale: f32) -> gpui::Div {
     let gap = px(tokens::SPACE_SM * scale);
     let row = |first: gpui::Div, second: gpui::Div| {
-        let side = |cell: gpui::Div| cell.min_w(px(MARGIN_FIELD_WIDTH * scale));
+        let side = |cell: gpui::Div| {
+            cell.flex_basis(px(panel::NUMBER_WIDTH * scale))
+                .max_w_full()
+        };
         div()
             .flex()
             .flex_wrap()
@@ -1043,41 +1043,6 @@ enum AutoValueState {
 type ClickCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type AlignmentCallback = Arc<dyn Fn(Alignment, &mut Window, &mut App)>;
 
-/// Shared row layout for short label + control pairs (Rotation, linked Margins):
-/// places label and control side by side when there is room, and stacks the label
-/// above the control when `stacked` is true (Stable `.scan-cleanup-row` / `< 19rem`).
-pub(super) fn setting_row(
-    stacked: bool,
-    label: AnyElement,
-    control: AnyElement,
-    scale: f32,
-) -> AnyElement {
-    let s = |v: f32| px(v * scale);
-    if stacked {
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w_0()
-            .gap(s(tokens::SPACE_MD))
-            .child(label)
-            .child(control)
-            .into_any_element()
-    } else {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .min_w_0()
-            .gap(s(tokens::SPACE_3XL))
-            .child(div().flex_1().min_w_0().child(label))
-            .child(control)
-            .into_any_element()
-    }
-}
-
-/// The margins label with the button that links the four sides at its end.
 fn margins_heading(label: AnyElement, link: impl IntoElement, scale: f32) -> AnyElement {
     div()
         .flex()
@@ -1593,7 +1558,7 @@ fn panel_action_button(
         .flex()
         .items_center()
         .justify_center()
-        .w_full()
+        .max_w_full()
         .min_h(s(tokens::CONTROL_HEIGHT_SM))
         .px(s(tokens::SPACE_6XL))
         .py(s(tokens::SPACE_SM))
@@ -1643,7 +1608,7 @@ fn panel_action_button(
                 .text_color(fg),
         );
     }
-    el.into_any_element()
+    panel::control(el).into_any_element()
 }
 
 fn show_reading_order(options: &Options, pages: &[PageRecord], total: u32) -> bool {
@@ -2092,7 +2057,22 @@ impl Viewer {
             ] {
                 subs.push(cx.subscribe(field, |_, _, _: &NumberChanged, cx| cx.notify()));
             }
+            let page_number = NumberField::new(
+                NumberFieldConfig::range(1., self.scan_page_count().into(), 1.),
+                Some(self.scan.page.into()),
+                strings.text("scanCleanup.pages.title"),
+                cx,
+            );
+            subs.push(cx.subscribe(
+                &page_number,
+                |viewer, _, NumberCommitted(value): &NumberCommitted, cx| {
+                    if let Some(page) = value {
+                        viewer.scan_page_to(*page as u32, cx);
+                    }
+                },
+            ));
             let ui = ScanControlsUi {
+                page_number,
                 scroll: ScrollHandle::new(),
                 doc_output,
                 doc_layout,
@@ -2167,10 +2147,21 @@ impl Viewer {
             }
         }
 
+        let total = self.scan_page_count();
         let Some(ui) = self.scan.controls_ui.as_mut() else {
             unreachable!("controls_ui initialized above");
         };
 
+        if ui.page_number.read(cx).config().max != Some(total.into()) {
+            ui.page_number.update(cx, |field, cx| {
+                field.set_config(NumberFieldConfig::range(1., total.into(), 1.), None, cx)
+            });
+        }
+        if ui.synced_page_key.0 != self.scan.page {
+            ui.page_number.update(cx, |field, cx| {
+                field.set_value(Some(self.scan.page.into()), None, cx)
+            });
+        }
         let lang_changed = ui.synced_language != lang;
         let next_doc_output = DocOutputChoice::from_options(&options);
         let doc_output_changed = ui.synced_doc_output != next_doc_output;
@@ -2648,10 +2639,7 @@ impl Viewer {
                 // The box is shown and changed on the source page.
                 self.scan_consume_auto_switch();
                 self.scan.preview_view_mode = PreviewViewMode::Original;
-                self.scan.zone_editing = false;
-                self.scan.zone_mode = ZoneToolMode::Off;
-                self.scan.zone_drag = None;
-                self.scan.selected_zone = None;
+                self.scan_close_zones();
                 self.scan.compare_original_held = false;
                 self.scan.crop_focus = Some(half);
                 if let Some(focus) = self.scan.focus.clone() {
@@ -2697,6 +2685,15 @@ impl Viewer {
         cx.notify();
     }
 
+    fn settings_column(&self, scale: f32) -> panel::Column {
+        let width = if self.scan_narrow() {
+            f32::from(self.pane.width) - super::rail::NARROW_PAGE_LIST
+        } else {
+            self.scan.settings_width - 1.
+        };
+        panel::Column::new(width, scale)
+    }
+
     /// Renders the Scan Cleanup Settings Panel (`ScanCleanupSettingsPanel.vue` parity) with
     /// Document and Page tabs backed by persistent GPUI controls from `crate::ui`.
     pub(super) fn scan_rail(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -2725,22 +2722,18 @@ impl Viewer {
         };
 
         let viewer_tab = cx.entity();
-        let compact_pad = self.scan_narrow() || self.scan.settings_width < 220.0 * scale;
-        let panel_pad_x = if compact_pad {
-            tokens::SPACE_5XL
-        } else {
-            tokens::SPACE_12XL
-        };
-        let tab_bar = div()
+        let column = self.settings_column(scale);
+        let tab_bar = column
+            .toolbar(theme)
             .id("scan-settings-tab-bar")
+            .min_h(s(tokens::SCAN_HEADER_HEIGHT))
             .debug_selector(|| "scan-settings-tab-bar".into())
             .flex()
             .flex_none()
-            .w_full()
-            .px(s(panel_pad_x))
+            .flex_col()
             .pt(s(tokens::SPACE_10XL))
             .pb(s(tokens::SPACE_SM))
-            .child(
+            .child(panel::control(
                 SegmentedControl::new(
                     "scan-settings-tabs",
                     strings.text("scanCleanup.settings.title").to_owned(),
@@ -2755,7 +2748,6 @@ impl Viewer {
                     ],
                     self.scan.settings_tab,
                 )
-                .equal_widths(true)
                 .on_change(move |next, _, cx| {
                     viewer_tab.update(cx, |viewer, cx| {
                         viewer.scan_consume_auto_switch();
@@ -2767,7 +2759,7 @@ impl Viewer {
                         }
                     });
                 }),
-            );
+            ));
 
         let body_content = match self.scan.settings_tab {
             SettingsTab::Document => {
@@ -2797,9 +2789,9 @@ impl Viewer {
             .overflow_y_scroll()
             .track_scroll(&handles.scroll)
             .child(
-                div()
+                column
+                    .element()
                     .flex_none()
-                    .px(s(panel_pad_x))
                     .pt(s(tokens::SPACE_5XL))
                     .pb(s(tokens::SPACE_10XL))
                     .child(body_content),
@@ -2840,10 +2832,10 @@ impl Viewer {
             .when(self.scan.settings_reset_shown, |el| {
                 let notice = strings.text("scanCleanup.settingsReset").to_owned();
                 el.child(
-                    div()
+                    column
+                        .element()
                         .id("scan-settings-reset")
                         .flex_none()
-                        .px(s(panel_pad_x))
                         .pt(s(tokens::SPACE_3XL))
                         .message(Voice::Status, notice.clone())
                         .text_color(theme.warning)
@@ -2862,11 +2854,11 @@ impl Viewer {
                     .text("scanCleanup.choicesNotStored.title")
                     .to_owned();
                 el.child(
-                    div()
+                    column
+                        .element()
                         .id("scan-choices-not-saved")
                         .debug_selector(|| "scan-choices-not-saved".into())
                         .flex_none()
-                        .px(s(panel_pad_x))
                         .pt(s(tokens::SPACE_3XL))
                         .message(Voice::Status, title.clone())
                         .text_color(theme.muted)
@@ -2913,8 +2905,8 @@ impl Viewer {
         let preview_output_mode =
             self.scan_preview_output_mode(options, &options.page(self.scan.page), cx);
 
-        let (_, settings_width) = self.scan_effective_panel_widths();
-        let stacked_rows = self.scan_narrow() || settings_width < 304.0 * scale;
+        let column = self.settings_column(scale);
+        let stacked_rows = column.stacked();
         let has_doc_overrides = *options != Options::default();
 
         let matched_size_summary = self.shared().and_then(|shared| {
@@ -2987,15 +2979,16 @@ impl Viewer {
                     .text_color(theme.strong)
                     .child(t("scanCleanup.output.label")),
             )
-            .child(
+            .child(panel::control(
                 select(
                     &handles.doc_output,
                     "scan-doc-output",
                     t("scanCleanup.output.label"),
                     cx,
                 )
-                .whole_label(),
-            )
+                .whole_label()
+                .fit_content(),
+            ))
             .child(
                 div()
                     .text_size(s(tokens::TEXT_SIZE_KICKER))
@@ -3106,36 +3099,23 @@ impl Viewer {
             scale,
         );
 
-        let layout_section = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w_0()
-            .pt(s(tokens::SPACE_10XL))
-            .border_t_1()
-            .border_color(theme.border)
-            .gap(s(tokens::SPACE_3XL))
+        let layout_section = panel::section(theme, scale)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(s(tokens::SPACE_MD))
-                    .child(
-                        div()
-                            .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.strong)
-                            .child(t("scanCleanup.groups.layout")),
-                    )
-                    .child(
+                    .child(panel::title(theme, scale).child(t("scanCleanup.groups.layout")))
+                    .child(panel::control(
                         select(
                             &handles.doc_layout,
                             "scan-doc-layout",
                             t("scanCleanup.layout.label"),
                             cx,
                         )
-                        .whole_label(),
-                    ),
+                        .whole_label()
+                        .fit_content(),
+                    )),
             )
             .when(show_reading_order, |el| {
                 el.child(
@@ -3150,7 +3130,7 @@ impl Viewer {
                                 .text_color(theme.text)
                                 .child(t("scanCleanup.layout.readingOrder")),
                         )
-                        .child(
+                        .child(panel::control(
                             SegmentedControl::new(
                                 "scan-doc-reading-order",
                                 t("scanCleanup.layout.readingOrder"),
@@ -3167,13 +3147,12 @@ impl Viewer {
                                 options.reading_order,
                             )
                             // Long names wrap to a row of their own in a narrow panel.
-                            .equal_widths(!stacked_rows)
                             .on_change(move |order, _, cx| {
                                 viewer_ro.update(cx, |viewer, cx| {
                                     viewer.scan_edit(|o| o.reading_order = order, cx);
                                 });
                             }),
-                        ),
+                        )),
                 )
             });
 
@@ -3247,15 +3226,17 @@ impl Viewer {
             .child(t("scanCleanup.margins.title"))
             .into_any_element();
         let doc_margins_block: AnyElement = if margins_linked {
-            let input_field = number_field(
-                &handles.doc_margin_linked,
-                "scan-doc-margin-all",
-                t("scanCleanup.margins.all"),
-                dec_label.clone(),
-                inc_label.clone(),
-                cx,
-            )
-            .unit_suffix(unit_mm);
+            let input_field = column.number(
+                number_field(
+                    &handles.doc_margin_linked,
+                    "scan-doc-margin-all",
+                    t("scanCleanup.margins.all"),
+                    dec_label.clone(),
+                    inc_label.clone(),
+                    cx,
+                )
+                .unit_suffix(unit_mm),
+            );
             let (label, control) = if stacked_rows {
                 // The number needs the whole row, so the link stands beside the label.
                 (
@@ -3268,7 +3249,7 @@ impl Viewer {
                     .flex_none()
                     .items_center()
                     .gap(s(tokens::SPACE_SM))
-                    .child(input_field.width(s(MARGIN_FIELD_WIDTH)))
+                    .child(input_field.width(s(panel::NUMBER_WIDTH)))
                     .child(doc_margins_link_btn)
                     .into_any_element();
                 (doc_margins_label, control)
@@ -3300,15 +3281,17 @@ impl Viewer {
                             .child(t(side.margin_key())),
                     )
                     .child(
-                        number_field(
-                            entity,
-                            id,
-                            t(side.margin_key()),
-                            dec_label.clone(),
-                            inc_label.clone(),
-                            cx,
-                        )
-                        .unit_suffix(unit_mm.clone()),
+                        column.number(
+                            number_field(
+                                entity,
+                                id,
+                                t(side.margin_key()),
+                                dec_label.clone(),
+                                inc_label.clone(),
+                                cx,
+                            )
+                            .unit_suffix(unit_mm.clone()),
+                        ),
                     )
             };
             div()
@@ -3667,15 +3650,16 @@ impl Viewer {
                                 .text_color(theme.text)
                                 .child(t("scanCleanup.advanced.despeckle.label")),
                         )
-                        .child(
+                        .child(panel::control(
                             select(
                                 &handles.doc_despeckle,
                                 "scan-doc-despeckle",
                                 t("scanCleanup.advanced.despeckle.label"),
                                 cx,
                             )
-                            .whole_label(),
-                        ),
+                            .whole_label()
+                            .fit_content(),
+                        )),
                 );
 
                 // Normalize illumination
@@ -3746,14 +3730,14 @@ impl Viewer {
 
                 let reset_trigger = panel_action_button(
                     "scan-doc-reset-btn",
-                    None,
+                    Some("scan-doc-reset-btn"),
                     t("scanCleanup.settingsBadges.reset"),
                     Some("ph:arrow-u-up-left"),
                     None,
                     theme.chrome,
                     theme.raised.hover,
                     theme.text,
-                    theme.strong_border,
+                    gpui::transparent_black(),
                     wait.is_some(),
                     move |_, window, cx| {
                         pop_reset.update(cx, |p, cx| p.toggle(window, cx));
@@ -4065,8 +4049,8 @@ impl Viewer {
             }
         }
 
-        let (_, settings_width) = self.scan_effective_panel_widths();
-        let stacked_rows = is_multi || self.scan_narrow() || settings_width < 304.0 * scale;
+        let column = self.settings_column(scale);
+        let stacked_rows = is_multi || column.stacked();
 
         // --- 3. Output override (matches Stable order: Output -> Layout -> Margins) ---
         if !lossless {
@@ -4131,7 +4115,7 @@ impl Viewer {
                         theme,
                         scale,
                     ))
-                    .child(
+                    .child(panel::control(
                         select(
                             &handles.page_output,
                             "scan-page-output-select",
@@ -4139,8 +4123,9 @@ impl Viewer {
                             cx,
                         )
                         .whole_label()
+                        .fit_content()
                         .placeholder(mixed_label.clone()),
-                    )
+                    ))
                     .when_some(page_output_helper, |el, note| {
                         el.child(
                             div()
@@ -4274,7 +4259,7 @@ impl Viewer {
                         theme,
                         scale,
                     ))
-                    .child(
+                    .child(panel::control(
                         select(
                             &handles.page_layout,
                             "scan-page-layout-select",
@@ -4282,8 +4267,9 @@ impl Viewer {
                             cx,
                         )
                         .whole_label()
+                        .fit_content()
                         .placeholder(mixed_label.clone()),
-                    ),
+                    )),
             )
             .child(page_rotation_row);
 
@@ -4399,15 +4385,17 @@ impl Viewer {
             );
 
         let page_margins_block: AnyElement = if margins_linked {
-            let input_field = number_field(
-                &handles.page_margin_linked,
-                "scan-page-margin-all",
-                t("scanCleanup.margins.all"),
-                dec_label.clone(),
-                inc_label.clone(),
-                cx,
-            )
-            .unit_suffix(unit_mm);
+            let input_field = column.number(
+                number_field(
+                    &handles.page_margin_linked,
+                    "scan-page-margin-all",
+                    t("scanCleanup.margins.all"),
+                    dec_label.clone(),
+                    inc_label.clone(),
+                    cx,
+                )
+                .unit_suffix(unit_mm),
+            );
             let (label, control) = if stacked_rows {
                 // The number needs the whole row, so the link stands beside the label.
                 (
@@ -4420,7 +4408,7 @@ impl Viewer {
                     .flex_none()
                     .items_center()
                     .gap(s(tokens::SPACE_SM))
-                    .child(input_field.width(s(MARGIN_FIELD_WIDTH)))
+                    .child(input_field.width(s(panel::NUMBER_WIDTH)))
                     .child(page_margins_link_btn)
                     .into_any_element();
                 (page_margins_label, control)
@@ -4452,15 +4440,17 @@ impl Viewer {
                             .child(t(side.margin_key())),
                     )
                     .child(
-                        number_field(
-                            entity,
-                            id,
-                            t(side.margin_key()),
-                            dec_label.clone(),
-                            inc_label.clone(),
-                            cx,
-                        )
-                        .unit_suffix(unit_mm.clone()),
+                        column.number(
+                            number_field(
+                                entity,
+                                id,
+                                t(side.margin_key()),
+                                dec_label.clone(),
+                                inc_label.clone(),
+                                cx,
+                            )
+                            .unit_suffix(unit_mm.clone()),
+                        ),
                     )
             };
             div()
@@ -5111,6 +5101,7 @@ mod tests {
             decision_basis: None,
             text_axis_sideways: false,
             suggested_keep_half: None,
+            alternate_view: false,
         }
     }
 
@@ -5272,7 +5263,8 @@ mod tests {
         };
 
         // End + Enter must not reset page 1's override behind the Document tab.
-        assert!(!press("end", cx));
+        assert!(press("end", cx));
+        cx.read(|cx| assert_eq!(view.read(cx).scan.page, 4));
         assert!(!press("enter", cx));
         cx.read(|cx| {
             let opts = view.read(cx).scan_options(cx);
@@ -5281,9 +5273,14 @@ mod tests {
         });
 
         // Home + Enter must not invoke a hidden Back action.
-        assert!(!press("home", cx));
+        assert!(press("home", cx));
+        cx.read(|cx| assert_eq!(view.read(cx).scan.page, 1));
         assert!(!press("enter", cx));
-        cx.read(|cx| assert!(view.read(cx).scan_open()));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.scan_open());
+            assert_eq!(viewer.scan_options(cx).page(1).rotation_degrees, 90);
+        });
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -5784,6 +5781,7 @@ mod tests {
                             reference_height_points: Some(700.0),
                             width_driver: None,
                             height_driver: None,
+                            original_papers: Default::default(),
                             cropped_margin_scale: None,
                             total_count: 1,
                             entries: vec![MatchedSizeEntry {
@@ -5913,6 +5911,7 @@ mod tests {
                 ));
                 let img = Arc::new(gpui::RenderImage::new(vec![frame]));
                 v.scan.set_shown_rendered(Arc::new(Rendered {
+                    source: None,
                     key: Key {
                         page: 2,
                         settings: String::new(),
@@ -6252,68 +6251,110 @@ mod tests {
         });
         cx.run_until_parked();
 
-        for scale in [1.0_f32, 1.25, 1.5] {
-            cx.update(|window, cx| {
-                cx.global_mut::<Settings>()
-                    .active
-                    .set_scale_override_for_test(Some(scale));
-                view.update(cx, |v, cx| {
-                    v.scan.settings_tab = super::SettingsTab::Document;
-                    cx.notify();
+        use crate::shell::catalog::{Strings, language};
+        for locale in ["en", "de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"] {
+            let strings = Strings::new(language(locale));
+            for scale in [1.0_f32, 1.25, 1.5] {
+                cx.update(|window, cx| {
+                    cx.global_mut::<Settings>().active.strings = strings.clone();
+                    cx.global_mut::<Settings>()
+                        .active
+                        .set_scale_override_for_test(Some(scale));
+                    view.update(cx, |v, cx| {
+                        v.scan.settings_tab = super::SettingsTab::Document;
+                        cx.notify();
+                    });
+                    window.draw(cx).clear(cx);
                 });
-                window.draw(cx).clear(cx);
-            });
-            cx.run_until_parked();
+                cx.run_until_parked();
 
-            let rot_label = cx
-                .debug_bounds("scan-doc-rotation-label")
-                .expect("doc rotation label drawn");
-            let rot_ctrl = cx
-                .debug_bounds("scan-doc-rotation-control")
-                .expect("doc rotation control drawn");
-            let margins_label = cx
-                .debug_bounds("scan-doc-margins-label")
-                .expect("doc margins label drawn");
-            let min_needed = px(56.0 * scale);
-            assert!(
-                rot_label.size.width >= min_needed,
-                "Rotation label must not be cut at scale {scale}: {rot_label:?}"
-            );
-            assert!(
-                margins_label.size.width >= min_needed,
-                "Margins label must not be cut at scale {scale}: {margins_label:?}"
-            );
-            if scale >= 1.25 {
-                assert!(
-                    rot_label.bottom() <= rot_ctrl.top() + px(1.0),
-                    "Rotation row must stack at scale {scale} in default 320 px panel: label={rot_label:?} ctrl={rot_ctrl:?}"
+                let rot_label = cx
+                    .debug_bounds("scan-doc-rotation-label")
+                    .expect("doc rotation label drawn");
+                let rot_ctrl = cx
+                    .debug_bounds("scan-doc-rotation-control")
+                    .expect("doc rotation control drawn");
+                let margins_label = cx
+                    .debug_bounds("scan-doc-margins-label")
+                    .expect("doc margins label drawn");
+                // A content-sized label may be shorter than the former 56 px
+                // allowance. Every word must fit at its actual weight and scale.
+                let needed = |cx: &mut gpui::VisualTestContext,
+                              key: &'static str,
+                              size: f32,
+                              weight: FontWeight| {
+                    cx.update(|window, _| {
+                        strings
+                            .text(key)
+                            .split_whitespace()
+                            .map(|word| {
+                                let mut run = window.text_style().to_run(word.len());
+                                run.font.weight = weight;
+                                window
+                                    .text_system()
+                                    .shape_line(
+                                        word.to_owned().into(),
+                                        px(size * scale),
+                                        &[run],
+                                        None,
+                                    )
+                                    .width
+                            })
+                            .fold(px(0.), Pixels::max)
+                    })
+                };
+                let rotation = needed(
+                    cx,
+                    "scanCleanup.settings.rotation",
+                    tokens::TEXT_SIZE_SECONDARY,
+                    FontWeight::MEDIUM,
                 );
-            }
+                let margins = needed(
+                    cx,
+                    "scanCleanup.margins.title",
+                    tokens::TEXT_SIZE_BODY_SM,
+                    FontWeight::SEMIBOLD,
+                );
+                assert!(
+                    rot_label.size.width + px(0.5) >= rotation,
+                    "{locale} Rotation needs {rotation:?} at {scale}: {rot_label:?}"
+                );
+                assert!(
+                    margins_label.size.width + px(0.5) >= margins,
+                    "{locale} Margins needs {margins:?} at {scale}: {margins_label:?}"
+                );
+                if scale >= 1.25 {
+                    assert!(
+                        rot_label.bottom() <= rot_ctrl.top() + px(1.0),
+                        "Rotation row must stack at scale {scale} in default 320 px panel: label={rot_label:?} ctrl={rot_ctrl:?}"
+                    );
+                }
 
-            // Switch to This Page tab and check its Rotation row too.
-            cx.update(|window, cx| {
-                view.update(cx, |v, cx| {
-                    v.scan.settings_tab = super::SettingsTab::Page;
-                    cx.notify();
+                // Switch to This Page tab and check its Rotation row too.
+                cx.update(|window, cx| {
+                    view.update(cx, |v, cx| {
+                        v.scan.settings_tab = super::SettingsTab::Page;
+                        cx.notify();
+                    });
+                    window.draw(cx).clear(cx);
                 });
-                window.draw(cx).clear(cx);
-            });
-            cx.run_until_parked();
-            let page_rot_label = cx
-                .debug_bounds("scan-page-rotation-label")
-                .expect("page rotation label drawn");
-            let page_rot_ctrl = cx
-                .debug_bounds("scan-page-rotation-control")
-                .expect("page rotation control drawn");
-            assert!(
-                page_rot_label.size.width >= min_needed,
-                "Page Rotation label must not be cut at scale {scale}: {page_rot_label:?}"
-            );
-            if scale >= 1.25 {
+                cx.run_until_parked();
+                let page_rot_label = cx
+                    .debug_bounds("scan-page-rotation-label")
+                    .expect("page rotation label drawn");
+                let page_rot_ctrl = cx
+                    .debug_bounds("scan-page-rotation-control")
+                    .expect("page rotation control drawn");
                 assert!(
-                    page_rot_label.bottom() <= page_rot_ctrl.top() + px(1.0),
-                    "Page Rotation row must stack at scale {scale} in default 320 px panel: label={page_rot_label:?} ctrl={page_rot_ctrl:?}"
+                    page_rot_label.size.width + px(0.5) >= rotation,
+                    "{locale} Page Rotation needs {rotation:?} at scale {scale}: {page_rot_label:?}"
                 );
+                if scale >= 1.25 {
+                    assert!(
+                        page_rot_label.bottom() <= page_rot_ctrl.top() + px(1.0),
+                        "Page Rotation row must stack at scale {scale} in default 320 px panel: label={page_rot_label:?} ctrl={page_rot_ctrl:?}"
+                    );
+                }
             }
         }
         cx.update(|_, cx| {
@@ -6321,6 +6362,143 @@ mod tests {
                 .active
                 .set_scale_override_for_test(None);
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn widening_scan_settings_leaves_the_controls_together(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-control-width", cx);
+        cx.simulate_resize(gpui::size(px(2200.), px(960.)));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.toggle_scan(window, cx);
+                v.scan.settings_width = 1200.;
+                v.scan.advanced_open = true;
+                v.scan_edit(|o| o.margins_mm = Margins::all(20.), cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("scan-settings").unwrap();
+        assert!(panel.size.width >= px(1000.));
+        cx.read(|cx| {
+            let ui = view.read(cx).scan.controls_ui.as_ref().unwrap();
+            for bounds in [
+                ui.doc_output.read(cx).trigger_bounds(),
+                ui.doc_layout.read(cx).trigger_bounds(),
+            ] {
+                assert!(bounds.size.width > px(0.) && bounds.right() <= panel.left() + px(420.));
+            }
+        });
+        for id in [
+            "scan-settings-tabs-1",
+            "scan-doc-rotation-control",
+            "scan-doc-margin-all-input-area",
+            "scan-doc-reset-btn",
+        ] {
+            let bounds = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+            assert!(
+                bounds.right() <= panel.left() + px(420.),
+                "{id}: {bounds:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn narrow_scan_settings_keep_their_trailing_controls_at_double_scale(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::catalog::{Strings, language};
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-narrow-fields", cx);
+        // Give every target a real hit area without scrolling the body between clicks.
+        cx.simulate_resize(gpui::size(px(1600.), px(5200.)));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.toggle_scan(window, cx);
+                v.scan_edit(
+                    |o| {
+                        o.layout_mode = LayoutMode::ForceTwoPage;
+                        o.margins_mm = Margins::all(20.);
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        for locale in ["de", "ru"] {
+            for width in [240., 260.] {
+                cx.update(|window, cx| {
+                    let active = &mut cx.global_mut::<Settings>().active;
+                    active.set_scale_override_for_test(Some(2.));
+                    active.strings = Strings::new(language(locale));
+                    view.update(cx, |v, cx| {
+                        v.scan.settings_width = width;
+                        v.scan.margins_linked = false;
+                        cx.notify();
+                    });
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+                let panel = cx.debug_bounds("scan-settings").unwrap();
+                assert_eq!(panel.size.width, px(width));
+                let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+                    let b = cx
+                        .debug_bounds(id)
+                        .unwrap_or_else(|| panic!("{locale} {width} {id}"));
+                    assert!(
+                        b.left() >= panel.left() && b.right() <= panel.right(),
+                        "{locale} {width} {id}: {b:?} in {panel:?}"
+                    );
+                    cx.simulate_click(b.center(), Modifiers::none());
+                    cx.run_until_parked();
+                };
+                click(cx, "scan-settings-tabs-1");
+                assert_eq!(
+                    cx.read(|cx| view.read(cx).scan.settings_tab),
+                    SettingsTab::Page
+                );
+                cx.simulate_keystrokes("left");
+                cx.run_until_parked();
+                assert_eq!(
+                    cx.read(|cx| view.read(cx).scan.settings_tab),
+                    SettingsTab::Document
+                );
+                click(cx, "scan-settings-tabs-0");
+                click(cx, "scan-doc-reading-order-1");
+                assert_eq!(
+                    cx.read(|cx| view.read(cx).scan_options(cx).reading_order),
+                    ReadingOrder::Rtl
+                );
+                cx.simulate_keystrokes("left");
+                cx.run_until_parked();
+                assert_eq!(
+                    cx.read(|cx| view.read(cx).scan_options(cx).reading_order),
+                    ReadingOrder::Ltr
+                );
+                click(cx, "scan-doc-reading-order-0");
+                for (side, id) in [
+                    (Side::Top, "scan-doc-margin-top-increment"),
+                    (Side::Bottom, "scan-doc-margin-bottom-increment"),
+                    (Side::Left, "scan-doc-margin-left-increment"),
+                    (Side::Right, "scan-doc-margin-right-increment"),
+                ] {
+                    let value =
+                        |cx: &App| margin_side(view.read(cx).scan_options(cx).margins_mm, side);
+                    let before = cx.read(value);
+                    click(cx, id);
+                    assert_eq!(cx.read(value), before + 1.);
+                    cx.simulate_keystrokes("down enter");
+                    cx.run_until_parked();
+                    assert_eq!(cx.read(value), before);
+                }
+                click(cx, "scan-doc-reset-btn");
+                assert!(cx.debug_bounds("scan-doc-reset-changes").is_some());
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("scan-doc-reset-changes").is_none());
+            }
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

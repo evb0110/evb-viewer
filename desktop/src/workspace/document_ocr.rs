@@ -13,11 +13,164 @@ use crate::{
     pilot_edit::{Committed, PilotEdit},
 };
 use futures::StreamExt;
-use gpui::Context;
+use gpui::{AppContext as _, Context};
 use serde_json::json;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "macos")]
+fn on_mains() -> bool {
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOPSGetTimeRemainingEstimate() -> f64;
+    }
+    // SAFETY: no arguments or ownership transfer. Only kIOPSTimeRemainingUnlimited is AC.
+    unsafe { IOPSGetTimeRemainingEstimate() == -2.0 }
+}
+
+#[cfg(target_os = "linux")]
+fn on_mains() -> bool {
+    let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
+        return false;
+    };
+    let mut battery = false;
+    let mut online = false;
+    for entry in entries {
+        let Ok(e) = entry else { return false };
+        let read = |name: &str| std::fs::read_to_string(e.path().join(name)).unwrap_or_default();
+        match read("type").trim() {
+            "" | "Unknown" => return false,
+            "Battery" => {
+                battery = true;
+                if !matches!(read("status").trim(), "Charging" | "Full" | "Not charging") {
+                    return false;
+                }
+            }
+            _ => online |= read("online").trim() == "1",
+        }
+    }
+    !battery || online
+}
+
+#[cfg(target_os = "windows")]
+fn on_mains() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: the output pointer is valid for the duration of the call.
+    unsafe { GetSystemPowerStatus(&mut status) != 0 && status.ACLineStatus == 1 }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn on_mains() -> bool {
+    false
+}
 
 impl SharedDocument {
+    pub fn suggest_ocr(
+        &mut self,
+        revision: Arc<str>,
+        sample: Option<[u32; 2]>,
+        cx: &mut Context<Self>,
+    ) -> Option<ocr_session::Request> {
+        if self.ocr.sample != sample {
+            self.ocr.revised();
+            self.ocr.sample = sample;
+        }
+        let sample = sample?;
+        if self.ocr.origin != ocr_session::Origin::Default || self.ocr.status != Status::Idle {
+            return None;
+        }
+        if let Some(request) = self.ocr.pending.upgrade() {
+            return Some(request);
+        }
+        let request = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let pending = Arc::downgrade(&request);
+        self.ocr.pending = pending.clone();
+        let (path, lease) = self.view_source();
+        let worker = pending.clone();
+        let models = ocr_session::models(cx);
+        let allow_scan = crate::viewport::speculative_admission_allowed(cx);
+        let task = cx.background_spawn(async move {
+            use crate::{
+                engine,
+                ledger::{host_available_memory_or_last, resources::Resources},
+                store::reach,
+            };
+            let stopped = move || {
+                worker
+                    .upgrade()
+                    .is_none_or(|r| !r.load(std::sync::atomic::Ordering::Relaxed))
+            };
+            let current = move |file: &std::path::Path| {
+                engine::file_revision(file).is_ok_and(|r| r == revision.as_ref())
+            };
+            let check = || {
+                let file = path.clone();
+                let current = current.clone();
+                reach::within(&path, reach::BRIEF, move || current(&file)) == Some(true)
+            };
+            if stopped() || reach::is_known_silent(&path) || !check() {
+                return None;
+            }
+            let text = engine::run_cancellable(
+                &[&path],
+                &engine::Scratch::create().ok()?,
+                json!({"kind":"ocr-language","options":sample}),
+                &stopped,
+                |_, _| {},
+            )
+            .ok()?
+            .report;
+            if text != "Empty" || !allow_scan || sample[0] <= 1 {
+                return (!stopped() && check()).then_some(text);
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            reach::within(
+                &path.clone(),
+                deadline.saturating_duration_since(Instant::now()),
+                move || {
+                    let _lease = lease;
+                    let supervisor = jobs::app().ok()?;
+                    let cancel = || {
+                        stopped() || Instant::now() >= deadline || supervisor.probe_interrupted()
+                    };
+                    if cancel()
+                        || Resources::current().worker(None).0 <= 2
+                        || host_available_memory_or_last().is_none_or(|n| n < 2 << 30)
+                        || !current(&path)
+                        || !on_mains()
+                        || models.state("eng") != crate::ocr::models::State::Installed
+                    {
+                        return None;
+                    }
+                    let scratch = engine::Scratch::create().ok()?;
+                    let permit = supervisor.language_probe()?;
+                    let result = engine::run_cancellable(
+                        &[&path, &models.path("eng")],
+                        &scratch,
+                        json!({"kind":"ocr-scan-language","options":sample}),
+                        &cancel,
+                        |_, _| {},
+                    );
+                    if scratch.exit_unconfirmed() {
+                        // The worker may still be alive. Forbid further probes for this session.
+                        std::mem::forget(permit);
+                    }
+                    (!cancel() && current(&path) && !cancel()).then_some(result.ok()?.report)
+                },
+            )?
+        });
+        cx.spawn(async move |this, cx| {
+            let report = task.await.unwrap_or_default();
+            let _ = this.update(cx, |doc, cx| {
+                doc.ocr.accept(&pending, &report);
+                cx.notify();
+            });
+        })
+        .detach();
+        Some(request)
+    }
+
     /// Starts OCR of `pages` with the document's chosen settings. Returns the run, or the error
     /// key on refusal.
     pub fn start_ocr(
@@ -44,10 +197,15 @@ impl SharedDocument {
             "errors.ocr.start"
         })?;
         let models = ocr_session::models(cx);
+        let mut settings = self.ocr.settings.clone();
+        let changed = self.ocr.sample != pages.sample();
+        if changed && let ocr_session::Origin::Suggested(previous) = &self.ocr.origin {
+            settings.languages.clone_from(previous);
+        }
         let request = Request {
             input: basis.input.clone(),
             pages: pages.clone(),
-            settings: self.ocr.settings.clone(),
+            settings,
             owner: self.key,
         };
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
@@ -58,10 +216,18 @@ impl SharedDocument {
             crate::app_log::error(&format!("cannot start OCR worker: {error}"));
             "errors.ocr.start"
         })?;
-        self.ocr.own_languages = true;
-        crate::shell::settings::Settings::remember_ocr_languages(&self.ocr.settings.languages, cx);
+        if changed {
+            self.ocr.revised();
+        }
         let run = Run::new(self.ocr.settings.clone(), pages, handle.clone());
         self.ocr.begin(run.clone());
+        if self.ocr.origin == ocr_session::Origin::Manual {
+            crate::shell::settings::Settings::remember_ocr_languages(
+                &self.ocr.settings.languages,
+                cx,
+            );
+        }
+        crate::app_log::job(cx.entity_id(), "ocr", "started");
         let admitted = run.clone();
         session::log(
             json!({"event": "ocr-started", "languages": self.ocr.settings.languages}),
@@ -359,21 +525,25 @@ impl SharedDocument {
     }
 
     fn finish_ocr(&mut self, run: &Arc<Run>, outcome: Outcome, cx: &mut Context<Self>) {
-        let event = match &outcome {
-            Outcome::Cancelled => "cancelled".to_owned(),
-            Outcome::Applied { .. } => "applied".to_owned(),
-            Outcome::NothingToDo { .. } => "nothing-to-do".to_owned(),
-            Outcome::Changed => "changed".to_owned(),
-            Outcome::FileChanged => "file-changed".to_owned(),
-            Outcome::Failed { code, outline } => {
-                let detail = if outline.errors.is_empty() {
-                    code.clone()
-                } else {
-                    format!("{code}: {}", outline.errors.join("; "))
-                };
-                crate::app_log::error(&format!("OCR failed: {detail}"));
-                format!("failed:{code}")
-            }
+        let status = match &outcome {
+            Outcome::Cancelled => "cancelled",
+            Outcome::Applied { .. } => "applied",
+            Outcome::NothingToDo { .. } => "nothing-to-do",
+            Outcome::Changed => "changed",
+            Outcome::FileChanged => "file-changed",
+            Outcome::Failed { .. } => "failed",
+        };
+        crate::app_log::job(cx.entity_id(), "ocr", status);
+        let event = if let Outcome::Failed { code, outline } = &outcome {
+            let detail = if outline.errors.is_empty() {
+                code.clone()
+            } else {
+                format!("{code}: {}", outline.errors.join("; "))
+            };
+            crate::app_log::error(&format!("OCR failed: {detail}"));
+            format!("failed:{code}")
+        } else {
+            status.to_owned()
         };
         session::log(json!({"event": "ocr-finished", "outcome": event}), cx);
         self.ocr.end(run, outcome);
@@ -671,10 +841,14 @@ mod tests {
             .unwrap();
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
+                doc.ocr.origin = ocr_session::Origin::Suggested(vec!["fra"]);
+                doc.ocr.settings.languages = vec!["deu"];
                 let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
                 let before = doc.edits.as_ref().unwrap().content();
                 doc.ocr_committed(&run, adopted, run::Outline::default(), cx);
                 let edits = doc.edits.as_ref().unwrap();
+                doc.ocr.offer_languages(cx);
+                assert_eq!(doc.ocr.settings.languages, ["deu"]);
                 let after = edits.content();
                 assert_ne!(before, after);
                 assert_eq!(run.commit.get(), Some(&Committed { before, after }));

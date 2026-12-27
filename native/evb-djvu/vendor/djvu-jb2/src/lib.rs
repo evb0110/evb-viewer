@@ -94,6 +94,70 @@ pub enum Jb2Error {
     /// Stream contains more records than the safety limit allows.
     #[error("JB2: record count exceeds safety limit")]
     TooManyRecords,
+
+    /// Decoding was cancelled cooperatively.
+    #[error("JB2 decode cancelled")]
+    Cancelled,
+}
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    static CANCEL_CHECK: std::cell::RefCell<Option<std::sync::Arc<dyn Fn() -> bool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Restores the previous thread-local JB2 cancellation hook when dropped.
+#[cfg(feature = "std")]
+pub struct CancelGuard {
+    previous: Option<std::sync::Arc<dyn Fn() -> bool>>,
+}
+
+#[cfg(feature = "std")]
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        CANCEL_CHECK.with(|slot| {
+            *slot.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+/// Installs a cooperative cancellation check on the current thread for JB2
+/// page image decodes. Shared dictionary decodes (`decode_dict`) intentionally
+/// ignore this hook so document-level dictionary caches are never poisoned.
+#[cfg(feature = "std")]
+pub fn push_cancel_check(check: std::sync::Arc<dyn Fn() -> bool>) -> CancelGuard {
+    let previous = CANCEL_CHECK.with(|slot| slot.borrow_mut().replace(check));
+    CancelGuard { previous }
+}
+
+#[cfg(feature = "std")]
+pub(crate) struct CancelHandle(Option<std::sync::Arc<dyn Fn() -> bool>>);
+
+#[cfg(feature = "std")]
+impl CancelHandle {
+    pub(crate) fn current() -> Self {
+        Self(CANCEL_CHECK.with(|slot| slot.borrow().clone()))
+    }
+
+    #[inline]
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.0.as_deref().is_some_and(|check| check())
+    }
+}
+
+#[cfg(not(feature = "std"))]
+pub(crate) struct CancelHandle;
+
+#[cfg(not(feature = "std"))]
+impl CancelHandle {
+    pub(crate) fn current() -> Self {
+        Self
+    }
+
+    #[inline]
+    pub(crate) fn is_cancelled(&self) -> bool {
+        false
+    }
 }
 
 // ── Modules ─────────────────────────────────────────────────────────────────

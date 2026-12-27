@@ -111,6 +111,8 @@ impl Viewer {
             self.scroll_dir.1 = if offset > from { 1 } else { -1 };
             self.entry.clear();
             self.position_page(self.view_mode.row_start(row));
+        } else if (offset - from).abs() > 0.5 {
+            self.cancel_pending_zoom_for_scroll();
         }
         let geometry = self.layout(self.viewport, self.scale_factor);
         let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);

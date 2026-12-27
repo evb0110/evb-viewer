@@ -179,6 +179,7 @@ pub fn effective(input: &V) -> V {
         for key in [
             "automaticSplit",
             "automaticContentBoxes",
+            "sizeVotingContentBoxes",
             "automaticSkewDegrees",
         ] {
             if !input[key].is_null() {

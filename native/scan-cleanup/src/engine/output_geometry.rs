@@ -109,6 +109,9 @@ pub(crate) struct GeometryOutput {
     pub(crate) outer_near_paper_edge_runs: NearPaperEdgeRuns,
     /// A horizontal Ink anchor resolved onto this output's intrinsic raster.
     pub(crate) ink_anchor_x: Option<IntrinsicInkAnchor>,
+    /// True when likely edge/frame/dust surplus was excluded from matched-size
+    /// voting; fitting this half must never shrink its sound spread neighbour.
+    pub(crate) has_size_voting_surplus: bool,
 }
 
 /// A print-frame landmark on an output's intrinsic raster and its physical
@@ -151,6 +154,7 @@ struct GeometryOutputParts {
     fold_side_near_paper_run: usize,
     outer_near_paper_edge_runs: NearPaperEdgeRuns,
     ink_anchor_x: Option<IntrinsicInkAnchor>,
+    has_size_voting_surplus: bool,
 }
 
 impl GeometryOutput {
@@ -170,6 +174,7 @@ impl GeometryOutput {
             fold_side_near_paper_run: parts.fold_side_near_paper_run,
             outer_near_paper_edge_runs: parts.outer_near_paper_edge_runs,
             ink_anchor_x: parts.ink_anchor_x,
+            has_size_voting_surplus: parts.has_size_voting_surplus,
         }
     }
 }
@@ -1041,19 +1046,21 @@ pub(crate) fn canvas_fit_for(
     fit_margin_axis(margin_top, margin_bottom, canvas.height_px);
     let margins_reduced = requested_margins != requested_before_fit;
     let cropped = options.crop_content && content_detected;
-    let (paper_scale, undersized_paper) = if cropped {
-        (1.0, false)
-    } else {
-        let paper_w = paper_width.max(1.0) / options.placement_dpi() * 72.0;
-        let paper_h = paper_height.max(1.0) / options.placement_dpi() * 72.0;
-        let scale = (canvas.width_points / paper_w).min(canvas.height_points / paper_h);
-        let undersized = !options.crop_content
-            && (paper_w / canvas.width_points * canvas.width_px as f64
+    // In a cropped book even a whole leaf starts at the book's native
+    // scale. The overflow fit below shrinks it only when it cannot fit.
+    let (paper_scale, undersized_paper) =
+        if options.crop_content || options.original_paper.is_some() {
+            (1.0, false)
+        } else {
+            let paper_w = paper_width.max(1.0) / options.placement_dpi() * 72.0;
+            let paper_h = paper_height.max(1.0) / options.placement_dpi() * 72.0;
+            let scale = (canvas.width_points / paper_w).min(canvas.height_points / paper_h);
+            let undersized = paper_w / canvas.width_points * canvas.width_px as f64
                 > canvas.width_px as f64 + CANVAS_GRID_TOLERANCE_PX
                 || paper_h / canvas.height_points * canvas.height_px as f64
-                    > canvas.height_px as f64 + CANVAS_GRID_TOLERANCE_PX);
-        (scale, undersized)
-    };
+                    > canvas.height_px as f64 + CANVAS_GRID_TOLERANCE_PX;
+            (scale, undersized)
+        };
     let expected_w = canvas.width_points / 72.0 * options.placement_dpi();
     let dpi_scale =
         if cropped && (canvas.width_px as f64 - expected_w).abs() <= CANVAS_GRID_TOLERANCE_PX {
@@ -1238,9 +1245,12 @@ pub(crate) fn shared_spread_overflow_fits_for_geometry_outputs(
                     )
                 })
                 .collect::<Vec<_>>();
+            // A half overflowing because of likely size-voting surplus fits on
+            // its own and never shrinks its sound spread neighbour.
             let shared_fit = pair
                 .iter()
                 .zip(&trims)
+                .filter(|(output, _)| !output.has_size_voting_surplus)
                 .map(|(output, trim)| {
                     canvas_fit_for(
                         trim.effective_width(output.width),
@@ -1253,7 +1263,8 @@ pub(crate) fn shared_spread_overflow_fits_for_geometry_outputs(
                     )
                     .overflow_fit
                 })
-                .reduce(f64::min)?;
+                .reduce(f64::min)
+                .unwrap_or(1.0);
             Some((
                 source_page_index,
                 SharedSpreadOverflowPlan { shared_fit, trims },
@@ -2246,6 +2257,10 @@ pub(crate) fn geometry_output_from_cleanup_result(
     } else {
         0
     };
+    let has_size_voting_surplus = options.has_size_voting_surplus(
+        output.metadata.half,
+        output.metadata.content_diagnostics.as_ref(),
+    );
     GeometryOutput::from_parts(GeometryOutputParts {
         options: options.clone(),
         source_page_index: output.metadata.source_page_index,
@@ -2267,6 +2282,7 @@ pub(crate) fn geometry_output_from_cleanup_result(
             output.metadata.half,
             output.metadata.ink_landmark_intrinsic_x,
         ),
+        has_size_voting_surplus,
     })
 }
 

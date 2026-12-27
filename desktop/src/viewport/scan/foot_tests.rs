@@ -76,6 +76,7 @@ fn record(page: u32, odd: bool) -> PageRecord {
         decision_basis: None,
         text_axis_sideways: false,
         suggested_keep_half: None,
+        alternate_view: false,
     }
 }
 
@@ -357,6 +358,121 @@ fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn scan_filter_starts_at_first_finding_and_omits_clean_pages(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-filter", PAGES, cx);
+    checked(&view, &dir, cx, &[3, 5]);
+    click(cx, "scan-page-filter-1");
+    cx.read(|cx| assert_eq!(view.read(cx).scan.page, 3));
+    click(cx, "icon-button:scan-last");
+    cx.read(|cx| {
+        let scan = &view.read(cx).scan;
+        assert_eq!(scan.page, PAGES as u32);
+        assert_eq!(scan.rail.displayed_pages, [3, 5]);
+    });
+    click(cx, "scan-page-filter-0");
+    click(cx, "icon-button:scan-first");
+    cx.read(|cx| {
+        let scan = &view.read(cx).scan;
+        assert_eq!(scan.page, 1);
+        assert_eq!(scan.rail.displayed_pages.len(), PAGES);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn review_keys_preserve_later_page_and_cleanup_scope(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-filter-keys", PAGES, cx);
+    checked(&view, &dir, cx, &[3, 5]);
+    click(cx, "scan-page-filter-1");
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan_select_page(
+                5,
+                Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+                cx,
+            );
+        })
+    });
+    draw(cx);
+    for key in ["space", "enter", "left", "right"] {
+        cx.simulate_keystrokes(key);
+        draw(cx);
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.scan.page, 5, "{key}");
+            assert_eq!(v.scan.scope, EditScope::Selected);
+            assert_eq!(v.scan_scope_pages(), [3, 5]);
+            assert_eq!(v.scan.rail.needs_review_only, key != "left");
+        });
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn entering_review_keeps_a_flagged_leader(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-filter-later", PAGES, cx);
+    checked(&view, &dir, cx, &[3, 5]);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.scan_page_to(5, cx)));
+    draw(cx);
+    click(cx, "scan-page-filter-0");
+    cx.simulate_keystrokes("right");
+    draw(cx);
+    cx.read(|cx| {
+        let scan = &view.read(cx).scan;
+        assert!(scan.rail.needs_review_only);
+        assert_eq!(scan.page, 5);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn scan_picture_areas_leave_the_stage_in_place(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-picture-areas", PAGES, cx);
+    checked(&view, &dir, cx, &[]);
+    preview(&view, cx);
+    click(cx, "scan-preview-view-mode-0");
+    let stage = cx.debug_bounds("scan-preview-stage").unwrap();
+    let sheet = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan.image.unwrap());
+    let fit = sheet(cx);
+    click(cx, "icon-button:scan-preview-zone-toggle");
+    assert_eq!(cx.debug_bounds("scan-preview-stage"), Some(stage));
+    assert_eq!(sheet(cx), fit);
+    let bar = cx.debug_bounds("scan-zone-controls").unwrap();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: stage.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(400.))),
+        touch_phase: gpui::TouchPhase::Moved,
+        ..Default::default()
+    });
+    draw(cx);
+    assert!(sheet(cx).top() > bar.bottom());
+    assert_eq!(sheet(cx).size, fit.size);
+    for dy in [12., -12.] {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: stage.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            modifiers: Modifiers {
+                platform: true,
+                ..Default::default()
+            },
+            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        });
+        draw(cx);
+        if dy > 0. {
+            assert!(sheet(cx).size.height > fit.size.height);
+        }
+    }
+    click(cx, "icon-button:scan-zone-close");
+    assert!((sheet(cx).top() - fit.top()).abs() < px(0.01));
+    assert!((sheet(cx).size.height - fit.size.height).abs() < px(0.01));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn findings_and_failures_lead_somewhere(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("foot-findings", PAGES, cx);
     checked(&view, &dir, cx, &[3, 5]);
@@ -540,6 +656,7 @@ fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
             };
             let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: viewer.scan_options(cx).engine_settings().to_string(),
@@ -933,6 +1050,7 @@ fn opening_shows_original_and_auto_switches_once_when_settled(cx: &mut TestAppCo
             };
             let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: viewer.scan_options(cx).engine_settings().to_string(),
@@ -1028,6 +1146,7 @@ fn stage_controls_float_below_fitted_page_without_covering_print(cx: &mut TestAp
         .debug_bounds("scan-stage-controls")
         .expect("floating stage controls");
     let cleaned = cx.debug_bounds("scan-cleaned").expect("cleaned page");
+    assert!(!shown(cx, "scan-crop-legend"));
     let stage = cx.debug_bounds("scan-preview-stage").expect("stage");
     assert!(
         controls.left() >= stage.left()
@@ -1042,6 +1161,7 @@ fn stage_controls_float_below_fitted_page_without_covering_print(cx: &mut TestAp
 
     click(cx, "scan-preview-view-mode-0");
     let original = cx.debug_bounds("scan-original").expect("original page");
+    assert!(shown(cx, "scan-crop-legend"));
     let controls = cx.debug_bounds("scan-stage-controls").unwrap();
     assert!(
         original.bottom() <= controls.top() + px(1.),
@@ -1108,7 +1228,12 @@ fn tab_order_follows_back_switch_button_rail_stage_panel(cx: &mut TestAppContext
         .iter()
         .position(|l| l.contains("Zoom in") || l.contains("Fit"))
         .unwrap_or_else(|| panic!("missing stage control in tab order: {order:#?}"));
-    let panel = pos("All pages");
+    let filter = pos("All pages · 6");
+    let panel = order
+        .iter()
+        .position(|label| label == "All pages")
+        .expect("settings scope");
+    assert!(button < filter && filter < stage, "{order:#?}");
 
     assert!(
         back < switch && switch < button && button < rail && rail < stage && stage < panel,
@@ -1546,6 +1671,7 @@ fn scan_one_row_screenshots() {
                     decision_basis: None,
                     text_axis_sideways: false,
                     suggested_keep_half: None,
+                    alternate_view: false,
                 })
                 .collect(),
         )
@@ -1562,6 +1688,7 @@ fn scan_one_row_screenshots() {
 
     let make_rendered = |options: &Options, generation: u64, records_ptr: usize| {
         Arc::new(Rendered {
+            source: None,
             key: Key {
                 page: 1,
                 settings: options.engine_settings().to_string(),
@@ -2754,6 +2881,7 @@ fn auto_switch_requires_exact_current_key_settled_matched_size_and_stays_origina
             let generation = viewer.shared().unwrap().read(cx).generation;
             let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: viewer.scan_options(cx).engine_settings().to_string(),
@@ -2822,6 +2950,7 @@ fn auto_switch_requires_exact_current_key_settled_matched_size_and_stays_origina
                 .map_or(0, |r| Arc::as_ptr(r) as usize);
             let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: old_settings.clone(),

@@ -134,9 +134,17 @@ pub(super) fn records(file: &Value) -> &[Value] {
     file["instances"].as_array().map_or(&[], Vec::as_slice)
 }
 
+pub(super) type Derived = Vec<(Option<usize>, Instance)>;
+
 /// The instances and the record each one comes from. A default slot without a
 /// record is synthesized; a record this build does not understand is skipped.
-pub(super) fn derive(records: &[Value]) -> Vec<(Option<usize>, Instance)> {
+pub(super) fn derive(records: &[Value]) -> Derived {
+    derive_with_remaps(records).0
+}
+
+/// Like `derive`, also returning `(legacy_id, new_id)` pairs for legacy records
+/// that collided with another driver's reserved default slot.
+pub(super) fn derive_with_remaps(records: &[Value]) -> (Derived, super::IdRemaps) {
     let explicit: Vec<(usize, StoredInstance)> = records
         .iter()
         .enumerate()
@@ -153,6 +161,7 @@ pub(super) fn derive(records: &[Value]) -> Vec<(Option<usize>, Instance)> {
             .filter_map(|record| record["id"].as_str().map(str::to_owned)),
     );
     let mut derived = Vec::new();
+    let mut remapped = Vec::new();
     for driver in Driver::ALL {
         let slot = driver.default_slot();
         let own = explicit
@@ -177,6 +186,7 @@ pub(super) fn derive(records: &[Value]) -> Vec<(Option<usize>, Instance)> {
                     id = available_id(driver, "legacy", &used);
                 }
                 used.push(id.clone());
+                remapped.push((stored.id.clone(), id.clone()));
                 id
             } else {
                 stored.id.clone()
@@ -184,7 +194,7 @@ pub(super) fn derive(records: &[Value]) -> Vec<(Option<usize>, Instance)> {
             derived.push((Some(*index), Instance::from_stored(stored.clone(), id)));
         }
     }
-    derived
+    (derived, remapped)
 }
 
 /// The variables of an instance as the settings page and the file accept them.

@@ -753,7 +753,12 @@ impl Viewer {
             cx.notify();
             return false;
         }
-        // What the view shows changes: the next settled frame is a new rest.
+        // What the view shows changes: end any held zoom picture unless a live drag anchors it.
+        if self.page_turn_hold.as_ref().is_some_and(|h| h.pressed) {
+            self.last_complete_frame = None;
+        } else {
+            self.clear_page_turn_hold();
+        }
         self.rested = false;
         if let Some(document) = &mut self.document {
             document.set_edits(edits);
