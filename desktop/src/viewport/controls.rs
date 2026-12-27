@@ -2537,7 +2537,7 @@ impl Viewer {
         self.controls.page_editor = None;
         let target = if last { count } else { 1 };
         if target != self.page {
-            self.reveal_at(target, 0.0, cx);
+            self.explicit_jump(target, cx);
         }
         cx.notify();
     }

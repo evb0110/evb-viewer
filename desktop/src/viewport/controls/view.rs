@@ -4834,6 +4834,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn first_and_last_page_show_the_whole_page(cx: &mut gpui::TestAppContext) {
+        use crate::{layout::ViewMode, viewport::Zoom};
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.continuous = true;
+            viewer.view_mode = ViewMode::Single;
+            let bounds =
+                gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(1200.), px(800.)));
+            let last = viewer.page_count();
+            for zoom in [Zoom::FitHeight, Zoom::FitWidth] {
+                viewer.zoom = zoom;
+                viewer.prepare(bounds, 2.0, false, cx);
+                for (action, from, page) in
+                    [(Action::LastPage, 1, last), (Action::FirstPage, last, 1)]
+                {
+                    viewer.jump(page);
+                    let typed = viewer.scroll;
+                    viewer.jump(from);
+                    viewer.prepare(bounds, 2.0, false, cx);
+                    viewer.run_action(action, Origin::Toolbar, window, cx);
+                    let frame = viewer.prepare(bounds, 2.0, false, cx);
+                    assert_eq!(viewer.scroll, typed, "{action:?} lands like its number");
+                    assert_eq!(viewer.page, page);
+                    let whole = (frame.pages.iter())
+                        .any(|sheet| sheet.top() >= px(0.) && sheet.bottom() <= px(800.));
+                    assert_eq!(whole, zoom == Zoom::FitHeight, "{action:?}");
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
     fn back_names_its_destination_and_returns_to_that_page(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("back-target", cx);
         let handle = cx.update(|window, _| window.window_handle());
