@@ -260,8 +260,10 @@ pub(crate) fn original_text_box_graph(
 }
 
 // Appearance restoration owns the original painting/geometry wrapper and text
-// encoding. Identity, thread links and descriptive metadata belong to Save.
+// encoding. The live annotation owns its layer, structure, identity and thread links.
 pub(crate) const TEXT_BOX_METADATA_FIELDS: &[&[u8]] = &[
+    b"OC",
+    b"StructParent",
     b"NM",
     b"T",
     b"CreationDate",
