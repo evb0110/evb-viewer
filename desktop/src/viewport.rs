@@ -3849,7 +3849,7 @@ impl Viewer {
                     .as_mut()
                     .is_some_and(|doc| doc.text.step_link(modifiers.shift, bounds));
                 if stepped_link {
-                    self.release_annotation_for_link(cx);
+                    self.release_annotation_focus(cx);
                     cx.stop_propagation();
                     cx.notify();
                 } else if self.step_note_marker(modifiers.shift, bounds, cx) {
@@ -6243,6 +6243,57 @@ fn rotate_render_image(image: &RenderImage, delta_degrees: u16) -> Option<Arc<Re
     Some(Arc::new(RenderImage::new([image::Frame::new(rotated)])))
 }
 
+impl Viewer {
+    fn can_select_page_text(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.document.is_some()
+            && !crate::assistant::panel::has_open_guide(
+                window.window_handle().window_id().as_u64(),
+                cx,
+            )
+            && !self.scan_open()
+            && !self.converting()
+            && self.dialog_kind().is_none()
+    }
+
+    fn select_page_text(
+        &mut self,
+        doc_id: u64,
+        runs: &[crate::selection::layer::PublishedRun],
+        data: Option<&accesskit::ActionData>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_select_page_text(window, cx)
+            && let Some(accesskit::ActionData::SetTextSelection(selection)) = data
+            && let Some(doc) = &mut self.document
+            && doc.id == doc_id
+        {
+            let accepted =
+                crate::selection::layer::resolve_text_selection(&doc.text, runs, selection)
+                    .is_some_and(|(anchor, focus)| doc.text.select_accessible(anchor, focus));
+            if !accepted {
+                // Foreign or obsolete positions do not replace a current selection.
+                if ![selection.anchor, selection.focus]
+                    .iter()
+                    .all(|pos| runs.iter().any(|run| run.contains(*pos)))
+                {
+                    return;
+                }
+                doc.text.clear();
+                self.editor.feedback_key("common.selectionUnavailable");
+            }
+            doc.text.leave_link();
+            self.release_annotation_focus(cx);
+            window.focus(&self.focus, cx);
+            if accepted {
+                // SetTextSelection submits a range atomically. A caret has no markup.
+                self.apply_armed_markup(cx);
+            }
+            cx.notify();
+        }
+    }
+}
+
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::ui::motion::note_window_renderer(window);
@@ -6330,6 +6381,10 @@ impl Render for Viewer {
             None::<(u64, f32, Layer, crate::pilot_edit::NoteEdits, PageLabels)>,
         ));
         let links = Rc::new(Cell::new(Vec::new()));
+        let text_runs = Rc::new(std::cell::OnceCell::<(
+            u64,
+            Vec<crate::selection::layer::PublishedRun>,
+        )>::new());
         let reading = self.document.is_some() && scan.is_none();
         // A conversion's dialog holds the focus while it covers the view.
         let conversion = self.conversion_dialog(cx);
@@ -6340,6 +6395,20 @@ impl Render for Viewer {
             .when(reading && conversion.is_none(), |area| {
                 area.track_focus(&self.focus)
             })
+            .when(self.can_select_page_text(window, cx), |area| {
+                let text_runs = text_runs.clone();
+                let entity = entity.clone();
+                area.on_a11y_action(
+                    accesskit::Action::SetTextSelection,
+                    move |data, window, cx| {
+                        if let Some((doc_id, runs)) = text_runs.get() {
+                            entity.update(cx, |viewer, cx| {
+                                viewer.select_page_text(*doc_id, runs, data, window, cx)
+                            });
+                        }
+                    },
+                )
+            })
             .capture_any_mouse_down(cx.listener(|viewer, _, window, cx| {
                 if viewer.review_open() {
                     viewer.clear_review_selection(false, window, cx);
@@ -6348,10 +6417,14 @@ impl Render for Viewer {
             .a11y_synthetic_children({
                 let accessible = accessible.clone();
                 let links = links.clone();
+                let text_runs = text_runs.clone();
                 let strings = cx.global::<Settings>().active.strings.clone();
                 move |builder| {
                     if let Some((id, scale, text, note, labels)) = accessible.take() {
-                        links.set(text.accessible(id, scale, note, &strings, &labels, builder));
+                        let (actions, runs) =
+                            text.accessible(id, scale, note, &strings, &labels, builder);
+                        links.set(actions);
+                        let _ = text_runs.set((id, runs));
                     }
                 }
             })
