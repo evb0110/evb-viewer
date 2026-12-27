@@ -71,7 +71,8 @@ use crate::{
     },
     text_tone::{
         apply_text_tone, apply_text_tone_excluding, derive_text_tone_diagnostics,
-        outside_tonal_evidence_with_mask_and_wolf, OutsideTonalEvidence, TextToneDiagnostics,
+        outside_tonal_evidence_with_mask_excluding_and_wolf, OutsideTonalEvidence,
+        TextToneDiagnostics,
     },
     CleanupOptions, OrthogonalRotation, OutputMode, ResolvedOutputMode,
 };
@@ -1695,7 +1696,7 @@ fn carve_trusted_mrc_tone_owner_for_leaf(
     text_vicinity_mask: Option<&BinaryImage>,
     effective_dpi: f64,
     calibration: PageCalibration,
-    leaf_fold: Option<LeafFoldContext>,
+    leaf_fold: Option<LeafFoldContext<'_>>,
 ) -> BinaryImage {
     let component_vetoed = veto_text_like_regions(source, trusted_tone, effective_dpi, calibration);
     // Component rejection and the pixel-level text carve are cumulative
@@ -2695,11 +2696,15 @@ fn prepare_page<'a>(
 /// A cohort-reconciled cut keeps the leaf edges classification verified
 /// against protected content: a raw shadow band was never checked for ink.
 fn gutter_band_needs_raw_remeasurement(split: &SplitResult) -> bool {
-    split.classification == LayoutClassification::TwoPageSpread
+    let primary = split.classification == LayoutClassification::TwoPageSpread
         && split.decision_basis != crate::split::LayoutDecisionBasis::CohortReconciled
         && split
             .cutter_x
-            .is_some_and(|cutter| split.diagnostics.fold_band.needs_raw_remeasurement(cutter))
+            .is_some_and(|cutter| split.diagnostics.fold_band.needs_raw_remeasurement(cutter));
+    let physical = split
+        .physical_fold
+        .is_some_and(|fold| fold.fold_band.needs_raw_remeasurement(fold.cutter_x));
+    primary || physical
 }
 
 /// Compare canonical and working region geometry after placing both planes in
@@ -2760,6 +2765,10 @@ fn scale_split_result(
 ) {
     split.cutter_x = split.cutter_x.map(|x| x / scale_x);
     split.diagnostics.fold_band.scale_x(scale_x, full_width);
+    if let Some(physical) = &mut split.physical_fold {
+        physical.cutter_x /= scale_x;
+        physical.fold_band.scale_x(scale_x, full_width);
+    }
     if let Some(seam) = &mut split.split_seam {
         for point in &mut seam.points {
             point.x = (point.x / scale_x).clamp(0.0, full_width as f64);

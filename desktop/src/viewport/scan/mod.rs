@@ -1407,7 +1407,7 @@ impl Viewer {
             .to_owned();
         let unsaved = document.dirty();
         let line = summary_text(summary, unsaved, strings);
-        let warning = summary.lost_source_content();
+        let warning = summary.lost_source_content() || summary.flattening_skipped.is_some();
         let save_viewer = viewer.downgrade();
         let mut item = ToastItem::new(
             format!("scan-summary-{}", shared.entity_id()),
@@ -1625,7 +1625,8 @@ impl Viewer {
 }
 
 /// What a finished cleanup says (`scanCleanupRunCoordinator.ts` `handleTerminalState`): pages in and out,
-/// what was split, discarded, skipped or left out, and the source pages whose text was not kept.
+/// what was split, discarded, skipped or left out, and the source pages whose text or annotations were
+/// not kept.
 fn summary_text(
     summary: &Summary,
     unsaved: bool,
@@ -1660,11 +1661,20 @@ fn summary_text(
             lines.push(strings.count(key, count as usize));
         }
     }
-    if let Some(omission) = summary
-        .source_text_omission
-        .as_ref()
-        .filter(|o| o.count > 0)
-    {
+    for (key, omission) in [
+        (
+            "scanCleanup.sourceTextOmitted",
+            &summary.source_text_omission,
+        ),
+        (
+            "scanCleanup.annotationsOutsideCrop",
+            &summary.annotations_outside_crop,
+        ),
+        ("scanCleanup.flatteningSkipped", &summary.flattening_skipped),
+    ] {
+        let Some(omission) = omission.as_ref().filter(|o| o.count > 0) else {
+            continue;
+        };
         let listed = omission
             .pages
             .iter()
@@ -1686,7 +1696,7 @@ fn summary_text(
             listed
         };
         lines.push(fill(
-            strings.text("scanCleanup.sourceTextOmitted"),
+            strings.text(key),
             &[("count", omission.count.to_string()), ("pages", pages)],
         ));
     }
@@ -1810,6 +1820,36 @@ mod tests {
             line.contains(strings.text("scanCleanup.accessibilityTagsRemoved")),
             "expected accessibility tags notice in: {line}"
         );
+        assert!(summary.lost_source_content());
+    }
+
+    #[test]
+    fn summary_names_pages_kept_flat_to_preserve_annotations() {
+        let strings = crate::shell::catalog::Strings::new(0);
+        let summary: Summary = serde_json::from_value(serde_json::json!({
+            "inputPages":6,"outputPages":6,"spreadsSplit":0,"offcutsDiscarded":0,
+            "excludedPages":0,"blankPagesSkipped":0,
+            "flatteningSkipped":{"count":4,"pages":[2,3,4,5]}
+        }))
+        .unwrap();
+        let line = summary_text(&summary, false, &strings);
+        assert_eq!(line.matches("2, 3, 4, 5").count(), 1, "{line}");
+        assert!(line.contains("annotations"), "{line}");
+        assert!(!summary.lost_source_content());
+    }
+
+    #[test]
+    fn summary_text_names_pages_with_annotations_outside_the_crop() {
+        let strings = crate::shell::catalog::Strings::new(0);
+        let summary = Summary {
+            annotations_outside_crop: Some(crate::scan::job::Omission {
+                count: 2,
+                pages: vec![1, 3],
+            }),
+            ..Default::default()
+        };
+        let line = summary_text(&summary, false, &strings);
+        assert!(line.contains("1, 3"), "{line}");
         assert!(summary.lost_source_content());
     }
 

@@ -157,8 +157,8 @@ pub enum RunEnd {
     /// Its output opened as a new document.
     Opened(Summary),
     Stopped,
-    /// The interface key of why.
-    Failed(&'static str),
+    /// The interface key of why, and what the engine said about it.
+    Failed(&'static str, Option<String>),
 }
 
 /// A cleanup run queued while detection is in flight (PR-S04).
@@ -1403,17 +1403,17 @@ impl Review {
         self.ran_serial = self.ran_serial.wrapping_add(1);
     }
 
-    /// Returns `(serial, key)` if the recorded cleanup outcome is a failure.
-    pub fn ran_failure(&self) -> Option<(u64, &'static str)> {
-        match self.ran {
-            Some(RunEnd::Failed(key)) => Some((self.ran_serial, key)),
+    /// Returns `(serial, key, detail)` if the recorded cleanup outcome is a failure.
+    pub fn ran_failure(&self) -> Option<(u64, &'static str, Option<&str>)> {
+        match &self.ran {
+            Some(RunEnd::Failed(key, detail)) => Some((self.ran_serial, *key, detail.as_deref())),
             _ => None,
         }
     }
 
     /// Dismisses the recorded run failure only when it still matches `(serial, key)`.
     pub fn dismiss_failed_run(&mut self, serial: u64, key: &'static str) -> bool {
-        if self.ran_serial == serial && matches!(self.ran, Some(RunEnd::Failed(k)) if k == key) {
+        if self.ran_serial == serial && matches!(self.ran, Some(RunEnd::Failed(k, _)) if k == key) {
             self.ran = None;
             self.ran_serial = self.ran_serial.wrapping_add(1);
             true
@@ -1431,7 +1431,7 @@ impl Review {
             .is_some_and(|queued| queued.basis.generation != generation)
         {
             self.queued_run = None;
-            self.set_ran(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"));
+            self.set_ran(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None));
             return true;
         }
         false
@@ -1956,7 +1956,7 @@ mod tests {
         assert!(review.processed_pages.is_empty());
         assert!(review.run_progress(new, &converted(1, 1, 1)));
         assert_eq!(review.page_run_state(1, false), PageRunState::Processed);
-        assert!(review.end_run(new, RunEnd::Failed("scanCleanup.errors.io")));
+        assert!(review.end_run(new, RunEnd::Failed("scanCleanup.errors.io", None)));
         assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
         assert!(!review.run_progress(new, &converted(1, 1, 1)));
 

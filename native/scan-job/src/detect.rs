@@ -58,6 +58,7 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
             }
         }
     }
+    let annotations = s.normalized_annotations(s.view(m["alternateView"] == true), rotation);
     let mut plan = json!({"pageNumber":number,"rotationDegrees":rotation,"layoutClassification":m["layoutClassification"],"outputs":{}});
     for out in m["outputs"].as_array().into_iter().flatten() {
         let (mut w, mut h) = (num(&out["inputWidthPx"]), num(&out["inputHeightPx"]));
@@ -90,7 +91,28 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
             let (l, r) = edges("xPx", "widthPx", w);
             let (t, b) = edges("yPx", "heightPx", h);
             if r > l && b > t {
-                plan["outputs"][half]["contentBox"] = json!({"rotationDegrees":rotation,"xNormalized":l,"yNormalized":t,"widthNormalized":r-l,"heightNormalized":b-t});
+                let area = |[l, t, r, b]: [f64; 4]| json!({"rotationDegrees":rotation,"xNormalized":l,"yNormalized":t,"widthNormalized":r-l,"heightNormalized":b-t});
+                let printed = [l, t, r, b];
+                // The crop the pages get (`CleanupOptions::content_over_annotations`).
+                let leaf = [num(&region["xPx"]) / w, num(&region["yPx"]) / h];
+                let size = [num(&region["widthPx"]) / w, num(&region["heightPx"]) / h];
+                let whole = annotations.iter().fold(printed, |whole, mark| {
+                    let on_leaf = |i: usize| (mark[i] - leaf[i % 2]).clamp(0., size[i % 2]);
+                    let [l, t, r, b] = [0, 1, 2, 3].map(on_leaf);
+                    if r <= l || b <= t {
+                        return whole;
+                    }
+                    [
+                        whole[0].min(l),
+                        whole[1].min(t),
+                        whole[2].max(r),
+                        whole[3].max(b),
+                    ]
+                });
+                plan["outputs"][half]["contentBox"] = area(whole);
+                if whole != printed {
+                    plan["outputs"][half]["printedContentBox"] = area(printed);
+                }
             }
         }
     }
