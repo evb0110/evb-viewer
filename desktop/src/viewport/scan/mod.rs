@@ -709,6 +709,8 @@ impl Workspace {
     /// Empties rebuildable scan preview, raw original, and zoomed detail tile caches while keeping
     /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed
     /// along with the drained raw originals and rendered previews for GPU texture retirement.
+    /// With `keep_visible_detail` the zoomed high-DPI tiles of an open workspace stay, so a
+    /// pressured window keeps its sharp picture.
     pub(super) fn clear_caches(
         &mut self,
         keep_visible_detail: bool,
