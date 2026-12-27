@@ -1664,6 +1664,103 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_choices_do_not_bury_good_pages() {
+        let page = json!(PageOverride {
+            excluded: true,
+            ..Default::default()
+        });
+        for time in [json!(1), json!("broken")] {
+            let saved = saved_with(json!({"lastUsedAtMs": time, "overrides":
+                {"1": page, "2": false, "3": page}}));
+            let options = saved.document_options(BOOK).unwrap();
+            assert!(options.page(1).excluded && options.page(3).excluded);
+            assert!(!options.page(2).excluded);
+        }
+    }
+
+    #[test]
+    fn unreadable_choices_survive_the_fifty_first_book() {
+        let mut saved = saved_with(json!({"lastUsedAtMs": 0, "overrides": {"1": false}}));
+        let options = Options {
+            layout_mode: LayoutMode::ForceSingle,
+            ..Default::default()
+        };
+        for i in 1..=MAX_DOCUMENTS {
+            assert!(saved.record_document(&format!("{i:064x}"), &options, i as f64));
+        }
+        assert!(saved.document_entry(BOOK).is_some());
+        assert!(saved.document_entry(&format!("{:064x}", 1)).is_none());
+    }
+
+    fn replace_damaged(dir: &Path, raw: &str) -> bool {
+        let file = dir.join("book.pdf");
+        std::fs::write(&file, b"book").unwrap();
+        let hash = crate::preview_cache::hash_file(&file).unwrap();
+        std::fs::write(
+            path(dir),
+            format!(
+                r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{{"{hash}":{raw}}}}}"#
+            ),
+        )
+        .unwrap();
+        let document = DocumentWrite {
+            file: FileId::of(&file).unwrap(),
+            path: file,
+            sha256: None,
+            content: None,
+            options: Options {
+                layout_mode: LayoutMode::ForceSingle,
+                ..Default::default()
+            },
+            base: None,
+        };
+        let before = std::fs::read(path(dir)).unwrap();
+        let stored = matches!(write_document(dir, &document, 1.0), Ok(Ok(_)));
+        if !stored {
+            assert_eq!(std::fs::read(path(dir)).unwrap(), before);
+        }
+        stored
+    }
+
+    #[test]
+    fn unreadable_choices_stay_in_place_when_archiving_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("scan-choices-archive"), b"blocked").unwrap();
+        assert!(!replace_damaged(dir.path(), "false"));
+    }
+
+    #[test]
+    fn unreadable_choices_archives_are_exclusive_and_never_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("scan-choices-archive");
+        let mut originals = vec![
+            "false".to_owned(),
+            r#"{"lastUsedAtMs": 1, "layoutMode":"future"}"#.into(),
+        ];
+        for i in 0..19 {
+            originals.push(format!(r#"{{"lastUsedAtMs":1,"future":  {i}}}"#));
+        }
+        for raw in &originals {
+            assert!(replace_damaged(dir.path(), raw));
+        }
+        assert!(replace_damaged(dir.path(), "false"));
+        let files: Vec<_> = std::fs::read_dir(archive)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), originals.len());
+        for file in files {
+            let raw = std::fs::read_to_string(&file).unwrap();
+            assert!(originals.contains(&raw));
+            if raw == "false" {
+                std::fs::write(&file, "different").unwrap();
+                assert!(!replace_damaged(dir.path(), &raw));
+                assert_eq!(std::fs::read_to_string(file).unwrap(), "different");
+            }
+        }
+    }
+
+    #[test]
     fn a_damaged_entry_is_not_used() {
         let page = |changed: Value| {
             let mut page = json!({"rotationDegrees": 0, "layoutOverride": "auto",

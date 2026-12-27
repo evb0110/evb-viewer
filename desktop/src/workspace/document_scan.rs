@@ -2013,6 +2013,94 @@ mod tests {
         fs::write(&file, saved.to_string()).unwrap();
     }
 
+    #[gpui::test]
+    fn unreadable_choices_warn_once_across_a_delete_during_load(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        write_placed_choices(&profile, &pdf);
+        let file = preferences::path(&profile);
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let hash = crate::preview_cache::hash_file(&pdf).unwrap();
+        saved["documentOverrides"][hash]["overrides"]["3"] = json!(false);
+        fs::write(file, saved.to_string()).unwrap();
+        let window = install_test_window(profile, cx);
+        let document = cx.update(|cx| opened(&pdf, cx));
+        let working = working_copy(dir.path(), &pdf);
+        let delete = crate::history::pages::PageMap::delete(3, &[1]).unwrap();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.open_scan(3, cx);
+                doc.working = Some(working);
+                doc.commit_step(delete.clone(), Some(7), cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| doc.commit_step(delete.invert(), Some(7), cx))
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(window.read(cx).unwrap().notice_texts().len(), 1);
+            assert!(document.read(cx).scan.options.page(2).excluded);
+        });
+    }
+
+    #[gpui::test]
+    fn unreadable_choices_on_save_as_keep_both_originals(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        let copy = dir.path().join("copy.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        fs::write(&copy, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        write_old_choices(&profile, &pdf);
+        let source = crate::preview_cache::hash_file(&pdf).unwrap();
+        let target = crate::preview_cache::hash_file(&copy).unwrap();
+        let file = preferences::path(&profile);
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        saved["documentOverrides"][&source]["overrides"]["1"] = json!(false);
+        saved["documentOverrides"][&target] = json!("opaque");
+        fs::write(&file, saved.to_string()).unwrap();
+        let window = install_test_window(profile.clone(), cx);
+        let document = cx.update(|cx| opened(&pdf, cx));
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.scan.on_disk.as_mut().unwrap().sha256 = Some(source.clone());
+                doc.set_test_destination(copy.clone());
+                doc.advance_generation(None);
+                doc.scan_file_saved(
+                    Receipt {
+                        witness: witness::path_fact(&copy).unwrap().unwrap(),
+                        sha256: Some(target),
+                    },
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(stored_exclusions(&profile, &copy), [2]);
+        assert_eq!(
+            cx.read(|cx| window.read(cx).unwrap().notice_texts().len()),
+            1
+        );
+        let after: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(
+            after["documentOverrides"][&source],
+            saved["documentOverrides"][&source]
+        );
+        assert!(
+            fs::read_dir(profile.join("scan-choices-archive"))
+                .unwrap()
+                .any(|f| fs::read_to_string(f.unwrap().path()).unwrap() == r#""opaque""#)
+        );
+    }
+
     /// Another pane deleted or turned page 2 before the stored choices were read.
     #[gpui::test]
     fn undo_brings_a_page_back_with_the_choices_that_arrived_while_it_was_gone(
