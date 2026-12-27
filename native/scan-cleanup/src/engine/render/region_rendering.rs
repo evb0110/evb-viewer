@@ -1167,6 +1167,7 @@ struct OutputProcessingInput<'a> {
     canonical_leaf_source: &'a GrayImage,
     canonical_routing_dpi: f64,
     content_present: bool,
+    kind: blankness_policy::LeafKind,
     force_clean_blank: bool,
     normalized_width: usize,
     normalized_height: usize,
@@ -1176,6 +1177,7 @@ struct OutputProcessingInput<'a> {
 }
 
 struct OutputModeProcessingInput<'a> {
+    kind: blankness_policy::LeafKind,
     rendered_gray: GrayImage,
     rendered_source_gray: Option<GrayImage>,
     spread_source: &'a GrayImage,
@@ -1237,6 +1239,7 @@ struct OutputModeProcessingOutput {
 
 fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProcessingOutput {
     let OutputModeProcessingInput {
+        kind,
         rendered_gray,
         rendered_source_gray,
         spread_source,
@@ -1292,7 +1295,24 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
         binarization_diagnostics,
         despeckle_fallback,
         mixed_layers,
-    ) = if fail_closed_blank {
+    ) = if let (
+        blankness_policy::LeafKind::Sparse(paper),
+        ResolvedOutputMode::Bw | ResolvedOutputMode::Grayscale,
+    ) = (kind, resolved_output_mode)
+    {
+        let mut gray = rendered_source_gray.unwrap_or(rendered_gray);
+        if let Some(level) = paper {
+            for value in gray.data_mut() {
+                // Lift the paper most. Keep a little more density on pencil
+                // edges, with a continuous ramp and no foreground cutoff.
+                let depth = level.saturating_sub(*value);
+                let lift = (255 - level).saturating_sub((depth / 4).min(4));
+                *value = value.saturating_add(lift);
+            }
+        }
+        emitted_output_mode = OutputMode::Grayscale;
+        (CleanupRaster::Gray(gray), None, None, None, false, None)
+    } else if fail_closed_blank {
         let emit_bilevel_blank = matches!(
             resolved_output_mode,
             ResolvedOutputMode::Bw | ResolvedOutputMode::Mixed
@@ -1485,6 +1505,7 @@ fn process_region_output(
     input: OutputProcessingInput<'_>,
 ) -> Result<RegionSemanticOutput, super::AnalysisError> {
     let OutputProcessingInput {
+        kind,
         faint_strokes,
         rendered_faint_writing,
         rendered_gray,
@@ -1562,11 +1583,12 @@ fn process_region_output(
         canonical_routing_dpi,
         force_clean_blank,
         content_present,
-        leaf_manual_override: options.has_leaf_manual_override(
-            half,
-            region,
-            (normalized_width, normalized_height),
-        ),
+        leaf_manual_override: matches!(kind, blankness_policy::LeafKind::Sparse(_))
+            || options.has_leaf_manual_override(
+                half,
+                region,
+                (normalized_width, normalized_height),
+            ),
         options,
         manual_protected_mask: rendered_manual_protected_mask.as_ref(),
         rendered_picture_mask,
@@ -1590,6 +1612,7 @@ fn process_region_output(
         ink_consistency_diagnostics,
         conservation_warnings,
     } = process_output_mode(OutputModeProcessingInput {
+        kind,
         rendered_source_ownership,
         rendered_gray,
         rendered_source_gray,
@@ -4784,27 +4807,11 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     });
     let binary = fold_output.kept;
     let fold_removed_edge_bands = fold_output.removed;
-    let collapsed =
-        should_fallback_bilevel_collapse(&binary, suppress_bilevel_collapse, pale_tonal_structure);
-    let rescued = (collapsed
-        && source_content_box.is_none()
-        && !pale_tonal_structure
-        && !is_dark_background_ocr
-        && rendered_picture_mask.is_none_or(|m| m.count_black() == 0))
-    .then(|| crate::coherent_edges::local_ink(&rendered_source_gray))
-    .filter(|(_, count)| *count > 0 && *count <= rendered_source_gray.data().len() / 100);
-    let image = if let Some((mut marks, _)) = rescued {
-        for removed in [
-            fold_removed_edge_bands.as_ref(),
-            fold_output.acquisition_removed.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            marks = marks.into_subtract(removed);
-        }
-        CleanupRaster::Bilevel(binary.or(&marks))
-    } else if collapsed {
+    let image = if should_fallback_bilevel_collapse(
+        &binary,
+        suppress_bilevel_collapse,
+        pale_tonal_structure,
+    ) {
         conservation_warnings.push(format!(
             "Black-and-white rendering left source page {} ({}) empty although the leaf carries structure; the grayscale rendition was emitted instead",
             source_page_index + 1,
@@ -5637,7 +5644,23 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         timings,
     })?;
     render_policy.check_canceled()?;
-    let detected = detect_region_content(ContentDetectionInput {
+    use blankness_policy::LeafKind;
+    let kind = if options.has_leaf_manual_override(
+        half,
+        region,
+        (normalized.width(), normalized.height()),
+    ) || preserve_confirmed_photo_tones
+        || options.ocr_mode
+    {
+        LeafKind::Ordinary
+    } else {
+        blankness_policy::leaf_kind(
+            canonical_leaf_source,
+            canonical_routing_dpi,
+            source_effectively_blank,
+        )
+    };
+    let mut detected = detect_region_content(ContentDetectionInput {
         content_analysis: &content_analysis,
         content_acquisition_mask: content_acquisition_mask.as_ref(),
         source_acquisition_mask: acquisition_edge_mask,
@@ -5663,7 +5686,13 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         timings,
     })?;
     render_policy.check_canceled()?;
+    // Preserve the measured source bounds for diagnostics. They must
+    // neither crop a sparse leaf nor establish a matched content size.
+    if matches!(kind, LeafKind::Sparse(_)) {
+        detected.detected_content = None;
+    }
     let enlarge_bilevel = render_policy.enlarge_bilevel
+        && !matches!(kind, LeafKind::Sparse(_))
         && resolved_output_mode == ResolvedOutputMode::Bw
         && dewarp_model.is_none()
         && !options.ocr_polarity_only
@@ -5680,6 +5709,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         && (source_effectively_blank || !has_pale_tonal_structure(canonical_leaf_source));
     let mut render_leaf = |enlarge_bilevel: bool| {
         render_leaf_output(LeafRenderInput {
+            kind,
             detected: detected.clone(),
             source,
             routing_source,
@@ -5740,6 +5770,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
 }
 
 struct LeafRenderInput<'a, 'p> {
+    kind: blankness_policy::LeafKind,
     detected: CachedContentDetection,
     source: &'a GrayImage,
     routing_source: &'a GrayImage,
@@ -5796,6 +5827,7 @@ fn render_leaf_output(
     input: LeafRenderInput<'_, '_>,
 ) -> Result<(RegionSemanticOutput, bool), super::AnalysisError> {
     let LeafRenderInput {
+        kind,
         detected,
         source,
         routing_source,
@@ -6038,6 +6070,7 @@ fn render_leaf_output(
         .flatten()
         .filter(|mask| mask.count_black() > 0);
     let output = process_region_output(OutputProcessingInput {
+        kind,
         rendered_source_ownership: rendered_source_ownership.as_ref(),
         content_present: content.content.is_some(),
         faint_strokes,

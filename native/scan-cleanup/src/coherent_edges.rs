@@ -216,8 +216,18 @@ pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
     })
 }
 
-pub(crate) fn local_ink(image: &GrayImage) -> (BinaryImage, usize) {
+/// Returns whether a blank-looking leaf contains any unexplained locally
+/// contrasted mark — including tiny printed signs (e.g. 2x5 px) or very faint
+/// pencil strokes — that is not explained as paper grain, a scanner/fold side
+/// rail, an outer-edge scanner bar, or a faint fold crease.
+///
+/// Called only after fast luminance/blank heuristics nominate a leaf as
+/// probably blank, so normal printed pages pay zero cost.
+pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
     let (width, height) = (image.width(), image.height());
+    if width < 8 || height < 8 {
+        return false;
+    }
     const TILE: usize = 32;
     let tiles_x = width.div_ceil(TILE);
     let tiles_y = height.div_ceil(TILE);
@@ -280,6 +290,9 @@ pub(crate) fn local_ink(image: &GrayImage) -> (BinaryImage, usize) {
         .saturating_add(4)
         .clamp(10, 28);
 
+    let inset_x = (width as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
+    let inset_y = (height as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
+
     let mut dark = BinaryImage::new(width, height);
     let mut dark_count = 0usize;
     for y in 0..height {
@@ -306,24 +319,6 @@ pub(crate) fn local_ink(image: &GrayImage) -> (BinaryImage, usize) {
             }
         }
     }
-    (dark, dark_count)
-}
-
-/// Returns whether a blank-looking leaf contains any unexplained locally
-/// contrasted mark — including tiny printed signs (e.g. 2x5 px) or very faint
-/// pencil strokes — that is not explained as paper grain, a scanner/fold side
-/// rail, an outer-edge scanner bar, or a faint fold crease.
-///
-/// Called only after fast luminance/blank heuristics nominate a leaf as
-/// probably blank, so normal printed pages pay zero cost.
-pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
-    let (width, height) = (image.width(), image.height());
-    if width < 8 || height < 8 {
-        return false;
-    }
-    let (dark, dark_count) = local_ink(image);
-    let inset_x = (width as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
-    let inset_y = (height as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
     if dark_count < 4 {
         return false;
     }

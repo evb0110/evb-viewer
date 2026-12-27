@@ -9,6 +9,65 @@ pub(super) fn unexplained_mark_on_leaf(source: &GrayImage, dpi: f64) -> bool {
         )
 }
 
+/// A sparse leaf is never a reason to discard pixels. The paper estimate
+/// controls only the lift to white, never which marks will be printed.
+#[derive(Clone, Copy)]
+pub(super) enum LeafKind {
+    Ordinary,
+    Blank,
+    Sparse(Option<u8>),
+}
+
+pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind {
+    // Reject ordinary print cheaply. No sampled decision can discard a leaf.
+    let data = raw.data();
+    let mut sample: Vec<_> = data
+        .iter()
+        .step_by((data.len() / 512).max(1))
+        .copied()
+        .collect();
+    sample.sort_unstable();
+    let mid = sample[sample.len() / 2];
+    if !candidate && (mid < 160 || sample[sample.len() / 50].abs_diff(mid) > 12) {
+        return LeafKind::Ordinary;
+    }
+    let mut histogram = [0usize; 256];
+    for &v in data {
+        histogram[v as usize] += 1;
+    }
+    let rank = |n: usize| {
+        let mut count = 0;
+        histogram
+            .iter()
+            .position(|&freq| {
+                count += freq;
+                count > n
+            })
+            .unwrap_or(255) as u8
+    };
+    // Dark outliers cannot set the surrounding paper level. Reject uneven
+    // illumination instead of flattening faint strokes into an uncertain field.
+    let paper = rank(data.len() / 2);
+    let uniform = paper >= 160
+        && rank(data.len() / 200).abs_diff(paper) <= 10
+        && rank(data.len() * 99 / 100).abs_diff(paper) <= 10;
+    let low = histogram[..usize::from(paper.saturating_sub(10))]
+        .iter()
+        .sum::<usize>();
+    if uniform && low > 0 && low <= data.len() / 200 {
+        return LeafKind::Sparse(Some(paper));
+    }
+    if candidate {
+        if unexplained_mark_on_leaf(raw, dpi) {
+            LeafKind::Sparse(None)
+        } else {
+            LeafKind::Blank
+        }
+    } else {
+        LeafKind::Ordinary
+    }
+}
+
 pub(super) struct BlanknessPolicyInput<'a> {
     pub canonical_leaf_source: &'a GrayImage,
     pub canonical_routing_dpi: f64,
