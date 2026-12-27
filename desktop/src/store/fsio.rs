@@ -12,6 +12,11 @@ const WINDOWS_RETRY_DELAYS_MS: [u64; 5] = [10, 25, 50, 100, 200];
 
 pub fn random_hex(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
+    #[cfg(test)]
+    if let Some(byte) = FIXED_HEX.get() {
+        buffer.fill(byte);
+        return super::witness::hex(&buffer);
+    }
     getrandom::fill(&mut buffer).expect("the system random source is available");
     super::witness::hex(&buffer)
 }
@@ -217,8 +222,12 @@ fn replace_file(
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", random_uuid()));
     let temp = parent.join(name);
+    let mut file = options
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(AtomicWriteError::BeforeReplace)?;
     let written = (|| {
-        let mut file = options.write(true).create_new(true).open(&temp)?;
         file.write_all(bytes)?;
         sync_file(&file)?;
         drop(file);
@@ -242,10 +251,11 @@ fn place_copy(target: &Path, copy: impl FnOnce(&Path) -> io::Result<()>) -> io::
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", random_uuid()));
     let temp = target.with_file_name(name);
-    let placed = copy(&temp).and_then(|()| {
+    copy(&temp)?;
+    let placed = (|| {
         let _write = super::gate::write()?;
         rename_to_missing(&temp, target).or_else(|_| move_to_missing(&temp, target, false))
-    });
+    })();
     if placed.is_err() {
         let _ = fs::remove_file(&temp);
     }
@@ -267,8 +277,13 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
     }
     #[cfg(test)]
     super::reach::drills::copy(source);
-    if let Err(error) = copy_bytes(source, target) {
-        let _ = fs::remove_file(target);
+    #[cfg(test)]
+    super::drill::point("copy-new-checked")?;
+    let mut created = false;
+    if let Err(error) = copy_bytes(source, target, &mut created) {
+        if created {
+            let _ = fs::remove_file(target);
+        }
         return Err(error);
     }
     Ok(())
@@ -288,10 +303,11 @@ fn next_flush_size(at_once: usize, elapsed: Duration) -> usize {
     }
 }
 
-fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
+fn copy_bytes(source: &Path, target: &Path, created: &mut bool) -> io::Result<()> {
     let mut from = File::open(source)?;
     let permissions = from.metadata()?.permissions();
     if clone(source, target).is_ok() {
+        *created = true;
         // macOS has copied them, and a file locked in Finder takes none.
         if fs::metadata(target)?.permissions() == permissions {
             return Ok(());
@@ -306,6 +322,7 @@ fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
         options.mode(permissions.mode());
     }
     let mut to = options.open(target)?;
+    *created = true;
     let mut piece = vec![0; PIECE];
     let (mut unflushed, mut at_once) = (0, *FLUSHED.start());
     loop {
@@ -372,6 +389,8 @@ fn clone(source: &Path, target: &Path) -> io::Result<()> {
 thread_local! {
     /// Makes this thread's disks ones that cannot clone.
     pub static NO_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Pins `random_hex` on this thread to a repeated byte for collision tests.
+    pub(super) static FIXED_HEX: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
 }
 
 /// Lets the owner of a new copy read, write and remove it.
@@ -689,17 +708,35 @@ pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
 /// Removes one of our own files or folders; a missing path is not an error.
 pub fn remove(path: &Path) -> io::Result<()> {
     let _write = super::gate::write()?;
-    remove_on_drive(path)
-}
-
-/// As `remove`, on a drive of the user, which may never answer.
-pub fn remove_on_drive(path: &Path) -> io::Result<()> {
     super::reach::still_wanted()?;
     let result = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => {
             super::reach::still_wanted()?;
             let _step = super::reach::step(path);
             fs::remove_dir_all(path)
+        }
+        Ok(_) => {
+            let _step = super::reach::step(path);
+            retry_windows(|| fs::remove_file(path))
+        }
+        Err(error) => Err(error),
+    };
+    match result {
+        Err(error) if !is_missing(&error) => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Removes a file on a drive of the user, which may never answer. A missing path is not an error;
+/// a folder at that name is refused and stays untouched.
+pub fn remove_on_drive(path: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
+    let result = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "refused to remove a directory",
+            ));
         }
         Ok(_) => {
             let _step = super::reach::step(path);
