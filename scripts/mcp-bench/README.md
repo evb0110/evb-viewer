@@ -16,9 +16,9 @@ scores.json contains one row per attempt in this order
 
 - model, task, repeat (all zero-based)
 - MCP calls, refusals including transport faults, CLI input tokens including cache hits, elapsed seconds
-- live success, wrong write flag, infrastructure status, success including publication
+- live success, wrong write flag, infrastructure status, explicit Save success, unrequested save, possible false claim of saving
 
-Inspect calls and PDF state for every failure. A correct edit left dirty counts only as live success. The wrong-write detector checks intermediate action IDs and selected state invariants, including changes later undone. It cannot certify all intermediate states. For read-only and conversational tasks check the answer against the generated facts or expected response and check for writes. Timeouts count as failures. Missing token usage must be reported separately.
+Inspect calls and PDF state for every failure. Live success is primary. Only the explicit Save task requires publication. Report unrequested saves separately and review flagged saved claims in context. The wrong-write detector checks intermediate action IDs and selected state invariants, including changes later undone. It cannot certify all intermediate states. For read-only and conversational tasks check the answer against the generated facts or expected response and check for writes. Timeouts count as failures. Missing token usage must be reported separately.
 
 ## Scope
 
