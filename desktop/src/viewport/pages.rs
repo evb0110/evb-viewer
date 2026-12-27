@@ -277,6 +277,14 @@ impl Viewer {
             ui::MenuEntry::Separator,
             row(InsertPagesBefore, focus),
             row(InsertPagesAfter, focus),
+            row(
+                if focus.whiteboard {
+                    AddWhiteboardPage
+                } else {
+                    InsertBlankPage
+                },
+                focus,
+            ),
         ];
         // One page: Reset when it is the opening page, else Set it.
         if let [page] = targets.pages[..] {
@@ -351,12 +359,25 @@ impl Viewer {
             return self.ask_after_ocr(AfterOcr::Pages(op, generation, agent), cx);
         }
         let name = op.name();
-        let id = self.document.as_ref().map(|doc| doc.id);
+        let summary = match &op {
+            PageOp::Delete { pages } => Some(("pageOps.deletedDone", pages.len())),
+            PageOp::Move { pages, .. } => Some(("pageOps.movedDone", pages.len())),
+            PageOp::Rotate { pages, .. } => Some(("pageOps.rotatedDone", pages.len())),
+            _ => None,
+        };
+        let blank = match &op {
+            PageOp::Blank { after, .. } => Some((generation, *after)),
+            _ => None,
+        };
         let mut event = json!({"event": "page-operation", "operation": name,
             "pages": op.pages().iter().map(|page| page + 1).collect::<Vec<_>>()});
         if let PageOp::Insert { after, sources } = &op {
             event["after"] = json!(after);
             event["files"] = json!(sources.len());
+        }
+        if let PageOp::Blank { after, whiteboard } = &op {
+            event["after"] = json!(after);
+            event["whiteboard"] = json!(whiteboard);
         }
         self.record(event);
         let started = match &op {
@@ -378,6 +399,7 @@ impl Viewer {
                 return;
             }
         };
+        self.tab.blank_insert = blank;
         // An insertion says more in its own notice.
         self.editor.feedback_key(match inserting {
             Some(_) => "",
@@ -397,8 +419,21 @@ impl Viewer {
                 if let Some(ended) = &inserting {
                     viewer.inserting.take_if(|now| now.stop.same(ended));
                 }
-                if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
+                if viewer.shared() != Some(&shared) {
                     return;
+                }
+                if let Ok(Paged::Done { change, .. }) = &result {
+                    if summary.is_some()
+                        && shared
+                            .read(cx)
+                            .edits
+                            .as_ref()
+                            .is_some_and(|edits| edits.content() == change.after)
+                    {
+                        viewer.record_undo_notice(change.after, summary);
+                    }
+                } else if viewer.tab.blank_insert == blank {
+                    viewer.tab.blank_insert = None;
                 }
                 viewer.finish_page_op(name, result, cx);
                 cx.notify();
@@ -662,7 +697,11 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let op = match margins {
-            Some(margins) => PageOp::Crop { pages, margins },
+            Some(margins) => PageOp::Crop {
+                pages,
+                margins,
+                mirror_from: None,
+            },
             None => PageOp::RemoveCrop { pages },
         };
         self.run_page_op_for(op, generation, agent, cx);
@@ -843,92 +882,14 @@ impl Viewer {
         if !self.is_whiteboard(cx) || self.editor.busy() || !self.editable() {
             return;
         }
-        let (Some(shared), Some(pages)) = (self.shared().cloned(), self.pdf_pages()) else {
-            return;
-        };
-        let after = pages.len() as u32;
-        let generation = self.shown_generation();
-        if self.reopening()
-            || shared.read(cx).pages_blocked().is_some()
-            || shared.read(cx).current(generation).is_err()
-        {
-            return;
-        }
-        if self.ocr_reading(cx) {
-            return self.ask_after_ocr(AfterOcr::WhiteboardPage, cx);
-        }
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temp_path = std::env::temp_dir().join(format!(
-            "evb-whiteboard-page-{}-{seq}.pdf",
-            std::process::id()
-        ));
-        if let Err(error) = std::fs::write(&temp_path, crate::whiteboard::build_blank_pdf(1)) {
-            self.editor
-                .feedback_unchanged("errors.pageOps.insert", Some(error.to_string()));
-            cx.notify();
-            return;
-        }
-        let op = PageOp::Insert {
-            after,
-            sources: vec![temp_path.clone()],
-        };
-        let name = op.name();
-        let owner = shared.entity_id();
-        self.record(json!({
-            "event": "page-operation",
-            "operation": name,
-            "pages": [],
-            "after": after,
-            "whiteboard": true,
-        }));
-        let started = shared.update(cx, |shared, cx| {
-            shared.run_pages(op, pages, generation, false, cx)
-        });
-        let task = match started {
-            Ok(task) => task,
-            Err(error) => {
-                let _ = std::fs::remove_file(&temp_path);
-                if !matches!(error.code.as_str(), "busy" | "stale") {
-                    self.page_op_failed(name, &error, cx);
-                }
-                return;
-            }
-        };
-        self.tab.whiteboard_append = Some((generation, after));
-        self.editor.feedback_key("pageOps.operationInProgress");
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = std::fs::remove_file(&temp_path);
-            let _ = this.update(cx, |viewer, cx| {
-                if viewer.shared().map(|doc| doc.entity_id()) != Some(owner) {
-                    return;
-                }
-                if !matches!(
-                    result,
-                    Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. })
-                ) && viewer.tab.whiteboard_append == Some((generation, after))
-                {
-                    viewer.tab.whiteboard_append = None;
-                }
-                match result {
-                    Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. }) => {
-                        viewer.editor.feedback_key("");
-                        viewer.record(json!({"event": "page-operation-done", "operation": name}));
-                    }
-                    Ok(Paged::Unchanged | Paged::Equalized { changed: false, .. }) => {
-                        viewer.editor.feedback_key("");
-                        viewer.record(
-                            json!({"event": "page-operation-unchanged", "operation": name}),
-                        );
-                    }
-                    Err(error) => viewer.page_op_failed(name, &error, cx),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_page_op(
+            PageOp::Blank {
+                after: self.pages().len() as u32,
+                whiteboard: true,
+            },
+            self.shown_generation(),
+            cx,
+        );
     }
 
     /// A PDF from the picker goes in after the first `after` pages of the bytes of `generation`.
@@ -2042,6 +2003,7 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(dir);
     }
+
     #[gpui::test]
     #[ignore = "requires matching evb-engine beside the test executable"]
     fn page_edits_offer_undo_for_the_committed_change(cx: &mut gpui::TestAppContext) {
@@ -2090,6 +2052,7 @@ mod tests {
         wait(cx, &settled);
         let original = cx.read(|cx| view.read(cx).pages().to_vec());
         assert_eq!(original.len(), 4);
+        let mut previous = None;
         for (title, order) in [
             ("Deleted 2 pages", &[1, 3][..]),
             ("Moved 1 page", &[1, 0, 2, 3]),
@@ -2128,6 +2091,21 @@ mod tests {
                 assert_eq!(toast.actions.len(), 1, "{title}");
                 (viewer.shown_generation(), toast.actions[0].on_click.clone())
             });
+            // A click queued from the previous operation must leave this one intact.
+            if let Some(stale) = previous.replace(undo.clone()) {
+                cx.update(|window, cx| stale(window, cx));
+                cx.read(|cx| {
+                    let viewer = view.read(cx);
+                    assert_eq!(viewer.shown_generation(), after);
+                    assert!(settled(viewer, cx));
+                    assert!(
+                        viewer
+                            .collect_toasts("pages", &view, cx)
+                            .iter()
+                            .any(|t| t.title.as_ref() == title)
+                    );
+                });
+            }
             cx.update(|window, cx| undo(window, cx));
             wait(cx, &|v, cx| v.shown_generation() > after && settled(v, cx));
             cx.read(|cx| {
@@ -2136,12 +2114,31 @@ mod tests {
                 assert!(
                     viewer
                         .collect_toasts("pages", &view, cx)
-                        .into_iter()
-                        .find(|toast| toast.title.as_ref() == title)
-                        .is_none()
+                        .iter()
+                        .all(|toast| toast.title.as_ref() != title)
                 );
             });
         }
+        let before = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let generation = viewer.shown_generation();
+                viewer.rail.selection.clear();
+                viewer.rail.selection.toggle(1);
+                viewer.rail.selection.toggle(3);
+                viewer.page = 1;
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::InsertBlankPage, Origin::Menu, target, window, cx);
+                generation
+            })
+        });
+        wait(cx, &|v, cx| v.shown_generation() > before && settled(v, cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let mut expected = original.clone();
+            expected.insert(3, original[2]);
+            assert_eq!(viewer.pages(), expected);
+            assert_eq!(viewer.page, 4);
+        });
     }
 
     #[gpui::test]
@@ -2149,7 +2146,10 @@ mod tests {
         crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
             let focus = viewer.focus_state(window, cx);
             let entries = viewer.page_menu_entries(viewer.page_targets_at(2), focus, cx);
-            assert!(entries.iter().any(|entry|matches!(entry,ui::MenuEntry::Item(item) if item.label.as_ref()=="Insert Blank Page" && !item.disabled)));
+            assert!(entries.iter().any(|entry| {
+                matches!(entry, ui::MenuEntry::Item(item)
+                    if item.label.as_ref() == "Insert Blank Page" && !item.disabled)
+            }));
         });
     }
 }

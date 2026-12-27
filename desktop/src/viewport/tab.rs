@@ -566,7 +566,7 @@ pub(super) struct Tab {
     joins_at: Option<u64>,
     pub history: History,
     pending_view: Option<ViewState>,
-    pub(super) whiteboard_append: Option<(u64, u32)>,
+    pub(super) blank_insert: Option<(u64, u32)>,
     /// What the reader's last Undo or Redo changed, until this view shows that generation of the bytes
     /// and has gone there.
     pub(super) changed_places: Option<(u64, Vec<crate::pilot_edit::Place>)>,
@@ -1020,7 +1020,8 @@ impl Viewer {
     /// The document the next open joins: the working copy an open prepared (M18).
     pub(super) fn set_owner(&mut self, shared: Entity<SharedDocument>) {
         if self.tab.shared.as_ref().map(|owner| owner.entity_id()) != Some(shared.entity_id()) {
-            self.tab.whiteboard_append = None;
+            self.tab.blank_insert = None;
+            self.controls.undo_notice = None;
             self.tab.changed_places = None;
         }
         self.tab.shared = Some(shared);
@@ -1227,7 +1228,7 @@ impl Viewer {
         }
     }
 
-    fn whiteboard_append_anchor(
+    fn blank_insert_anchor(
         intent: Option<(u64, u32)>,
         generation: u64,
         moved: &Result<Option<crate::history::pages::PageMap>, document::Forgotten>,
@@ -1237,10 +1238,9 @@ impl Viewer {
             return None;
         };
         (from.checked_add(1) == Some(generation)
-            && map.previous_count() == after
-            && map.slots().len() == after as usize + 1
+            && map.slots().len() == map.previous_count() as usize + 1
             && matches!(
-                map.slots().last(),
+                map.slots().get(after as usize),
                 Some(crate::history::pages::Slot::Inserted)
             ))
         .then(|| Anchor::page_start(after as usize + 1))
@@ -1846,11 +1846,8 @@ impl Viewer {
                 cold.path = path;
                 cold.revision = None;
                 cold.search_source = None;
-                let append = Self::whiteboard_append_anchor(
-                    self.tab.whiteboard_append.take(),
-                    generation,
-                    &moved,
-                );
+                let append =
+                    Self::blank_insert_anchor(self.tab.blank_insert.take(), generation, &moved);
                 match &moved {
                     Ok(Some(map)) => {
                         Self::follow(&mut cold.view, map);
@@ -1945,7 +1942,7 @@ impl Viewer {
             Self::follow(&mut view, map);
         }
         if let Some(anchor) =
-            Self::whiteboard_append_anchor(self.tab.whiteboard_append.take(), generation, &moved)
+            Self::blank_insert_anchor(self.tab.blank_insert.take(), generation, &moved)
         {
             view.go_to(anchor);
             self.tab.reopen_at = None;
@@ -2123,7 +2120,8 @@ impl Viewer {
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
         self.tab.cold = None;
-        self.tab.whiteboard_append = None;
+        self.tab.blank_insert = None;
+        self.controls.undo_notice = None;
         self.tab.changed_places = None;
         self.controls.mark_menu_stale();
         if !std::mem::take(&mut self.tab.attached) {
@@ -4920,14 +4918,14 @@ pub(super) mod tests {
                 let mut view = viewer.capture_view(true);
                 let map = crate::history::pages::PageMap::insert(4, 4, 1).unwrap();
                 let moved = Ok(Some(map));
-                let anchor = Viewer::whiteboard_append_anchor(Some((7, 4)), 8, &moved).unwrap();
+                let anchor = Viewer::blank_insert_anchor(Some((7, 4)), 8, &moved).unwrap();
                 Viewer::follow(&mut view, moved.as_ref().unwrap().as_ref().unwrap());
                 view.go_to(anchor);
                 assert_eq!(view.page(), 5);
                 assert_eq!(view.zoom, Zoom::Manual(1.45));
                 assert_eq!(viewer.editor.tool, Some(super::super::editor::Tool::Draw));
-                assert!(Viewer::whiteboard_append_anchor(Some((7, 4)), 9, &moved).is_none());
-                assert!(Viewer::whiteboard_append_anchor(None, 8, &moved).is_none());
+                assert!(Viewer::blank_insert_anchor(Some((7, 4)), 9, &moved).is_none());
+                assert!(Viewer::blank_insert_anchor(None, 8, &moved).is_none());
             });
             assert_ne!(b.read(cx).page, 5);
         });
