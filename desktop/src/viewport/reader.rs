@@ -421,7 +421,18 @@ impl Reader {
     }
 }
 
+/// What kind of request produced a [`Message`], carried on failures and
+/// cancellations as well as successes so the view never guesses ownership
+/// from colliding local generation numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RequestKind {
+    Tile,
+    Text,
+    Other,
+}
+
 pub(super) struct Message {
+    pub kind: RequestKind,
     pub reply: Result<Reply, Error>,
     pub rejected: Option<String>,
 }
@@ -449,6 +460,16 @@ enum Work {
     /// A `djvu-read` task on the open DjVu document (M16 search zones).
     DjvuText(Value),
     Release,
+}
+
+impl Work {
+    fn kind(&self) -> RequestKind {
+        match self {
+            Self::Pdf(..) | Self::Djvu { .. } => RequestKind::Tile,
+            Self::Text(_) | Self::DjvuText(_) => RequestKind::Text,
+            Self::Prepare(..) | Self::Release => RequestKind::Other,
+        }
+    }
 }
 
 struct Demand {
@@ -540,7 +561,8 @@ impl Queue {
         }
         self.pending.retain(|batch| {
             if batch.demand.optional_base {
-                batch.views.iter().for_each(Interest::cancel);
+                let kind = batch.demand.work.kind();
+                batch.views.iter().for_each(|view| view.cancel(kind));
                 false
             } else {
                 true
@@ -628,7 +650,7 @@ impl Queue {
             generation: None,
             error: Error::new("process-lost", error),
         };
-        deliver(batch.views, Ok(reply), None);
+        deliver(batch.demand.work.kind(), batch.views, Ok(reply), None);
     }
 
     /// Hands `result` to the views of `batch`. A failure, or a cancellation of
@@ -640,7 +662,7 @@ impl Queue {
             Err(error) if (error.code != "cancelled" || batch.wanted()) && rejected.is_none() => {
                 self.lost_process(batch, error)
             }
-            _ => deliver(batch.views, result, rejected),
+            _ => deliver(batch.demand.work.kind(), batch.views, result, rejected),
         }
     }
 
@@ -657,7 +679,8 @@ impl Queue {
             if batch.wanted() {
                 self.pending.push_front(batch);
             } else {
-                batch.views.iter().for_each(Interest::cancel);
+                let kind = batch.demand.work.kind();
+                batch.views.iter().for_each(|view| view.cancel(kind));
             }
         }
     }
@@ -713,9 +736,10 @@ impl Queue {
             }
         }
         self.pending.retain_mut(|batch| {
+            let kind = batch.demand.work.kind();
             batch.views.retain(|view| {
                 if !view.wanted {
-                    view.cancel();
+                    view.cancel(kind);
                 }
                 view.wanted
             });
@@ -846,8 +870,9 @@ impl Drop for Client {
 }
 
 impl Interest {
-    fn cancel(&self) {
+    fn cancel(&self, kind: RequestKind) {
         let _ = self.sender.send(Message {
+            kind,
             reply: Ok(Reply::Failed {
                 generation: Some(self.generation),
                 error: Error::new("cancelled", "The view moved away"),
@@ -859,12 +884,17 @@ impl Interest {
 
 /// The pipe checked the raster once. Each interested view has already
 /// reserved its own presentation bytes. Move the final copy without cloning.
-fn deliver(views: Vec<Interest>, reply: Result<Reply, Error>, rejected: Option<String>) {
+fn deliver(
+    kind: RequestKind,
+    views: Vec<Interest>,
+    reply: Result<Reply, Error>,
+    rejected: Option<String>,
+) {
     let mut views = views
         .into_iter()
         .filter(|view| {
             if !view.wanted {
-                view.cancel();
+                view.cancel(kind);
             }
             view.wanted
         })
@@ -884,6 +914,7 @@ fn deliver(views: Vec<Interest>, reply: Result<Reply, Error>, rejected: Option<S
             _ => {}
         }
         let _ = view.sender.send(Message {
+            kind,
             reply,
             rejected: rejected.clone(),
         });
@@ -968,7 +999,12 @@ fn stop(session: &mut Session, queue: &Mutex<Queue>, pid: &AtomicU32, error: &Er
     guard.closed |= ended;
     let q = &mut *guard;
     for batch in q.active.drain(..).chain(q.pending.drain(..)) {
-        deliver(batch.views, Err(error.clone()), None);
+        deliver(
+            batch.demand.work.kind(),
+            batch.views,
+            Err(error.clone()),
+            None,
+        );
     }
 }
 
@@ -1189,7 +1225,12 @@ fn run(
                     // Re-queue still-wanted pipelined entries onto the fresh session.
                     let mut guard = queue.lock().unwrap();
                     if error.code == "cancelled" && !front_batch.wanted() {
-                        deliver(front_batch.views, result, None);
+                        deliver(
+                            front_batch.demand.work.kind(),
+                            front_batch.views,
+                            result,
+                            None,
+                        );
                     } else {
                         guard.lost_process(front_batch, &error);
                     }
@@ -1197,14 +1238,19 @@ fn run(
                         if batch.wanted() {
                             guard.pending.push_front(batch);
                         } else {
-                            deliver(batch.views, Err(error.clone()), None);
+                            deliver(
+                                batch.demand.work.kind(),
+                                batch.views,
+                                Err(error.clone()),
+                                None,
+                            );
                         }
                     }
                     continue;
                 }
                 let _ = in_flight.pop_front();
                 let batch = queue.lock().unwrap().active.pop_front().unwrap();
-                deliver(batch.views, result, None);
+                deliver(batch.demand.work.kind(), batch.views, result, None);
                 continue;
             }
 
@@ -1474,7 +1520,7 @@ mod tests {
         queue.withdraw(&address, None);
         let batch = queue.active.pop_front().unwrap();
         assert!(batch.wanted());
-        deliver(batch.views, raster(), None);
+        deliver(batch.demand.work.kind(), batch.views, raster(), None);
         let Reply::Tile(answer) = second.try_recv().unwrap().reply.unwrap() else {
             panic!()
         };
@@ -1514,7 +1560,8 @@ mod tests {
         let (later, returned) = interest(16);
         queue.submit(demand(), later);
         assert_eq!(queue.pending.len(), 1);
-        deliver(queue.active.pop_front().unwrap().views, raster(), None);
+        let batch = queue.active.pop_front().unwrap();
+        deliver(batch.demand.work.kind(), batch.views, raster(), None);
         for (_, rx, mut tiles, local) in receivers {
             let Reply::Failed {
                 generation: Some(generation),
@@ -1534,7 +1581,8 @@ mod tests {
         assert!(ledger.is_empty());
         assert!(returned.try_recv().is_err());
         queue.next().unwrap();
-        deliver(queue.active.pop_front().unwrap().views, raster(), None);
+        let batch = queue.active.pop_front().unwrap();
+        deliver(batch.demand.work.kind(), batch.views, raster(), None);
         assert!(matches!(
             returned.try_recv().unwrap().reply,
             Ok(Reply::Tile(Tile { generation: 16, .. }))
@@ -2118,6 +2166,66 @@ mod tests {
         assert_eq!(first.view_page(), Some(50));
         let second = queue.next().unwrap();
         assert_eq!(second.key.as_ref().unwrap().page, 41);
+    }
+
+    #[test]
+    fn text_overtaking_preview_carries_text_kind_on_failure() {
+        let mut queue = Queue::default();
+        let (thumb_view, thumb_rx) = interest(5);
+        let (text_view, text_rx) = interest(5);
+        queue.submit(djvu_demand_for(41, true), thumb_view);
+        queue.submit(
+            Demand {
+                key: None,
+                work: Work::DjvuText(serde_json::json!({"page": 1})),
+                optional_base: false,
+            },
+            text_view,
+        );
+        // Text overtakes the queued thumbnail even though both share generation 5.
+        let first = queue.next().unwrap();
+        assert_eq!(first.work.kind(), RequestKind::Text);
+        let batch = queue.active.pop_front().unwrap();
+        queue.answer(
+            batch,
+            Ok(Reply::Failed {
+                generation: Some(99),
+                error: Error::new("unsupported", "no text"),
+            }),
+            None,
+        );
+        let text_msg = text_rx.try_recv().unwrap();
+        assert_eq!(text_msg.kind, RequestKind::Text);
+        assert!(matches!(
+            text_msg.reply,
+            Ok(Reply::Failed {
+                generation: Some(5),
+                ..
+            })
+        ));
+        assert!(thumb_rx.try_recv().is_err());
+
+        // The queued thumbnail stays owned as Tile when answered or cancelled.
+        let second = queue.next().unwrap();
+        assert_eq!(second.work.kind(), RequestKind::Tile);
+        let batch = queue.active.pop_front().unwrap();
+        queue.answer(
+            batch,
+            Ok(Reply::Failed {
+                generation: Some(100),
+                error: Error::new("cancelled", "moved"),
+            }),
+            None,
+        );
+        let thumb_msg = thumb_rx.try_recv().unwrap();
+        assert_eq!(thumb_msg.kind, RequestKind::Tile);
+        assert!(matches!(
+            thumb_msg.reply,
+            Ok(Reply::Failed {
+                generation: Some(5),
+                ..
+            })
+        ));
     }
 
     #[test]
