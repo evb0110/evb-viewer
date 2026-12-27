@@ -69,8 +69,84 @@ enum ZoomFocus {
     DoubleClick(Point<Pixels>),
 }
 
-/// Sharp original stand-in held across the loading window for `(page, generation, turn)`.
-pub(super) type LoadingOriginal = (u32, u64, u16, Arc<RenderImage>);
+/// File edition observed by the scan raw pipeline (`generation`, `input`, `file_revision`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct RawEdition {
+    pub(super) generation: u64,
+    pub(super) input: std::path::PathBuf,
+    pub(super) file_revision: Option<String>,
+}
+
+impl RawEdition {
+    fn from_raw_key(raw_key: &RawKey) -> Self {
+        Self {
+            generation: raw_key.generation,
+            input: raw_key.input.clone(),
+            file_revision: raw_key.file_revision.clone(),
+        }
+    }
+
+    fn raw_key(&self, page: u32, alternate_view: bool, high_dpi: bool) -> RawKey {
+        RawKey {
+            generation: self.generation,
+            input: self.input.clone(),
+            file_revision: self.file_revision.clone(),
+            page,
+            alternate_view,
+            high_dpi,
+        }
+    }
+}
+
+/// Complete raw identity of a held loading original: page, generation, file edition (when known),
+/// user rotation, page view (`alternate_view`), and sampling policy (`high_dpi`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct LoadingKey {
+    pub(super) page: u32,
+    pub(super) generation: u64,
+    pub(super) edition: Option<RawEdition>,
+    pub(super) turn: u16,
+    pub(super) alternate_view: bool,
+    pub(super) high_dpi: bool,
+}
+
+impl LoadingKey {
+    /// Whether two loading keys depict the exact same page box, rotation, and file edition
+    /// (differing at most in sampling density `high_dpi`).
+    fn same_page_box(&self, other: &Self) -> bool {
+        self.page == other.page
+            && self.generation == other.generation
+            && self.turn == other.turn
+            && self.alternate_view == other.alternate_view
+            && (self.edition.is_none() || other.edition.is_none() || self.edition == other.edition)
+    }
+
+    /// Whether an incoming early raw matches the current loading target completely.
+    fn matches_target(&self, target: &Self) -> bool {
+        self.same_page_box(target) && self.high_dpi == target.high_dpi
+    }
+}
+
+/// Sharp original stand-in held across the loading window for its complete raw identity.
+pub(super) struct LoadingOriginal {
+    pub(super) key: LoadingKey,
+    pub(super) image: Arc<RenderImage>,
+}
+
+struct EarlyRaw {
+    raw_key: RawKey,
+    raw: Option<Arc<RenderImage>>,
+    turned: Arc<RenderImage>,
+    turn: u16,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(super) struct PaintedLoading {
+    pub(super) fitted: Bounds<Pixels>,
+    pub(super) scale_factor: f32,
+    pub(super) image: Option<((u32, u32), usize)>,
+}
 
 /// Preview-private UI state owned by `preview.rs`.
 #[derive(Default)]
@@ -85,8 +161,11 @@ pub(super) struct PreviewUiState {
     pub(super) cleaned_cutter: Option<CutterLine>,
     pub(super) error_details_open: bool,
     pub(super) loading_original: Option<LoadingOriginal>,
+    latest_raw_edition: Option<RawEdition>,
     #[cfg(test)]
-    pub(super) last_painted_loading: Option<(Bounds<Pixels>, f32, Option<Arc<RenderImage>>)>,
+    pub(super) last_painted_loading: Option<PaintedLoading>,
+    #[cfg(test)]
+    pub(super) dropped_loading_ptrs: Vec<usize>,
 }
 
 /// Whether `image` has at least one source pixel per painted device pixel (never stretches).
@@ -164,7 +243,7 @@ pub(super) fn zoomed_bounds(fitted: Bounds<Pixels>, zoom: f32, pan: (f32, f32)) 
 
 /// Whether the engine's raw preview stage samples `page` at high DPI (2× display DPI for
 /// B&W / Mixed / Auto) or display DPI (Color / Grayscale / lossless), matching
-/// `native/scan-job/src/convert.rs` (R24.1).
+/// `native/scan-job/src/policy.rs::effective` and `convert.rs` (R24.1).
 pub(super) fn raw_uses_high_dpi(
     options: &Options,
     page: u32,
@@ -179,11 +258,20 @@ pub(super) fn raw_uses_high_dpi(
         OutputMode::Color | OutputMode::Grayscale => false,
         OutputMode::Bw | OutputMode::Mixed => true,
         OutputMode::Auto => {
-            let spread_like = matches!(
-                options.layout_mode,
-                crate::scan::settings::LayoutMode::ForceTwoPage
-            ) || record.is_some_and(|r| r.layout == job::Layout::Spread);
-            if spread_like {
+            let configured_spread = match own.layout_override {
+                crate::scan::settings::PageLayout::Spread => true,
+                crate::scan::settings::PageLayout::Auto => matches!(
+                    options.layout_mode,
+                    crate::scan::settings::LayoutMode::ForceTwoPage
+                ),
+                crate::scan::settings::PageLayout::Single
+                | crate::scan::settings::PageLayout::KeepLeft
+                | crate::scan::settings::PageLayout::KeepRight => false,
+            };
+            let observed_spread = record.is_some_and(|r| {
+                r.layout == job::Layout::Spread && r.rotation == own.rotation_degrees % 360
+            });
+            if configured_spread || observed_spread {
                 true
             } else {
                 !matches!(
@@ -195,22 +283,25 @@ pub(super) fn raw_uses_high_dpi(
     }
 }
 
-/// Builds the raw original cache key from the exact file `basis`, effective sampling policy, and
-/// detection records identity (R2.4, R24.1).
+/// Builds the raw original cache key from the exact file `basis`, page view (`alternateView`),
+/// and effective sampling policy (`high_dpi`) — matching every input `preview_raw` reads
+/// (R2.4, R24.1).
 pub(super) fn raw_cache_key(
     basis: &job::Basis,
     options: &Options,
     records: Option<&job::Records>,
     page: u32,
 ) -> RawKey {
-    let record = records.and_then(|r| r.page(page));
+    let record = records
+        .filter(|r| r.fits(basis, options))
+        .and_then(|r| r.page(page));
     RawKey {
         generation: basis.generation,
         input: basis.input.clone(),
         file_revision: basis.file_revision.clone(),
         page,
+        alternate_view: record.is_some_and(|r| r.alternate_view),
         high_dpi: raw_uses_high_dpi(options, page, record),
-        records: records.map_or(0, |r| r as *const _ as usize),
     }
 }
 
@@ -787,38 +878,138 @@ impl Viewer {
 
     /// Releases the held loading original, queueing its GPU texture for drop when unowned.
     pub(in crate::viewport) fn scan_clear_loading_original(&mut self) -> u64 {
-        let Some((.., image)) = self.scan.preview_ui.loading_original.take() else {
+        let Some(held) = self.scan.preview_ui.loading_original.take() else {
             return 0;
         };
-        if Arc::strong_count(&image) == 1 {
-            let bytes = image_bytes(&image);
-            self.retired_stand_ins.push(image);
+        if Arc::strong_count(&held.image) == 1 {
+            let bytes = image_bytes(&held.image);
+            self.retired_stand_ins.push(held.image);
             bytes
         } else {
             0
         }
     }
 
-    fn scan_loading_key(&self, cx: &gpui::App) -> Option<(u32, u64, u16)> {
+    fn scan_loading_key(&self, cx: &gpui::App) -> Option<LoadingKey> {
         if !self.scan.open || self.scan_current_preview(cx).is_some() {
             return None;
         }
-        let turn = self.scan_options(cx).page(self.scan.page).rotation_degrees % 360;
-        Some((self.scan.page, self.shared()?.read(cx).generation, turn))
+        let doc = self.shared()?.read(cx);
+        let generation = doc.generation;
+        let page = self.scan.page;
+        let edition = self
+            .scan
+            .preview_ui
+            .latest_raw_edition
+            .clone()
+            .filter(|ed| ed.generation == generation);
+        let records = doc.scan.current(generation).filter(|r| {
+            edition.as_ref().is_none_or(|ed| {
+                (r.basis.input == ed.input && r.basis.file_revision == ed.file_revision)
+                    || (ed.file_revision.is_some()
+                        && r.basis.file_revision.as_ref().or(r.basis.copy_of.as_ref())
+                            == ed.file_revision.as_ref())
+            })
+        });
+        let record = records.and_then(|r| r.page(page));
+        Some(LoadingKey {
+            page,
+            generation,
+            edition,
+            turn: doc.scan.options.page(page).rotation_degrees % 360,
+            alternate_view: record.is_some_and(|r| r.alternate_view),
+            high_dpi: raw_uses_high_dpi(&doc.scan.options, page, record),
+        })
     }
 
     fn scan_fits_sharp(&self, image: &RenderImage) -> bool {
         let scale = self.scan.preview_ui.stage_scale_factor;
-        self.scan
-            .preview_ui
-            .fitted
-            .is_none_or(|f| scale <= 0.0 || image_is_sharp_for(image, f, scale))
+        self.scan.preview_ui.stage_bounds.is_none_or(|stage| {
+            scale <= 0.0 || {
+                let sz = image.size(0);
+                let target = fit(stage, sz.width.0.max(1) as f32, sz.height.0.max(1) as f32);
+                image_is_sharp_for(image, target, scale)
+            }
+        })
     }
 
-    /// Holds a sharp whole-page original for `(page, generation, turn)` while waiting for the
-    /// engine's preview, and releases it once the preview is ready or its key changes.
+    fn scan_note_raw_edition(&mut self, raw_key: &RawKey) {
+        let next = RawEdition::from_raw_key(raw_key);
+        let replaced = self
+            .scan
+            .preview_ui
+            .latest_raw_edition
+            .as_ref()
+            .is_some_and(|prev| prev != &next);
+        if replaced {
+            let _ = self.scan_clear_loading_original();
+        } else if let Some(held) = self.scan.preview_ui.loading_original.as_mut() {
+            if held.key.generation != next.generation {
+                let _ = self.scan_clear_loading_original();
+            } else if held.key.edition.is_none() {
+                let reader_stale = self
+                    .document
+                    .as_ref()
+                    .filter(|d| !d.revision.is_empty())
+                    .zip(next.file_revision.as_deref())
+                    .is_some_and(|(d, rev)| d.revision.as_ref() != rev);
+                if reader_stale {
+                    let _ = self.scan_clear_loading_original();
+                } else {
+                    held.key.edition = Some(next.clone());
+                }
+            }
+        }
+        self.scan.preview_ui.latest_raw_edition = Some(next);
+    }
+
+    fn scan_raw_edition_current(&self, raw_key: &RawKey) -> bool {
+        self.scan
+            .preview_ui
+            .latest_raw_edition
+            .as_ref()
+            .is_none_or(|ed| {
+                ed.generation != raw_key.generation
+                    || (ed.input == raw_key.input && ed.file_revision == raw_key.file_revision)
+            })
+    }
+
+    /// Stores a completed raw original under its real `RawKey`, evicting older file editions for
+    /// the same generation and enforcing the shared `cpu_bytes / 2` ceiling.
+    fn scan_store_raw(
+        &mut self,
+        raw_key: RawKey,
+        raw: Option<Arc<RenderImage>>,
+        turned: &Arc<RenderImage>,
+        rotation: u16,
+    ) {
+        let generation = raw_key.generation;
+        let edition_changed = self.scan.raw_cache.entries.iter().any(|((k, _), ..)| {
+            k.generation == generation
+                && (k.input != raw_key.input || k.file_revision != raw_key.file_revision)
+        });
+        if edition_changed {
+            self.scan.raw_cache.retain(|(k, _)| {
+                k.generation == generation
+                    && k.input == raw_key.input
+                    && k.file_revision == raw_key.file_revision
+            });
+            self.scan
+                .preview_cache
+                .retain(|k| k.generation != generation);
+        }
+        // Originals and finished previews each get half of what this host may spend on page tiles
+        // in main memory.
+        let limit = self.ledger.policy().cpu_bytes / 2;
+        self.scan
+            .cache_original(raw_key, raw, turned, rotation, limit);
+    }
+
+    /// Holds a sharp whole-page original for its complete raw identity while waiting for the
+    /// engine's preview, keeping a same-page-box picture on screen until a resampled raw arrives
+    /// and releasing immediately whenever the page box, rotation, or file edition changes.
     pub(super) fn scan_sync_loading_original(&mut self, cx: &gpui::App) {
-        let Some((page, generation, turn)) = self.scan_loading_key(cx) else {
+        let Some(key) = self.scan_loading_key(cx) else {
             let _ = self.scan_clear_loading_original();
             return;
         };
@@ -827,44 +1018,126 @@ impl Viewer {
             .preview_ui
             .loading_original
             .as_ref()
-            .is_some_and(|&(p, g, t, _)| (p, g, t) == (page, generation, turn))
+            .is_some_and(|held| held.key.matches_target(&key))
+        {
+            return;
+        }
+        if let Some(cached) = key
+            .edition
+            .as_ref()
+            .and_then(|ed| {
+                self.scan.raw_cache.get(&(
+                    ed.raw_key(key.page, key.alternate_view, key.high_dpi),
+                    key.turn,
+                ))
+            })
+            .filter(|i| self.scan_fits_sharp(i))
+        {
+            let _ = self.scan_clear_loading_original();
+            self.scan.preview_ui.loading_original = Some(LoadingOriginal { key, image: cached });
+            return;
+        }
+        if self
+            .scan
+            .preview_ui
+            .loading_original
+            .as_ref()
+            .is_some_and(|held| held.key.same_page_box(&key))
         {
             return;
         }
         let _ = self.scan_clear_loading_original();
-        if let Some(img) = self
-            .scan_loading_original(turn, cx)
-            .filter(|i| self.scan_fits_sharp(i))
+        if !key.alternate_view
+            && let Some(img) = self
+                .scan_loading_original(key.turn, cx)
+                .filter(|i| self.scan_fits_sharp(i))
         {
-            self.scan.preview_ui.loading_original = Some((page, generation, turn, img));
+            self.scan.preview_ui.loading_original = Some(LoadingOriginal { key, image: img });
         }
     }
 
-    /// Installs the engine's raw original when it finishes ahead of `preview_cleaned`.
-    pub(super) fn scan_land_loading_original(
+    /// Caches a completed early raw original under its real `RawKey` even when the cleaned stage
+    /// was superseded (so long as its source edition remains valid), and displays it only when its
+    /// complete raw identity still matches the current loading target.
+    pub(super) fn scan_land_raw_original(
         &mut self,
-        key: (u32, u64, u16),
-        image: Arc<RenderImage>,
+        raw_key: RawKey,
+        raw: Option<Arc<RenderImage>>,
+        turned: Arc<RenderImage>,
+        turn: u16,
         cx: &mut Context<Self>,
     ) {
-        if self.scan_loading_key(cx) != Some(key)
-            || (self.scan.preview_ui.loading_original.is_some() && !self.scan_fits_sharp(&image))
+        if !self.scan.open
+            || self.shared().map(|s| s.read(cx).generation) != Some(raw_key.generation)
+            || !self.scan_raw_edition_current(&raw_key)
         {
             return;
         }
+        let turn = turn % 360;
+        let incoming = LoadingKey {
+            page: raw_key.page,
+            generation: raw_key.generation,
+            edition: Some(RawEdition::from_raw_key(&raw_key)),
+            turn,
+            alternate_view: raw_key.alternate_view,
+            high_dpi: raw_key.high_dpi,
+        };
+        self.scan_store_raw(raw_key, raw, &turned, turn);
+        let Some(target) = self.scan_loading_key(cx) else {
+            return;
+        };
+        if !incoming.matches_target(&target) {
+            return;
+        }
+        if self
+            .scan
+            .preview_ui
+            .loading_original
+            .as_ref()
+            .is_some_and(|held| held.key == incoming && Arc::ptr_eq(&held.image, &turned))
+        {
+            return;
+        }
+        if !self.scan_fits_sharp(&turned) {
+            return;
+        }
         let _ = self.scan_clear_loading_original();
-        self.scan.preview_ui.loading_original = Some((key.0, key.1, key.2, image));
+        self.scan.preview_ui.loading_original = Some(LoadingOriginal {
+            key: incoming,
+            image: turned,
+        });
         cx.notify();
     }
 
     /// Borrows an already-rendered full-page reader tile for the opened page (never a small
-    /// rail thumbnail) so frame 0 shows the real Original immediately with no blur.
+    /// rail thumbnail, and never a CropBox tile when detection selected MediaBox or the file
+    /// edition changed) so frame 0 shows the real Original immediately with no blur.
     fn scan_loading_original(&self, turn: u16, cx: &gpui::App) -> Option<Arc<RenderImage>> {
-        let shared_gen = self.shared()?.read(cx).generation;
+        let shared = self.shared()?.read(cx);
+        let shared_gen = shared.generation;
         if self.shown_generation() != shared_gen {
             return None;
         }
         let doc = self.document.as_ref()?;
+        if self
+            .scan
+            .preview_ui
+            .latest_raw_edition
+            .as_ref()
+            .filter(|ed| ed.generation == shared_gen)
+            .and_then(|ed| ed.file_revision.as_deref())
+            .is_some_and(|rev| !doc.revision.is_empty() && doc.revision.as_ref() != rev)
+        {
+            return None;
+        }
+        if shared
+            .scan
+            .current(shared_gen)
+            .and_then(|records| records.page(self.scan.page))
+            .is_some_and(|record| record.alternate_view)
+        {
+            return None;
+        }
         let page = self.scan.page;
         let rotation = doc
             .pages
@@ -1291,10 +1564,9 @@ impl Viewer {
         let delay = (self.scan_current_preview(cx).is_some()
             || shared_map.read(cx).edits.is_none())
         .then_some(SETTLE);
-        let early_page = self.scan.page;
-        let early_turn = options.page(early_page).rotation_degrees % 360;
-        let (raw_tx, raw_rx) = futures::channel::oneshot::channel::<Arc<RenderImage>>();
-        self.scan.preview.load_staged(
+        let early_turn = options.page(self.scan.page).rotation_degrees % 360;
+        let (raw_tx, raw_rx) = futures::channel::oneshot::channel::<EarlyRaw>();
+        let started = self.scan.preview.load_staged(
             kept_key,
             delay,
             Some(Box::new(move || cancel_stop.stop())),
@@ -1314,6 +1586,7 @@ impl Viewer {
                 let page = key.page;
                 let raw_key =
                     raw_cache_key(&basis, &options_prepare, records_prepare.as_deref(), page);
+                viewer.scan_note_raw_edition(&raw_key);
                 let (cached_raw, cached_turned) = viewer.scan.raw_candidates(&raw_key);
                 crate::ui::kept::Stage::Read((
                     basis,
@@ -1347,7 +1620,12 @@ impl Viewer {
                     if let Some(early) =
                         resolve_turned_original(&cached_turned, raw.as_ref(), early_turn)
                     {
-                        let _ = raw_tx.send(early);
+                        let _ = raw_tx.send(EarlyRaw {
+                            raw_key: raw_key.clone(),
+                            raw: raw.clone(),
+                            turned: early,
+                            turn: early_turn,
+                        });
                     }
                     let cleaned = job::preview_cleaned(&supervisor, owner, &request, &run)?;
                     let rotation = cleaned.page_metadata["rotationDegrees"]
@@ -1375,29 +1653,8 @@ impl Viewer {
                 match rendered {
                     Ok((raw, turned, rotation, cleaned)) => {
                         let _ = viewer.scan_clear_loading_original();
-                        let edition_changed =
-                            viewer.scan.raw_cache.entries.iter().any(|((k, _), ..)| {
-                                k.generation == generation
-                                    && (k.input != raw_key.input
-                                        || k.file_revision != raw_key.file_revision)
-                            });
-                        if edition_changed {
-                            viewer.scan.raw_cache.retain(|(k, _)| {
-                                k.generation == generation
-                                    && k.input == raw_key.input
-                                    && k.file_revision == raw_key.file_revision
-                            });
-                            viewer
-                                .scan
-                                .preview_cache
-                                .retain(|k| k.generation != generation);
-                        }
-                        // Originals and finished previews each get half of what
-                        // this host may spend on page tiles in main memory.
+                        viewer.scan_store_raw(raw_key, raw, &turned, rotation);
                         let limit = viewer.ledger.policy().cpu_bytes / 2;
-                        viewer
-                            .scan
-                            .cache_original(raw_key, raw, &turned, rotation, limit);
                         if let Some(size_review) = cleaned.matched_size_review {
                             shared_map.update(cx, |document, cx| {
                                 if document.scan.record_matched_size_review(
@@ -1454,18 +1711,22 @@ impl Viewer {
                 }
             },
         );
-        cx.spawn(async move |viewer, cx| {
-            if let Ok(image) = raw_rx.await {
-                let _ = viewer.update(cx, |viewer, cx| {
-                    viewer.scan_land_loading_original(
-                        (early_page, generation, early_turn),
-                        image,
-                        cx,
-                    );
-                });
-            }
-        })
-        .detach();
+        if started {
+            cx.spawn(async move |viewer, cx| {
+                if let Ok(early) = raw_rx.await {
+                    let _ = viewer.update(cx, |viewer, cx| {
+                        viewer.scan_land_raw_original(
+                            early.raw_key,
+                            early.raw,
+                            early.turned,
+                            early.turn,
+                            cx,
+                        );
+                    });
+                }
+            })
+            .detach();
+        }
     }
 
     /// Requests sharper detail tiles over the retained base preview whenever the screen displays
@@ -3231,14 +3492,8 @@ impl Viewer {
                 )
                 .into_any_element()
         } else {
-            // Hold a sharp stand-in (or paint clean paper only if none is sharp for the
-            // painted target) until the engine's own original or cleaned preview arrives.
-            let stand_in = self
-                .scan
-                .preview_ui
-                .loading_original
-                .as_ref()
-                .map(|(.., img)| img.clone());
+            // Hold a sharp stand-in (or paint clean paper only if none is sharp for its own
+            // painted geometry) until the engine's own original or cleaned preview arrives.
             let (paper_w, paper_h) = self.scan_loading_paper_size(own.rotation_degrees);
             let original_label = fill(
                 strings.text("scanCleanup.preview.originalAlt"),
@@ -3278,37 +3533,85 @@ impl Viewer {
                                 .child(
                                     canvas(
                                         move |bounds, window, cx| {
-                                            let unzoomed = fit(bounds, paper_w, paper_h);
-                                            let fitted = zoomed_bounds(unzoomed, zoom, pan);
                                             let scale_factor = window.scale_factor();
-                                            let paint_image = stand_in.clone().filter(|img| {
-                                                image_is_sharp_for(img, fitted, scale_factor)
-                                            });
-                                            let fit_h =
-                                                paint_image.as_ref().map_or(paper_h, |img| {
-                                                    img.size(0).height.0.max(1) as f32
-                                                });
                                             entity_orig.update(cx, |viewer, cx| {
+                                                let held = viewer
+                                                    .scan
+                                                    .preview_ui
+                                                    .loading_original
+                                                    .as_ref()
+                                                    .map(|held| {
+                                                        let sz = held.image.size(0);
+                                                        let (w, h) = (
+                                                            sz.width.0.max(1) as f32,
+                                                            sz.height.0.max(1) as f32,
+                                                        );
+                                                        let unzoomed = fit(bounds, w, h);
+                                                        let fitted =
+                                                            zoomed_bounds(unzoomed, zoom, pan);
+                                                        let sharp = image_is_sharp_for(
+                                                            &held.image,
+                                                            fitted,
+                                                            scale_factor,
+                                                        );
+                                                        (unzoomed, fitted, h, sharp)
+                                                    });
+                                                let (unzoomed, fitted, fit_h, paint_image) =
+                                                    match held {
+                                                        Some((unzoomed, fitted, h, true)) => {
+                                                            let img = viewer
+                                                                .scan
+                                                                .preview_ui
+                                                                .loading_original
+                                                                .as_ref()
+                                                                .map(|held| held.image.clone());
+                                                            (unzoomed, fitted, h, img)
+                                                        }
+                                                        Some((unzoomed, fitted, h, false))
+                                                            if !is_fit_zoom(zoom) =>
+                                                        {
+                                                            (unzoomed, fitted, h, None)
+                                                        }
+                                                        _ => {
+                                                            if is_fit_zoom(zoom) {
+                                                                let _ = viewer
+                                                                    .scan_clear_loading_original();
+                                                            }
+                                                            let unzoomed =
+                                                                fit(bounds, paper_w, paper_h);
+                                                            let fitted =
+                                                                zoomed_bounds(unzoomed, zoom, pan);
+                                                            (unzoomed, fitted, paper_h, None)
+                                                        }
+                                                    };
                                                 viewer
                                                     .scan_measure_fit(bounds, unzoomed, fit_h, cx);
                                                 viewer.scan.preview_ui.stage_scale_factor =
                                                     scale_factor;
-                                                if paint_image.is_none() && is_fit_zoom(zoom) {
-                                                    let _ = viewer.scan_clear_loading_original();
-                                                }
                                                 viewer.scan.image = Some(fitted);
                                                 viewer.scan.output_bounds.clear();
                                                 #[cfg(test)]
                                                 {
                                                     viewer.scan.preview_ui.last_painted_loading =
-                                                        Some((
+                                                        Some(PaintedLoading {
                                                             fitted,
                                                             scale_factor,
-                                                            paint_image.clone(),
-                                                        ));
+                                                            image: paint_image.as_ref().map(
+                                                                |img| {
+                                                                    let sz = img.size(0);
+                                                                    (
+                                                                        (
+                                                                            sz.width.0 as u32,
+                                                                            sz.height.0 as u32,
+                                                                        ),
+                                                                        Arc::as_ptr(img) as usize,
+                                                                    )
+                                                                },
+                                                            ),
+                                                        });
                                                 }
-                                            });
-                                            (fitted, paint_image)
+                                                (fitted, paint_image)
+                                            })
                                         },
                                         move |_, (fitted, image), window, _| {
                                             paint_paper(window, fitted, zoom);
@@ -3516,27 +3819,25 @@ mod loading_original_tests {
         img
     }
 
-    fn assert_last_frame_not_stretched(viewer: &Viewer, label: &str) -> Option<Arc<RenderImage>> {
-        let (fitted, scale_factor, painted) = viewer
+    fn assert_last_frame_not_stretched(viewer: &Viewer, label: &str) -> Option<usize> {
+        let PaintedLoading {
+            fitted,
+            scale_factor,
+            image: painted,
+        } = viewer
             .scan
             .preview_ui
             .last_painted_loading
-            .clone()
             .unwrap_or_else(|| panic!("{label}: expected loading canvas to paint"));
-        if let Some(ref img) = painted {
-            let sz = img.size(0);
+        if let Some(((w, h), _)) = painted {
             let dst_w = f32::from(fitted.size.width) * scale_factor;
             let dst_h = f32::from(fitted.size.height) * scale_factor;
             assert!(
-                (sz.width.0 as f32) * 1.001 >= dst_w && (sz.height.0 as f32) * 1.001 >= dst_h,
-                "{label}: stretched small image {}x{} into {:.1}x{:.1} device px",
-                sz.width.0,
-                sz.height.0,
-                dst_w,
-                dst_h
+                (w as f32) * 1.001 >= dst_w && (h as f32) * 1.001 >= dst_h,
+                "{label}: stretched small image {w}x{h} into {dst_w:.1}x{dst_h:.1} device px",
             );
         }
-        painted
+        painted.map(|(_, ptr)| ptr)
     }
 
     #[gpui::test]
@@ -3564,7 +3865,7 @@ mod loading_original_tests {
             let viewer = view.read(cx);
             let painted = assert_last_frame_not_stretched(viewer, "frame 0")
                 .expect("frame 0 should paint the sharp reader stand-in");
-            assert!(Arc::ptr_eq(&painted, &sharp));
+            assert_eq!(painted, Arc::as_ptr(&sharp) as usize);
             assert!(viewer.holds_picture(&sharp));
         });
 
@@ -3590,7 +3891,7 @@ mod loading_original_tests {
                 let viewer = view.read(cx);
                 let painted = assert_last_frame_not_stretched(viewer, &format!("frame {frame}"))
                     .expect("subsequent frames must keep painting the held sharp original");
-                assert!(Arc::ptr_eq(&painted, &sharp));
+                assert_eq!(painted, Arc::as_ptr(&sharp) as usize);
             });
         }
 
@@ -3715,7 +4016,7 @@ mod loading_original_tests {
             let viewer = view.read(cx);
             let painted = assert_last_frame_not_stretched(viewer, "page 1 sharp")
                 .expect("page 1 should paint sharp stand-in");
-            assert!(Arc::ptr_eq(&painted, &sharp_p1));
+            assert_eq!(painted, Arc::as_ptr(&sharp_p1) as usize);
             assert!(viewer.holds_picture(&sharp_p1));
         });
 
@@ -3760,7 +4061,7 @@ mod loading_original_tests {
         cx.read(|cx| {
             let painted = assert_last_frame_not_stretched(view.read(cx), "fit sharp")
                 .expect("sharp reader tile paints at Fit");
-            assert!(Arc::ptr_eq(&painted, &sharp));
+            assert_eq!(painted, Arc::as_ptr(&sharp) as usize);
         });
 
         // Zoom in far past 1400x1800 device pixels: must paint clean paper rather than stretch.
@@ -3785,7 +4086,21 @@ mod loading_original_tests {
             view.update(cx, |viewer, cx| {
                 viewer.scan.zoom = PREVIEW_ZOOM_FIT;
                 let generation = viewer.shared().unwrap().read(cx).generation;
-                viewer.scan_land_loading_original((1, generation, 0), engine_raw.clone(), cx);
+                let raw_key = RawKey {
+                    generation,
+                    input: dir.join("sample.pdf"),
+                    file_revision: Some("rev-1".into()),
+                    page: 1,
+                    alternate_view: false,
+                    high_dpi: true,
+                };
+                viewer.scan_land_raw_original(
+                    raw_key,
+                    Some(engine_raw.clone()),
+                    engine_raw.clone(),
+                    0,
+                    cx,
+                );
             });
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -3793,9 +4108,990 @@ mod loading_original_tests {
             let viewer = view.read(cx);
             let painted = assert_last_frame_not_stretched(viewer, "early engine raw")
                 .expect("early engine raw should paint at Fit");
-            assert!(Arc::ptr_eq(&painted, &engine_raw));
+            assert_eq!(painted, Arc::as_ptr(&engine_raw) as usize);
             assert!(viewer.holds_picture(&engine_raw));
             assert!(!viewer.holds_picture(&sharp));
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn test_raw_key(
+        dir: &std::path::Path,
+        generation: u64,
+        rev: &str,
+        page: u32,
+        alternate_view: bool,
+        high_dpi: bool,
+    ) -> RawKey {
+        RawKey {
+            generation,
+            input: dir.join("sample.pdf"),
+            file_revision: Some(rev.into()),
+            page,
+            alternate_view,
+            high_dpi,
+        }
+    }
+
+    fn settle_page1_detection(
+        viewer: &mut Viewer,
+        dir: &std::path::Path,
+        rev: &str,
+        layout: job::Layout,
+        recommended: Option<OutputMode>,
+        alternate_view: bool,
+        cx: &mut Context<Viewer>,
+    ) -> Arc<job::Records> {
+        let shared = viewer.shared().unwrap().clone();
+        let records = shared.update(cx, |doc, cx| {
+            let basis = job::Basis {
+                input: dir.join("sample.pdf"),
+                generation: doc.generation,
+                file_revision: Some(rev.into()),
+                copy_of: None,
+            };
+            let detection = doc.scan.options.detection_signature();
+            let serial = doc.scan.begin(basis.clone(), 1).serial;
+            assert!(doc.scan.settle(
+                serial,
+                Ok(job::Records::for_test(
+                    dir,
+                    basis,
+                    detection,
+                    vec![job::PageRecord {
+                        page: 1,
+                        layout,
+                        confidence: 0.96,
+                        recommended,
+                        reason: None,
+                        rotation: 0,
+                        content: Default::default(),
+                        cut: (layout == job::Layout::Spread).then_some(0.5),
+                        conflict: false,
+                        cohort_conflict: None,
+                        decision_basis: None,
+                        text_axis_sideways: false,
+                        suggested_keep_half: None,
+                        alternate_view,
+                    }],
+                ))
+            ));
+            let settled = doc.scan.current(doc.generation).unwrap().clone();
+            cx.notify();
+            settled
+        });
+        cx.notify();
+        records
+    }
+
+    #[gpui::test]
+    fn cold_open_caches_early_raw_within_limit_and_rejects_stale_edition(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-cold-open-raw-cache", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+
+        let generation = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.shared().unwrap().read(cx).generation
+            })
+        });
+
+        // Cold open with no reader tile paints clean paper.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let painted = assert_last_frame_not_stretched(view.read(cx), "cold open paper");
+            assert!(painted.is_none());
+        });
+
+        // Early raw lands before cleaned finishes: cached under its real RawKey and shown sharp.
+        let raw_key = test_raw_key(&dir, generation, "rev-1", 1, false, true);
+        let early_raw = image_of(image::RgbaImage::new(1600, 2000), 0);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_note_raw_edition(&raw_key);
+                viewer.scan_land_raw_original(
+                    raw_key.clone(),
+                    Some(early_raw.clone()),
+                    early_raw.clone(),
+                    0,
+                    cx,
+                );
+                let (cached, _) = viewer.scan.raw_candidates(&raw_key);
+                assert!(
+                    cached
+                        .as_ref()
+                        .is_some_and(|img| Arc::ptr_eq(img, &early_raw)),
+                    "early raw must be cached independently before preview_cleaned finishes"
+                );
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let painted = assert_last_frame_not_stretched(view.read(cx), "cold open early raw")
+                .expect("early raw should paint sharp on cold open");
+            assert_eq!(painted, Arc::as_ptr(&early_raw) as usize);
+        });
+
+        // Advancing file_revision rejects a late early raw from rev-1 for both cache and display.
+        let newer_key = test_raw_key(&dir, generation, "rev-2", 1, false, true);
+        let stale_raw = image_of(image::RgbaImage::new(1600, 2000), 0);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_note_raw_edition(&newer_key);
+                assert!(viewer.scan.preview_ui.loading_original.is_none());
+                viewer.scan_land_raw_original(
+                    raw_key.clone(),
+                    Some(stale_raw.clone()),
+                    stale_raw.clone(),
+                    0,
+                    cx,
+                );
+                assert!(
+                    viewer.scan.preview_ui.loading_original.is_none(),
+                    "stale file_revision raw must not be displayed"
+                );
+                assert!(
+                    !viewer
+                        .scan
+                        .raw_cache
+                        .entries
+                        .iter()
+                        .any(|(_, img, _)| Arc::ptr_eq(img, &stale_raw)),
+                    "stale file_revision raw must not enter raw_cache"
+                );
+            });
+        });
+
+        // Byte ceiling (cpu_bytes / 2) is enforced as additional early raw pages land.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let limit = viewer.ledger.policy().cpu_bytes / 2;
+                let single_bytes = image_bytes(&early_raw);
+                let count = ((limit / single_bytes).min(24) + 2) as u32;
+                for page in 1..=count {
+                    let key = test_raw_key(&dir, generation, "rev-2", page, false, true);
+                    let img = image_of(image::RgbaImage::new(1600, 2000), 0);
+                    viewer.scan_land_raw_original(key, Some(img.clone()), img, 0, cx);
+                }
+                let held_bytes: u64 = viewer
+                    .scan
+                    .raw_cache
+                    .entries
+                    .iter()
+                    .map(|(.., bytes)| *bytes)
+                    .sum();
+                assert!(
+                    held_bytes <= limit.max(single_bytes),
+                    "raw_cache held {held_bytes} bytes above limit {limit}"
+                );
+            });
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn detection_replacing_cropbox_clears_and_rejects_old_raw_and_paints_mediabox_geometry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-detection-mediabox", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+
+        // Open on a portrait CropBox page with a sharp portrait reader tile (1200x1600).
+        let (generation, crop_tile) = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let crop_tile = seed_whole_page_tile(viewer, 1, 1200, 1600, false, 30);
+                viewer.toggle_scan(window, cx);
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                (generation, crop_tile)
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let painted = assert_last_frame_not_stretched(viewer, "pre-detection CropBox")
+                .expect("pre-detection frame should paint CropBox reader tile");
+            assert_eq!(painted, Arc::as_ptr(&crop_tile) as usize);
+            let fitted = viewer.scan.preview_ui.last_painted_loading.unwrap().fitted;
+            assert!(
+                fitted.size.width < fitted.size.height,
+                "CropBox tile should paint with portrait aspect"
+            );
+        });
+
+        // Detection arrives and discovers the real spread in MediaBox (`alternate_view: true`).
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let _ = settle_page1_detection(
+                    viewer,
+                    &dir,
+                    "rev-1",
+                    job::Layout::Spread,
+                    Some(OutputMode::Bw),
+                    true,
+                    cx,
+                );
+            });
+        });
+
+        // Next draw must clear the old CropBox hold and NEVER re-borrow the CropBox reader tile.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(
+                !viewer.holds_picture(&crop_tile),
+                "detection with alternate_view must release the old CropBox stand-in"
+            );
+            let painted = assert_last_frame_not_stretched(viewer, "after alternate_view detection");
+            assert!(
+                painted.is_none(),
+                "must not re-borrow a CropBox reader tile when detection chose MediaBox"
+            );
+        });
+
+        // A late pre-detection early raw (alternate_view: false, CropBox) is cached under its own
+        // key but MUST NOT be shown on screen.
+        let old_raw_key = test_raw_key(&dir, generation, "rev-1", 1, false, true);
+        let late_crop_raw = image_of(image::RgbaImage::new(1200, 1600), 0);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_land_raw_original(
+                    old_raw_key.clone(),
+                    Some(late_crop_raw.clone()),
+                    late_crop_raw.clone(),
+                    0,
+                    cx,
+                );
+                assert!(
+                    viewer.scan.preview_ui.loading_original.is_none(),
+                    "late pre-detection CropBox early raw must never be shown after MediaBox detection"
+                );
+                assert!(
+                    viewer.scan.raw_candidates(&old_raw_key).0.is_some(),
+                    "late valid-edition raw may still stay cached under its real RawKey"
+                );
+            });
+        });
+
+        // The MediaBox early raw (landscape 2400x1600, alternate_view: true) IS accepted and
+        // painted with its OWN 3:2 landscape geometry rather than the reader's portrait CropBox.
+        let media_raw_key = test_raw_key(&dir, generation, "rev-1", 1, true, true);
+        let media_raw = image_of(image::RgbaImage::new(2400, 1600), 0);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_land_raw_original(
+                    media_raw_key,
+                    Some(media_raw.clone()),
+                    media_raw.clone(),
+                    0,
+                    cx,
+                );
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let painted = assert_last_frame_not_stretched(viewer, "MediaBox early raw")
+                .expect("MediaBox early raw should paint sharp");
+            assert_eq!(painted, Arc::as_ptr(&media_raw) as usize);
+            let fitted = viewer.scan.preview_ui.last_painted_loading.unwrap().fitted;
+            let ratio = f32::from(fitted.size.width) / f32::from(fitted.size.height);
+            assert!(
+                (ratio - 1.5).abs() < 0.02,
+                "MediaBox spread must paint at its own 3:2 aspect, got {ratio:.3}"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn margins_changed_twice_during_slow_clean_reuses_cached_early_raw(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-margins-twice-raw-reuse", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+
+        let (generation, basis) = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                let basis = job::Basis {
+                    input: dir.join("sample.pdf"),
+                    generation,
+                    file_revision: Some("rev-1".into()),
+                    copy_of: None,
+                };
+                (generation, basis)
+            })
+        });
+
+        // Request #1 finishes preview_raw (with rotation 90°) while preview_cleaned is still slow.
+        let unturned_raw = image_of(image::RgbaImage::new(1600, 2000), 0);
+        let turned_90 = turned_image(&unturned_raw, 90);
+        let raw_key = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.shared().unwrap().update(cx, |doc, _| {
+                    doc.scan.options.edit_page(1, |p| p.rotation_degrees = 90);
+                });
+                let options = viewer.scan_options(cx);
+                let raw_key = raw_cache_key(&basis, &options, None, 1);
+                viewer.scan_note_raw_edition(&raw_key);
+                viewer.scan_land_raw_original(
+                    raw_key.clone(),
+                    Some(unturned_raw.clone()),
+                    turned_90.clone(),
+                    90,
+                    cx,
+                );
+                raw_key
+            })
+        });
+
+        // Change margins twice while no cleaned preview has landed yet (simulating slow cleaning
+        // superseded twice): both subsequent requests compute the same RawKey and hit raw_cache
+        // without re-running preview_raw, while the sharp original stays held.
+        for margin_mm in [12.0_f64, 20.0_f64] {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.shared().unwrap().update(cx, |doc, cx| {
+                        doc.scan.options.margins_mm.left_mm = margin_mm;
+                        cx.notify();
+                    });
+                    viewer.scan_refresh_preview(cx);
+                    viewer.scan_sync_loading_original(cx);
+                    let options = viewer.scan_options(cx);
+                    let next_key = raw_cache_key(&basis, &options, None, 1);
+                    assert_eq!(next_key, raw_key);
+                    let (cached_raw, cached_turned) = viewer.scan.raw_candidates(&next_key);
+                    assert!(
+                        cached_raw
+                            .as_ref()
+                            .is_some_and(|img| Arc::ptr_eq(img, &unturned_raw)),
+                        "margin change ({margin_mm}mm) must hit cached unturned raw"
+                    );
+                    assert!(
+                        cached_turned
+                            .iter()
+                            .any(|(deg, img)| *deg == 90 && Arc::ptr_eq(img, &turned_90)),
+                        "margin change ({margin_mm}mm) must hit cached turned raw"
+                    );
+                    assert!(
+                        viewer.scan.holds_loading_original(&turned_90),
+                        "margin change ({margin_mm}mm) must keep the held loading original"
+                    );
+                });
+            });
+        }
+
+        // Cleaned never landed during those edits, yet generation's raw_cache remained intact.
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.scan_current_preview(cx).is_none());
+            assert!(
+                viewer
+                    .scan
+                    .raw_cache
+                    .entries
+                    .iter()
+                    .any(|((k, deg), ..)| k.generation == generation && *deg == 0)
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn resize_retires_unowned_held_original_texture_via_drop_image(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-resize-retire-texture", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+
+        // Seed a 1600x2000 reader tile (sharp at 1280x800 @ 2x), open Scan Cleanup, then evict it
+        // from doc.tiles while held by loading_original so loading_original is its sole Arc owner.
+        let (tile_ptr, tile_weak) = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let tile = seed_whole_page_tile(viewer, 1, 1600, 2000, false, 40);
+                let ptr = Arc::as_ptr(&tile) as usize;
+                let weak = Arc::downgrade(&tile);
+                viewer.toggle_scan(window, cx);
+                (ptr, weak)
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let painted = assert_last_frame_not_stretched(viewer, "frame 0 sharp")
+                .expect("1600x2000 tile must paint sharp at 1280x800 @ 2x");
+            assert_eq!(painted, tile_ptr);
+            assert!(viewer.scan.preview_ui.loading_original.is_some());
+        });
+
+        // Fully evict reader tiles from doc.tiles (including draining slots): holds_picture
+        // suppresses dropping `tile` during eviction, leaving loading_original as its sole owner.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let mut evicted = viewer
+                    .document
+                    .as_mut()
+                    .unwrap()
+                    .tiles
+                    .discard_settled(&mut viewer.ledger);
+                for _ in 0..3 {
+                    evicted.extend(
+                        viewer
+                            .document
+                            .as_mut()
+                            .unwrap()
+                            .tiles
+                            .frame_painted(&mut viewer.ledger),
+                    );
+                }
+                viewer.document.as_mut().unwrap().dropped_stand_ins = evicted;
+                let dropped = viewer.retire_painted_tiles(&[], cx);
+                assert!(
+                    !dropped
+                        .iter()
+                        .any(|img| Arc::as_ptr(img) as usize == tile_ptr),
+                    "eviction must keep held loading original in the atlas while still shown"
+                );
+                viewer.scan.preview_ui.dropped_loading_ptrs.clear();
+            });
+        });
+        cx.read(|cx| {
+            assert!(view.read(cx).scan.preview_ui.loading_original.is_some());
+        });
+        assert_eq!(
+            tile_weak.strong_count(),
+            1,
+            "loading_original should be the sole owner after reader tile eviction"
+        );
+
+        // Resize window larger so 1600x2000 is too small at Fit @ 2x: prepaint must clear
+        // loading_original with no extra closure Arc clone, queueing it into retired_stand_ins and
+        // draining it to window.drop_image on the very same frame.
+        cx.simulate_resize(size(px(2400.), px(1800.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let painted = assert_last_frame_not_stretched(viewer, "after enlarge resize");
+            assert!(
+                painted.is_none(),
+                "resized stage larger than held pixels must paint clean paper"
+            );
+            assert!(
+                viewer.scan.preview_ui.loading_original.is_none(),
+                "loading_original must be cleared when too small at Fit"
+            );
+            assert!(
+                viewer.retired_stand_ins.is_empty(),
+                "retired_stand_ins must be drained to window.drop_image on the same frame"
+            );
+            assert!(
+                viewer
+                    .scan
+                    .preview_ui
+                    .dropped_loading_ptrs
+                    .contains(&tile_ptr),
+                "evicted held stand-in must be queued and passed to window.drop_image on resize"
+            );
+            assert_eq!(
+                tile_weak.strong_count(),
+                0,
+                "retired stand-in must have no remaining strong references"
+            );
+        });
+
+        // Also verify high-density (1x -> 2x) display scale change retires an evicted held tile.
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.simulate_scale_factor_change(1.0);
+        let (hidpi_ptr, hidpi_weak) = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.close_scan(window, cx);
+                let tile = seed_whole_page_tile(viewer, 1, 900, 1100, false, 41);
+                let ptr = Arc::as_ptr(&tile) as usize;
+                let weak = Arc::downgrade(&tile);
+                viewer.toggle_scan(window, cx);
+                (ptr, weak)
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let painted = assert_last_frame_not_stretched(view.read(cx), "1x sharp")
+                .expect("900x1100 tile must paint sharp at 1280x800 @ 1x");
+            assert_eq!(painted, hidpi_ptr);
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let mut evicted = viewer
+                    .document
+                    .as_mut()
+                    .unwrap()
+                    .tiles
+                    .discard_settled(&mut viewer.ledger);
+                for _ in 0..3 {
+                    evicted.extend(
+                        viewer
+                            .document
+                            .as_mut()
+                            .unwrap()
+                            .tiles
+                            .frame_painted(&mut viewer.ledger),
+                    );
+                }
+                viewer.document.as_mut().unwrap().dropped_stand_ins = evicted;
+                let _ = viewer.retire_painted_tiles(&[], cx);
+                viewer.scan.preview_ui.dropped_loading_ptrs.clear();
+            });
+        });
+        assert_eq!(hidpi_weak.strong_count(), 1);
+        cx.simulate_scale_factor_change(2.0);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(assert_last_frame_not_stretched(viewer, "after 2x scale change").is_none());
+            assert!(viewer.scan.preview_ui.loading_original.is_none());
+            assert!(viewer.retired_stand_ins.is_empty());
+            assert!(
+                viewer
+                    .scan
+                    .preview_ui
+                    .dropped_loading_ptrs
+                    .contains(&hidpi_ptr),
+                "high-density scale change must also retire evicted held stand-in via drop_image"
+            );
+            assert_eq!(hidpi_weak.strong_count(), 0);
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn detection_with_same_view_keeps_original_every_frame_and_hits_raw_cache(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-detection-same-view", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+
+        let (generation, basis) = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                let basis = job::Basis {
+                    input: dir.join("sample.pdf"),
+                    generation,
+                    file_revision: Some("rev-1".into()),
+                    copy_of: None,
+                };
+                (generation, basis)
+            })
+        });
+
+        // Pre-detection early raw lands (`alternate_view: false, high_dpi: true`).
+        let early_raw = image_of(image::RgbaImage::new(1600, 2000), 0);
+        let pre_key = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let options = viewer.scan_options(cx);
+                let pre_key = raw_cache_key(&basis, &options, None, 1);
+                assert!(!pre_key.alternate_view && pre_key.high_dpi);
+                viewer.scan_note_raw_edition(&pre_key);
+                viewer.scan_land_raw_original(
+                    pre_key.clone(),
+                    Some(early_raw.clone()),
+                    early_raw.clone(),
+                    0,
+                    cx,
+                );
+                pre_key
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let painted = assert_last_frame_not_stretched(view.read(cx), "before same-view detect")
+                .expect("early raw must paint sharp before detection");
+            assert_eq!(painted, Arc::as_ptr(&early_raw) as usize);
+        });
+
+        // Detection arrives with the SAME page view (`alternate_view: false`, `high_dpi: true`).
+        let post_key = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let records = settle_page1_detection(
+                    viewer,
+                    &dir,
+                    "rev-1",
+                    job::Layout::Single,
+                    Some(OutputMode::Bw),
+                    false,
+                    cx,
+                );
+                viewer.scan_sync_loading_original(cx);
+                assert!(
+                    viewer.scan.holds_loading_original(&early_raw),
+                    "same-view detection must keep the held original without dropping it"
+                );
+                let options = viewer.scan_options(cx);
+                let post_key = raw_cache_key(&basis, &options, Some(&records), 1);
+                assert_eq!(
+                    post_key, pre_key,
+                    "same-view detection must compute the exact same RawKey"
+                );
+                let (cached_raw, _) = viewer.scan.raw_candidates(&post_key);
+                assert!(
+                    cached_raw
+                        .as_ref()
+                        .is_some_and(|img| Arc::ptr_eq(img, &early_raw)),
+                    "same-view detection must hit raw_cache with no second raw drawing"
+                );
+                post_key
+            })
+        });
+        assert_eq!(post_key.generation, generation);
+
+        // Next frame still paints the exact same original with zero blank frames.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let painted = assert_last_frame_not_stretched(view.read(cx), "after same-view detect")
+                .expect("same-view detection must never flash a frame without the original");
+            assert_eq!(painted, Arc::as_ptr(&early_raw) as usize);
+        });
+
+        // Verify `raw_uses_high_dpi` matches `native/scan-job/src/policy.rs::effective` for
+        // per-page layout overrides and rotation replay mismatch.
+        let spread_color = job::PageRecord {
+            page: 1,
+            layout: job::Layout::Spread,
+            confidence: 0.95,
+            recommended: Some(OutputMode::Color),
+            reason: None,
+            rotation: 0,
+            content: Default::default(),
+            cut: Some(0.5),
+            conflict: false,
+            cohort_conflict: None,
+            decision_basis: None,
+            text_axis_sideways: false,
+            suggested_keep_half: None,
+            alternate_view: false,
+        };
+        let mut opts = Options::default();
+        assert!(raw_uses_high_dpi(&opts, 1, Some(&spread_color)));
+        // Rotating page 1 invalidates detection replay (`observedLayout`), so Auto falls back to
+        // `recommendedOutputMode = Color` (`high_dpi: false`).
+        opts.edit_page(1, |p| p.rotation_degrees = 90);
+        assert!(!raw_uses_high_dpi(&opts, 1, Some(&spread_color)));
+        // Explicit per-page `Spread` override forces per-leaf Auto (`high_dpi: true`).
+        opts.edit_page(1, |p| {
+            p.layout_override = crate::scan::settings::PageLayout::Spread;
+        });
+        assert!(raw_uses_high_dpi(&opts, 1, Some(&spread_color)));
+        // Explicit per-page `Single` override over document `ForceTwoPage` keeps `Color` low DPI
+        // when replay is inactive.
+        opts.layout_mode = crate::scan::settings::LayoutMode::ForceTwoPage;
+        opts.edit_page(1, |p| {
+            p.layout_override = crate::scan::settings::PageLayout::Single;
+        });
+        assert!(!raw_uses_high_dpi(&opts, 1, Some(&spread_color)));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn detection_with_same_box_sampling_change_keeps_old_sharp_until_new_raw_replaces(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-detection-sampling-change", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+
+        let (generation, basis) = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                let basis = job::Basis {
+                    input: dir.join("sample.pdf"),
+                    generation,
+                    file_revision: Some("rev-1".into()),
+                    copy_of: None,
+                };
+                (generation, basis)
+            })
+        });
+
+        let hi_raw = image_of(image::RgbaImage::new(1600, 2000), 0);
+        let hi_key = test_raw_key(&dir, generation, "rev-1", 1, false, true);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_note_raw_edition(&hi_key);
+                viewer.scan_land_raw_original(
+                    hi_key.clone(),
+                    Some(hi_raw.clone()),
+                    hi_raw.clone(),
+                    0,
+                    cx,
+                );
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let painted = assert_last_frame_not_stretched(view.read(cx), "hi-dpi initial")
+                .expect("hi-dpi raw must paint sharp");
+            assert_eq!(painted, Arc::as_ptr(&hi_raw) as usize);
+        });
+
+        // Detection keeps the SAME page box (`alternate_view: false`) but chooses Color
+        // (`high_dpi: false`). Old sharp original MUST stay on screen until the new raw arrives,
+        // while `raw_cache` misses for the new `high_dpi: false` key.
+        let lo_key = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let records = settle_page1_detection(
+                    viewer,
+                    &dir,
+                    "rev-1",
+                    job::Layout::Single,
+                    Some(OutputMode::Color),
+                    false,
+                    cx,
+                );
+                let options = viewer.scan_options(cx);
+                let lo_key = raw_cache_key(&basis, &options, Some(&records), 1);
+                assert!(!lo_key.alternate_view && !lo_key.high_dpi);
+                assert_ne!(lo_key, hi_key);
+                assert!(
+                    viewer.scan.raw_candidates(&lo_key).0.is_none(),
+                    "sampling change must miss the old high_dpi raw_cache entry"
+                );
+                lo_key
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let painted =
+                assert_last_frame_not_stretched(view.read(cx), "kept same-box while resampled")
+                    .expect("same-box sampling change must keep old sharp original until new raw");
+            assert_eq!(painted, Arc::as_ptr(&hi_raw) as usize);
+        });
+
+        // A late `high_dpi: true` raw must NOT replace the held picture now that target is low DPI.
+        let late_hi = image_of(image::RgbaImage::new(1600, 2000), 0);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_land_raw_original(
+                    hi_key.clone(),
+                    Some(late_hi.clone()),
+                    late_hi.clone(),
+                    0,
+                    cx,
+                );
+                assert!(viewer.scan.holds_loading_original(&hi_raw));
+                assert!(!viewer.scan.holds_loading_original(&late_hi));
+            });
+        });
+
+        // The new `high_dpi: false` raw arrives and cleanly replaces the old held original.
+        let lo_raw = image_of(image::RgbaImage::new(1500, 1875), 0);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_land_raw_original(
+                    lo_key.clone(),
+                    Some(lo_raw.clone()),
+                    lo_raw.clone(),
+                    0,
+                    cx,
+                );
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let painted = assert_last_frame_not_stretched(viewer, "replaced by lo-dpi raw")
+                .expect("new sampling raw must replace old hold");
+            assert_eq!(painted, Arc::as_ptr(&lo_raw) as usize);
+            assert!(viewer.holds_picture(&lo_raw));
+            assert!(!viewer.holds_picture(&hi_raw));
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn sequential_detection_results_keep_same_view_replace_changed_view_and_reuse_cached_view(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-sequential-detections", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+
+        let (generation, basis) = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let _crop_tile = seed_whole_page_tile(viewer, 1, 1200, 1600, false, 50);
+                viewer.toggle_scan(window, cx);
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                let basis = job::Basis {
+                    input: dir.join("sample.pdf"),
+                    generation,
+                    file_revision: Some("rev-1".into()),
+                    copy_of: None,
+                };
+                (generation, basis)
+            })
+        });
+
+        // Initial CropBox early raw lands (`alternate_view: false, high_dpi: true`).
+        let crop_raw = image_of(image::RgbaImage::new(1200, 1600), 0);
+        let crop_key = test_raw_key(&dir, generation, "rev-1", 1, false, true);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_note_raw_edition(&crop_key);
+                viewer.scan_land_raw_original(
+                    crop_key.clone(),
+                    Some(crop_raw.clone()),
+                    crop_raw.clone(),
+                    0,
+                    cx,
+                );
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            assert_eq!(
+                assert_last_frame_not_stretched(view.read(cx), "initial crop raw"),
+                Some(Arc::as_ptr(&crop_raw) as usize)
+            );
+        });
+
+        // Detection result #1: same view (`alternate_view: false, high_dpi: true`) -> kept on
+        // screen with zero blank frame and hits raw_cache.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let r1 = settle_page1_detection(
+                    viewer,
+                    &dir,
+                    "rev-1",
+                    job::Layout::Single,
+                    Some(OutputMode::Bw),
+                    false,
+                    cx,
+                );
+                let options = viewer.scan_options(cx);
+                let k1 = raw_cache_key(&basis, &options, Some(&r1), 1);
+                assert_eq!(k1, crop_key);
+                assert!(
+                    viewer
+                        .scan
+                        .raw_candidates(&k1)
+                        .0
+                        .as_ref()
+                        .is_some_and(|img| Arc::ptr_eq(img, &crop_raw))
+                );
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            assert_eq!(
+                assert_last_frame_not_stretched(view.read(cx), "result #1 same view"),
+                Some(Arc::as_ptr(&crop_raw) as usize),
+                "result #1 with same view must keep original on every frame"
+            );
+        });
+
+        // Detection result #2: changed page box (`alternate_view: true`) -> clears CropBox to
+        // paper immediately (never borrows reader CropBox tile), misses raw_cache, and accepts
+        // the MediaBox raw with 3:2 landscape geometry.
+        let media_key = cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let r2 = settle_page1_detection(
+                    viewer,
+                    &dir,
+                    "rev-1",
+                    job::Layout::Spread,
+                    Some(OutputMode::Bw),
+                    true,
+                    cx,
+                );
+                let options = viewer.scan_options(cx);
+                let k2 = raw_cache_key(&basis, &options, Some(&r2), 1);
+                assert!(k2.alternate_view && k2.high_dpi);
+                assert!(viewer.scan.raw_candidates(&k2).0.is_none());
+                k2
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            assert!(
+                assert_last_frame_not_stretched(view.read(cx), "result #2 mediabox paper")
+                    .is_none(),
+                "result #2 changing page box must clear old CropBox to clean paper"
+            );
+        });
+
+        let media_raw = image_of(image::RgbaImage::new(2400, 1600), 0);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_land_raw_original(
+                    media_key.clone(),
+                    Some(media_raw.clone()),
+                    media_raw.clone(),
+                    0,
+                    cx,
+                );
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(
+                assert_last_frame_not_stretched(viewer, "result #2 mediabox raw"),
+                Some(Arc::as_ptr(&media_raw) as usize)
+            );
+            let fitted = viewer.scan.preview_ui.last_painted_loading.unwrap().fitted;
+            assert!(fitted.size.width > fitted.size.height);
+        });
+
+        // Detection result #3: switches back to CropBox (`alternate_view: false, high_dpi: true`)
+        // -> clears MediaBox immediately and reuses the cached CropBox raw from raw_cache without
+        // redrawing it.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let r3 = settle_page1_detection(
+                    viewer,
+                    &dir,
+                    "rev-1",
+                    job::Layout::Single,
+                    Some(OutputMode::Bw),
+                    false,
+                    cx,
+                );
+                let options = viewer.scan_options(cx);
+                let k3 = raw_cache_key(&basis, &options, Some(&r3), 1);
+                assert_eq!(k3, crop_key);
+                assert!(
+                    viewer
+                        .scan
+                        .raw_candidates(&k3)
+                        .0
+                        .as_ref()
+                        .is_some_and(|img| Arc::ptr_eq(img, &crop_raw)),
+                    "result #3 returning to CropBox must hit the cached raw"
+                );
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(
+                assert_last_frame_not_stretched(viewer, "result #3 back to cropbox"),
+                Some(Arc::as_ptr(&crop_raw) as usize),
+                "result #3 returning to CropBox must drop MediaBox and show cached CropBox sharp"
+            );
+            let fitted = viewer.scan.preview_ui.last_painted_loading.unwrap().fitted;
+            assert!(fitted.size.width < fitted.size.height);
         });
 
         let _ = std::fs::remove_dir_all(dir);
