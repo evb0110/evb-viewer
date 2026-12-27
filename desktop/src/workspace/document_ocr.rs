@@ -208,6 +208,8 @@ impl SharedDocument {
         let mut edits = self.edits.clone()?;
         edits.review = self.review.snapshot();
         let basis = edits.ocr_basis().ok()?;
+        self.correction_seq += 1;
+        let attempt = self.correction_seq;
         self.correcting = true;
         cx.notify();
         let (revision, notes) = (self.revision.clone(), self.notes.clone());
@@ -216,7 +218,7 @@ impl SharedDocument {
             edits.correct_ocr(&basis, &revision, &page, &correction, &notes)
         })
         .cancellable();
-        self.correction = Some(cancel);
+        self.correction = Some((attempt, cancel));
         Some(cx.spawn(async move |this, cx| {
             let Some(committed) = committed.await else {
                 return Err("cancelled".into());
@@ -270,12 +272,16 @@ impl SharedDocument {
         }
     }
 
+    pub fn correction_attempt(&self) -> Option<u64> {
+        self.correction.map(|(attempt, _)| attempt)
+    }
+
     pub fn correction_queued(&self) -> bool {
-        self.correction.is_some_and(|c| c.is_queued())
+        self.correction.is_some_and(|(_, c)| c.is_queued())
     }
 
     pub fn cancel_correction(&mut self, cx: &mut Context<Self>) -> bool {
-        let cancelled = self.correction.is_some_and(|c| c.cancel());
+        let cancelled = self.correction.is_some_and(|(_, c)| c.cancel());
         if cancelled {
             self.correction = None;
             self.correcting = false;

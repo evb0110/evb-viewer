@@ -143,7 +143,7 @@ pub(super) struct Review {
     /// Transient toast routed to `Viewer::collect_toasts` (no inline layout shift).
     toast: Option<ReviewToast>,
     toast_seq: u64,
-    pub(super) applying: bool,
+    applying: Option<u64>,
     draft_popover: Option<Entity<ui::Popover>>,
     _draft_popover_obs: Option<Subscription>,
     direction_select: Option<Entity<ui::Select<Choice>>>,
@@ -167,7 +167,7 @@ impl Default for Review {
             active: None,
             toast: None,
             toast_seq: 0,
-            applying: false,
+            applying: None,
             draft_popover: None,
             _draft_popover_obs: None,
             direction_select: None,
@@ -429,8 +429,14 @@ impl Viewer {
         self.review.open
     }
 
-    pub(super) fn review_applying(&self) -> bool {
-        self.review.applying
+    pub(super) fn review_applying(&self, cx: &App) -> bool {
+        let Some(attempt) = self.review.applying else {
+            return false;
+        };
+        attempt == 0
+            || self
+                .shared()
+                .is_some_and(|s| s.read(cx).correction_attempt() == Some(attempt))
     }
 
     pub(crate) fn review_sash_id(&self) -> gpui::ElementId {
@@ -1040,7 +1046,7 @@ impl Viewer {
     }
 
     fn review_correction_pending(&self, cx: &App) -> bool {
-        self.review.applying
+        self.review_applying(cx)
             || self
                 .shared()
                 .is_some_and(|shared| shared.read(cx).correcting)
@@ -1135,7 +1141,7 @@ impl Viewer {
     pub(super) fn review_held(&self, cx: &App) -> bool {
         self.review.open
             && (crate::application::update::sealed(cx)
-                || self.review.applying
+                || self.review_applying(cx)
                 || self.review_view_stale(cx)
                 || self.tab_busy_active(cx))
     }
@@ -1374,18 +1380,21 @@ impl Viewer {
         cx.notify();
     }
 
-    fn begin_review_apply(&mut self, cx: &mut Context<Self>) {
-        self.review.applying = true;
+    fn begin_review_apply(&mut self, attempt: u64, cx: &mut Context<Self>) {
+        self.review.applying = Some(attempt);
         self.sync_review_read_only(cx);
     }
 
-    fn finish_review_apply(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
-        if matches!(&result, Err(r) if r == "cancelled")
-            && self.shared().is_some_and(|s| s.read(cx).correcting)
-        {
+    fn finish_review_apply(
+        &mut self,
+        attempt: u64,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.review.applying != Some(attempt) {
             return;
         }
-        self.review.applying = false;
+        self.review.applying = None;
         self.sync_review_read_only(cx);
         match result {
             Ok(()) => {
@@ -1422,16 +1431,17 @@ impl Viewer {
         let Some(correction) = correction else {
             return;
         };
-        let Some(task) = shared.update(cx, |document, cx| {
-            document.apply_correction((*page).clone(), correction, cx)
+        let Some((attempt, task)) = shared.update(cx, |document, cx| {
+            let task = document.apply_correction((*page).clone(), correction, cx)?;
+            Some((document.correction_attempt()?, task))
         }) else {
             return;
         };
-        self.begin_review_apply(cx);
+        self.begin_review_apply(attempt, cx);
         cx.spawn(async move |viewer, cx| {
             let result = task.await;
             let _ = viewer.update(cx, |viewer, cx| {
-                viewer.finish_review_apply(result, cx);
+                viewer.finish_review_apply(attempt, result, cx);
             });
         })
         .detach();
@@ -3802,8 +3812,8 @@ pub(super) mod tests {
 
         // Start Apply: fields become read-only and reject typing, IME, editing actions, and stray draft edits.
         view.update(cx, |viewer, cx| {
-            viewer.begin_review_apply(cx);
-            assert!(viewer.review.applying);
+            viewer.begin_review_apply(0, cx);
+            assert!(viewer.review.applying.is_some());
         });
         cx.run_until_parked();
 
@@ -3877,11 +3887,11 @@ pub(super) mod tests {
 
         // Apply error clears read-only, routes the failure toast, and re-enables editing.
         view.update(cx, |viewer, cx| {
-            viewer.finish_review_apply(Err("engine".into()), cx);
+            viewer.finish_review_apply(0, Err("engine".into()), cx);
         });
         cx.run_until_parked();
         view.read_with(cx, |viewer, cx| {
-            assert!(!viewer.review.applying);
+            assert!(viewer.review.applying.is_none());
             assert!(!field.read(cx).is_read_only());
             let toast = viewer
                 .review
@@ -3913,12 +3923,12 @@ pub(super) mod tests {
 
         // Apply success also clears read-only and routes the applied toast intact.
         view.update(cx, |viewer, cx| {
-            viewer.begin_review_apply(cx);
-            viewer.finish_review_apply(Ok(()), cx);
+            viewer.begin_review_apply(0, cx);
+            viewer.finish_review_apply(0, Ok(()), cx);
         });
         cx.run_until_parked();
         view.read_with(cx, |viewer, cx| {
-            assert!(!viewer.review.applying);
+            assert!(viewer.review.applying.is_none());
             assert!(!field.read(cx).is_read_only());
             let toast = viewer
                 .review
@@ -4553,7 +4563,7 @@ pub(super) mod tests {
                 });
                 viewer.review_apply(Arc::new(page2.clone()), cx);
                 assert!(
-                    !viewer.review.applying && !shared.read(cx).correcting,
+                    viewer.review.applying.is_none() && !shared.read(cx).correcting,
                     "stale view must not start Apply before following the page map"
                 );
 
@@ -5100,7 +5110,7 @@ pub(super) mod tests {
                 assert!(doc.correcting);
                 (doc.generation, doc.view_path())
             };
-            assert!(!viewer.review.applying);
+            assert!(viewer.review.applying.is_none());
             viewer.review.open = true;
             viewer.review.focus = Some(cx.focus_handle());
             let content = viewer.build_review_content(Ok(Read::Page(page.clone())), cx);
@@ -5171,6 +5181,228 @@ pub(super) mod tests {
                 "Help Word"
             );
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn linked_pane_cancel_of_queued_apply_unblocks_initiating_pane_on_first_close(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::workspace::close::{Changes, Confirmations, Decision, Scope};
+
+        cx.executor().allow_parking();
+        let (pair, cx) = tab::tests::linked(cx, "review-linked-cancel-first-close");
+        let page = seeded_paragraphs_page(&["Helo Wold"]);
+        let (left, right, shared, dir) = pair.read_with(cx, |pair, _| {
+            (
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.shared.clone(),
+                pair.dir.clone(),
+            )
+        });
+        left.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx);
+            viewer.review_edit(&page, cx, |draft| {
+                draft.edit(0, "Help Wold".into(), Choice::Auto);
+            });
+        });
+        right.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx);
+        });
+        cx.run_until_parked();
+
+        let folder = cx
+            .read(|cx| shared.read(cx).destination())
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let mut guard =
+            crate::jobs::files::testing::Guard::new(4, std::time::Duration::from_secs(3600));
+        for n in 1..=3 {
+            guard.hold(folder.join(format!("{n}.pdf")));
+        }
+
+        // Pane A (`right`) starts Apply and queues behind the three held folder calls.
+        right.update(cx, |viewer, cx| {
+            viewer.review_apply(Arc::new(page.clone()), cx);
+        });
+        assert!(cx.read(|cx| shared.read(cx).correcting));
+        assert!(cx.read(|cx| shared.read(cx).correction_queued()));
+        assert_eq!(guard.waiting_count(), 1);
+
+        let mut answers = Confirmations::default();
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            answers.record(&Changes {
+                review: doc.review.pending().map(|gen_num| (doc.key, gen_num)),
+                ..Default::default()
+            });
+        });
+
+        // Confirmed Quit traverses the non-initiating pane (`left`) first, then the initiating
+        // pane (`right`) synchronously before `right`'s async cancelled answer can arrive.
+        cx.update(|window, cx| {
+            assert_eq!(
+                left.update(cx, |viewer, cx| {
+                    viewer.may_close(Scope::Quit, false, &answers, window, cx)
+                }),
+                Decision::Ready,
+                "non-initiating pane must cancel queued correction and agree to close"
+            );
+            assert!(
+                !shared.read(cx).correcting,
+                "cancelling through non-initiating pane must clear shared.correcting"
+            );
+            assert_eq!(guard.waiting_count(), 0);
+            assert_eq!(
+                right.update(cx, |viewer, cx| {
+                    viewer.may_close(Scope::Quit, false, &answers, window, cx)
+                }),
+                Decision::Ready,
+                "initiating pane visited second must agree to close on the first try"
+            );
+            assert!(!right.read(cx).is_close_blocked(Scope::Quit, false, cx));
+            assert!(right.read(cx).can_restart(cx));
+        });
+
+        guard.release();
+        cx.run_until_parked();
+        drop(guard);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn delayed_cancelled_apply_answer_after_other_panes_second_apply_leaves_first_pane_free(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::workspace::close::{Changes, Confirmations, Decision, Scope};
+
+        cx.executor().allow_parking();
+        let (pair, cx) = tab::tests::linked(cx, "review-linked-delayed-cancel");
+        let page = seeded_paragraphs_page(&["Helo Wold"]);
+        let (left, right, shared, dir) = pair.read_with(cx, |pair, _| {
+            (
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.shared.clone(),
+                pair.dir.clone(),
+            )
+        });
+        left.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx);
+            viewer.review_edit(&page, cx, |draft| {
+                draft.edit(0, "Help Wold".into(), Choice::Auto);
+            });
+        });
+        right.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx);
+        });
+        cx.run_until_parked();
+
+        let folder = cx
+            .read(|cx| shared.read(cx).destination())
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let mut guard =
+            crate::jobs::files::testing::Guard::new(4, std::time::Duration::from_secs(3600));
+        for n in 1..=3 {
+            guard.hold(folder.join(format!("{n}.pdf")));
+        }
+
+        // First pane (`left`) starts Apply #1 (queued).
+        left.update(cx, |viewer, cx| {
+            viewer.review_apply(Arc::new(page.clone()), cx);
+        });
+        assert_eq!(guard.waiting_count(), 1);
+
+        // Cancel Apply #1 and immediately begin Apply #2 in the other pane (`right`) before
+        // `left`'s cancelled answer is polled.
+        cx.update(|_, cx| {
+            assert!(shared.update(cx, |doc, cx| doc.cancel_correction(cx)));
+            assert_eq!(guard.waiting_count(), 0);
+            right.update(cx, |viewer, cx| {
+                viewer.review_apply(Arc::new(page.clone()), cx);
+            });
+            assert!(shared.read(cx).correcting);
+            assert_eq!(guard.waiting_count(), 1);
+        });
+
+        // Deliver `left`'s cancelled answer while `right`'s Apply #2 is still queued and
+        // `shared.correcting` is true.
+        cx.run_until_parked();
+        assert!(cx.read(|cx| shared.read(cx).correcting));
+        assert_eq!(guard.waiting_count(), 1);
+
+        // Release the folder lane so `right`'s Apply #2 runs and settles normally.
+        guard.release();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            cx.run_until_parked();
+            let done = cx.read(|cx| {
+                !shared.read(cx).correcting
+                    && right.read(cx).review.toast.is_some()
+                    && guard.waiting_count() == 0
+            });
+            if done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let mut answers = Confirmations::default();
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            answers.record(&Changes {
+                review: doc.review.pending().map(|gen_num| (doc.key, gen_num)),
+                ..Default::default()
+            });
+        });
+
+        // Both panes must be free after Apply #2 settles: first pane must NOT stay stuck
+        // read-only or block close/update restart, and second pane must have ended cleanly.
+        cx.update(|window, cx| {
+            assert!(!shared.read(cx).correcting);
+            assert!(
+                !paragraph_fields(left.read(cx))[0].read(cx).is_read_only(),
+                "first pane must not remain permanently read-only"
+            );
+            assert!(
+                !paragraph_fields(right.read(cx))[0].read(cx).is_read_only(),
+                "second pane must unlock after Apply #2 settles"
+            );
+            assert!(
+                left.read(cx).can_restart(cx),
+                "first pane must allow update restart"
+            );
+            assert!(
+                right.read(cx).can_restart(cx),
+                "second pane must allow update restart"
+            );
+            assert!(!left.read(cx).is_close_blocked(Scope::Quit, false, cx));
+            assert!(!right.read(cx).is_close_blocked(Scope::Quit, false, cx));
+            assert_eq!(
+                left.update(cx, |viewer, cx| {
+                    viewer.may_close(Scope::Quit, false, &answers, window, cx)
+                }),
+                Decision::Ready,
+                "first pane must allow closing after Apply #2 ends"
+            );
+            assert_eq!(
+                right.update(cx, |viewer, cx| {
+                    viewer.may_close(Scope::Quit, false, &answers, window, cx)
+                }),
+                Decision::Ready,
+                "second pane must allow closing after Apply #2 ends"
+            );
+            assert!(
+                right.read(cx).review.toast.is_some(),
+                "second Apply must have completed and reported its outcome"
+            );
+        });
+
+        drop(guard);
         let _ = fs::remove_dir_all(dir);
     }
 }

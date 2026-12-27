@@ -191,7 +191,8 @@ pub struct SharedDocument {
     pub review: crate::ocr::review::Drafts,
     /// A review's corrections are being written.
     pub correcting: bool,
-    pub(super) correction: Option<files::Cancel>,
+    pub(super) correction: Option<(u64, files::Cancel)>,
+    pub(super) correction_seq: u64,
     /// The scan cleanup review and its detection (M21).
     pub scan: Review,
     pub(super) scan_run: Option<files::Cancel>,
@@ -384,6 +385,7 @@ impl SharedDocument {
             search: Default::default(),
             correcting: false,
             correction: None,
+            correction_seq: 0,
             scan: Review::of_file(on_disk),
             scan_run: None,
             scan_progress: Default::default(),

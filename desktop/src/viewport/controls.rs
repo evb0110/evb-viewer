@@ -599,7 +599,7 @@ impl Viewer {
             || self.combine_running()
             || self.optimize_job().is_some()
             || matches!(self.capture, super::capture::Capture::Copying)
-            || self.review_applying()
+            || self.review_applying(cx)
             || (self
                 .controls
                 .dialog
@@ -1175,7 +1175,7 @@ impl Viewer {
                 || self.controls.picker
                 || self.converting()
                 || self.dialog_holds_close(cx)
-                || (self.review_applying()
+                || (self.review_applying(cx)
                     && self
                         .shared()
                         .is_none_or(|s| !s.read(cx).correction_queued()))
@@ -1232,7 +1232,7 @@ impl Viewer {
         if answers.covers(&changes) {
             if scope != Scope::UpdateRestart
                 && let Some(shared) = self.shared().cloned()
-                && (!survives || self.review_applying())
+                && (!survives || self.review_applying(cx))
             {
                 let blocked = shared.update(cx, |d, cx| {
                     d.cancel_correction(cx);
@@ -1244,7 +1244,6 @@ impl Viewer {
                 if blocked {
                     return Decision::Blocked;
                 }
-                self.review.applying = false;
             }
             return Decision::Ready;
         }
@@ -1369,11 +1368,18 @@ impl Viewer {
                 || self.converting()
                 || self.controls.closing.is_some()
                 || self.dialog_holds_close(cx)
-                || self.review_applying()
+                || (self.review_applying(cx)
+                    && self
+                        .shared()
+                        .is_none_or(|s| !s.read(cx).correction_queued()))
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
                     let doc = shared.read(cx);
-                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
+                    !survives
+                        && (doc.saving
+                            || (doc.paging && !doc.paging_queued())
+                            || (doc.correcting && !doc.correction_queued())
+                            || doc.ocr.applying())
                 })
         }
     }
