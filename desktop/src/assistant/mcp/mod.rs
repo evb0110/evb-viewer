@@ -344,7 +344,25 @@ fn result_response(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-fn tool_result(data: Value) -> Value {
+fn tool_result(mut data: Value) -> Value {
+    // Capture already bounds PNG size and dimensions. Deliver its bytes once, as
+    // an MCP image, so clients never have to interpret base64 as document text.
+    if data["image"]["mimeType"] == "image/png"
+        && let Some(page) = data["pageNumber"].as_u64()
+        && let Some(bytes) = data["image"]["sizeBytes"].as_u64()
+        && let Some(image) = data["image"].as_object_mut()
+        && let Some(Value::String(png)) = image.remove("data")
+    {
+        let text = format!("PDF page {page} · PNG · {bytes} bytes");
+        let mut result = json!({"content": [
+            {"type": "text", "text": text},
+            {"type": "image", "mimeType": "image/png"}
+        ]});
+        result["content"][1]["data"] = Value::String(png);
+        result["structuredContent"] = data;
+        return result;
+    }
+
     json!({"content": [{"type": "text", "text": data.to_string()}], "structuredContent": data})
 }
 

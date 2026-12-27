@@ -1474,6 +1474,25 @@ fn truncated_coverage_and_empty_requested_pages_never_report_complete() {
 }
 
 #[test]
+fn capture_delivers_one_image_and_keeps_the_page_metadata() {
+    let reply = tool_result(json!({
+        "pageNumber": 8, "crop": {"width": 0.5},
+        "image": {"mimeType": "image/png", "sizeBytes": 3, "data": "YWJj"}
+    }));
+    assert_eq!(
+        reply["content"][1],
+        json!({
+            "type": "image", "mimeType": "image/png", "data": "YWJj"
+        })
+    );
+    let text = reply["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("8") && text.contains("3"));
+    assert_eq!(reply.to_string().matches("YWJj").count(), 1);
+    assert_eq!(reply["structuredContent"]["crop"]["width"], 0.5);
+    assert_eq!(reply["structuredContent"]["image"]["sizeBytes"], 3);
+}
+
+#[test]
 fn external_markup_refuses_a_misspelled_page() {
     refused_markup(json!({"text":"ffi","pgae":2}), "pgae");
 }
