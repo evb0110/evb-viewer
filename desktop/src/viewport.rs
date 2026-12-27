@@ -1745,16 +1745,30 @@ impl Viewer {
         if id != self.next_document {
             return;
         }
-        let Opened {
-            grant,
-            lease,
-            path,
-            revision,
-            pages,
-            reader,
-            source,
-            file,
-        } = match opened {
+        let opened = opened.and_then(|opened| {
+            let (session, replies) = opened.reader.subscribe();
+            // An inert reader has no engine thread or replies to pump.
+            #[cfg(test)]
+            if session.process_id() == reader::INERT_PID {
+                return Ok((opened, session, Task::ready(())));
+            }
+            let pump = self.pump(id, replies, cx)?;
+            Ok((opened, session, pump))
+        });
+        let (
+            Opened {
+                grant,
+                lease,
+                path,
+                revision,
+                pages,
+                reader,
+                source,
+                file,
+            },
+            session,
+            pump,
+        ) = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 // M18: a protected or damaged PDF opens through its own working copy.
@@ -1788,17 +1802,6 @@ impl Viewer {
         };
         self.controls.recent_click = None;
         self.planned.clear();
-        let (session, replies) = reader.subscribe();
-        #[cfg(not(test))]
-        let pump = self.pump(id, replies, cx);
-        // An inert test reader has no engine thread. Keep its subscription on
-        // the deterministic GPUI test scheduler as well.
-        #[cfg(test)]
-        let pump = if session.process_id() == reader::INERT_PID {
-            Task::ready(())
-        } else {
-            self.pump(id, replies, cx)
-        };
         if crate::workspace::session::logging(cx) {
             crate::workspace::session::log(
                 json!({"event":"reader-attached", "tab":self.tab.id, "pid":session.process_id()}),
@@ -1957,9 +1960,9 @@ impl Viewer {
         id: u64,
         replies: std::sync::mpsc::Receiver<reader::Message>,
         cx: &mut Context<Self>,
-    ) -> Task<()> {
+    ) -> Result<Task<()>, Error> {
         let (sender, mut receiver) = channel::unbounded();
-        let spawned = thread::Builder::new()
+        thread::Builder::new()
             .name("evb-view-pump".into())
             .spawn(move || {
                 for reader::Message {
@@ -1989,11 +1992,9 @@ impl Viewer {
                         break;
                     }
                 }
-            });
-        if spawned.is_err() {
-            return Task::ready(());
-        }
-        cx.spawn(async move |this, cx| {
+            })
+            .map_err(|error| Error::new("spawn", error))?;
+        Ok(cx.spawn(async move |this, cx| {
             while let Some((kind, rejected, reply, text)) = receiver.next().await {
                 if this
                     .update(cx, |viewer, cx| {
@@ -2004,7 +2005,7 @@ impl Viewer {
                     break;
                 }
             }
-        })
+        }))
     }
 
     fn reply(
@@ -2206,9 +2207,6 @@ impl Viewer {
                 if let Some(generation) = generation {
                     match kind {
                         reader::RequestKind::Text => {
-                            if !document.text.awaits(generation) {
-                                return;
-                            }
                             if error.code == "cancelled" {
                                 document.text.cancelled(generation);
                             } else {
@@ -7352,6 +7350,33 @@ mod tests {
             control, pixels,
             "a second swap is the deliberately swapped control"
         );
+    }
+
+    #[gpui::test]
+    fn restarting_with_a_pending_text_read_allows_the_next_page(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            let id = doc.id;
+            doc.text = Layer::default();
+            doc.text
+                .place((1..=2).map(|number| crate::selection::layer::Placement {
+                    number,
+                    matrix: [1., 0., 0., -1., 0., 792.],
+                    bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
+                    view: [0., 0., 612., 792.],
+                }));
+            assert!(doc.text.request(41, 1).is_some());
+            viewer.reply(
+                id,
+                reader::RequestKind::Text,
+                None,
+                Err(Error::new("exited", "engine stopped")),
+                None,
+                cx,
+            );
+            let text = &mut viewer.document.as_mut().unwrap().text;
+            assert!(text.request(42, 2).is_some());
+        });
     }
 
     #[gpui::test]

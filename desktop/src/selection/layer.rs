@@ -519,6 +519,7 @@ impl Layer {
         self.pending.is_some()
     }
 
+    #[cfg(test)]
     pub fn awaits(&self, request_id: u64) -> bool {
         self.pending.is_some_and(|(sent, _, _)| sent == request_id)
     }
