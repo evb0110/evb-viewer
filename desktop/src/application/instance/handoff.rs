@@ -2,7 +2,7 @@
 //! A probe never writes. Only a request for this usable Stable can arm a receipt.
 use super::*;
 use crate::{
-    application::{file_url, shutdown, submit_with, update},
+    application::{shutdown, submit_with, update},
     workspace::session,
 };
 use serde::{Deserialize, Serialize};
@@ -34,7 +34,8 @@ pub(crate) struct Status {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Batch {
     id: String,
-    urls: Vec<String>,
+    #[serde(rename = "urls", with = "files")]
+    paths: Vec<PathBuf>,
     combine: bool,
 }
 
@@ -208,25 +209,22 @@ impl Batch {
         if self.id.len() != 32 || !self.id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Refusal::Invalid);
         }
-        if self.urls.len() > MAX_FILES {
+        if self.paths.len() > MAX_FILES {
             return Err(Refusal::Limit);
         }
-        let paths = self
-            .urls
-            .iter()
-            .map(|url| file_url(url).ok_or(Refusal::Invalid));
         if !self.combine {
-            return Ok(Inputs::Open(paths.collect::<Result<_, _>>()?));
+            return Ok(Inputs::Open(self.paths.clone()));
         }
-        if self.urls.is_empty() {
+        if self.paths.is_empty() {
             return Err(Refusal::Invalid);
         }
-        let files = paths
+        let files = self
+            .paths
+            .iter()
             .map(|path| {
-                let path = path?;
                 let size =
-                    crate::viewport::Viewer::combine_file_size(&path).ok_or(Refusal::Invalid)?;
-                Ok((path, size))
+                    crate::viewport::Viewer::combine_file_size(path).ok_or(Refusal::Invalid)?;
+                Ok((path.clone(), size))
             })
             .collect::<Result<_, _>>()?;
         Ok(Inputs::Combine(files))
@@ -301,3 +299,17 @@ impl Action {
 mod client;
 #[cfg(test)]
 pub(crate) use client::probe;
+
+#[cfg(all(test, windows))]
+#[test]
+fn released_client_localhost_urls_remain_unc_in_handover() {
+    let path = PathBuf::from(r"\\localhost\share\Мои файлы\100% #1.pdf");
+    let url = url::Url::from_file_path(&path).unwrap();
+    let old = serde_json::json!({"id":"a".repeat(32), "urls":[url.as_str()], "combine":false});
+    let batch: Batch = serde_json::from_value(old).unwrap();
+    let Inputs::Open(paths) = batch.prepare().unwrap() else {
+        panic!("expected files")
+    };
+    assert_eq!(paths, [path]);
+    assert!(crate::application::file_url(url.as_str()).is_none());
+}
