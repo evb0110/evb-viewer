@@ -817,6 +817,11 @@ pub struct Viewer {
     /// Rotated stand-ins of closed sessions and placed pictures no longer painted, awaiting
     /// `window.drop_image`.
     retired_stand_ins: Vec<Arc<RenderImage>>,
+    /// Pointer identities of Scan Cleanup original rasters painted into this window's atlas,
+    /// retired through `retired_stand_ins` -> `window.drop_image` once their last owner drops.
+    painted_scan_originals: std::collections::HashSet<usize>,
+    #[cfg(test)]
+    pub(super) dropped_image_ptrs: Vec<usize>,
     multiplied: annotations::Multiplied,
     label_pictures: annotations::LabelPictures,
     status: Status,
@@ -1053,6 +1058,9 @@ impl Viewer {
             document: None,
             closing: Vec::new(),
             retired_stand_ins: Vec::new(),
+            painted_scan_originals: std::collections::HashSet::new(),
+            #[cfg(test)]
+            dropped_image_ptrs: Vec::new(),
             multiplied: Default::default(),
             label_pictures: Default::default(),
             status: Status::Empty,
@@ -1210,7 +1218,7 @@ impl Viewer {
             self.scan_clear_compare_original();
             self.rail.cancel_drag();
             let _ = self.scan_clear_loading_original();
-            let _ = self.scan.clear_caches();
+            let _ = self.scan_clear_caches(false);
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -1352,7 +1360,8 @@ impl Viewer {
                 .saturating_add(before.saturating_sub(self.ledger.used()))
                 .saturating_add(Self::clear_document_preview_caches(doc));
         }
-        freed = freed.saturating_add(self.scan.clear_caches_for_scope(keeps_visible));
+        freed = freed.saturating_add(self.scan_clear_caches(keeps_visible));
+        retired.append(&mut self.retired_stand_ins);
         let mut seen = std::collections::HashSet::with_capacity(retired.len());
         retired.retain(|img| seen.insert(Arc::as_ptr(img) as usize));
         retired.retain(|img| Arc::strong_count(img) == 1 && !self.holds_picture(img));
@@ -4802,7 +4811,16 @@ impl Viewer {
         }
         // A picture still fading out leaves the atlas when its fade ends.
         self.retire_stretched();
+        for image in &dropped {
+            if self.scan.holds_loading_original(image) {
+                self.scan_note_painted_original(image);
+            }
+        }
         dropped.retain(|image| !self.holds_picture(image));
+        for image in &dropped {
+            self.painted_scan_originals
+                .remove(&(Arc::as_ptr(image) as usize));
+        }
         dropped.append(&mut self.retired_stand_ins);
         for tiles in &mut self.closing {
             dropped.extend(tiles.frame_painted(&mut self.ledger));
@@ -5822,8 +5840,19 @@ impl Render for Viewer {
                             dropped
                         });
                         let had_dropped = !dropped.is_empty();
+                        #[cfg(test)]
+                        let dropped_ptrs: Vec<usize> = dropped
+                            .iter()
+                            .map(|img| Arc::as_ptr(img) as usize)
+                            .collect();
                         for image in dropped {
                             let _ = window.drop_image(image);
+                        }
+                        #[cfg(test)]
+                        if !dropped_ptrs.is_empty() {
+                            entity.update(cx, |viewer, _| {
+                                viewer.dropped_image_ptrs.extend(dropped_ptrs);
+                            });
                         }
                         let busy = entity.read(cx).busy();
                         if had_dropped && !busy {

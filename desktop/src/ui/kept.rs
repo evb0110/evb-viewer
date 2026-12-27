@@ -138,6 +138,11 @@ impl<K, T> Kept<K, T> {
         self.shown = Some((key, value));
     }
 
+    /// Takes the currently painted answer without cancelling any in-flight read.
+    pub fn take_shown(&mut self) -> Option<T> {
+        self.shown.take().map(|(_, value)| value)
+    }
+
     /// Clears all state: **only** for another document, a closed document, or a
     /// protected document — never for a new page, revision, or setting.
     pub fn forget(&mut self) {
