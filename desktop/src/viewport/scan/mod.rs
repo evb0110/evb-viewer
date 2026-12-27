@@ -217,18 +217,27 @@ pub(super) struct Key {
 }
 
 /// Cache key for the unturned raw original raster (R2.4, R24.1): binds the cached image to the
-/// exact file edition (`generation`, `input`, `file_revision`), page, page view
-/// (`alternate_view`), and effective sampling policy (`high_dpi`) — every input `preview_raw`
-/// reads.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// real file `basis` (compared via `Basis::same_bytes` so a first-note private copy stays matched
+/// with its opened file revision), page, page view (`alternate_view`), and effective sampling
+/// policy (`high_dpi`) — every input `preview_raw` reads.
+#[derive(Clone, Debug)]
 pub(super) struct RawKey {
-    pub(super) generation: u64,
-    pub(super) input: std::path::PathBuf,
-    pub(super) file_revision: Option<String>,
+    pub(super) basis: crate::scan::job::Basis,
     pub(super) page: u32,
     pub(super) alternate_view: bool,
     pub(super) high_dpi: bool,
 }
+
+impl PartialEq for RawKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.basis.same_bytes(&other.basis)
+            && self.page == other.page
+            && self.alternate_view == other.alternate_view
+            && self.high_dpi == other.high_dpi
+    }
+}
+
+impl Eq for RawKey {}
 
 pub(super) type TurnedOriginals = Vec<(u16, Arc<RenderImage>)>;
 pub(super) type RawCandidates = (Option<Arc<RenderImage>>, TurnedOriginals);
@@ -304,18 +313,42 @@ impl<K: PartialEq, V: Clone> LruCache<K, V> {
         Some(value)
     }
 
-    /// Keeps `value` and drops the oldest others until all fit in `limit` bytes.
-    pub(super) fn insert(&mut self, key: K, value: V, bytes: u64, limit: u64) {
-        self.entries.retain(|(k, ..)| k != &key);
+    /// Keeps `value` and returns any displaced or oldest evicted values beyond `limit` bytes.
+    pub(super) fn insert(&mut self, key: K, value: V, bytes: u64, limit: u64) -> Vec<V> {
+        let mut evicted = Vec::new();
+        let mut i = 0;
+        while i < self.entries.len() {
+            if self.entries[i].0 == key {
+                evicted.push(self.entries.remove(i).1);
+            } else {
+                i += 1;
+            }
+        }
         self.entries.push((key, value, bytes));
         let mut held: u64 = self.entries.iter().map(|(.., bytes)| bytes).sum();
         while held > limit && self.entries.len() > 1 {
-            held -= self.entries.remove(0).2;
+            let (_, old, old_bytes) = self.entries.remove(0);
+            held -= old_bytes;
+            evicted.push(old);
         }
+        evicted
     }
 
-    pub(super) fn retain(&mut self, mut predicate: impl FnMut(&K) -> bool) {
-        self.entries.retain(|(k, ..)| predicate(k));
+    pub(super) fn retain(&mut self, mut predicate: impl FnMut(&K) -> bool) -> Vec<V> {
+        let mut evicted = Vec::new();
+        let mut i = 0;
+        while i < self.entries.len() {
+            if predicate(&self.entries[i].0) {
+                i += 1;
+            } else {
+                evicted.push(self.entries.remove(i).1);
+            }
+        }
+        evicted
+    }
+
+    pub(super) fn drain_values(&mut self) -> Vec<V> {
+        self.entries.drain(..).map(|(_, value, _)| value).collect()
     }
 }
 
@@ -592,7 +625,8 @@ impl Workspace {
             .or_else(|| self.preview.shown().and_then(|s| s.rendered.as_ref()))
     }
 
-    pub(super) fn set_shown_rendered(&mut self, rendered: Arc<Rendered>) {
+    pub(super) fn set_shown_rendered(&mut self, rendered: Arc<Rendered>) -> Option<Arc<Rendered>> {
+        let replaced = self.preview.take_shown().and_then(|s| s.rendered);
         let key = rendered.key.clone();
         self.preview.set_ready(
             (key, self.preview_retry),
@@ -601,6 +635,7 @@ impl Workspace {
                 error: None,
             },
         );
+        replaced
     }
 
     pub(super) fn shown_error(&self, page: u32, generation: Option<u64>) -> Option<String> {
@@ -641,7 +676,7 @@ impl Workspace {
     }
 
     /// Stores the unturned raw page (when present) and its turned variant (when rotated) under the
-    /// shared `raw_cache` byte limit.
+    /// shared `raw_cache` byte limit, returning any displaced or evicted images for retirement.
     pub(super) fn cache_original(
         &mut self,
         raw_key: RawKey,
@@ -649,29 +684,36 @@ impl Workspace {
         turned: &Arc<RenderImage>,
         rotation: u16,
         limit: u64,
-    ) {
+    ) -> Vec<Arc<RenderImage>> {
+        let mut evicted = Vec::new();
         if let Some(raw) = raw {
             let bytes = preview::image_bytes(&raw);
-            self.raw_cache
-                .insert((raw_key.clone(), 0), raw, bytes, limit);
+            evicted.extend(
+                self.raw_cache
+                    .insert((raw_key.clone(), 0), raw, bytes, limit),
+            );
         }
         if rotation != 0 {
             let bytes = preview::image_bytes(turned);
-            self.raw_cache
-                .insert((raw_key, rotation), turned.clone(), bytes, limit);
+            evicted.extend(self.raw_cache.insert(
+                (raw_key, rotation),
+                turned.clone(),
+                bytes,
+                limit,
+            ));
         }
+        evicted
     }
 
     /// Empties rebuildable scan preview, raw original, and zoomed detail tile caches while keeping
-    /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed.
-    pub(super) fn clear_caches(&mut self) -> u64 {
-        self.clear_caches_for_scope(false)
-    }
-
-    /// Like [`Self::clear_caches`], optionally retaining zoomed high-DPI detail
-    /// tiles while the scan workspace is open so returning to a hidden or
-    /// pressured window stays sharp without blurring.
-    pub(super) fn clear_caches_for_scope(&mut self, keep_visible_detail: bool) -> u64 {
+    /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed
+    /// along with the drained raw originals and rendered previews for GPU texture retirement.
+    /// With `keep_visible_detail` the zoomed high-DPI tiles of an open workspace stay, so a
+    /// pressured window keeps its sharp picture.
+    pub(super) fn clear_caches(
+        &mut self,
+        keep_visible_detail: bool,
+    ) -> (u64, Vec<Arc<RenderImage>>, Vec<Arc<Rendered>>) {
         let retain_detail = keep_visible_detail && self.open;
         let mut retained = std::collections::HashSet::new();
         if let Some(shown) = self.shown_rendered() {
@@ -706,36 +748,37 @@ impl Workspace {
                 count(&tile.image);
             }
         }
-        self.raw_cache = LruCache::new();
-        self.preview_cache = LruCache::new();
+        let evicted_raw = self.raw_cache.drain_values();
+        let evicted_rendered = self.preview_cache.drain_values();
         self.toolbar_cache.clear();
         if !retain_detail {
             self.clear_detail();
         }
-        freed
+        (freed, evicted_raw, evicted_rendered)
     }
 
     /// Satisfies `key` from `preview` or `preview_cache` when possible, retiring any in-flight
     /// read so a late failure for an abandoned key never taints the good preview
-    /// (PR-S13, §7 B6 Second review). Returns `true` when no new render needs to be scheduled.
-    pub(super) fn satisfy_or_keep_preview(&mut self, key: &Key) -> bool {
+    /// (PR-S13, §7 B6 Second review). Returns `(satisfied, displaced_rendered)`.
+    pub(super) fn satisfy_or_keep_preview(&mut self, key: &Key) -> (bool, Option<Arc<Rendered>>) {
         if self
             .preview
             .shown_entry()
             .is_some_and(|((k, _), s)| k == key && s.error.is_none())
         {
             self.retire_pending();
-            return true;
+            return (true, None);
         }
         if let Some(cached) = self.preview_cache.get(key) {
             self.clear_detail();
-            self.set_shown_rendered(cached);
-            return true;
+            let replaced = self.set_shown_rendered(cached);
+            return (true, replaced);
         }
-        self.preview.wanted_key().is_some_and(|(k, _)| k == key)
+        let keeping = self.preview.wanted_key().is_some_and(|(k, _)| k == key)
             || self.preview.shown_entry().is_some_and(|((k, r), s)| {
                 k == key && *r == self.preview_retry && s.error.is_some()
-            })
+            });
+        (keeping, None)
     }
 }
 
@@ -820,6 +863,11 @@ impl Viewer {
         self.scan.retire_pending();
         self.scan.retire_detail();
         let _ = self.scan_clear_loading_original();
+        let shown = self.scan.preview.take_shown().and_then(|s| s.rendered);
+        let _ = self.scan_clear_drags();
+        self.scan.preview.forget();
+        let _ = self.scan_clear_caches(false);
+        self.scan_retire_rendered(shown);
         if let Some(shared) = self.shared().cloned() {
             let view = cx.weak_entity();
             shared.update(cx, |document, cx| {
@@ -1038,11 +1086,18 @@ impl Viewer {
         );
     }
 
+    pub(super) fn scan_clear_drags(&mut self) -> bool {
+        let drag = self.scan.drag.take().map(|d| d.source);
+        let cutter = self.scan.cutter_drag.take();
+        let had = drag.is_some() || cutter.is_some();
+        self.scan_retire_rendered(drag.into_iter().chain(cutter.and_then(|c| c.source)));
+        had
+    }
+
     /// Cancels in-progress scan workspace gestures and clears preview hit targets
     /// when the underlying document or shown page changes.
     pub(super) fn scan_drop_gestures(&mut self) {
-        self.scan.drag = None;
-        self.scan.cutter_drag = None;
+        let _ = self.scan_clear_drags();
         self.scan.zone_drag = None;
         self.scan.selected_zone = None;
         self.scan.placement_drag = None;
@@ -1079,8 +1134,7 @@ impl Viewer {
             self.scan.pan_slack = pan.start_slack;
         }
         pan.is_some()
-            | self.scan.drag.take().is_some()
-            | self.scan.cutter_drag.take().is_some()
+            | self.scan_clear_drags()
             | self.scan.zone_drag.take().is_some()
             | self.scan.placement_drag.take().is_some()
     }
@@ -1981,11 +2035,11 @@ mod tests {
                     |(): ()| (),
                     |_, _, _, _| None,
                 );
-                assert!(ws.satisfy_or_keep_preview(&key_b));
+                assert!(ws.satisfy_or_keep_preview(&key_b).0);
                 assert!(!stop_b.stopped());
 
                 // User undoes back to shown preview key_a -> pending key_b MUST be retired!
-                assert!(ws.satisfy_or_keep_preview(&key_a));
+                assert!(ws.satisfy_or_keep_preview(&key_a).0);
                 assert!(stop_b.stopped(), "pending preview must be stopped");
                 assert!(!ws.preview.is_waiting(), "pending preview must be cleared");
 
@@ -2014,7 +2068,7 @@ mod tests {
                     |(): ()| (),
                     |_, _, _, _| None,
                 );
-                assert!(ws.satisfy_or_keep_preview(&key_a));
+                assert!(ws.satisfy_or_keep_preview(&key_a).0);
                 assert!(stop_c.stopped(), "returning to cached page retires pending");
                 assert_eq!(ws.shown_rendered().map(|s| &s.key), Some(&key_a));
             });
@@ -6282,9 +6336,12 @@ mod tests {
         }
         let raw = preview::image_of(page.clone(), 0);
         let raw_key = RawKey {
-            generation: 1,
-            input: std::path::PathBuf::from("synthetic.pdf"),
-            file_revision: Some("rev-1".to_owned()),
+            basis: crate::scan::job::Basis {
+                generation: 1,
+                input: std::path::PathBuf::from("synthetic.pdf"),
+                file_revision: Some("rev-1".to_owned()),
+                copy_of: None,
+            },
             page: 1,
             alternate_view: false,
             high_dpi: true,
@@ -6385,9 +6442,12 @@ mod tests {
                 generation: 1,
             };
             let raw_key = |page| RawKey {
-                generation: 1,
-                input: std::path::PathBuf::from("sample.pdf"),
-                file_revision: Some("rev-1".to_owned()),
+                basis: crate::scan::job::Basis {
+                    generation: 1,
+                    input: std::path::PathBuf::from("sample.pdf"),
+                    file_revision: Some("rev-1".to_owned()),
+                    copy_of: None,
+                },
                 page,
                 alternate_view: false,
                 high_dpi: false,

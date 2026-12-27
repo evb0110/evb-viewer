@@ -2027,51 +2027,32 @@ impl<I> Tiles<I> {
             .map(|(_, pair)| pair)
     }
 
-    /// Best already-committed full-page raster for `(document, revision, page, rotation)`
-    /// regardless of raster bucket width, preferring a full-page reader tile over a
-    /// smaller rail thumbnail so Scan Cleanup can show Original immediately on open.
+    /// Best already-committed exact whole-page non-thumbnail raster for
+    /// `(document, revision, appearance, page, rotation)` regardless of raster bucket width, so
+    /// Scan Cleanup can show Original immediately on open without borrowing thumbnails or stale
+    /// appearances.
     pub fn whole_page_stand_in<'a>(&'a self, probe: &'a TileKey) -> Option<(&'a TileKey, &'a I)> {
-        let engine = self.entries.iter().filter_map(|(key, entry)| {
-            if key.document != probe.document
-                || key.page != probe.page
-                || key.rotation != probe.rotation
-                || (!entry.thumbnail && key.rect != [0, 0, key.raster.0, key.raster.1])
-            {
-                return None;
-            }
-            let image = match &entry.state {
-                State::UploadPending(image) | State::Visible(image) | State::Retained(image) => {
-                    image
+        self.entries
+            .iter()
+            .filter_map(|(key, entry)| {
+                if entry.thumbnail
+                    || key.document != probe.document
+                    || key.revision != probe.revision
+                    || key.appearance != probe.appearance
+                    || key.page != probe.page
+                    || key.rotation != probe.rotation
+                    || key.rect != [0, 0, key.raster.0, key.raster.1]
+                {
+                    return None;
                 }
-                _ => return None,
-            };
-            let rank = (
-                key.revision == probe.revision,
-                key.appearance == probe.appearance,
-                !entry.thumbnail,
-                key.raster.0,
-                entry.painted,
-            );
-            Some((rank, (key, image)))
-        });
-        let disk = self.disk_thumbnails.iter().filter_map(|(key, entry)| {
-            if key.document != probe.document
-                || key.page != probe.page
-                || key.rotation != probe.rotation
-            {
-                return None;
-            }
-            let rank = (
-                key.revision == probe.revision,
-                key.appearance == probe.appearance,
-                false,
-                key.raster.0,
-                entry.painted,
-            );
-            Some((rank, (key, &entry.image)))
-        });
-        engine
-            .chain(disk)
+                let image = match &entry.state {
+                    State::UploadPending(image)
+                    | State::Visible(image)
+                    | State::Retained(image) => image,
+                    _ => return None,
+                };
+                Some(((key.raster.0, entry.painted), (key, image)))
+            })
             .max_by_key(|(rank, _)| *rank)
             .map(|(_, pair)| pair)
     }
