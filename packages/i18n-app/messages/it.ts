@@ -596,6 +596,7 @@ export default {
             cleanupQueued: 'Pulizia in coda',
             cleanupQueuedHint: 'La pulizia è in coda e inizierà al termine dell’analisi.',
             rechecked: '{count} ricontrollate',
+            etaWaiting: 'In attesa di avanzamento…',
             etaSeconds: 'circa {seconds} s rimanenti',
             etaMinutes: 'circa {minutes} min rimanenti',
             elapsed: '{time} trascorsi',
@@ -1488,6 +1489,10 @@ export default {
         complete: 'OCR completato. Il PDF è ora ricercabile.',
         partialComplete: 'OCR completato con avvisi',
         existingTextKept: 'Pagine che hanno mantenuto il testo esistente: {count}',
+        emptyPages: plural({
+            one: '{count} pagina vuota',
+            other: '{count} pagine vuote',
+        }),
         noTextPagesOne: 'Nessun testo trovato a pagina {page}.',
         noTextPagesMany: 'Nessun testo trovato su {count} pagine: {pages}.',
         noTextPagesMore: 'Nessun testo trovato su {count} pagine: {pages} e altre {more}.',

@@ -330,6 +330,20 @@ fn no_text_line(pages: &[u32], total: usize, strings: &Strings) -> Option<String
     }
 }
 
+impl Outcome {
+    pub fn empty_pages(&self) -> std::collections::BTreeSet<u32> {
+        let Self::Applied { outline } = self else {
+            return Default::default();
+        };
+        outline
+            .diagnostics
+            .iter()
+            .filter(|d| d.info && d.code == "OCR_NO_TEXT_RECOGNIZED")
+            .filter_map(|d| d.page.filter(|p| *p > 0))
+            .collect()
+    }
+}
+
 /// The outcome as the reader reads it: a title, whether it warns, and its detail lines.
 pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<String>) {
     let diagnostic = |d: &super::run::Diagnostic| {
@@ -352,7 +366,9 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             Vec::new(),
         ),
         Outcome::Applied { outline } => {
-            let no_text = outline.no_text_pages();
+            let empty = outcome.empty_pages();
+            let mut no_text = outline.no_text_pages();
+            no_text.retain(|page| !empty.contains(page));
             let mut lines: Vec<String> = outline
                 .errors
                 .iter()
@@ -365,7 +381,9 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                 )
                 .collect();
             let warn = !lines.is_empty();
-            if let Some(line) = no_text_line(&no_text, outline.no_text_total(), strings) {
+            if let Some(line) =
+                no_text_line(&no_text, outline.no_text_total() - empty.len(), strings)
+            {
                 lines.push(line);
             }
             let kept = outline.kept_pages();
@@ -585,6 +603,24 @@ mod tests {
             info: false,
             page: Some(page),
         };
+
+        let mixed = super::super::run::Outline {
+            diagnostics: vec![
+                super::super::run::Diagnostic {
+                    info: true,
+                    ..no_text_diag(5)
+                },
+                no_text_diag(12),
+                super::super::run::Diagnostic {
+                    info: true,
+                    ..no_text_diag(251)
+                },
+            ],
+            ..Default::default()
+        };
+        let mixed = Outcome::Applied { outline: mixed };
+        assert_eq!(outcome(&mixed, &strings).2, ["No text found on page 12."]);
+        assert_eq!(mixed.empty_pages().len(), 2);
 
         // Single page without recognized text: calm success tone (warn == false), names page 4,
         // placed ahead of existingTextKept so the completion toast always shows it.

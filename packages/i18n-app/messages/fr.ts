@@ -594,6 +594,7 @@ export default {
             cleanupQueued: 'Nettoyage en attente',
             cleanupQueuedHint: 'Le nettoyage est en attente et commencera à la fin de l’analyse.',
             rechecked: '{count} revérifiées',
+            etaWaiting: 'En attente de progression…',
             etaSeconds: 'environ {seconds} s restantes',
             etaMinutes: 'environ {minutes} min restantes',
             elapsed: '{time} écoulé',
@@ -1493,6 +1494,10 @@ export default {
         complete: 'OCR terminé. La recherche dans le PDF est maintenant possible.',
         partialComplete: 'OCR terminé avec des avertissements',
         existingTextKept: 'Pages ayant conservé leur texte existant : {count}',
+        emptyPages: plural({
+            one: '{count} page vide',
+            other: '{count} pages vides',
+        }),
         noTextPagesOne: 'Aucun texte trouvé sur la page {page}.',
         noTextPagesMany: 'Aucun texte trouvé sur {count} pages : {pages}.',
         noTextPagesMore: 'Aucun texte trouvé sur {count} pages : {pages} et {more} autres.',

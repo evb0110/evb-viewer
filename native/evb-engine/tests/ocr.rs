@@ -1579,7 +1579,13 @@ fn ocr_reports_every_page_without_recognized_text_including_empty_pages() {
                 .diagnostics
                 .iter()
                 .any(|d| d.code == OcrDiagnosticCode::NoTextRecognized
-                    && d.page_number == Some(page)),
+                    && d.page_number == Some(page)
+                    && d.severity
+                        == if page == 2 {
+                            OcrDiagnosticSeverity::Info
+                        } else {
+                            OcrDiagnosticSeverity::Warning
+                        }),
             "page {page}: {single_report:?}"
         );
     }

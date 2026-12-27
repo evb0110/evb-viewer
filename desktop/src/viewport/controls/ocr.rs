@@ -213,6 +213,7 @@ impl Viewer {
             if let Status::Finished(
                 outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. }),
             ) = &doc.ocr.status
+                && outcome.empty_pages().is_empty()
                 && !session::outcome(outcome, &cx.global::<Settings>().active.strings).1
             {
                 doc.ocr.status = Status::Idle;
@@ -1339,7 +1340,11 @@ impl Viewer {
                 _,
             ) => {
                 show_document_subtitle = true;
-                let (headline, warn, lines) = session::outcome(outcome, &strings);
+                let (headline, warn, mut lines) = session::outcome(outcome, &strings);
+                let empty = outcome.empty_pages().len();
+                if empty > 0 {
+                    lines.push(strings.count("ocr.emptyPages", empty));
+                }
                 let voice = match (ocr.announce_result, warn) {
                     (false, _) => Voice::Quiet,
                     (true, false) => Voice::Status,
@@ -2181,6 +2186,7 @@ impl Viewer {
             }
             Status::Finished(outcome) if session.unseen && *outcome != Outcome::Cancelled => {
                 let (title, warn, lines) = session::outcome(outcome, strings);
+                let has_empty = !outcome.empty_pages().is_empty();
                 let first_line = lines
                     .iter()
                     .flat_map(|line| line.lines())
@@ -2207,7 +2213,7 @@ impl Viewer {
                         item
                     }
                 };
-                if warn {
+                if warn || has_empty {
                     toast = toast.action(details);
                 }
                 let generation = session.generation;
