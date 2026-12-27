@@ -1012,7 +1012,11 @@ impl Viewer {
     }
 
     /// The Annotations tab's body: its filter and the rows.
-    pub(super) fn notes_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn notes_element(
+        &mut self,
+        column: ui::panel::Column,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let dark = active.dark;
         let scale = active.scale();
@@ -1048,16 +1052,9 @@ impl Viewer {
         } else {
             "notes-count"
         };
-        let header = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
-            .px(px(tokens::SPACE_SM * scale))
+        let header = column
+            .toolbar(&theme)
             .pt(px(tokens::SPACE_SM * scale))
-            .pb(px(tokens::SPACE_9XL * scale))
-            .border_b_1()
-            .border_color(theme.border)
             .child(
                 div()
                     .flex_1()
@@ -2880,6 +2877,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("list-polish", cx);
+        cx.simulate_resize(gpui::size(px(1960.), px(900.)));
+        cx.update(|_, cx| cx.global_mut::<Settings>().active.sidebar_width = 1000.);
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
             window.activate_window();
@@ -2904,6 +2903,7 @@ mod tests {
         let filter_bounds = cx
             .debug_bounds("notes-filter-slot")
             .expect("notes-filter-slot bounds");
+        assert!(filter_bounds.size.width <= px(400.));
         let filter_focus = cx.read(|cx| {
             view.read(cx)
                 .tab

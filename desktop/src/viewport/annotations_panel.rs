@@ -1,6 +1,6 @@
 //! The Annotations sidebar panel (`PdfAnnotationsPanel.vue`): three stacked
 //! parts — tools (with active-mode chips only when a mode is on), the
-//! `Viewer::notes_element(cx)` list, and the inline style inspector below it.
+//! `Viewer::notes_element(column, cx)` list, and the inline style inspector below it.
 //!
 //! All style calculations, steppers, sliders, colour pickers, and numeric
 //! editors are shared directly with `viewport/styles.rs` (single owner).
@@ -211,7 +211,7 @@ impl Viewer {
         let column = ui::panel::Column::new(sidebar_width, scale);
         let sidebar_width = column.inner;
         let tools = self.annotations_tools_section(sidebar_width, scale, theme, &labels, cx);
-        let list = self.notes_element(cx);
+        let list = self.notes_element(column, cx);
         let inspector = self.annotations_inspector_section(
             sidebar_width,
             scale,
