@@ -2516,6 +2516,32 @@ mod tests {
     }
 
     #[gpui::test]
+    fn save_requires_a_valid_plan_but_not_a_preview_image(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-preview", cx);
+        cx.update(|w, cx| view.update(cx, |v, cx| v.open_output(Action::ExportPdf, w, cx)));
+        for (result, allowed) in [
+            (Err("Plan failed".to_owned()), false),
+            (Ok((1, vec![1], [612., 792.], None)), true),
+        ] {
+            cx.update(|_, cx| {
+                view.update(cx, |v, cx| {
+                    let d = v.output_dialog_mut().unwrap();
+                    let pages = d.pages(cx).unwrap();
+                    d.picture
+                        .set_ready((pages, d.layout, 1, d.conversion), result);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let save = cx.debug_bounds("dialog-button-2").unwrap();
+            cx.simulate_click(save.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(cx.did_prompt_for_new_path(), allowed);
+        }
+        cx.simulate_new_path_selection(|_| None);
+    }
+
+    #[gpui::test]
     fn pdf_export_returns_to_the_same_range_and_layout(cx: &mut gpui::TestAppContext) {
         let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-layout", cx);
         cx.update(|w, cx| {
