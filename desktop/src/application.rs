@@ -647,6 +647,13 @@ fn submit_external(paths: Vec<PathBuf>, cx: &mut App) {
 fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) {
     update::set_empty_start(false, cx);
     update::interrupt_install(cx);
+    if update::sealed(cx) {
+        crate::app_log::info(&format!(
+            "combine activation refused: update handoff already committed ({} file(s))",
+            paths.len()
+        ));
+        return;
+    }
     let paths = distinct(paths);
     if paths.len() > MAX_FILES {
         report_limit(paths.len(), true, cx);
@@ -680,6 +687,13 @@ fn submit_with(
     // Do not acknowledge a forwarded open only to quit before presenting it.
     update::set_empty_start(false, cx);
     update::interrupt_install(cx);
+    if update::sealed(cx) {
+        crate::app_log::info(&format!(
+            "activation refused: update handoff already committed ({} file(s))",
+            paths.len()
+        ));
+        return false;
+    }
     let workspace = cx.global_mut::<Workspace>();
     workspace.ahead.opening(&paths);
     let last = match workspace

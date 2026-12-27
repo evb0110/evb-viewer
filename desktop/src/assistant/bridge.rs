@@ -241,6 +241,18 @@ pub(crate) fn ended(
     Ok(envelope(id, tab, value, after.as_ref()))
 }
 
+const RESTARTING: &str = "EVB Viewer is restarting to install an update. Nothing was changed.";
+
+fn command_mutates(command: &Command) -> bool {
+    match command {
+        Command::Save { .. } => true,
+        Command::ActivateTab { .. } | Command::GoToPage { .. } => false,
+        Command::Action {
+            id, dry_run, edits, ..
+        } => !dry_run && (*edits || !PASSIVE.contains(&id.as_str())),
+    }
+}
+
 /// Runs `command`, or answers `None` while a Save of the document lands: a change waits for it as the
 /// user's next change does. The user agreed to the removals in `confirmed`.
 fn run(
@@ -251,6 +263,9 @@ fn run(
     confirmed: &[(u64, u32)],
     cx: &mut App,
 ) -> Result<Option<(Outcome, Option<Follow>)>, Failure> {
+    if crate::application::update::sealed(cx) && command_mutates(&command) {
+        return Err(RESTARTING.into());
+    }
     let handle = target(window, cx)?;
     let (view, _) = view_of(handle, cx)?;
     let id = command
