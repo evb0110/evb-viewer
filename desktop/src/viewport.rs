@@ -817,9 +817,8 @@ pub struct Viewer {
     /// Rotated stand-ins of closed sessions and placed pictures no longer painted, awaiting
     /// `window.drop_image`.
     retired_stand_ins: Vec<Arc<RenderImage>>,
-    /// Pointer identities of Scan Cleanup original rasters painted into this window's atlas,
-    /// retired through `retired_stand_ins` -> `window.drop_image` once their last owner drops.
-    painted_scan_originals: std::collections::HashSet<usize>,
+    /// Keep painted originals until the reader, preview and worker all let go.
+    painted_scan_originals: std::collections::HashMap<gpui::ImageId, Arc<RenderImage>>,
     #[cfg(test)]
     pub(super) dropped_image_ptrs: Vec<usize>,
     multiplied: annotations::Multiplied,
@@ -1058,7 +1057,7 @@ impl Viewer {
             document: None,
             closing: Vec::new(),
             retired_stand_ins: Vec::new(),
-            painted_scan_originals: std::collections::HashSet::new(),
+            painted_scan_originals: std::collections::HashMap::new(),
             #[cfg(test)]
             dropped_image_ptrs: Vec::new(),
             multiplied: Default::default(),
@@ -1218,7 +1217,7 @@ impl Viewer {
             self.scan_clear_compare_original();
             self.rail.cancel_drag();
             let _ = self.scan_clear_loading_original();
-            let _ = self.scan_clear_caches(false);
+            let _ = self.scan.clear_caches(false);
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -1337,7 +1336,9 @@ impl Viewer {
             retired.append(&mut doc.dropped_stand_ins);
             (doc._preview_warm_task, doc.base_retry_task) = (None, None);
             if keeps_visible {
-                retired.extend(doc.tiles.release_non_visible(&mut self.ledger));
+                retired.extend(doc.tiles.release_non_visible(&mut self.ledger, |image| {
+                    self.scan.holds_loading_original(image)
+                }));
                 let mut kept = doc.tiles.viewport_plan().to_vec();
                 kept.extend(doc.tiles.base_plan().iter().cloned());
                 doc.session.plan(&kept);
@@ -1359,7 +1360,7 @@ impl Viewer {
                 .saturating_add(before.saturating_sub(self.ledger.used()))
                 .saturating_add(Self::clear_document_preview_caches(doc));
         }
-        freed = freed.saturating_add(self.scan_clear_caches(keeps_visible));
+        freed = freed.saturating_add(self.scan.clear_caches(keeps_visible));
         retired.append(&mut self.retired_stand_ins);
         let mut seen = std::collections::HashSet::with_capacity(retired.len());
         retired.retain(|img| seen.insert(Arc::as_ptr(img) as usize));
@@ -4810,20 +4811,23 @@ impl Viewer {
         }
         // A picture still fading out leaves the atlas when its fade ends.
         self.retire_stretched();
+        dropped.append(&mut self.retired_stand_ins);
+        for tiles in &mut self.closing {
+            dropped.extend(tiles.frame_painted(&mut self.ledger));
+        }
         for image in &dropped {
             if self.scan.holds_loading_original(image) {
                 self.scan_note_painted_original(image);
             }
         }
-        dropped.retain(|image| !self.holds_picture(image));
-        for image in &dropped {
+        dropped.retain(|image| {
+            !self.holds_picture(image) && !self.painted_scan_originals.contains_key(&image.id)
+        });
+        dropped.extend(
             self.painted_scan_originals
-                .remove(&(Arc::as_ptr(image) as usize));
-        }
-        dropped.append(&mut self.retired_stand_ins);
-        for tiles in &mut self.closing {
-            dropped.extend(tiles.frame_painted(&mut self.ledger));
-        }
+                .extract_if(|_, image| Arc::strong_count(image) == 1)
+                .map(|(_, image)| image),
+        );
         let had_closing = !self.closing.is_empty();
         self.closing.retain(|tiles| tiles.draining() > 0);
         if had_closing && self.closing.is_empty() {

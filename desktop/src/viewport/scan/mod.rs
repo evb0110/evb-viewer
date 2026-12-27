@@ -314,42 +314,18 @@ impl<K: PartialEq, V: Clone> LruCache<K, V> {
         Some(value)
     }
 
-    /// Keeps `value` and returns any displaced or oldest evicted values beyond `limit` bytes.
-    pub(super) fn insert(&mut self, key: K, value: V, bytes: u64, limit: u64) -> Vec<V> {
-        let mut evicted = Vec::new();
-        let mut i = 0;
-        while i < self.entries.len() {
-            if self.entries[i].0 == key {
-                evicted.push(self.entries.remove(i).1);
-            } else {
-                i += 1;
-            }
-        }
+    /// Keeps `value` and drops the oldest others until all fit in `limit` bytes.
+    pub(super) fn insert(&mut self, key: K, value: V, bytes: u64, limit: u64) {
+        self.entries.retain(|(k, ..)| k != &key);
         self.entries.push((key, value, bytes));
         let mut held: u64 = self.entries.iter().map(|(.., bytes)| bytes).sum();
         while held > limit && self.entries.len() > 1 {
-            let (_, old, old_bytes) = self.entries.remove(0);
-            held -= old_bytes;
-            evicted.push(old);
+            held -= self.entries.remove(0).2;
         }
-        evicted
     }
 
-    pub(super) fn retain(&mut self, mut predicate: impl FnMut(&K) -> bool) -> Vec<V> {
-        let mut evicted = Vec::new();
-        let mut i = 0;
-        while i < self.entries.len() {
-            if predicate(&self.entries[i].0) {
-                i += 1;
-            } else {
-                evicted.push(self.entries.remove(i).1);
-            }
-        }
-        evicted
-    }
-
-    pub(super) fn drain_values(&mut self) -> Vec<V> {
-        self.entries.drain(..).map(|(_, value, _)| value).collect()
+    pub(super) fn retain(&mut self, mut predicate: impl FnMut(&K) -> bool) {
+        self.entries.retain(|(k, ..)| predicate(k));
     }
 }
 
@@ -626,8 +602,7 @@ impl Workspace {
             .or_else(|| self.preview.shown().and_then(|s| s.rendered.as_ref()))
     }
 
-    pub(super) fn set_shown_rendered(&mut self, rendered: Arc<Rendered>) -> Option<Arc<Rendered>> {
-        let replaced = self.preview.take_shown().and_then(|s| s.rendered);
+    pub(super) fn set_shown_rendered(&mut self, rendered: Arc<Rendered>) {
         let key = rendered.key.clone();
         self.preview.set_ready(
             (key, self.preview_retry),
@@ -636,7 +611,6 @@ impl Workspace {
                 error: None,
             },
         );
-        replaced
     }
 
     pub(super) fn shown_error(&self, page: u32, generation: Option<u64>) -> Option<String> {
@@ -677,7 +651,7 @@ impl Workspace {
     }
 
     /// Stores the unturned raw page (when present) and its turned variant (when rotated) under the
-    /// shared `raw_cache` byte limit, returning any displaced or evicted images for retirement.
+    /// shared `raw_cache` byte limit.
     pub(super) fn cache_original(
         &mut self,
         raw_key: RawKey,
@@ -685,36 +659,24 @@ impl Workspace {
         turned: &Arc<RenderImage>,
         rotation: u16,
         limit: u64,
-    ) -> Vec<Arc<RenderImage>> {
-        let mut evicted = Vec::new();
+    ) {
         if let Some(raw) = raw {
             let bytes = preview::image_bytes(&raw);
-            evicted.extend(
-                self.raw_cache
-                    .insert((raw_key.clone(), 0), raw, bytes, limit),
-            );
+            self.raw_cache
+                .insert((raw_key.clone(), 0), raw, bytes, limit);
         }
         if rotation != 0 {
             let bytes = preview::image_bytes(turned);
-            evicted.extend(self.raw_cache.insert(
-                (raw_key, rotation),
-                turned.clone(),
-                bytes,
-                limit,
-            ));
+            self.raw_cache
+                .insert((raw_key, rotation), turned.clone(), bytes, limit);
         }
-        evicted
     }
 
     /// Empties rebuildable scan preview, raw original, and zoomed detail tile caches while keeping
-    /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed
-    /// along with the drained raw originals and rendered previews for GPU texture retirement.
+    /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed.
     /// With `keep_visible_detail` the zoomed high-DPI tiles of an open workspace stay, so a
     /// pressured window keeps its sharp picture.
-    pub(super) fn clear_caches(
-        &mut self,
-        keep_visible_detail: bool,
-    ) -> (u64, Vec<Arc<RenderImage>>, Vec<Arc<Rendered>>) {
+    pub(super) fn clear_caches(&mut self, keep_visible_detail: bool) -> u64 {
         let retain_detail = keep_visible_detail && self.open;
         let mut retained = std::collections::HashSet::new();
         if let Some(shown) = self.shown_rendered() {
@@ -722,6 +684,9 @@ impl Workspace {
             for output in &shown.outputs {
                 retained.insert(Arc::as_ptr(&output.image) as usize);
             }
+        }
+        if let Some(held) = &self.preview_ui.loading_original {
+            retained.insert(Arc::as_ptr(&held.image) as usize);
         }
         if retain_detail && let Some(Some(tiles)) = self.detail.shown() {
             for tile in tiles {
@@ -749,37 +714,36 @@ impl Workspace {
                 count(&tile.image);
             }
         }
-        let evicted_raw = self.raw_cache.drain_values();
-        let evicted_rendered = self.preview_cache.drain_values();
+        self.raw_cache.entries.clear();
+        self.preview_cache.entries.clear();
         self.toolbar_cache.clear();
         if !retain_detail {
             self.clear_detail();
         }
-        (freed, evicted_raw, evicted_rendered)
+        freed
     }
 
     /// Satisfies `key` from `preview` or `preview_cache` when possible, retiring any in-flight
     /// read so a late failure for an abandoned key never taints the good preview
-    /// (PR-S13, §7 B6 Second review). Returns `(satisfied, displaced_rendered)`.
-    pub(super) fn satisfy_or_keep_preview(&mut self, key: &Key) -> (bool, Option<Arc<Rendered>>) {
+    /// (PR-S13, §7 B6 Second review). Returns `true` when no new render needs to be scheduled.
+    pub(super) fn satisfy_or_keep_preview(&mut self, key: &Key) -> bool {
         if self
             .preview
             .shown_entry()
             .is_some_and(|((k, _), s)| k == key && s.error.is_none())
         {
             self.retire_pending();
-            return (true, None);
+            return true;
         }
         if let Some(cached) = self.preview_cache.get(key) {
             self.clear_detail();
-            let replaced = self.set_shown_rendered(cached);
-            return (true, replaced);
+            self.set_shown_rendered(cached);
+            return true;
         }
-        let keeping = self.preview.wanted_key().is_some_and(|(k, _)| k == key)
+        self.preview.wanted_key().is_some_and(|(k, _)| k == key)
             || self.preview.shown_entry().is_some_and(|((k, r), s)| {
                 k == key && *r == self.preview_retry && s.error.is_some()
-            });
-        (keeping, None)
+            })
     }
 }
 
@@ -863,12 +827,6 @@ impl Viewer {
         self.scan_commit_active_numbers(cx);
         self.scan.retire_pending();
         self.scan.retire_detail();
-        let _ = self.scan_clear_loading_original();
-        let shown = self.scan.preview.take_shown().and_then(|s| s.rendered);
-        let _ = self.scan_clear_drags();
-        self.scan.preview.forget();
-        let _ = self.scan_clear_caches(false);
-        self.scan_retire_rendered(shown);
         if let Some(shared) = self.shared().cloned() {
             let view = cx.weak_entity();
             shared.update(cx, |document, cx| {
@@ -1087,18 +1045,11 @@ impl Viewer {
         );
     }
 
-    pub(super) fn scan_clear_drags(&mut self) -> bool {
-        let drag = self.scan.drag.take().map(|d| d.source);
-        let cutter = self.scan.cutter_drag.take();
-        let had = drag.is_some() || cutter.is_some();
-        self.scan_retire_rendered(drag.into_iter().chain(cutter.and_then(|c| c.source)));
-        had
-    }
-
     /// Cancels in-progress scan workspace gestures and clears preview hit targets
     /// when the underlying document or shown page changes.
     pub(super) fn scan_drop_gestures(&mut self) {
-        let _ = self.scan_clear_drags();
+        self.scan.drag = None;
+        self.scan.cutter_drag = None;
         self.scan.zone_drag = None;
         self.scan.selected_zone = None;
         self.scan.placement_drag = None;
@@ -1135,7 +1086,8 @@ impl Viewer {
             self.scan.pan_slack = pan.start_slack;
         }
         pan.is_some()
-            | self.scan_clear_drags()
+            | self.scan.drag.take().is_some()
+            | self.scan.cutter_drag.take().is_some()
             | self.scan.zone_drag.take().is_some()
             | self.scan.placement_drag.take().is_some()
     }
@@ -2037,11 +1989,11 @@ mod tests {
                     |(): ()| (),
                     |_, _, _, _| None,
                 );
-                assert!(ws.satisfy_or_keep_preview(&key_b).0);
+                assert!(ws.satisfy_or_keep_preview(&key_b));
                 assert!(!stop_b.stopped());
 
                 // User undoes back to shown preview key_a -> pending key_b MUST be retired!
-                assert!(ws.satisfy_or_keep_preview(&key_a).0);
+                assert!(ws.satisfy_or_keep_preview(&key_a));
                 assert!(stop_b.stopped(), "pending preview must be stopped");
                 assert!(!ws.preview.is_waiting(), "pending preview must be cleared");
 
@@ -2070,7 +2022,7 @@ mod tests {
                     |(): ()| (),
                     |_, _, _, _| None,
                 );
-                assert!(ws.satisfy_or_keep_preview(&key_a).0);
+                assert!(ws.satisfy_or_keep_preview(&key_a));
                 assert!(stop_c.stopped(), "returning to cached page retires pending");
                 assert_eq!(ws.shown_rendered().map(|s| &s.key), Some(&key_a));
             });

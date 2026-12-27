@@ -1876,9 +1876,7 @@ impl Viewer {
         if drag.now != drag.from && !self.scan_stage_held(cx) {
             self.scan_commit_box(drag.half, drag.now, cx);
         }
-        if let Some(drag) = self.scan.drag.take() {
-            self.scan_retire_rendered([drag.source]);
-        }
+        self.scan.drag = None;
         cx.notify();
     }
 
@@ -2008,7 +2006,6 @@ impl Viewer {
         {
             self.scan_commit_cutter(cutter.now_x, cutter.rotation, cx);
         }
-        self.scan_retire_rendered(cutter.source);
         cx.notify();
         true
     }
