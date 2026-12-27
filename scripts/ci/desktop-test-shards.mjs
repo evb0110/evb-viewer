@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Deterministic sharding, exact-SHA execution, and fail-closed union check for Linux desktop CI. */
+/** Deterministic sharding, single-build staging, exact-SHA execution, and fail-closed union check for Linux desktop CI. */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -23,14 +23,14 @@ export const EARLY_START_TESTS = Object.freeze([
 ]);
 /** @type {Readonly<Record<string, number>>} */
 const WEIGHTS_MS = Object.freeze({
+    [`${MAIN_BIN_ID}::${EARLY_START_TESTS[0]}`]: 55_000,
+    [`${MAIN_BIN_ID}::${EARLY_START_TESTS[1]}`]: 50_000,
     [`${MAIN_BIN_ID}::viewport::controls`]: 55_000,
     [`${MAIN_BIN_ID}::store::installed`]: 48_000,
     [`${MAIN_BIN_ID}::workspace::window`]: 42_000,
     [`${MAIN_BIN_ID}::viewport::editor`]: 40_000,
     [`${MAIN_BIN_ID}::viewport::input`]: 38_000,
     [`${MAIN_BIN_ID}::viewport::scan`]: 35_000,
-    [`${MAIN_BIN_ID}::${EARLY_START_TESTS[0]}`]: 20_000,
-    [`${MAIN_BIN_ID}::${EARLY_START_TESTS[1]}`]: 20_000,
 });
 
 const ok = (/** @type {unknown} */ v, /** @type {string} */ m) => {
@@ -47,6 +47,20 @@ const wr = (/** @type {string} */ p, /** @type {string} */ s) => {
 export const sha256File = (/** @type {string} */ p) => createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 export const parseTestList = (/** @type {string} */ s) =>
     [...new Set(s.split(/\r?\n/u).flatMap((l) => (l.trim().endsWith(': test') ? [l.trim().slice(0, -6)] : [])))].sort();
+const cpExec = (/** @type {string} */ s, /** @type {string} */ d) => {
+    fs.mkdirSync(path.dirname(d), { recursive: true });
+    fs.copyFileSync(s, d);
+    fs.chmodSync(d, 0o755);
+};
+const cpTree = (/** @type {string} */ s, /** @type {string} */ d) => {
+    if (fs.existsSync(s)) {
+        for (const r of fs.readdirSync(s, { recursive: true }).map(String)) {
+            if (fs.statSync(path.join(s, r)).isFile()) {
+                cpExec(path.join(s, r), path.join(d, r));
+            }
+        }
+    }
+};
 
 /** @param {Readonly<Record<string, readonly string[]>>} testsByBinary */
 export function planShards(testsByBinary) {
@@ -66,7 +80,7 @@ export function planShards(testsByBinary) {
         const list = [...new Set(testsByBinary[binId] ?? [])].sort();
         list.forEach((n) => allTests.push(`${binId}::${n}`));
         if (binId !== MAIN_BIN_ID) {
-            s1.ms += list.length > 0 && s1.ms === 0 ? 38_000 : 0;
+            s1.ms += list.length > 0 && s1.ms === 0 ? 18_000 : 0;
             s1.items.push(...list.map((n) => `${binId}::${n}`));
             continue;
         }
@@ -79,8 +93,9 @@ export function planShards(testsByBinary) {
             (groups[k] ??= []).push(full);
         });
     }
-    const ranked = Object.entries(groups).map(([k, items]) => ({ k, items: items.sort(), ms: wt(k, items.length) }));
-    for (const g of ranked.sort((a, b) => b.ms - a.ms || a.k.localeCompare(b.k))) {
+    for (const g of Object.entries(groups)
+        .map(([k, items]) => ({ k, items: items.sort(), ms: wt(k, items.length) }))
+        .sort((a, b) => b.ms - a.ms || a.k.localeCompare(b.k))) {
         const t = /** @type {(typeof shards)[number]} */ ([...shards].sort((a, b) => a.ms - b.ms || a.id.localeCompare(b.id))[0]);
         t.ms += g.ms;
         t.items.push(...g.items);
@@ -154,20 +169,18 @@ const runLibtest = (exe, names, cwd, th) =>
 
 /** @param {string[]} args */
 function cmdPlan(args) {
-    const [desktopArg = 'desktop', planArg = '', stageBinArg = '', ...jsonFiles] = args;
-    const [desktopDir, planDir] = [path.resolve(desktopArg), path.resolve(planArg)];
-    /** @type {Map<string, {id: string, abs: string, rel: string}>} */
+    const [desktopArg = 'desktop', stageArg = '', ghOut = '', ...jsonFiles] = args;
+    const [desktopDir, stageDir] = [path.resolve(desktopArg), path.resolve(stageArg)];
+    /** @type {Map<string, {id: string, kind: string, name: string, abs: string, rel: string, test: boolean}>} */
     const bins = new Map();
     for (const raw of jsonFiles.flatMap(lines).filter((l) => l.startsWith('{'))) {
         const m = JSON.parse(raw);
-        if (m?.reason === 'compiler-artifact' && m?.profile?.test === true && typeof m.executable === 'string') {
-            const name = String(m?.target?.name ?? '');
-            const kind = String(m?.target?.kind?.[0] ?? 'bin');
-            const p = String(m.package_id ?? '');
-            const pkg = (p.split('#')[1] ?? p).split(/[@\s]/u)[0] ?? name;
+        const [name, kind, test] = [String(m?.target?.name ?? ''), String(m?.target?.kind?.[0] ?? 'bin'), m?.profile?.test === true];
+        if (m?.reason === 'compiler-artifact' && typeof m.executable === 'string' && (test || kind === 'bin' || kind === 'example')) {
+            const pkg = (String(m.package_id ?? '').split('#')[1] ?? String(m.package_id ?? '')).split(/[@\s]/u)[0] ?? name;
             const abs = path.resolve(m.executable);
-            const id = `${pkg}:${kind}:${name}`;
-            bins.set(id, { id, abs, rel: path.relative(desktopDir, abs).replaceAll('\\', '/') });
+            const rel = path.relative(desktopDir, abs).replaceAll('\\', '/');
+            bins.set(`${test}:${pkg}:${kind}:${name}`, { id: `${pkg}:${kind}:${name}`, kind, name, abs, rel, test });
         }
     }
     /** @type {Record<string, string[]>} */
@@ -178,8 +191,9 @@ function cmdPlan(args) {
         ok(r.status === 0, `Failed to list ${exe}`);
         return parseTestList(r.stdout);
     };
-    const binaries = [...bins.values()]
-        .sort((x, y) => x.id.localeCompare(y.id))
+    const vals = [...bins.values()].sort((x, y) => x.id.localeCompare(y.id));
+    const binaries = vals
+        .filter((b) => b.test)
         .map((b) => {
             const ign = new Set(list(b.abs, ['--ignored']));
             totalIgnored += ign.size;
@@ -187,30 +201,44 @@ function cmdPlan(args) {
             return { id: b.id, relPath: b.rel, sha256: sha256File(b.abs) };
         });
     const mainBin = binaries.find((b) => b.id === MAIN_BIN_ID);
-    ok(mainBin, `Missing ${MAIN_BIN_ID}`);
+    const fp = vals.find((h) => !h.test && h.kind === 'example' && h.name === 'fake-provider');
+    ok(mainBin && fp, `Missing ${MAIN_BIN_ID} or fake-provider`);
     const { allTests, lanes } = planShards(testsByBinary);
     const active = binaries.filter((b) => (testsByBinary[b.id]?.length ?? 0) > 0);
+    const extras = [
+        ...active.filter((b) => b.id !== MAIN_BIN_ID).map((b) => b.relPath),
+        ...vals.filter((h) => !h.test && h !== fp).map((h) => h.rel),
+    ];
+    const planDir = path.join(stageDir, 'plan');
     wr(path.join(planDir, 'all.txt'), `${allTests.join('\n')}\n`);
     wr(
         path.join(planDir, 'meta.json'),
         `${JSON.stringify({ mainRelPath: mainBin?.relPath, mainSha256: mainBin?.sha256, totalIgnored, binaries: active })}\n`,
     );
     TEST_LANES.forEach((l) => wr(path.join(planDir, 'lanes', `${l}.txt`), `${(lanes[l] ?? []).join('\n')}\n`));
-    if (stageBinArg) {
-        const dst = path.resolve(stageBinArg);
-        fs.mkdirSync(path.dirname(dst), { recursive: true });
-        fs.copyFileSync(path.join(desktopDir, String(mainBin?.relPath)), dst);
-        fs.chmodSync(dst, 0o755);
+    cpExec(path.join(desktopDir, String(mainBin?.relPath)), path.join(stageDir, 'program', 'desktop-tests'));
+    cpExec(path.join(desktopDir, String(fp?.rel)), path.join(planDir, 'helpers', String(fp?.rel)));
+    extras.forEach((rel) => cpExec(path.join(desktopDir, rel), path.join(stageDir, 'extras', rel)));
+    if (ghOut) {
+        fs.appendFileSync(ghOut, `test_binary_sha256=${mainBin?.sha256}\nhas_extras=${extras.length > 0}\n`);
     }
     process.stdout.write(`Planned ${allTests.length} (${totalIgnored} ignored) sha256=${mainBin?.sha256.slice(0, 12)}\n`);
 }
 
 /** @param {string[]} args */
 async function cmdRun(args) {
-    const [lane = '', planArg = '', desktopArg = 'desktop', receiptArg = ''] = args;
+    const [lane = '', planArg = '', desktopArg = 'desktop', programArg = '', receiptArg = '', expectedSha = '', extrasArg = ''] = args;
     const [desktopDir, planDir] = [path.resolve(desktopArg), path.resolve(planArg)];
-    /** @type {{mainSha256: string, binaries: Array<{id: string, relPath: string, sha256: string}>}} */
+    /** @type {{mainRelPath: string, mainSha256: string, binaries: Array<{id: string, relPath: string, sha256: string}>}} */
     const meta = readJson(path.join(planDir, 'meta.json'));
+    ok(!expectedSha || meta.mainSha256 === expectedSha, 'Main binary SHA mismatch');
+    if (programArg) {
+        cpExec(path.resolve(programArg), path.join(desktopDir, meta.mainRelPath));
+        cpTree(path.join(planDir, 'helpers'), desktopDir);
+    }
+    if (extrasArg) {
+        cpTree(path.resolve(extrasArg), desktopDir);
+    }
     const binById = new Map(meta.binaries.map((b) => [b.id, b]));
     /** @type {Map<string, string[]>} */
     const byBin = new Map();
@@ -241,12 +269,12 @@ async function cmdRun(args) {
     const timing = {
         setupSeconds: Number(process.env.SETUP_S || 0),
         downloadSeconds: Number(process.env.DOWNLOAD_S || 0),
-        compileSeconds: Number(process.env.COMPILE_S || 0),
+        compileSeconds: 0,
         runSeconds: Number(((Date.now() - t0) / 1000).toFixed(2)),
     };
     wr(path.resolve(receiptArg), `${JSON.stringify({ lane, mainSha256: meta.mainSha256, passed: passed.sort(), failed: [], timing })}\n`);
     process.stdout.write(
-        `TIMING lane=${lane} setup=${timing.setupSeconds}s download=${timing.downloadSeconds}s compile=${timing.compileSeconds}s run=${timing.runSeconds}s tests=${passed.length} sha256=${meta.mainSha256.slice(0, 12)}\n`,
+        `TIMING lane=${lane} setup=${timing.setupSeconds}s download=${timing.downloadSeconds}s compile=0s run=${timing.runSeconds}s tests=${passed.length} sha256=${meta.mainSha256.slice(0, 12)}\n`,
     );
 }
 

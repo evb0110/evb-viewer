@@ -95,7 +95,11 @@ export const ALL_GATED_JOBS = Object.freeze([
 
 const CANONICAL_JOB_ORDER = Object.freeze(['publication_policy', ...ALL_GATED_JOBS]);
 
-export const DESKTOP_LINUX_GATE_JOBS = Object.freeze(['desktop_native_linux_tests', 'desktop_native_linux_roundtrip']);
+export const DESKTOP_LINUX_GATE_JOBS = Object.freeze([
+    'desktop_native_linux_build',
+    'desktop_native_linux_tests',
+    'desktop_native_linux_roundtrip',
+]);
 
 // Renderer-only changes keep the desktop and browser gates.
 const APP_JOBS = Object.freeze(['build_wasm', 'strict_build', 'electron_e2e', 'browser_integration']);

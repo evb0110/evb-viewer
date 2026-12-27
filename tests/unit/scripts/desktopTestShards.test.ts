@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -182,24 +182,38 @@ console.log('test result: ok. ' + names.length + ' passed; 0 failed; 0 ignored; 
             );
 
             const script = path.resolve('scripts/ci/desktop-test-shards.mjs');
-            const planDir = path.join(tmp, 'plan');
-            const stagedBin = path.join(tmp, 'staged', 'desktop-tests');
-            execFileSync(process.execPath, [script, 'plan', desktopDir, planDir, stagedBin, jsonFile]);
+            const stageDir = path.join(tmp, 'stage');
+            const ghOut = path.join(tmp, 'gh.out');
+            execFileSync(process.execPath, [script, 'plan', desktopDir, stageDir, ghOut, jsonFile]);
 
             const mainSha = sha256File(mainExe);
-            expect(sha256File(stagedBin)).toBe(mainSha);
-            expect(statSync(stagedBin).mode & 0o111).not.toBe(0);
+            expect(readFileSync(ghOut, 'utf8')).toContain(`test_binary_sha256=${mainSha}`);
 
             const receiptsDir = path.join(tmp, 'receipts');
+            const stagedFp = path.join(stageDir, 'plan', 'helpers', 'target/x86_64-unknown-linux-gnu/debug/examples/fake-provider');
+            chmodSync(stagedFp, 0o644);
             for (const lane of TEST_LANES) {
-                execFileSync(process.execPath, [script, 'run', lane, planDir, desktopDir, path.join(receiptsDir, `${lane}.json`)]);
+                const runDesktop = path.join(tmp, `run-${lane}`, 'desktop');
+                mkdirSync(runDesktop, { recursive: true });
+                execFileSync(process.execPath, [
+                    script,
+                    'run',
+                    lane,
+                    path.join(stageDir, 'plan'),
+                    runDesktop,
+                    path.join(stageDir, 'program', 'desktop-tests'),
+                    path.join(receiptsDir, `${lane}.json`),
+                    mainSha,
+                ]);
+                const copiedFp = path.join(runDesktop, 'target/x86_64-unknown-linux-gnu/debug/examples/fake-provider');
+                expect(statSync(copiedFp).mode & 0o111).not.toBe(0);
             }
             writeFileSync(
                 path.join(receiptsDir, 'roundtrip.json'),
                 JSON.stringify({ lane: ROUNDTRIP_LANE, mainSha256: mainSha, scenarios: 141, failedCount: 0 }),
             );
 
-            const out = execFileSync(process.execPath, [script, 'verify', planDir, receiptsDir, mainSha], {
+            const out = execFileSync(process.execPath, [script, 'verify', path.join(stageDir, 'plan'), receiptsDir, mainSha], {
                 encoding: 'utf8',
             });
             expect(out).toContain('8/8 tests exact-once, 1 ignored, 141 roundtrip');
