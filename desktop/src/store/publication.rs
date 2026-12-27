@@ -797,6 +797,10 @@ pub fn settle(
                                 })?
                                 .map(|(same, _)| same))
                             };
+                        let same_as_temp = || match fsio::is_proved_same_file(temp, from) {
+                            Err(error) if error.kind() == io::ErrorKind::Unsupported => Ok(false),
+                            same => same,
+                        };
                         let finish_linked =
                             |kept_originals: &mut Vec<(PathBuf, KeptCause)>| -> io::Result<()> {
                                 if let Some(expected) = expected_content
@@ -804,17 +808,25 @@ pub fn settle(
                                 {
                                     return Err(replace::changed());
                                 }
+                                if !fsio::is_proved_same_file(temp, from).unwrap_or(false) {
+                                    return Err(replace::changed());
+                                }
                                 kept_notices::expect(destination, temp, temp, cause)?;
+                                if !fsio::is_proved_same_file(temp, from).unwrap_or(false) {
+                                    kept_notices::take_back(destination, temp);
+                                    return Err(replace::changed());
+                                }
                                 fsio::remove_on_drive(from)?;
                                 kept_originals.push((temp.to_owned(), cause));
                                 Ok(())
                             };
+                        let _kept_lock = lease::beside(temp)?;
                         let temp_match = match expected_content {
                             Some(expected) if regular_file(temp)? => holds_once(temp, expected)?,
                             _ => Some(false),
                         };
                         if temp_match == Some(true) {
-                            if fsio::is_proved_same_file(temp, from).unwrap_or(false) {
+                            if same_as_temp()? {
                                 finish_linked(&mut kept_originals)?;
                             } else {
                                 kept_notices::expect(destination, temp, temp, cause)?;
@@ -831,7 +843,7 @@ pub fn settle(
                             if !source_proved {
                                 return Err(replace::changed());
                             }
-                            if fsio::is_proved_same_file(temp, from).unwrap_or(false) {
+                            if same_as_temp()? {
                                 finish_linked(&mut kept_originals)?;
                             } else {
                                 regular_file(destination)?;

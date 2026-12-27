@@ -3646,3 +3646,272 @@ fn owed_receipt_handles_changed_source_metadata_content_mismatch_and_reused_hidd
         }
     }
 }
+
+/// Linked-source cleanup holds the visible kept name across content approval and rechecks file identity
+/// directly before removing the hidden link: a competing in-app Save As or replacement during approval
+/// leaves both the hidden source and the owed receipt intact.
+#[test]
+fn linked_owed_cleanup_holds_visible_name_and_keeps_source_if_replaced() {
+    use crate::store::directory::{Change, Init, Mutation, Name, SaveOptions, SaveResult, Source};
+    use crate::store::kept_notices::{self, KeptCause};
+    use crate::store::{lease, publication};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let original = b"%PDF-1.4\noriginal version bytes\n";
+    let earlier_copy = b"%PDF-1.4\nearlier displaced copy\n";
+    let edit_a = b"% edit a\n";
+    let other_bytes = b"%PDF-1.4\nsecond writer bytes\n";
+
+    let make_linked_cut = || {
+        let copy = Copy::new();
+        let list = kept_notices::path(&copy.profile);
+        kept_notices::begin(&copy.profile);
+        fs::create_dir_all(copy.root.join("documents")).unwrap();
+        let files = copy.base.join("files");
+        fs::create_dir(&files).unwrap();
+        let book = files.join("Book.pdf");
+        fs::write(&book, original).unwrap();
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let mut document = DocumentDirectory::create(
+            &store,
+            Name::File("Book.pdf"),
+            Some("book".into()),
+            Init::Destination(&book),
+        )
+        .unwrap();
+        document
+            .mutate(None, Mutation::new(Change::Append(edit_a)))
+            .unwrap();
+        let state = document.state();
+        let book = PathBuf::from(state.destination.clone().unwrap());
+        let kept = book.with_file_name("Book (original).pdf");
+        let displaced = publication::displaced_path(&book);
+        fs::write(&displaced, earlier_copy).unwrap();
+
+        fs::create_dir(&list).unwrap();
+        let saved = document.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        assert!(
+            matches!(
+                saved,
+                Ok(SaveResult::Saved {
+                    acknowledgment_error: None,
+                    ..
+                })
+            ),
+            "{saved:?}"
+        );
+        drop(document);
+        fs::remove_dir(&list).unwrap();
+        let linked = fs::hard_link(&kept, &displaced).is_ok();
+        (copy, store, book, kept, displaced, linked)
+    };
+
+    // 1. A second in-app writer is running Save As onto the visible kept name while recovery runs:
+    // without the sibling lock, recovery approves `displaced` during the replacement and deletes the
+    // last link to `earlier_copy`; with the lock, recovery defers and preserves `displaced` and the receipt.
+    {
+        let (copy, store, book, kept, displaced, linked) = make_linked_cut();
+        if !linked {
+            return;
+        }
+        let mut other_doc = DocumentDirectory::create(
+            &store,
+            Name::File("Other.pdf"),
+            Some("other".into()),
+            Init::Source {
+                source: Source::Bytes(other_bytes),
+                imported: true,
+                open_only: false,
+                destination: None,
+            },
+        )
+        .unwrap();
+        let other_state = other_doc.state();
+
+        let (staged_tx, staged_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let kept_for_writer = kept.clone();
+        let profile_for_writer = copy.profile.clone();
+        let writer = std::thread::spawn(move || {
+            kept_notices::begin(&profile_for_writer);
+            hooks::on("s3-staged", move || {
+                let _ = staged_tx.send(());
+                let _ = resume_rx.recv();
+                Ok(())
+            });
+            let result = other_doc.save(SaveOptions {
+                expected: other_state.current.map(|current| current.id),
+                byte_revision: Some(other_state.byte_revision),
+                save_as: Some(&kept_for_writer),
+                save_as_expected: publication::Expected::Any,
+                ..SaveOptions::default()
+            });
+            hooks::clear();
+            let _ = done_tx.send(());
+            result
+        });
+
+        staged_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("second writer should hold kept destination lock at s3-staged");
+
+        // If recovery entered content approval without locking `kept`, let the second writer finish
+        // replacing `kept` right during `clock-wait` before recovery unlinks `displaced`.
+        let resume_in_hook = resume_tx.clone();
+        let done_rx = std::sync::Mutex::new(Some(done_rx));
+        hooks::on("clock-wait", move || {
+            let _ = resume_in_hook.send(());
+            if let Some(rx) = done_rx.lock().unwrap().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(10));
+            }
+            Ok(())
+        });
+
+        kept_notices::begin(&copy.profile);
+        let opened = DocumentDirectory::open(&store, "book").unwrap();
+        hooks::clear();
+
+        let _ = resume_tx.send(());
+        let writer_saved = writer.join().unwrap().unwrap();
+        assert!(
+            matches!(
+                writer_saved,
+                SaveResult::Saved {
+                    acknowledgment_error: None,
+                    ..
+                }
+            ),
+            "{writer_saved:?}"
+        );
+
+        assert_eq!(fs::read(&kept).unwrap(), other_bytes);
+        assert_eq!(
+            fs::read(&displaced).unwrap(),
+            earlier_copy,
+            "hidden link to the earlier version must not be deleted while another writer replaced kept"
+        );
+        assert_eq!(
+            opened.snapshot().unsettled.as_ref().map(Vec::len),
+            Some(1),
+            "owed receipt must stay deferred while kept is busy"
+        );
+        assert!(kept_notices::find(&copy.profile, &book).is_empty());
+        drop(opened);
+
+        // Once the competing Save As has finished, the next open recovers `displaced` beside `kept`.
+        let mut reopened = DocumentDirectory::open(&store, "book").unwrap();
+        let kept_2 = book.with_file_name("Book (original 2).pdf");
+        assert!(!displaced.exists());
+        assert_eq!(fs::read(&kept).unwrap(), other_bytes);
+        assert_eq!(fs::read(&kept_2).unwrap(), earlier_copy);
+        assert!(reopened.snapshot().unsettled.is_none());
+        let said = reopened.take_kept_originals();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].kept, kept_2);
+        assert_eq!(said[0].cause, KeptCause::FailedSave);
+    }
+
+    // 2. While recovery holds the visible kept name during content approval, another thread in the
+    // same app sees `kept` as busy.
+    {
+        let (copy, store, book, kept, displaced, linked) = make_linked_cut();
+        if !linked {
+            return;
+        }
+        let kept_for_probe = kept.clone();
+        let saw_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_busy_hook = saw_busy.clone();
+        hooks::on("clock-wait", move || {
+            let path = kept_for_probe.clone();
+            let busy = std::thread::spawn(move || {
+                lease::beside(&path)
+                    .is_err_and(|error| error.kind() == io::ErrorKind::AlreadyExists)
+            })
+            .join()
+            .unwrap();
+            saw_busy_hook.store(busy, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+
+        kept_notices::begin(&copy.profile);
+        let opened = DocumentDirectory::open(&store, "book").unwrap();
+        hooks::clear();
+        assert!(
+            saw_busy.load(std::sync::atomic::Ordering::SeqCst),
+            "visible kept name must be locked across content approval"
+        );
+        assert!(!displaced.exists());
+        assert_eq!(fs::read(&kept).unwrap(), earlier_copy);
+        assert!(opened.snapshot().unsettled.is_none());
+        assert_eq!(kept_notices::find(&copy.profile, &book).len(), 1);
+    }
+
+    // 3. Replacing `kept` directly during `is_proved_same_file` (1st `clock-wait`), during
+    // `witness::holds` (3rd `clock-wait`), or right after `kept-synced` fails the same-file recheck
+    // before `remove_on_drive`, leaving `displaced`, the receipt, and no notice.
+    for (label, hook, trigger_on) in [
+        ("same-file-check", "clock-wait", 1usize),
+        ("content-approval", "clock-wait", 3usize),
+        ("after-expect", "kept-synced", 1usize),
+    ] {
+        let (copy, store, book, kept, displaced, linked) = make_linked_cut();
+        if !linked {
+            return;
+        }
+        let kept_for_hook = kept.clone();
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen_hook = seen.clone();
+        hooks::on(hook, move || {
+            if seen_hook.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == trigger_on {
+                fs::remove_file(&kept_for_hook)?;
+                fs::write(&kept_for_hook, other_bytes)?;
+            }
+            Ok(())
+        });
+
+        kept_notices::begin(&copy.profile);
+        let opened = DocumentDirectory::open(&store, "book").unwrap();
+        hooks::clear();
+        assert!(
+            seen.load(std::sync::atomic::Ordering::SeqCst) >= trigger_on,
+            "case={label}: expected hook {hook} to fire at least {trigger_on} times"
+        );
+
+        assert_eq!(fs::read(&kept).unwrap(), other_bytes, "case={label}");
+        assert_eq!(
+            fs::read(&displaced).unwrap(),
+            earlier_copy,
+            "case={label}: hidden link must survive when kept was replaced before unlink"
+        );
+        assert_eq!(
+            opened.snapshot().unsettled.as_ref().map(Vec::len),
+            Some(1),
+            "case={label}: receipt must stay deferred"
+        );
+        assert!(
+            kept_notices::find(&copy.profile, &book).is_empty(),
+            "case={label}: notice must not remain when kept no longer links to source"
+        );
+        drop(opened);
+
+        let mut reopened = DocumentDirectory::open(&store, "book").unwrap();
+        let kept_2 = book.with_file_name("Book (original 2).pdf");
+        assert!(!displaced.exists(), "case={label}");
+        assert_eq!(fs::read(&kept).unwrap(), other_bytes, "case={label}");
+        assert_eq!(fs::read(&kept_2).unwrap(), earlier_copy, "case={label}");
+        assert!(reopened.snapshot().unsettled.is_none(), "case={label}");
+        let said = reopened.take_kept_originals();
+        assert_eq!(said.len(), 1, "case={label}: {said:?}");
+        assert_eq!(said[0].kept, kept_2, "case={label}");
+    }
+}
