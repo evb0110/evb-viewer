@@ -187,6 +187,34 @@ struct Snapshot {
 struct Composition {
     before: Snapshot,
     marked: Range<usize>,
+    _guard: ComposingGuard,
+}
+
+#[derive(Default)]
+struct ActiveCompositions(Rc<std::cell::Cell<usize>>);
+
+impl gpui::Global for ActiveCompositions {}
+
+struct ComposingGuard(Rc<std::cell::Cell<usize>>);
+
+impl ComposingGuard {
+    fn new(cx: &mut App) -> Self {
+        let count = cx.default_global::<ActiveCompositions>().0.clone();
+        count.set(count.get() + 1);
+        Self(count)
+    }
+}
+
+impl Drop for ComposingGuard {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().saturating_sub(1));
+    }
+}
+
+/// Whether any [`Field`] in this app currently has an active IME composition.
+pub(crate) fn any_composing(cx: &App) -> bool {
+    cx.try_global::<ActiveCompositions>()
+        .is_some_and(|active| active.0.get() > 0)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2170,6 +2198,7 @@ impl EntityInputHandler for Field {
             self.composition = Some(Composition {
                 before: self.snapshot(),
                 marked,
+                _guard: ComposingGuard::new(cx),
             });
         }
         self.typing = false;

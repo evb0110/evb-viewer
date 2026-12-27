@@ -1270,8 +1270,8 @@ fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestApp
     view.read(|cx| {
         assert!(field.read(cx).is_composing());
         assert_eq!(field.read(cx).text(), "にほんご");
-        assert!(viewer.read(cx).has_document_composition(cx));
-        assert!(has_document_composition(cx));
+        assert!(viewer.read(cx).is_changing(cx));
+        assert!(is_changing(cx));
         assert_eq!(viewer.read(cx).restart_state(cx), RestartState::Busy);
     });
 
@@ -1324,7 +1324,7 @@ fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestApp
     view.update(|window, cx| {
         field.update(cx, |f, cx| f.unmark_text(window, cx));
     });
-    assert!(!view.read(has_document_composition));
+    assert!(!view.read(is_changing));
 
     std::fs::remove_dir_all(&profile.root).unwrap();
 }
@@ -1371,12 +1371,44 @@ fn cover_cancel_by_pointer_and_keys_non_cancellable_and_menu_quit(cx: &mut gpui:
     });
     view.run_until_parked();
 
-    // Pointer click and keyboard (Enter, Space, Escape) all cancel through the cover, restore
-    // focus to the draft, keep its text whole, and allow typing again.
+    // Bare Space and Enter must NOT cancel while the Cancel button is not focused,
+    // so typing on cannot accidentally cancel the restart.
+    gpui::TestAppContext::update(&view, |cx| {
+        test_support::set_state(
+            StateSummary::Rechecking {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        seal_for_update_restart(cx);
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.simulate_keystrokes("space enter");
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        view.read(sealed),
+        "Space and Enter before Tab must not cancel the restart"
+    );
+    assert!(
+        view.debug_bounds("update-restart-cover").is_some(),
+        "cover must stay up after bare Space/Enter"
+    );
+    // Clean up for the per-method cancel loop below.
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        !view.read(sealed),
+        "Escape must cancel immediately without Tab"
+    );
+
+    // Pointer click, Escape immediately, and Tab+Enter / Tab+Space all cancel through the
+    // cover, restore focus to the draft, keep its text whole, and allow typing again.
     for (how, suffix) in [
         ("click", "1"),
-        ("enter", "2"),
-        ("space", "3"),
+        ("tab enter", "2"),
+        ("tab space", "3"),
         ("escape", "4"),
     ] {
         gpui::TestAppContext::update(&view, |cx| {
@@ -1480,6 +1512,205 @@ fn cover_cancel_by_pointer_and_keys_non_cancellable_and_menu_quit(cx: &mut gpui:
     assert!(
         view.read(is_quitting),
         "menu Quit while cancellable must proceed to quit as on main"
+    );
+
+    std::fs::remove_dir_all(&profile.root).unwrap();
+}
+
+/// Real preservation completing while a freehand stroke is held must hold the
+/// restart and keep the stroke intact instead of dropping it; once the pen lifts,
+/// a new restart succeeds and preserves the stroke.
+#[gpui::test]
+fn preservation_completing_during_held_stroke_holds_restart_and_keeps_stroke(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::viewport::RestartState;
+
+    let profile = Profile::new("w45-seal-held-stroke");
+    let (writes, shared) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        test_support::install_mock(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        let (shared, seed) = profile.changed("one.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        (writes, shared)
+    });
+    settle(&writes, &profile.checkpoints, cx);
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| {
+        window.activate_window();
+        window.draw(cx).clear(cx);
+    });
+    view.run_until_parked();
+
+    // Start real preservation (waiting on checkpoint write), then begin a stroke
+    // before preservation settles.
+    let ready = gpui::TestAppContext::update(&view, |cx| {
+        let ready = Rc::new(Cell::new(None));
+        let done = ready.clone();
+        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        ready
+    });
+    assert_eq!(
+        ready.get(),
+        None,
+        "preservation must still be in flight before writes drain"
+    );
+
+    view.update(|_, cx| {
+        let started = viewer.update(cx, |v, cx| v.begin_stroke_for_test(cx));
+        assert!(started, "freehand stroke must start on the placed page");
+    });
+    assert!(view.read(|cx| viewer.read(cx).has_active_stroke_for_test()));
+
+    // Let preservation finish while the stroke is still held.
+    for _ in 0..10 {
+        view.run_until_parked();
+        write_queued(&writes, &profile.checkpoints);
+    }
+    assert_eq!(
+        ready.get(),
+        Some(false),
+        "preservation completing during a held stroke must hold the restart"
+    );
+    assert!(!view.read(sealed));
+    assert!(
+        view.read(|cx| viewer.read(cx).has_active_stroke_for_test()),
+        "held stroke must stay intact when preservation holds"
+    );
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).restart_state(cx)),
+        RestartState::Busy,
+        "held stroke must report Busy in restart_state"
+    );
+
+    // Lift the pen to finish the stroke, then start a new restart.
+    view.update(|_, cx| {
+        assert!(viewer.update(cx, |v, cx| v.end_stroke_for_test(cx)));
+    });
+    assert!(!view.read(|cx| viewer.read(cx).has_active_stroke_for_test()));
+    assert_eq!(
+        view.read(|cx| shared.read(cx).edits.as_ref().unwrap().live().count()),
+        1,
+        "lifting the pen must commit the stroke"
+    );
+
+    let ready2 = gpui::TestAppContext::update(&view, |cx| {
+        let ready = Rc::new(Cell::new(None));
+        let done = ready.clone();
+        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        ready
+    });
+    for _ in 0..10 {
+        view.run_until_parked();
+        write_queued(&writes, &profile.checkpoints);
+    }
+    assert_eq!(
+        ready2.get(),
+        Some(true),
+        "a new restart must succeed once the pen lifts"
+    );
+
+    std::fs::remove_dir_all(&profile.root).unwrap();
+}
+
+/// Active IME composition in a Scan Cleanup number field (such as document top
+/// margin) must hold update preservation and stay intact, and preservation must
+/// succeed once the composition commits.
+#[gpui::test]
+fn preservation_during_scan_number_field_composition_holds_restart(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::viewport::RestartState;
+    use gpui::{EntityInputHandler as _, Focusable as _};
+
+    let profile = Profile::new("w45-seal-scan-number-ime");
+    let writes = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        test_support::install_mock(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        let (_, seed) = profile.changed("one.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        writes
+    });
+    settle(&writes, &profile.checkpoints, cx);
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+
+    let field = view.update(|window, cx| {
+        window.activate_window();
+        let field = viewer.update(cx, |v, cx| v.scan_margin_field_for_test(window, cx));
+        window.focus(&field.focus_handle(cx), cx);
+        field.update(cx, |f, cx| {
+            f.replace_and_mark_text_in_range(None, "１２", Some(0..2), window, cx);
+        });
+        field
+    });
+
+    assert!(view.read(|cx| field.read(cx).is_composing()));
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).restart_state(cx)),
+        RestartState::Busy,
+        "IME composition in a Scan Cleanup number field must hold restart_state"
+    );
+
+    let ready = gpui::TestAppContext::update(&view, |cx| {
+        let ready = Rc::new(Cell::new(None));
+        let done = ready.clone();
+        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        ready
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    for _ in 0..10 {
+        view.run_until_parked();
+        write_queued(&writes, &profile.checkpoints);
+    }
+    assert_eq!(
+        ready.get(),
+        Some(false),
+        "IME composition in a Scan Cleanup number field must hold update preservation"
+    );
+    assert!(!view.read(sealed));
+    view.update(|window, cx| {
+        assert!(
+            field
+                .update(cx, |f, cx| f.marked_text_range(window, cx))
+                .is_some(),
+            "Scan Cleanup number field composition must survive held preservation"
+        );
+    });
+
+    // Commit the composition and verify a new restart now succeeds.
+    view.update(|window, cx| {
+        field.update(cx, |f, cx| f.unmark_text(window, cx));
+    });
+    let ready2 = gpui::TestAppContext::update(&view, |cx| {
+        let ready = Rc::new(Cell::new(None));
+        let done = ready.clone();
+        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        ready
+    });
+    for _ in 0..10 {
+        view.run_until_parked();
+        write_queued(&writes, &profile.checkpoints);
+    }
+    assert_eq!(
+        ready2.get(),
+        Some(true),
+        "preservation must succeed once Scan Cleanup field composition ends"
     );
 
     std::fs::remove_dir_all(&profile.root).unwrap();

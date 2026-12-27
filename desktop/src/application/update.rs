@@ -2850,7 +2850,7 @@ fn begin_install(cx: &mut App) {
 }
 
 fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &mut App) {
-    let settled = written && workspace_settled(cx) && !session::has_document_composition(cx);
+    let settled = written && workspace_settled(cx) && !session::is_changing(cx);
     let refusal = cx.global::<Settings>().refusal_unsaved();
     let result = settled.then_some(()).ok_or_else(|| {
         let reason = if refusal {

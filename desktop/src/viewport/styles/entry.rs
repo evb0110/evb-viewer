@@ -87,7 +87,7 @@ enum NumberTarget {
 pub(in crate::viewport) struct StyleNumberField {
     pub(super) field: &'static str,
     stepper: Stepper,
-    pub(in crate::viewport) entity: Entity<ui::NumberField>,
+    pub(super) entity: Entity<ui::NumberField>,
     target: Option<NumberTarget>,
     _subscriptions: [Subscription; 3],
 }

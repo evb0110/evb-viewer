@@ -442,6 +442,10 @@ pub(super) struct Outline {
 }
 
 impl Outline {
+    pub(super) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     /// The one row drawn as current.
     fn current_row(&self, active_paths: &BTreeSet<Path>) -> Option<Path> {
         match &self.marked {

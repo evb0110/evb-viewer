@@ -553,12 +553,6 @@ impl Editor {
     pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut Context<Viewer>) {
         self.draft = Some(Draft::new(note, cx));
     }
-
-    pub(super) fn draft_composing(&self, cx: &gpui::App) -> bool {
-        self.draft
-            .as_ref()
-            .is_some_and(|draft| draft.field.read(cx).is_composing())
-    }
 }
 
 impl Draft {

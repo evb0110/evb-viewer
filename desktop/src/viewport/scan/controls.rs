@@ -4888,6 +4888,24 @@ impl Viewer {
 
         disclosure.into_any_element()
     }
+
+    #[cfg(test)]
+    pub(crate) fn scan_margin_field_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::field::Field> {
+        self.toggle_scan(window, cx);
+        let _ = self.ensure_scan_controls_ui(cx);
+        self.scan
+            .controls_ui
+            .as_ref()
+            .expect("scan controls ui")
+            .doc_margin_top
+            .read(cx)
+            .field()
+            .clone()
+    }
 }
 
 #[cfg(test)]

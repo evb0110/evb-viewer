@@ -2970,6 +2970,7 @@ fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
     // Without the windows' checkpoints no answer lets the next start bring the tabs back. And nobody may be
     // there to ask about a refusal that the next start would allow again.
     if !preserved.workspace
+        || is_changing(cx)
         || cx
             .global::<crate::shell::settings::Settings>()
             .refusal_unsaved()
@@ -3032,19 +3033,20 @@ pub fn cancel_update_restart(cx: &mut App) {
     crate::application::update::cancel_restart(cx);
 }
 
-/// Whether any window currently holds a document-editing field with an active
-/// IME composition that update preservation must not interrupt or discard.
-pub(crate) fn has_document_composition(cx: &App) -> bool {
-    cx.has_global::<Session>()
-        && workspaces(cx).into_iter().any(|handle| {
-            handle
-                .read(cx)
-                .is_ok_and(|workspace| workspace.has_document_composition(cx))
-        })
+/// Whether any window currently has a document-changing gesture or IME
+/// composition under way that update preservation must wait for.
+pub(crate) fn is_changing(cx: &App) -> bool {
+    crate::field::any_composing(cx)
+        || (cx.has_global::<Session>()
+            && workspaces(cx).into_iter().any(|handle| {
+                handle
+                    .read(cx)
+                    .is_ok_and(|workspace| workspace.is_changing(cx))
+            }))
 }
 
-/// Ends in-progress pointer drags and focuses the handover cover across every
-/// window once an update restart enters `Rechecking` and editing is sealed.
+/// Focuses the handover cover across every window once an update restart enters
+/// `Rechecking` and editing is sealed.
 pub(crate) fn seal_for_update_restart(cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;

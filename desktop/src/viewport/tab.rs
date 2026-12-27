@@ -1119,6 +1119,31 @@ impl Viewer {
         self.edit_draft(note, window, cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn begin_stroke_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(bounds) = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.text.placement(1))
+            .map(|placed| placed.bounds)
+        else {
+            return false;
+        };
+        let at = bounds.origin + gpui::point(px(40.), px(50.));
+        self.arm(super::editor::Tool::Draw, cx);
+        self.stroke_from(at) && self.stroke_to(at + gpui::point(px(25.), px(30.)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_active_stroke_for_test(&self) -> bool {
+        self.editor.stroke.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn end_stroke_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        self.stroke_end(cx)
+    }
+
     pub fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
         self.editor.note_draft(cx)
     }
@@ -6489,27 +6514,25 @@ pub(super) mod tests {
         let bounds = page_bounds(&view, cx).unwrap();
         let at = bounds.origin + gpui::point(px(40.), px(50.));
 
-        // 1. An ink drag in progress is ended when Rechecking seals editing.
+        // 1. An ink drag in progress holds restart admission (`is_changing` -> `Busy`).
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.arm(Tool::Draw, cx);
                 assert!(viewer.stroke_from(at));
                 viewer.stroke_to(at + gpui::point(px(25.), px(30.)));
                 assert!(viewer.editor.stroke.is_some());
+                assert!(viewer.is_changing(cx));
+                assert_eq!(
+                    viewer.restart_state(cx),
+                    crate::viewport::RestartState::Busy
+                );
+                viewer.cancel_annotation();
             });
             test_support::set_state(
                 StateSummary::Rechecking {
                     version: "0.2.1".into(),
                 },
                 cx,
-            );
-            view.update(cx, |viewer, cx| viewer.seal_for_update_restart(cx));
-        });
-        cx.read(|cx| {
-            let viewer = view.read(cx);
-            assert!(
-                viewer.editor.stroke.is_none(),
-                "seal must end in-progress stroke drag"
             );
         });
 
@@ -6577,7 +6600,6 @@ pub(super) mod tests {
                 },
                 cx,
             );
-            view.update(cx, |viewer, cx| viewer.seal_for_update_restart(cx));
         });
         cx.run_until_parked();
         cx.simulate_input(" blocked");
