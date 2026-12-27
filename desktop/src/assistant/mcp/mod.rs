@@ -1,7 +1,7 @@
 //! The EVB MCP protocol core, one policy inventory for both servers (12.2).
 //! `contract.json` is captured from the TypeScript core by
-//! `scripts/export-mcp-contract.mjs`: every client-visible name, schema,
-//! prompt and instruction comes from it. Each capability is dispatched here
+//! `scripts/export-mcp-contract.mjs`. Native discovery and the embedded role
+//! are tailored here for the native clients. Each capability is dispatched here
 //! or reported unavailable with a reason, so a client can tell what this
 //! build does without trying it.
 mod advertise;
@@ -268,10 +268,7 @@ pub fn contract() -> &'static Contract {
             prompt_texts: serde_json::from_value(take(&mut data, "promptTexts"))
                 .unwrap_or_default(),
             capabilities,
-            role_prompt: take(&mut data, "rolePrompt")
-                .as_str()
-                .unwrap_or_default()
-                .into(),
+            role_prompt: include_str!("role.txt").trim().into(),
             pi_extension: take(&mut data, "piExtension")
                 .as_str()
                 .unwrap_or_default()
