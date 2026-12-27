@@ -5145,6 +5145,39 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn agent_undo_reports_the_step_from_the_snapshot(cx: &mut TestAppContext) {
+        use crate::viewport::agent::Run;
+        let (linked, cx) = linked(cx, "agent-undo-step");
+        let (view, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.dir.clone())
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.agent_tab(cx).undo.is_none());
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                note.text = "Review".into();
+                edits.accept_sticky(note).unwrap();
+                assert!(viewer.commit_edits(edits, cx));
+                let step = viewer.agent_tab(cx).undo.unwrap();
+                assert!(step.contains("page 1"));
+                let id = "history.undo";
+                let Run::Done(reply) = viewer
+                    .agent_action(id, &serde_json::Map::new(), false, window, cx)
+                    .unwrap()
+                else {
+                    panic!("annotation history should complete synchronously")
+                };
+                assert_eq!(reply["step"], step);
+                assert!(viewer.agent_tab(cx).undo.is_none());
+            });
+        });
+        cx.run_until_parked();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn agent_rotation_previews_and_dispatches_the_same_named_pages(cx: &mut TestAppContext) {
         let (linked, cx) = linked(cx, "agent-named-rotation");
         let (view, log, dir) = cx.update(|_, cx| {

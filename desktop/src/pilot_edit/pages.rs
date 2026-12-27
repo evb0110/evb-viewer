@@ -159,6 +159,7 @@ pub struct PageTicket {
 
 /// A committed operation, waiting for the UI thread to record it.
 pub struct Committed {
+    label: String,
     after: u64,
     map: PageMap,
     parsed: Vec<Entity>,
@@ -322,6 +323,7 @@ impl PilotEdit {
             "an edit ran during a page operation"
         );
         let Committed {
+            label,
             after,
             map,
             parsed,
@@ -347,6 +349,7 @@ impl PilotEdit {
             .map_err(|error| {
                 Error::new("history", error).with_reason(crate::engine::UserReason::ChangeUncertain)
             })?;
+        history.label_page_change(label);
         history.set_locked_reply_refs(locked_reply_refs);
         history.inventory = Some(inventory);
         history.limit_file_bytes(&self.document.revision_bytes.lock().unwrap());
@@ -865,8 +868,15 @@ impl PageTicket {
             MutationResult::Committed(committed) => {
                 kept.extend([expected.unwrap_or(1), committed.id]);
                 document.keep_revisions(directory, kept);
+                let target = match op.pages() {
+                    [] => "pages".into(),
+                    [p] => format!("page {}", p + 1),
+                    pages if pages.len() <= 6 => format!("pages {:?}", one_based(pages)),
+                    pages => format!("{} pages (first {})", pages.len(), pages[0] + 1),
+                };
                 Ok((
                     Some(Committed {
+                        label: format!("{} {target}", op.name()),
                         after: committed.id,
                         map,
                         parsed,

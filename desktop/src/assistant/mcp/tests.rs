@@ -85,6 +85,14 @@ fn check_discovery(tools: &Value, strict: &[Value]) {
 }
 
 #[test]
+fn snapshot_omits_undo_until_there_is_a_step() {
+    let mut t = tab("a", "sample.pdf", "1");
+    assert!(t.to_json().get("undo").is_none());
+    t.undo = Some("rotate page 1".into());
+    assert_eq!(t.to_json()["undo"], "rotate page 1");
+}
+
+#[test]
 fn page_capture_accepts_reads_and_legacy_runs() {
     let args = json!({"id":"document.capture_page_image","input":{"page":2,"region":"right"}});
     for name in ["evb_read_action", "evb_run_action"] {

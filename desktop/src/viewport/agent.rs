@@ -26,6 +26,7 @@ pub struct AgentTab {
     pub djvu: bool,
     pub opening: bool,
     pub failed: bool,
+    pub undo: Option<String>,
     pub dirty: bool,
     pub saving: bool,
     pub current_page: Option<u64>,
@@ -227,6 +228,7 @@ impl Viewer {
             path,
             opening: matches!(self.status, Status::Opening),
             failed: matches!(self.status, Status::Failed(_)),
+            undo: shared.and_then(|s| s.edits.as_ref()?.step_label(false)),
             dirty: self.unsaved(cx),
             saving: shared.is_some_and(|s| s.saving),
             current_page: document.map(|_| self.page as u64),
@@ -498,11 +500,10 @@ impl Viewer {
                 }
                 let redo = id == "history.redo";
                 let edits = self.document.as_ref().and_then(|d| d.edits.as_ref());
-                let can = edits.is_some_and(|e| if redo { e.can_redo() } else { e.can_undo() });
                 let name = if redo { "Redo" } else { "Undo" };
-                if !can {
-                    return Err(format!("{name} is not currently available."));
-                }
+                let step = edits
+                    .and_then(|e| e.step_label(redo))
+                    .ok_or_else(|| format!("{name} is not currently available."))?;
                 let before = edits.map(PilotEdit::generation);
                 let read = self.shared().map_or(0, |shared| shared.read(cx).generation);
                 self.agent_dispatch(
@@ -516,6 +517,7 @@ impl Viewer {
                         return Err(format!("{name} did not replay a history step."));
                     }
                     Ok(json!({
+                        "step": step,
                         "canUndo": edits.is_some_and(PilotEdit::can_undo),
                         "canRedo": edits.is_some_and(PilotEdit::can_redo),
                         "canSave": edits.is_some_and(PilotEdit::dirty),
