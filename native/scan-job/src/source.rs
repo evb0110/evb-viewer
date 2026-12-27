@@ -448,6 +448,7 @@ impl Sheet {
                     for (half, out) in outputs {
                         for (src, dst) in [
                             ("contentBox", "automaticContentBoxes"),
+                            ("sizeVotingContentBox", "sizeVotingContentBoxes"),
                             ("detectedSkewDegrees", "automaticSkewDegrees"),
                             ("textToneDiagnostics", "resolvedTextToneDiagnostics"),
                         ] {
@@ -950,7 +951,7 @@ fn produced_shares_and_halves(
     }
 }
 
-/// The output's content size over its annotations and over its print alone.
+/// The output's content size over its annotations and its size-voting printed extent.
 fn content_box_for_half(p: &Page, half: CanvasHalf, evidence: Option<&V>) -> Option<(Size, Size)> {
     let rotation = p.options.rotation;
     let rotation_deg = i64::from(rotation.degrees());
@@ -977,7 +978,22 @@ fn content_box_for_half(p: &Page, half: CanvasHalf, evidence: Option<&V>) -> Opt
                 .then_some((bw, bh))
         };
         if let Some(whole) = size("contentBox") {
-            return Some((whole, size("printedContentBox").unwrap_or(whole)));
+            let has_annotations = size("printedContentBox");
+            let printed = has_annotations.unwrap_or(whole);
+            // Older or missing records omit `sizeVotingContentBox` (= unknown -> keep `printed`, never zero).
+            let voting = size("sizeVotingContentBox")
+                .map(|(vw, vh)| (vw.min(printed.0), vh.min(printed.1)))
+                .filter(|&(vw, vh)| vw > 0. && vh > 0.)
+                .unwrap_or(printed);
+            let annotated = if has_annotations.is_some() {
+                (
+                    voting.0 + (whole.0 - printed.0).max(0.),
+                    voting.1 + (whole.1 - printed.1).max(0.),
+                )
+            } else {
+                voting
+            };
+            return Some((annotated, voting));
         }
     }
     let automatic = match half {
@@ -1579,5 +1595,239 @@ mod tests {
         assert_eq!(review["heightDriver"]["pageNumber"], 3);
         assert_eq!(review["heightDriver"]["half"], "right");
         assert_eq!(review["heightDriver"]["heightPoints"], 650.0);
+    }
+
+    fn synthetic_page(
+        index: usize,
+        paper: (f64, f64),
+        auto_box: Option<(f64, f64, f64, f64)>,
+        manual_box: Option<(f64, f64, f64, f64)>,
+    ) -> Page {
+        use evb_scan_cleanup::{
+            CleanupOptions, LayoutMode, ManualContentBoxes, MarginsMm, NormalizedRect,
+            OrthogonalRotation,
+        };
+        let to_box = |(x, y, width, height): (f64, f64, f64, f64)| NormalizedRect {
+            rotation: OrthogonalRotation::None,
+            x,
+            y,
+            width,
+            height,
+        };
+        let options = CleanupOptions {
+            dpi: 150.0,
+            layout: LayoutMode::Single,
+            crop_content: true,
+            match_page_size: true,
+            margins_mm: Some(MarginsMm {
+                left_mm: 0.0,
+                top_mm: 0.0,
+                right_mm: 0.0,
+                bottom_mm: 0.0,
+            }),
+            automatic_content_boxes: ManualContentBoxes {
+                full: auto_box.map(to_box),
+                left: None,
+                right: None,
+            },
+            manual_content_boxes: ManualContentBoxes {
+                full: manual_box.map(to_box),
+                left: None,
+                right: None,
+            },
+            ..CleanupOptions::default()
+        };
+        Page {
+            index,
+            geometry: PdfPageGeometry {
+                x_points: 0.0,
+                y_points: 0.0,
+                width_points: paper.0,
+                height_points: paper.1,
+                rotation: 0,
+                source_dpi: 150.0,
+                user_unit: Some(1.0),
+            },
+            options,
+            alternate: None,
+            document_prior: None,
+        }
+    }
+
+    fn synthetic_record(
+        page_number: usize,
+        content_box: (f64, f64, f64, f64),
+        size_voting_box: Option<(f64, f64, f64, f64)>,
+    ) -> V {
+        let rect = |(x, y, w, h): (f64, f64, f64, f64)| {
+            json!({
+                "rotationDegrees": 0,
+                "xNormalized": x,
+                "yNormalized": y,
+                "widthNormalized": w,
+                "heightNormalized": h,
+            })
+        };
+        let mut out = json!({ "contentBox": rect(content_box) });
+        if let Some(sv) = size_voting_box {
+            out["sizeVotingContentBox"] = rect(sv);
+        }
+        json!({
+            "pageNumber": page_number,
+            "classification": "single-uncut-page",
+            "pagePlanEvidence": {
+                "pageNumber": page_number,
+                "rotationDegrees": 0,
+                "outputs": { "full": out }
+            }
+        })
+    }
+
+    #[test]
+    fn outlier_with_likely_edge_line_does_not_widen_book_and_keeps_full_crop() {
+        let paper = (500.0, 700.0);
+        let mut acc = CanvasAccumulator::new(false);
+        let mut pages = Vec::new();
+        for i in 0..10 {
+            let is_edge_outlier = i == 3;
+            let content = if is_edge_outlier {
+                (0.05, 0.1, 0.85, 0.75) // 425 pt raw box because of left edge line
+            } else {
+                (0.20, 0.1, 0.60, 0.75) // 300 pt typical content
+            };
+            let voting = is_edge_outlier.then_some((0.20, 0.1, 0.60, 0.75));
+            let page = synthetic_page(i, paper, Some(content), None);
+            let record = synthetic_record(i + 1, content, voting);
+            acc.add(&page, &record);
+            pages.push(page);
+        }
+        let (matched, review) = acc.finish_with_review(true);
+        let matched = matched.expect("expected matched canvas");
+        let review = review.expect("expected review");
+        assert!((matched.canvas.width_points - 300.0).abs() < 0.01);
+        assert!((matched.canvas.height_points - 525.0).abs() < 0.01);
+        assert_eq!(review["entries"].as_array().map(Vec::len), Some(0));
+        // The outlier's crop box is never trimmed; placement preserves every pixel.
+        let kept = pages[3].options.automatic_content_boxes.full.unwrap();
+        assert!((kept.x - 0.05).abs() < 1e-6);
+        assert!((kept.width - 0.85).abs() < 1e-6);
+    }
+
+    #[test]
+    fn outlier_with_wide_table_drives_matched_size() {
+        let paper = (500.0, 700.0);
+        let mut acc = CanvasAccumulator::new(false);
+        for i in 0..10 {
+            let content = if i == 4 {
+                (0.05, 0.1, 0.85, 0.75) // 425 pt real wide table (no excluded surplus)
+            } else {
+                (0.20, 0.1, 0.60, 0.75) // 300 pt typical
+            };
+            let page = synthetic_page(i, paper, Some(content), None);
+            let record = synthetic_record(i + 1, content, None);
+            acc.add(&page, &record);
+        }
+        let (matched, review) = acc.finish_with_review(true);
+        let matched = matched.expect("expected matched canvas");
+        let review = review.expect("expected review");
+        assert!((matched.canvas.width_points - 425.0).abs() < 0.01);
+        assert_eq!(review["widthDriver"]["pageNumber"], 5);
+    }
+
+    #[test]
+    fn outlier_with_marginal_note_drives_size_without_cutting() {
+        let paper = (500.0, 700.0);
+        let mut acc = CanvasAccumulator::new(false);
+        for i in 0..10 {
+            // Page 2 has both a marginal note (x=0.14..0.80 -> 330 pt) and an outer edge line (x=0.04..0.80 -> 380 pt).
+            let content = if i == 1 {
+                (0.04, 0.1, 0.76, 0.75)
+            } else {
+                (0.20, 0.1, 0.60, 0.75)
+            };
+            let voting = (i == 1).then_some((0.14, 0.1, 0.66, 0.75));
+            let page = synthetic_page(i, paper, Some(content), None);
+            let record = synthetic_record(i + 1, content, voting);
+            acc.add(&page, &record);
+        }
+        let (matched, review) = acc.finish_with_review(true);
+        let matched = matched.expect("expected matched canvas");
+        let review = review.expect("expected review");
+        // Matched width keeps the marginal note (330 pt) while excluding the outer edge line (380 pt).
+        assert!((matched.canvas.width_points - 330.0).abs() < 0.01);
+        assert_eq!(review["widthDriver"]["pageNumber"], 2);
+    }
+
+    #[test]
+    fn book_of_two_real_sizes_preserves_both_without_edge_exclusion() {
+        let mut acc = CanvasAccumulator::new(false);
+        for i in 0..10 {
+            let (paper, content) = if i < 5 {
+                ((400.0, 600.0), (0.1, 0.1, 0.75, 0.8)) // 300 x 480
+            } else {
+                ((550.0, 750.0), (0.1, 0.1, 0.80, 0.8)) // 440 x 600
+            };
+            let page = synthetic_page(i, paper, Some(content), None);
+            let record = synthetic_record(i + 1, content, None);
+            acc.add(&page, &record);
+        }
+        let (matched, _review) = acc.finish_with_review(true);
+        let matched = matched.expect("expected matched canvas");
+        assert!((matched.canvas.width_points - 440.0).abs() < 0.01);
+        assert!((matched.canvas.height_points - 600.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn three_page_book_uses_no_population_exclusion() {
+        let paper = (500.0, 700.0);
+        // 3 pages with 1 genuinely wider plate: no population exclusion drops it.
+        let mut acc = CanvasAccumulator::new(false);
+        for (i, w) in [0.60, 0.85, 0.60].into_iter().enumerate() {
+            let content = (0.10, 0.10, w, 0.75);
+            let page = synthetic_page(i, paper, Some(content), None);
+            let record = synthetic_record(i + 1, content, None);
+            acc.add(&page, &record);
+        }
+        let (matched, _) = acc.finish_with_review(true);
+        assert!((matched.unwrap().canvas.width_points - 425.0).abs() < 0.01);
+
+        // 3 pages where 1 has likely edge surplus: page-local voting still excludes it.
+        let mut acc = CanvasAccumulator::new(false);
+        for i in 0..3 {
+            let content = if i == 1 {
+                (0.05, 0.10, 0.85, 0.75)
+            } else {
+                (0.20, 0.10, 0.60, 0.75)
+            };
+            let voting = (i == 1).then_some((0.20, 0.10, 0.60, 0.75));
+            let page = synthetic_page(i, paper, Some(content), None);
+            let record = synthetic_record(i + 1, content, voting);
+            acc.add(&page, &record);
+        }
+        let (matched, _) = acc.finish_with_review(true);
+        assert!((matched.unwrap().canvas.width_points - 300.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn manual_box_overrides_size_voting_and_missing_record_never_zeros() {
+        let paper = (500.0, 700.0);
+        let mut acc = CanvasAccumulator::new(false);
+        // Page 1: older record without sizeVotingContentBox -> falls back to contentBox (300 pt), never 0.
+        let p1 = synthetic_page(0, paper, Some((0.20, 0.10, 0.60, 0.75)), None);
+        let r1 = synthetic_record(1, (0.20, 0.10, 0.60, 0.75), None);
+        // Page 2: manual box (410 pt) overrides automatic sizeVotingContentBox (300 pt).
+        let p2 = synthetic_page(
+            1,
+            paper,
+            Some((0.05, 0.10, 0.85, 0.75)),
+            Some((0.08, 0.10, 0.82, 0.75)),
+        );
+        let r2 = synthetic_record(2, (0.05, 0.10, 0.85, 0.75), Some((0.20, 0.10, 0.60, 0.75)));
+        acc.add(&p1, &r1);
+        acc.add(&p2, &r2);
+        let (matched, _) = acc.finish_with_review(true);
+        let matched = matched.unwrap();
+        assert!((matched.canvas.width_points - 410.0).abs() < 0.01);
+        assert!((p2.options.manual_content_boxes.full.unwrap().width - 0.82).abs() < 1e-6);
     }
 }

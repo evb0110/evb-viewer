@@ -1047,6 +1047,56 @@ struct InFlight {
     cancel_sent: Option<Instant>,
 }
 
+// Pipeline latency includes waiting behind earlier requests. Sample interest
+// before recovery or delivery, and never log while holding the queue lock.
+fn record_work(
+    pid: &AtomicU32,
+    queue: &Mutex<Queue>,
+    started: Instant,
+    demand: &Demand,
+    result: &Result<Reply, Error>,
+) {
+    let elapsed = started.elapsed();
+    if elapsed < Duration::from_millis(100) && !matches!(result, Err(_) | Ok(Reply::Failed { .. }))
+    {
+        return;
+    }
+    let wanted = queue
+        .lock()
+        .unwrap()
+        .active
+        .front()
+        .is_some_and(Batch::wanted);
+    crate::app_log::interaction(|| {
+        let (task, page) = match &demand.work {
+            Work::Pdf(tile, _) if tile.preview => ("preview", tile.page),
+            Work::Pdf(tile, _) => ("pdf", tile.page),
+            Work::Prepare(page, _) => ("prepare", *page),
+            Work::Djvu => ("djvu", demand.key.as_ref().map_or(0, |key| key.page)),
+            Work::Text(_) => ("text", 0),
+            Work::DjvuText(_) => ("djvu_text", 0),
+            Work::Release => ("release", 0),
+        };
+        let outcome = match result {
+            Err(error) if error.code == "cancelled" => "cancelled",
+            Err(error) if error.code == "timeout" => "timeout",
+            Err(_) => "error",
+            Ok(Reply::Failed { error, .. }) if error.code == "cancelled" => "cancelled",
+            Ok(Reply::Failed { .. }) => "failed",
+            Ok(_) if !wanted => "discarded",
+            Ok(_) => "ready",
+        };
+        crate::app_log::Event::EngineWork {
+            engine: pid.load(Ordering::Relaxed),
+            task,
+            page,
+            elapsed_ms: elapsed.as_millis() as u64,
+            wanted,
+            outcome,
+        }
+    });
+}
+
 fn can_pipeline(demand: &Demand, session: &Session) -> bool {
     match &demand.work {
         Work::Djvu | Work::Prepare(..) => true,
@@ -1122,6 +1172,14 @@ fn run(
         }
         Some(_) => Err(error.clone()),
     };
+    let publish_restart = |session: &Session| {
+        let engine = session.process_id().unwrap_or_default();
+        let previous_engine = pid.swap(engine, Ordering::Release);
+        crate::app_log::interaction(|| crate::app_log::Event::EngineRestart {
+            engine,
+            previous_engine,
+        });
+    };
     let ends = |error: &Error| djvu_restart.is_some() || error.code == "closed";
     while wait(&wake, queue) {
         loop {
@@ -1143,7 +1201,7 @@ fn run(
                     break;
                 }
                 running = true;
-                pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
+                publish_restart(&session);
             }
             // Only a file that is still the one opened can be opened again.
             // Otherwise the running process and what it drew stay.
@@ -1167,7 +1225,7 @@ fn run(
                     running = false;
                     break;
                 }
-                pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
+                publish_restart(&session);
                 queue.lock().unwrap().requeue_active();
             }
             // Fill the pipeline with eligible tile requests up to max_in_flight.
@@ -1214,6 +1272,10 @@ fn run(
                 } else {
                     wait_pipelined(&mut session, &mut in_flight, queue)
                 };
+                if crate::app_log::interactions_enabled() {
+                    let front = in_flight.front().unwrap();
+                    record_work(pid, queue, front.started, &front.demand, &result);
+                }
                 let mut result = result;
                 if let (Some(djvu), Ok(Reply::DjvuTile(tile))) = (&djvu_restart, &mut result) {
                     tile.counters.epoch = djvu.epoch;
@@ -1229,7 +1291,7 @@ fn run(
                         running = false;
                         break;
                     }
-                    pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
+                    publish_restart(&session);
                     let _ = in_flight.pop_front();
                     let (front_batch, rest) = {
                         let mut guard = queue.lock().unwrap();
@@ -1265,7 +1327,11 @@ fn run(
                 break;
             };
             serial += 1;
+            let started = crate::app_log::interactions_enabled().then(Instant::now);
             let mut result = execute(&mut session, &demand, serial, queue);
+            if let Some(started) = started {
+                record_work(pid, queue, started, &demand, &result);
+            }
             if let (Some(djvu), Ok(Reply::DjvuTile(tile))) = (&djvu_restart, &mut result) {
                 tile.counters.epoch = djvu.epoch;
             }
@@ -1279,7 +1345,7 @@ fn run(
                     running = false;
                     break;
                 }
-                pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
+                publish_restart(&session);
             }
             let mut guard = queue.lock().unwrap();
             let batch = guard.active.pop_front().unwrap();
