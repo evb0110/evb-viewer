@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 import { getCliErrorMessage } from '../lib/cli-error.mjs';
 import { createHash } from 'node:crypto';
-import { access, copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { PDFDocument } from 'pdf-lib';
+import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { constants as fsConstants, createReadStream, existsSync } from 'node:fs';
-import { availableParallelism, homedir } from 'node:os';
+import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tsImport } from 'tsx/esm/api';
@@ -1634,7 +1637,299 @@ async function writeFixtureAdmissionReport(fixture, admission, workRoot) {
     };
 }
 
+const execute = promisify(execFile);
+const causes = ['split', 'crop', 'tilt', 'erased', 'blank', 'mode', 'size', 'readingOrder'];
+
+// Keep entire fixture families together. These are constructed books, not editions.
+async function publicBooks(root) {
+    const { stdout } = await execute(process.env.SCAN_HARNESS ?? 'native/target/release/scan-cleanup-harness', [
+        '--book-inputs',
+        '--baseline',
+        'native/scan-cleanup/harness-baseline.json',
+        '--out',
+        root,
+    ]);
+    const groups = Object.groupBy(JSON.parse(stdout), ({ id }) => {
+        if (id.startsWith('spread-')) {
+            return id.replace(/-\d+$/, '');
+        }
+        if (id.startsWith('synthetic-skew')) {
+            return 'tilted';
+        }
+        if (id.startsWith('synthetic-manuscript')) {
+            return 'plates';
+        }
+        return id.split('-')[0];
+    });
+    const books = [];
+    for (const [name, sheets] of Object.entries(groups)) {
+        const pdf = await PDFDocument.create();
+        for (const { id, dpi } of sheets) {
+            const image = await pdf.embedPng(await readFile(join(root, id + '.png')));
+            const { width, height } = image.scale(72 / dpi);
+            pdf.addPage([width, height]).drawImage(image, { width, height });
+        }
+        const path = join(root, name + '.pdf');
+        await writeFile(path, await pdf.save());
+        books.push({ name, path, sheets, heldOut: name === 'spread-polyglot' || name === 'plates' });
+    }
+    return books;
+}
+
+// Bounded grayscale decode of the actual PDF, including sparse pages. Poppler
+// writes a binary PGM to stdout when no output prefix is given.
+async function raster(path, page) {
+    const { stdout } = await execute(
+        resolveExternalPdfOracle('pdftoppm'),
+        ['-f', String(page), '-l', String(page), '-singlefile', '-scale-to', '1200', '-gray', path],
+        { encoding: 'buffer', maxBuffer: 2_000_000 },
+    );
+    const match = /^P5\s+(\d+)\s+(\d+)\s+255\s/.exec(stdout.toString('ascii', 0, 64));
+    if (!match || stdout.length !== match[0].length + Number(match[1]) * Number(match[2])) {
+        throw new Error('Invalid raster');
+    }
+    return { pixels: stdout.subarray(match[0].length), width: Number(match[1]) };
+}
+
+export function ink({ pixels, width }, half) {
+    let dark = 0;
+    let edge = 0;
+    const columns = new Uint8Array(width);
+    for (let i = 0; i < pixels.length; i++) {
+        if (pixels[i] >= 150) {
+            continue;
+        }
+        const x = i % width;
+        if ((half === 'left' && x >= width / 2) || (half === 'right' && x < width / 2)) {
+            continue;
+        }
+        columns[x] = 1;
+        dark++;
+        if (x === 0 || x === width - 1 || i < width || i >= pixels.length - width) {
+            edge++;
+        }
+    }
+    const runs = columns.reduce((n, value, x) => n + Number(value && !columns[x - 1]), 0);
+    return { dark, edge, runs };
+}
+
+// Same coordinate planes as the artifact audit: source -> intrinsic raster -> matched PDF.
+function checkMarkers(sheet, row, { pixels, width }) {
+    const g = row.renderGeometry;
+    if (!sheet.markers?.length || !g.forwardTransform || g.dewarped) {
+        return;
+    }
+    const [w, h] = sheet.dimensions;
+    const [a, b] = g.forwardTransform.matrix;
+    const sx = g.outputWidthPx / (g.intrinsicRasterWidthPx ?? g.outputWidthPx);
+    const sy = g.outputHeightPx / (g.intrinsicRasterHeightPx ?? g.outputHeightPx);
+    const height = pixels.length / width;
+    for (const [x, y, radius] of sheet.markers) {
+        const u = ((x + 0.5) * g.inputWidthPx) / w;
+        const v = ((y + 0.5) * g.inputHeightPx) / h;
+        const px = ((g.placementOffsetXPx + sx * (a[0] * u + a[1] * v + a[2])) * width) / g.canvasWidthPx;
+        const py = ((g.placementOffsetYPx + sy * (b[0] * u + b[1] * v + b[2])) * height) / g.canvasHeightPx;
+        const r = Math.ceil((((radius * g.inputWidthPx) / w) * sx * width) / g.canvasWidthPx) + 1;
+        let found = false;
+        for (let j = Math.max(0, Math.floor(py - r)); j <= Math.min(height - 1, py + r); j++) {
+            for (let i = Math.max(0, Math.floor(px - r)); i <= Math.min(width - 1, px + r); i++) {
+                found ||= pixels[j * width + i] < 150;
+            }
+        }
+        if (!found) {
+            row.erased = true;
+            row.clipped ||= px < 0 || px >= width || py < 0 || py >= height;
+        }
+    }
+}
+
+// Stronger horizontal line alignment after a rotation suggests residual tilt.
+// Sample the central band so a scanner frame cannot dominate the projection.
+function tilted({ pixels, width }) {
+    const height = pixels.length / width;
+    const scores = [0, -4, -2, 2, 4].map((degrees) => {
+        const rows = new Uint32Array(height);
+        const slope = Math.tan((degrees * Math.PI) / 180);
+        for (let x = Math.floor(width / 8); x < width * 0.875; x += 3) {
+            const shift = Math.round((x - width / 2) * slope);
+            for (let y = Math.floor(height / 8); y < height * 0.875; y++) {
+                if (pixels[y * width + x] < 150 && Math.abs(shift) < height / 8) {
+                    rows[y + shift]++;
+                }
+            }
+        }
+        return rows.reduce((sum, n) => sum + n * n, 0);
+    });
+    return scores[0] > 10000 && Math.max(...scores) > 1.35 * scores[0];
+}
+
+export function scoreSheet(sheet, rows) {
+    const spread = sheet.layout === 'two-page-spread';
+    const halves = spread ? ['left', 'right'] : ['full'];
+    const wrongSplit =
+        (sheet.layout === 'single-uncut-page' && rows[0]?.half !== 'full') ||
+        rows.length !== halves.length ||
+        (spread && !halves.every((half) => rows.some((r) => r.half === half)));
+    return halves.map((half, index) => {
+        const row = spread ? rows.find((r) => r.half === half) : rows[0];
+        const blank = sheet.id === 'synthetic-blank-page';
+        const disappeared = row && !blank && row.before.dark > 10 && !row.after.dark;
+        const flags = {
+            split: wrongSplit,
+            readingOrder: row?.reordered || (spread && !wrongSplit && rows[index] !== row),
+            size: row?.sizeOutlier,
+            mode: sheet.tone && row?.semanticMode === 'bw',
+            tilt: sheet.tilt != null && row?.angle != null ? Math.abs(sheet.tilt + row.angle) > 1 : row?.tilted,
+            crop: row?.clipped || (row?.after.edge > 3 && !row.before.edge),
+            blank: blank ? row?.after.dark > 10 : disappeared,
+            erased: row?.erased || disappeared || (sheet.id === 'synthetic-page-number-only' && row?.after.runs < 2),
+        };
+        const faults = causes.filter((cause) => flags[cause]);
+        // Only the isolated blank and folio have a complete expected ink pattern.
+        const known = ['synthetic-blank-page', 'synthetic-page-number-only'].includes(sheet.id);
+        return { status: faults.length ? 'fail' : known ? 'pass' : 'unknown', faults };
+    });
+}
+
+function counts(items) {
+    const result = { total: items.length, pass: 0, fail: 0, unknown: 0 };
+    for (const item of items) {
+        result[item.status]++;
+    }
+    return result;
+}
+
+export function summarize(books) {
+    const leaves = books.flatMap((book) => book.leaves);
+    const pages = counts(leaves);
+    return {
+        pages,
+        sheets: books.reduce((total, book) => total + (book.sheets?.length ?? 0), 0),
+        books: counts(
+            books.map(({ leaves, error }) => ({
+                status: leaves.some((l) => l.status === 'fail')
+                    ? 'fail'
+                    : error || leaves.some((l) => l.status === 'unknown')
+                      ? 'unknown'
+                      : 'pass',
+            })),
+        ),
+        errors: books.filter((b) => b.error).length,
+        causes: Object.fromEntries(causes.map((cause) => [cause, leaves.filter((l) => l.faults.includes(cause)).length])),
+    };
+}
+
+async function assess(book, root, settings) {
+    const started = performance.now();
+    const detection = await detectFile(book.path, settings, root, true);
+    if (!book.sheets) {
+        book.sheets = Array.from({ length: detection.count }, () => ({}));
+        for (let page = 1; page <= detection.count; page++) {
+            const record = await readVerdict(detection.path, page);
+            book.sheets[page - 1] = {
+                layout: record.classification,
+                tone:
+                    ['mixed', 'grayscale', 'color'].includes(record.recommendedOutputMode) && record.recommendedOutputModeConfidence >= 0.9,
+            };
+        }
+    }
+    if (book.sheets.length !== detection.count) {
+        throw new Error('Source count mismatch');
+    }
+    const { output, report } = await runEngine(
+        {
+            kind: 'scan-convert',
+            options: { settings, detection: true, diagnostics: true },
+        },
+        [book.path, detection.path],
+        { outputPath: join(root, 'clean.pdf') },
+    );
+    book.conversionMs = Math.round(performance.now() - started);
+    const rows = requireFinalPerPageRows(report).sort((a, b) => a.outputPageNumber - b.outputPageNumber);
+    const byPage = Object.groupBy(rows, (r) => r.sourcePageNumber);
+    const { stdout } = await execute(resolveExternalPdfOracle('pdfinfo'), ['-f', '1', '-l', String(rows.length), '-box', output], {
+        maxBuffer: 32 * 1024 * 1024,
+    });
+    const boxes = parseMediaBoxes(stdout);
+    if (boxes.length !== rows.length || Number(/^Pages:\s+(\d+)/m.exec(stdout)?.[1]) !== rows.length) {
+        throw new Error('PDF count mismatch');
+    }
+    const median = [0, 1].map((axis) => boxes.map((box) => box[axis]).sort((a, b) => a - b)[Math.floor(boxes.length / 2)]);
+    for (const [i, row] of rows.entries()) {
+        if (!book.sheets[row.sourcePageNumber - 1] || row.outputPageNumber !== i + 1) {
+            throw new Error('Unexpected output');
+        }
+        row.reordered = rows[i - 1]?.sourcePageNumber > row.sourcePageNumber || rows[i + 1]?.sourcePageNumber < row.sourcePageNumber;
+        row.angle = forwardTransformAngleDegrees(row.renderGeometry.forwardTransform);
+        row.sizeOutlier = boxes.length >= 3 && boxes[i].some((side, axis) => Math.abs(side / median[axis] - 1) > 0.1);
+    }
+    for (const [i, sheet] of book.sheets.entries()) {
+        const source = await raster(book.path, i + 1);
+        const outputs = byPage[i + 1] ?? [];
+        for (const row of outputs) {
+            row.before = ink(source, row.half);
+            const rendered = await raster(output, row.outputPageNumber);
+            row.after = ink(rendered);
+            row.tilted = tilted(rendered);
+            checkMarkers(sheet, row, rendered);
+        }
+        book.leaves.push(...scoreSheet(sheet, outputs));
+    }
+}
+
+async function reportQuality(args) {
+    const { DEFAULT_SCAN_CLEANUP_PREFERENCES } = await importTs('../../packages/contracts/scan-cleanup/scanCleanupSettings.ts');
+    const settings = { ...DEFAULT_SCAN_CLEANUP_PREFERENCES, layoutMode: 'auto', outputMode: 'auto', pageOverrides: {} };
+    const [folder] = args;
+    if (args.length > 1 || folder === '') {
+        throw new Error('Expected one PDF directory');
+    }
+    const root = await mkdtemp(join(tmpdir(), 'scan-quality-'));
+    try {
+        const books = folder
+            ? (await readdir(folder, { withFileTypes: true }))
+                  .filter((file) => file.isFile() && /\.pdf$/i.test(file.name))
+                  .map((file) => ({ path: resolve(folder, file.name) }))
+            : await publicBooks(root);
+        if (!books.length) {
+            throw new Error('No books');
+        }
+        for (const book of books) {
+            book.leaves = [];
+            const dir = await mkdtemp(join(root, 'book-'));
+            try {
+                await assess(book, dir, settings);
+            } catch (error) {
+                if (!folder) {
+                    throw error;
+                }
+                book.error = true;
+                const total = book.sheets?.reduce((n, s) => n + (s.layout === 'two-page-spread' ? 2 : 1), 0) ?? 0;
+                while (book.leaves.length < total) {
+                    book.leaves.push({ status: 'unknown', faults: [] });
+                }
+            } finally {
+                await rm(dir, { recursive: true, force: true });
+            }
+        }
+        const result = summarize(books);
+        if (!folder) {
+            result.heldOut = summarize(books.filter((b) => b.heldOut));
+            result.details = books.map(({ name, leaves, conversionMs }) => ({ name, leaves, conversionMs }));
+        }
+        console.log(JSON.stringify(result));
+        if (result.errors || result.pages.fail) {
+            process.exitCode = 1;
+        }
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+}
+
 async function main() {
+    if (process.argv[2] === '--quality') {
+        return reportQuality(process.argv.slice(3));
+    }
     const args = parseArgs(process.argv.slice(2));
     resolveExternalPdfOracle('pdftoppm');
     resolveExternalPdfOracle('pdfimages');
@@ -1768,7 +2063,11 @@ async function main() {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     await main().catch((error) => {
-        console.error(`\n[FATAL] ${getCliErrorMessage(error)}`);
+        if (process.argv[2] === '--quality' && process.argv.length > 3) {
+            console.error('{"errors":1}');
+        } else {
+            console.error(`\n[FATAL] ${getCliErrorMessage(error)}`);
+        }
         process.exitCode = 1;
     });
 }
