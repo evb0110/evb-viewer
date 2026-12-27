@@ -423,10 +423,12 @@ fn run_typed<R: DeserializeOwned + Send>(
     scratch: &Scratch,
     job: Value,
 ) -> Result<TypedOutcome<R>, Error> {
-    let request = build_run_request(inputs, &scratch.0, &job, run_budget(1))?;
+    let budget = run_budget(1);
+    let request = build_run_request(inputs, &scratch.0, &job, budget)?;
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
-    let mut engine = Engine::spawn(&engine_path()?, "run")?;
+    let mut engine =
+        Engine::spawn_with_options(&engine_path()?, "run", launch_options_for_job(&job))?;
     #[cfg(test)]
     watch::tell(|| watch::Seen::Started(job_name(&job)));
     let mut stdin = engine.child.stdin.take().expect("piped stdin");
@@ -526,6 +528,32 @@ pub fn job_budget_for(
     }
 }
 
+pub(crate) fn is_background_job(job: &Value) -> bool {
+    match job["kind"].as_str() {
+        Some("ocr") => !job["options"]["selectOnly"].as_bool().unwrap_or(false),
+        Some("scan-convert") => {
+            job["options"]["preview"].is_null() && job["options"]["calibrate"].is_null()
+        }
+        Some("scan-detect" | "optimize" | "djvu-to-pdf" | "images-to-pdf") => true,
+        _ => false,
+    }
+}
+
+pub(crate) fn launch_options_for_job_on(
+    job: &Value,
+    host: crate::ledger::resources::Resources,
+) -> crate::windows_job::LaunchOptions {
+    crate::windows_job::LaunchOptions {
+        below_normal_priority: crate::jobs::detect_host_tier(host.cpus, host.scheduling_memory())
+            == crate::jobs::HostTier::Low
+            && is_background_job(job),
+    }
+}
+
+pub(crate) fn launch_options_for_job(job: &Value) -> crate::windows_job::LaunchOptions {
+    launch_options_for_job_on(job, crate::ledger::resources::Resources::current())
+}
+
 /// Memory for a persistent viewing session, not a background conversion.
 pub fn job_budget(active_jobs: usize) -> JobBudget {
     budget(active_jobs, false)
@@ -537,14 +565,14 @@ pub(crate) fn run_budget(active_jobs: usize) -> JobBudget {
 
 fn budget(active_jobs: usize, background: bool) -> JobBudget {
     let host = crate::ledger::resources::Resources::current();
-    let available =
-        crate::ledger::host_available_memory().or_else(crate::ledger::resources::memory_override);
-    let (cpus, free) = if background {
+    let available = crate::ledger::host_available_memory_or_last()
+        .or_else(crate::ledger::resources::memory_override);
+    let (cpus, available) = if background {
         host.worker(available)
     } else {
         (host.cpus, available)
     };
-    job_budget_for(cpus, free, host.total, active_jobs)
+    job_budget_for(cpus, available, host.total, active_jobs)
 }
 
 /// Builds the JSON payload sent to `evb-engine run` (always carrying `cores` and `memoryMb`).
@@ -606,7 +634,7 @@ impl RunProcess {
         let mut line =
             serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
         line.push(b'\n');
-        let mut engine = Engine::spawn(engine, "run")?;
+        let mut engine = Engine::spawn_with_options(engine, "run", launch_options_for_job(job))?;
         let mut stdin = engine.child.stdin.take().expect("piped stdin");
         let stdout = engine.child.stdout.take().expect("piped stdout");
         let catalog = catalog_job(job);
@@ -849,21 +877,45 @@ struct Engine {
 
 impl Engine {
     #[cfg(not(windows))]
-    fn spawn(engine: &Path, mode: &str) -> io::Result<Self> {
+    fn spawn_with_options(
+        engine: &Path,
+        mode: &str,
+        options: crate::windows_job::LaunchOptions,
+    ) -> io::Result<Self> {
         let mut command = Command::new(engine);
         command.arg(mode);
+        #[cfg(unix)]
+        if options.below_normal_priority {
+            use std::os::unix::process::CommandExt as _;
+            // SAFETY: `getpriority`/`setpriority` are async-signal-safe syscalls.
+            unsafe {
+                command.pre_exec(|| {
+                    let current = libc::getpriority(libc::PRIO_PROCESS, 0);
+                    let target = current.clamp(-20, 19).saturating_add(10).min(19);
+                    let _ = libc::setpriority(libc::PRIO_PROCESS, 0, target);
+                    Ok(())
+                });
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = options;
         Ok(Self {
             child: piped(command).spawn()?,
         })
     }
 
     #[cfg(windows)]
-    fn spawn(engine: &Path, mode: &str) -> io::Result<Self> {
-        let (command, control) = crate::windows_job::command(
+    fn spawn_with_options(
+        engine: &Path,
+        mode: &str,
+        options: crate::windows_job::LaunchOptions,
+    ) -> io::Result<Self> {
+        let (command, control) = crate::windows_job::command_with_options(
             &engine.with_file_name("evb-windows-job-launcher.exe"),
             engine,
             [mode],
             "",
+            options,
         )?;
         Ok(Self {
             child: piped(command).spawn()?,
@@ -1281,7 +1333,11 @@ pub struct ViewProcess {
 
 impl ViewProcess {
     pub fn spawn(replies: Replies, epoch: u64) -> Result<Self, Error> {
-        let mut engine = Engine::spawn(&engine_path()?, "view")?;
+        let mut engine = Engine::spawn_with_options(
+            &engine_path()?,
+            "view",
+            crate::windows_job::LaunchOptions::default(),
+        )?;
         let stdin = engine.child.stdin.take().expect("piped stdin");
         let stdout = engine.child.stdout.take().expect("piped stdout");
         thread::Builder::new()
@@ -2027,6 +2083,147 @@ mod tests {
                 "cores={cores} memory_mb={memory_mb}"
             );
         }
+    }
+
+    #[test]
+    fn view_and_interactive_jobs_keep_normal_priority_while_background_jobs_lower_priority() {
+        use crate::ledger::resources::Resources;
+        use crate::shell::settings::PerformanceMode;
+        const GIB: u64 = 1 << 30;
+
+        let view = crate::windows_job::LaunchOptions::default();
+        assert!(!view.below_normal_priority);
+
+        let weak = Resources::for_test(2, Some(4 * GIB), PerformanceMode::Auto);
+        let low_mode = Resources::for_test(16, Some(32 * GIB), PerformanceMode::Low);
+        let strong = Resources::for_test(16, Some(32 * GIB), PerformanceMode::Auto);
+
+        // Interactive jobs stay at normal priority even on weak hosts.
+        for job in [
+            json!({"kind": "search", "options": {}}),
+            json!({"kind": "pdf-operation", "options": {"operation": "save"}}),
+            json!({"kind": "scan-convert", "options": {"preview": 1}}),
+            json!({"kind": "scan-convert", "options": {"calibrate": true}}),
+            json!({"kind": "ocr", "options": {"selectOnly": true}}),
+            json!({"kind": "image-export", "options": {"print": true}}),
+            json!({"kind": "fingerprint"}),
+        ] {
+            for host in [weak, low_mode, strong] {
+                let options = launch_options_for_job_on(&job, host);
+                assert!(
+                    !options.below_normal_priority,
+                    "interactive job must stay at normal priority: {job}"
+                );
+            }
+        }
+
+        // Background batch jobs lower priority only by the static weak host tier.
+        for job in [
+            json!({"kind": "ocr", "options": {}}),
+            json!({"kind": "scan-detect", "options": {}}),
+            json!({"kind": "scan-convert", "options": {}}),
+            json!({"kind": "optimize", "options": {}}),
+            json!({"kind": "djvu-to-pdf", "options": {}}),
+            json!({"kind": "images-to-pdf", "options": {}}),
+        ] {
+            for (host, label) in [(weak, "weak host"), (low_mode, "Low performance mode")] {
+                let options = launch_options_for_job_on(&job, host);
+                assert!(
+                    options.below_normal_priority,
+                    "background job must lower priority on {label}: {job}"
+                );
+            }
+
+            let strong_options = launch_options_for_job_on(&job, strong);
+            assert!(
+                !strong_options.below_normal_priority,
+                "strong host must keep normal priority for background job: {job}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_launcher_args_keep_020_contract_for_view_and_add_priority_for_background() {
+        let view_args = crate::windows_job::format_args(
+            r"\\.\pipe\evb-test",
+            Path::new(r"C:\EVB\evb-engine.exe"),
+            ["view"],
+            crate::windows_job::LaunchOptions::default(),
+        );
+        let view_strs: Vec<String> = view_args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            view_strs,
+            vec![
+                r"\\.\pipe\evb-test",
+                "1",
+                "--",
+                r"C:\EVB\evb-engine.exe",
+                "view"
+            ]
+        );
+
+        let args = crate::windows_job::format_args(
+            r"\\.\pipe\evb-test",
+            Path::new(r"C:\EVB\evb-engine.exe"),
+            ["run"],
+            crate::windows_job::LaunchOptions {
+                below_normal_priority: true,
+            },
+        );
+        let strs: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            strs,
+            vec![
+                r"\\.\pipe\evb-test",
+                "1",
+                "--below-normal-priority",
+                "--",
+                r"C:\EVB\evb-engine.exe",
+                "run"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_helper_spawn_keeps_normal_priority_for_view_and_lowers_for_background() {
+        let parent_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        let mut view = Engine::spawn_with_options(
+            Path::new("/bin/sleep"),
+            "5",
+            crate::windows_job::LaunchOptions::default(),
+        )
+        .expect("spawn view sleep helper");
+        let view_nice =
+            unsafe { libc::getpriority(libc::PRIO_PROCESS, view.child.id() as libc::id_t) };
+        let _ = view.kill();
+        assert_eq!(
+            view_nice, parent_nice,
+            "evb-engine view must stay at parent nice ({parent_nice}), got {view_nice}"
+        );
+
+        let mut helper = Engine::spawn_with_options(
+            Path::new("/bin/sleep"),
+            "5",
+            crate::windows_job::LaunchOptions {
+                below_normal_priority: true,
+            },
+        )
+        .expect("spawn background sleep helper");
+        let child_pid = helper.child.id() as libc::id_t;
+        let child_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, child_pid) };
+        let _ = helper.kill();
+        let expected_min = (parent_nice + 5).min(19);
+        assert!(
+            child_nice >= expected_min,
+            "expected helper nice >= {expected_min} (parent {parent_nice}), got {child_nice}"
+        );
     }
 }
 

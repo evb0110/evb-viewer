@@ -665,11 +665,24 @@ impl Workspace {
     /// Empties rebuildable scan preview, raw original, and zoomed detail tile caches while keeping
     /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed.
     pub(super) fn clear_caches(&mut self) -> u64 {
+        self.clear_caches_for_scope(false)
+    }
+
+    /// Like [`Self::clear_caches`], optionally retaining zoomed high-DPI detail
+    /// tiles while the scan workspace is open so returning to a hidden or
+    /// pressured window stays sharp without blurring.
+    pub(super) fn clear_caches_for_scope(&mut self, keep_visible_detail: bool) -> u64 {
+        let retain_detail = keep_visible_detail && self.open;
         let mut retained = std::collections::HashSet::new();
         if let Some(shown) = self.shown_rendered() {
             retained.insert(Arc::as_ptr(&shown.original) as usize);
             for output in &shown.outputs {
                 retained.insert(Arc::as_ptr(&output.image) as usize);
+            }
+        }
+        if retain_detail && let Some(Some(tiles)) = self.detail.shown() {
+            for tile in tiles {
+                retained.insert(Arc::as_ptr(&tile.image) as usize);
             }
         }
         let mut seen = retained;
@@ -688,7 +701,7 @@ impl Workspace {
                 count(&output.image);
             }
         }
-        if let Some(Some(tiles)) = self.detail.shown() {
+        if !retain_detail && let Some(Some(tiles)) = self.detail.shown() {
             for tile in tiles {
                 count(&tile.image);
             }
@@ -696,7 +709,9 @@ impl Workspace {
         self.raw_cache = LruCache::new();
         self.preview_cache = LruCache::new();
         self.toolbar_cache.clear();
-        self.clear_detail();
+        if !retain_detail {
+            self.clear_detail();
+        }
         freed
     }
 
@@ -3156,6 +3171,53 @@ mod tests {
                         .get(Half::Full),
                     Some(&Alignment::BottomRight)
                 );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn choosing_a_thumbnail_retires_the_previous_cutter_before_repaint(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-thumbnail-cutter", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan_edit(
+                    |o| {
+                        for page in [1, 2] {
+                            o.edit_page(page, |p| p.layout_override = PageLayout::Spread);
+                        }
+                    },
+                    cx,
+                );
+                viewer.scan.image = Some(Bounds::new(
+                    point(px(100.), px(50.)),
+                    size(px(400.), px(300.)),
+                ));
+                let press = MouseDownEvent {
+                    position: point(px(300.), px(150.)),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                };
+                assert!(viewer.scan_press(&press, cx));
+                viewer.scan_move(
+                    &MouseMoveEvent {
+                        position: point(px(320.), px(150.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                viewer.scan_select_page(2, Modifiers::default(), cx);
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                assert_eq!(viewer.scan.page, 2);
+                assert!(!viewer.scan_press(&press, cx));
+                for page in [1, 2] {
+                    assert_eq!(viewer.scan_options(cx).page(page).manual_split, None);
+                }
             });
         });
         let _ = std::fs::remove_dir_all(dir);
