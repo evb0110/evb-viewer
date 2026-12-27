@@ -409,6 +409,37 @@ impl PageLabels {
         self.widest_label
     }
 
+    /// With tabular digits the last occurrence of each letter or Roman
+    /// remainder is at least as wide as its earlier occurrences.
+    pub(crate) fn width_candidates(&self) -> impl Iterator<Item = (String, usize)> + '_ {
+        self.segments.iter().flat_map(|segment| {
+            let end = segment.end_page;
+            let cycle = match segment.style {
+                Some(Style::UpperRoman | Style::LowerRoman) => 1000,
+                Some(Style::UpperLetters | Style::LowerLetters) => 26,
+                _ => 1,
+            };
+            (segment.start_page.max(end.saturating_sub(cycle - 1))..=end)
+                .map(move |page| (segment.display(page), page))
+        })
+    }
+
+    /// Preserve the source prefix, bounding only synthetic repetitions
+    /// (a PDF can specify millions of identical letters).
+    pub(crate) fn description(&self, page: usize) -> Option<String> {
+        let segment = self.segment(page)?;
+        let mut text = String::new();
+        for (part, times) in segment.parts(page) {
+            text.push_str(&part.repeat(times.min(4096) as usize));
+            if times > 4096 {
+                text.push('…');
+                break;
+            }
+        }
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
     fn segment(&self, page: usize) -> Option<&Segment> {
         let index = self
             .segments
@@ -569,6 +600,15 @@ mod tests {
         let small = open(4096).min(open(4096));
         let large = open(32768);
         assert!(large < small * 32, "4096: {small} ns; 32768: {large} ns");
+    }
+
+    #[test]
+    fn descriptions_keep_long_prefixes_and_bound_synthetic_runs() {
+        let prefix = "Title".repeat(30);
+        let labels = PageLabels::new(&[range(0, Some("D"), &prefix, 1)], 2);
+        assert_eq!(labels.description(2).unwrap(), format!("{prefix}2"));
+        let letters = PageLabels::new(&[range(0, Some("A"), "", 1_000_000)], 1);
+        assert!(letters.description(1).unwrap().ends_with('…'));
     }
 
     #[test]

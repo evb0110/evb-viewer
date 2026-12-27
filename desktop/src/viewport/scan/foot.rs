@@ -225,6 +225,17 @@ struct PreviewPlanKey {
     records_ptr: usize,
 }
 
+impl PreviewPlanKey {
+    fn new(document_id: EntityId, document: &crate::workspace::document::SharedDocument) -> Self {
+        Self {
+            document_id,
+            generation: document.generation,
+            review_revision: document.scan.state_revision(),
+            records_ptr: document.scan.records_ptr(),
+        }
+    }
+}
+
 struct CachedPreviewPlan {
     key: PreviewPlanKey,
     records: Option<Arc<Records>>,
@@ -416,6 +427,29 @@ impl Viewer {
         }
     }
 
+    /// Input may arrive before the next render refreshes the plan.
+    pub(super) fn scan_preview_records(&self, cx: &App) -> Option<Arc<Records>> {
+        let shared = self.shared()?;
+        let document = shared.read(cx);
+        let key = PreviewPlanKey::new(shared.entity_id(), document);
+        let records = if let Some(plan) = &self.scan.toolbar_cache.preview_plan
+            && plan.key == key
+        {
+            plan.records.as_ref()
+        } else {
+            document.scan.current(key.generation)
+        };
+        let basis = self
+            .scan
+            .preview_ui
+            .latest_raw_basis
+            .as_ref()
+            .filter(|b| b.generation == key.generation);
+        records
+            .filter(|r| basis.is_none_or(|b| r.basis.same_bytes(b)))
+            .cloned()
+    }
+
     /// Cached `(current_records, engine_settings_json, check_failed)` keyed by document
     /// generation, review revision, and stored records pointer so repeated frames never
     /// recompute `detection_signature()` or serialize `engine_settings()`.
@@ -427,12 +461,7 @@ impl Viewer {
             return (None, SharedString::default(), false);
         };
         let document = shared.read(cx);
-        let key = PreviewPlanKey {
-            document_id: shared.entity_id(),
-            generation: document.generation,
-            review_revision: document.scan.state_revision(),
-            records_ptr: document.scan.records_ptr(),
-        };
+        let key = PreviewPlanKey::new(shared.entity_id(), document);
         if let Some(cached) = &self.scan.toolbar_cache.preview_plan
             && cached.key == key
         {
@@ -851,10 +880,11 @@ impl Viewer {
             } else {
                 0.0
             };
+            let split_slot_w = (tokens::TOOLBAR_CONTROL_SIZE * scale).round() + gap;
             let right_full_w = if switch_w > 0.0 {
-                switch_w + gap + action_w
+                switch_w + gap + action_w + split_slot_w
             } else {
-                action_w
+                action_w + split_slot_w
             };
             let compact_switch_w = tokens::SPACE_LG * scale * 2.0
                 + tokens::CONTROL_ICON_SM * scale
@@ -863,9 +893,9 @@ impl Viewer {
                 + 2.0
                 + 4.0 * scale;
             let right_compact_switch_w = if preserve_original_quality {
-                action_w
+                action_w + split_slot_w
             } else {
-                compact_switch_w + gap + action_w
+                compact_switch_w + gap + action_w + split_slot_w
             };
             let full_switch = if preserve_original_quality {
                 SwitchFit::Hidden
@@ -2271,7 +2301,8 @@ impl Viewer {
             .items_center()
             .gap(s(tokens::SPACE_5XL))
             .children(switch)
-            .child(action_slot);
+            .child(action_slot)
+            .child(self.split_view_control("scan-split-view", window, cx));
 
         let edge_progress: Option<AnyElement> = match state {
             TopBarState::Running { filled, .. } => Some(
