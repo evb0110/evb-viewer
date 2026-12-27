@@ -428,7 +428,7 @@ fn scan_row_removal_reanchors_shift_range(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("scan-row-removal", PAGES, cx);
     cx.simulate_resize(size(px(1280.), px(2400.)));
     checked(&view, &dir, cx, &[2, 4]);
-    let row = |cx: &mut VisualTestContext, id: &str, modifiers| {
+    let row = |cx: &mut VisualTestContext, id: &'static str, modifiers| {
         let label = cx.debug_bounds(id).unwrap();
         cx.simulate_click(label.center() - gpui::point(px(40.), px(0.)), modifiers);
         draw(cx);
