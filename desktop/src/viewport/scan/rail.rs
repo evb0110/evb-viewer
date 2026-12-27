@@ -604,7 +604,7 @@ impl Viewer {
         self.scan_consume_auto_switch();
         self.scan_commit_active_numbers(cx);
         let total = self.scan_page_count();
-        let page = page.clamp(1, total);
+        let mut page = page.clamp(1, total);
         let toggle = modifiers.control || modifiers.platform;
         if modifiers.shift {
             let (displayed, _) = self.scan_rail_displayed(cx);
@@ -640,7 +640,13 @@ impl Viewer {
             if self.scan.selected.is_empty() {
                 self.scan.selected.insert(self.scan.page.clamp(1, total));
             }
-            if !self.scan.selected.remove(&page) || self.scan.selected.is_empty() {
+            if self.scan.selected.len() > 1 && self.scan.selected.remove(&page) {
+                page = if self.scan.selected.contains(&self.scan.page) {
+                    self.scan.page
+                } else {
+                    *self.scan.selected.first().expect("a selected page remains")
+                };
+            } else {
                 self.scan.selected.insert(page);
             }
             self.scan.anchor = Some(page);
