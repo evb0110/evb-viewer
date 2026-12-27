@@ -315,8 +315,8 @@ fn start(lanes: &'static Mutex<Lanes>) {
 pub(crate) struct Cancel(Option<(&'static Mutex<Lanes>, u64)>);
 
 impl Cancel {
-    /// Removes the job from the queue if not yet admitted, dropping captures outside the lock.
-    /// Returns `true` iff it never ran and never will.
+    /// Removes the job from the queue if not yet admitted, dropping captures off the calling
+    /// thread and outside the lock. Returns `true` iff it never ran and never will.
     pub(crate) fn cancel(&self) -> bool {
         let Some((lanes, id)) = self.0 else {
             return false;
@@ -328,7 +328,11 @@ impl Cancel {
                 .position(|w| w.id == id)
                 .and_then(|i| held.waiting.remove(i))
         };
-        removed.is_some()
+        let Some(waiting) = removed else {
+            return false;
+        };
+        crate::worker::run("evb-file-drop", move |_| drop(waiting.work));
+        true
     }
 
     pub(crate) fn is_queued(&self) -> bool {
@@ -744,13 +748,13 @@ mod tests {
 
         struct Probe {
             lanes: &'static Mutex<Lanes>,
-            dropped: Arc<AtomicUsize>,
+            dropped: mpsc::Sender<()>,
         }
         impl Drop for Probe {
             fn drop(&mut self) {
                 // Acquiring the scheduler lock inside Drop proves captures are dropped outside it.
                 let _ = lock(self.lanes).waiting.len();
-                self.dropped.fetch_add(1, Ordering::SeqCst);
+                let _ = self.dropped.send(());
             }
         }
 
@@ -763,12 +767,12 @@ mod tests {
             begins.recv_timeout(SOON).unwrap();
         }
 
-        let dropped = Arc::new(AtomicUsize::new(0));
+        let (dropped_tx, dropped_rx) = mpsc::channel();
         let ran = Arc::new(AtomicUsize::new(0));
         for round in 0..5 {
             let probe = Probe {
                 lanes,
-                dropped: dropped.clone(),
+                dropped: dropped_tx.clone(),
             };
             let ran_worker = ran.clone();
             let answer = run_on(
@@ -796,17 +800,71 @@ mod tests {
                 0,
                 "cancelled round {round} must not linger in waiting"
             );
-            assert_eq!(
-                dropped.load(Ordering::SeqCst),
-                round + 1,
-                "captures must drop before releasing held calls"
-            );
+            dropped_rx
+                .recv_timeout(SOON)
+                .expect("captures must drop before releasing held calls");
         }
 
         drop(held);
         let tail = run_on(lanes, Lane::Folder(PathBuf::from("/far/tail.pdf")), || 9);
         assert_eq!(futures::executor::block_on(tail), 9);
         assert_eq!(ran.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn cancel_returns_before_capture_drop_finishes() {
+        let lanes = lanes(4, Duration::from_secs(3600));
+        let (begun, begins) = mpsc::channel();
+        let held: Vec<_> = (0..3)
+            .map(|n| hang(lanes, &format!("/far/{n}.pdf"), &begun))
+            .collect();
+        for _ in 0..3 {
+            begins.recv_timeout(SOON).unwrap();
+        }
+
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let (dropped_tx, dropped_rx) = mpsc::channel::<()>();
+        struct SlowDrop {
+            release: mpsc::Receiver<()>,
+            dropped: mpsc::Sender<()>,
+        }
+        impl Drop for SlowDrop {
+            fn drop(&mut self) {
+                let _ = self.release.recv_timeout(Duration::from_secs(2));
+                let _ = self.dropped.send(());
+            }
+        }
+        let slow = SlowDrop {
+            release: release_rx,
+            dropped: dropped_tx,
+        };
+        let (cancel, fut) = run_on(
+            lanes,
+            Lane::Folder(PathBuf::from("/far/doc4.pdf")),
+            move || {
+                let _slow = slow;
+            },
+        )
+        .cancellable();
+
+        let (returned_tx, returned_rx) = mpsc::channel();
+        let caller = thread::spawn(move || {
+            let _ = returned_tx.send(cancel.cancel());
+        });
+        let cancelled = returned_rx
+            .recv_timeout(Duration::from_millis(500))
+            .expect("cancel() must return without waiting for capture Drop");
+        assert!(cancelled);
+        assert_eq!(lock(lanes).waiting.len(), 0);
+        assert!(dropped_rx.try_recv().is_err());
+
+        let _ = release_tx.send(());
+        dropped_rx
+            .recv_timeout(SOON)
+            .expect("capture must finish dropping after signal");
+        assert!(futures::executor::block_on(fut).is_none());
+        caller.join().unwrap();
+        drop(held);
     }
 
     #[test]
