@@ -20,6 +20,7 @@ type Outlines = Vec<[f32; 4]>;
 /// for beside the measured one.
 #[derive(Clone, Default)]
 pub(super) struct Frame {
+    panes: usize,
     outlines: Outlines,
     place: String,
     areas: [(f64, f64); 2],
@@ -35,6 +36,7 @@ impl Frame {
     ) -> Self {
         let (place, areas) = place(workspace, cx);
         Self {
+            panes: workspace.model.layout.panes().len(),
             outlines,
             place,
             areas,
@@ -345,6 +347,14 @@ impl Rig {
         self.view.run_until_parked();
         let frames = FRAMES.take().unwrap();
         let after = self.settle();
+        let resized = from != self.width && before.outlines != after.outlines;
+        if resized || after.panes > before.panes {
+            assert!(
+                !frames.is_empty(),
+                "{name} at {from} to {}: no render observed",
+                self.width
+            );
+        }
         let full_screen = self.view.update(|window, _| shell::fullscreen(window));
         for (index, frame) in frames.iter().chain([&after]).enumerate() {
             // A full screen has no toolbar.
