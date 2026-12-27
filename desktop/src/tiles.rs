@@ -1603,25 +1603,22 @@ impl<I> Tiles<I> {
         cancelled: bool,
         ledger: &mut Ledger,
     ) -> Delivery {
-        while self.in_flight.front().is_some_and(|(key, sent)| {
-            *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
-        }) {
-            let (key, _) = self.in_flight.pop_front().expect("front");
-            self.counts.stale += 1;
-            let _ = self.retire(&key, ledger);
-        }
-        while self.rail_in_flight.front().is_some_and(|(key, sent, _)| {
-            *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
-        }) {
-            let (key, _, _) = self.rail_in_flight.pop_front().expect("front");
-            self.counts.stale += 1;
-            let _ = self.retire(&key, ledger);
-        }
-        if let Some(position) = self
-            .in_flight
-            .iter()
-            .position(|(_, sent)| *sent == generation)
-        {
+        // Retire older unwanted entries only within the lane that answered:
+        // visible viewport work may jump ahead of queued rail thumbnails, so a
+        // viewport reply must not prematurely evict a still-answering thumbnail.
+        if self.in_flight.iter().any(|(_, sent)| *sent == generation) {
+            while self.in_flight.front().is_some_and(|(key, sent)| {
+                *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
+            }) {
+                let (key, _) = self.in_flight.pop_front().expect("front");
+                self.counts.stale += 1;
+                let _ = self.retire(&key, ledger);
+            }
+            let position = self
+                .in_flight
+                .iter()
+                .position(|(_, sent)| *sent == generation)
+                .expect("in flight");
             let (key, _) = self.in_flight.remove(position).expect("positioned");
             let wanted = self.entries.get(&key).is_some_and(|entry| entry.wanted);
             if !ok || !wanted {
@@ -1633,13 +1630,25 @@ impl<I> Tiles<I> {
             self.entries.get_mut(&key).expect("in flight").state = State::CpuReady;
             return Delivery::Ready(key);
         }
-        let Some(position) = self
+        if !self
+            .rail_in_flight
+            .iter()
+            .any(|(_, sent, _)| *sent == generation)
+        {
+            return Delivery::Unexpected;
+        }
+        while self.rail_in_flight.front().is_some_and(|(key, sent, _)| {
+            *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
+        }) {
+            let (key, _, _) = self.rail_in_flight.pop_front().expect("front");
+            self.counts.stale += 1;
+            let _ = self.retire(&key, ledger);
+        }
+        let position = self
             .rail_in_flight
             .iter()
             .position(|(_, sent, _)| *sent == generation)
-        else {
-            return Delivery::Unexpected;
-        };
+            .expect("rail in flight");
         let (key, _, _) = self.rail_in_flight.remove(position).expect("positioned");
         let wanted = self.entries.get(&key).is_some_and(|entry| entry.wanted);
         if !ok {
@@ -3366,6 +3375,31 @@ mod tests {
         );
         assert_eq!(tiles.counts.stale, 1);
         assert_eq!(ledger.cpu(), new.bytes());
+    }
+
+    #[test]
+    fn viewport_reply_does_not_retire_older_still_answering_rail_thumbnail() {
+        let mut ledger = Ledger::new(Policy {
+            in_flight: 2,
+            thumbnail_in_flight: 2,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles = Tiles::<u32>::default();
+        let thumb = key(1, 1, 0.25, 0);
+        let visible = key(1, 2, 1.0, 0);
+        tiles.plan_with_rail(vec![], vec![thumb.clone()], vec![], vec![], &mut ledger);
+        assert_eq!(tiles.next_rail_request(1, &ledger), Some(thumb.clone()));
+        // Navigation moves the view and drops the old rail thumbnail from the plan.
+        tiles.plan_with_rail(vec![visible.clone()], vec![], vec![], vec![], &mut ledger);
+        assert_eq!(tiles.next_request(2, &ledger), Some(visible.clone()));
+        // The newer visible tile answers first; the older thumbnail's slot stays
+        // tracked until its own reply arrives.
+        assert_eq!(
+            tiles.delivered(2, true, &mut ledger),
+            Delivery::Ready(visible.clone())
+        );
+        assert_eq!(tiles.pending(1), Some(&thumb));
+        assert_eq!(tiles.delivered(1, true, &mut ledger), Delivery::Stale);
     }
 
     #[test]

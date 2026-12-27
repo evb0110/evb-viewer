@@ -27,6 +27,10 @@ pub(super) fn decode_image_with_pool(
     pool: &mut Vec<u8>,
     shift: u32,
 ) -> Result<Bitmap, Jb2Error> {
+    let cancel = CancelHandle::current();
+    if cancel.is_cancelled() {
+        return Err(Jb2Error::Cancelled);
+    }
     let mut zp = ZpDecoder::new(data).map_err(|_| Jb2Error::ZpInitFailed)?;
 
     // Contexts for variable-length integer decoding
@@ -133,6 +137,9 @@ pub(super) fn decode_image_with_pool(
     let mut record_count = 0usize;
     let max_records = page_record_budget(page_size);
     loop {
+        if (record_count & 63) == 0 && cancel.is_cancelled() {
+            return Err(Jb2Error::Cancelled);
+        }
         if zp.synthetic_bytes() > ZP_EOF_SLACK_BYTES {
             // ZP input is exhausted and the record loop is now spinning on
             // synthetic `0xFF` fill: every record decoded past this point comes
@@ -409,6 +416,10 @@ pub(super) fn decode_image_indexed_with_pool(
     shared_dict: Option<&Jb2Dict>,
     pool: &mut Vec<u8>,
 ) -> Result<(Bitmap, Vec<i32>), Jb2Error> {
+    let cancel = CancelHandle::current();
+    if cancel.is_cancelled() {
+        return Err(Jb2Error::Cancelled);
+    }
     let mut zp = ZpDecoder::new(data).map_err(|_| Jb2Error::ZpInitFailed)?;
 
     let mut record_type_ctx = NumContext::new();
@@ -485,6 +496,9 @@ pub(super) fn decode_image_indexed_with_pool(
     let mut record_count = 0usize;
     let max_records = page_record_budget(page_size);
     loop {
+        if (record_count & 63) == 0 && cancel.is_cancelled() {
+            return Err(Jb2Error::Cancelled);
+        }
         if zp.synthetic_bytes() > ZP_EOF_SLACK_BYTES {
             // ZP input is exhausted and the record loop is now spinning on
             // synthetic `0xFF` fill: every record decoded past this point comes

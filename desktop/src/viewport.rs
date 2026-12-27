@@ -4018,7 +4018,11 @@ impl Viewer {
                     return if optional {
                         document.session.try_render_djvu_base(key, next_id)
                     } else {
-                        document.session.render_djvu(key, next_id).map(|_| true)
+                        let preview = document.tiles.is_thumbnail(&key);
+                        document
+                            .session
+                            .render_djvu(key, next_id, preview)
+                            .map(|_| true)
                     }
                     .map_err(|error| error.to_string());
                 };

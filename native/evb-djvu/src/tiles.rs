@@ -3,7 +3,10 @@
 //! tiles of one page share one decode, and composed tiles equal the full-page
 //! render by construction. Pages too large to retain are rendered per
 //! rectangle by the decoder instead.
-use crate::{render, DjVuPage, Error, Mode, PixelFormat, Raster, Rectangle, RenderOptions, Result};
+use crate::{
+    render_cancellable, DjVuPage, Error, Mode, PixelFormat, Raster, Rectangle, RenderOptions,
+    Result,
+};
 use std::sync::Arc;
 
 /// One converted page: the page number, mode and upright target size.
@@ -76,6 +79,24 @@ impl TileCache {
         rect: Rectangle,
         page: impl FnOnce() -> Result<&'p DjVuPage>,
     ) -> Result<Tile> {
+        self.tile_cancellable(key, rotation, rect, page, || false)
+    }
+
+    /// Like [`tile`](Self::tile), polling `cancelled` cooperatively during
+    /// conversion and tile extraction. A cancelled page is never cached and
+    /// never evicts previously cached pages; a finished page is kept.
+    pub fn tile_cancellable<'p>(
+        &mut self,
+        key: TileKey,
+        rotation: u16,
+        rect: Rectangle,
+        page: impl FnOnce() -> Result<&'p DjVuPage>,
+        cancelled: impl Fn() -> bool + 'static,
+    ) -> Result<Tile> {
+        let check: Arc<dyn Fn() -> bool> = Arc::new(cancelled);
+        if check() {
+            return Err(Error::Cancelled);
+        }
         let (w, h) = (key.width, key.height);
         let (display_w, display_h) = match rotation {
             0 | 180 => (w, h),
@@ -122,7 +143,7 @@ impl TileCache {
             raster: source,
             origin,
             stride,
-        }) = self.covering(key, upright, page)?
+        }) = self.covering(key, upright, page, check.clone())?
         else {
             return Ok(Tile {
                 bytes: vec![255; width * height * 4],
@@ -134,6 +155,9 @@ impl TileCache {
             .try_reserve_exact(width * height * 4)
             .map_err(|_| Error::Invalid("DjVu tile allocation failed"))?;
         for row in 0..height {
+            if (row & 63) == 0 && check() {
+                return Err(Error::Cancelled);
+            }
             for col in 0..width {
                 // Upright coordinates of display pixel (x + col, y + row).
                 let (dx, dy) = (x + col, y + row);
@@ -160,6 +184,7 @@ impl TileCache {
         key: TileKey,
         upright: Rectangle,
         page: impl FnOnce() -> Result<&'p DjVuPage>,
+        cancelled: Arc<dyn Fn() -> bool>,
     ) -> Result<Option<Covering>> {
         let whole = |raster| Covering {
             raster,
@@ -171,6 +196,9 @@ impl TileCache {
             let raster = entry.1.clone();
             self.entries.push(entry);
             return Ok(raster.map(whole));
+        }
+        if cancelled() {
+            return Err(Error::Cancelled);
         }
         let bytes = key
             .width
@@ -186,23 +214,22 @@ impl TileCache {
             rect: (!retain).then_some(upright),
         };
         let page = page()?;
-        if retain {
-            // Make room first, so the old images and the new one are never
-            // held together.
-            let mut retained = self.retained_bytes() + bytes;
-            while retained > self.budget && !self.entries.is_empty() {
-                let (_, evicted) = self.entries.remove(0);
-                retained -= evicted.map_or(0, |r| r.bytes.len());
-            }
+        if cancelled() {
+            return Err(Error::Cancelled);
         }
         self.decodes += 1;
-        let raster = render(page, &options)?.map(Arc::new);
+        let raster = render_cancellable(page, &options, move || cancelled())?.map(Arc::new);
         if !retain {
             return Ok(raster.map(|raster| Covering {
                 stride: raster.width * 3,
                 raster,
                 origin: (upright.x, upright.y),
             }));
+        }
+        let mut retained = self.retained_bytes() + raster.as_ref().map_or(0, |r| r.bytes.len());
+        while retained > self.budget && !self.entries.is_empty() {
+            let (_, evicted) = self.entries.remove(0);
+            retained -= evicted.map_or(0, |r| r.bytes.len());
         }
         self.entries.push((key, raster.clone()));
         Ok(raster.map(whole))
@@ -212,7 +239,7 @@ impl TileCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Document;
+    use crate::{render, Document};
     use std::path::Path;
 
     fn fixture(name: &str) -> Vec<u8> {
@@ -379,5 +406,80 @@ mod tests {
         assert_eq!(cache.decodes(), 4);
         cache.release();
         assert_eq!(cache.retained_bytes(), 0);
+    }
+
+    #[test]
+    fn cancelled_conversion_stops_early_and_never_poisons_or_evicts_cache() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        for (name, width, height) in [
+            ("photo-art.djvu", 240, 180),
+            ("layered.djvu", 180, 120),
+            ("bitonal-faint-pencil.djvu", 200, 140),
+        ] {
+            let mut document = Document::open(&fixture(name)).unwrap();
+            let page = document.page(1, |_| unreachable!()).unwrap();
+            let kept_key = TileKey {
+                page: 1,
+                mode: Mode::Color,
+                width: 32,
+                height: 24,
+            };
+            let target_key = TileKey {
+                page: 1,
+                mode: Mode::Color,
+                width,
+                height,
+            };
+            let rect = Rectangle {
+                x: 0,
+                y: 0,
+                width: 16,
+                height: 16,
+            };
+            // Budget fits only the target page OR the kept page, not both.
+            let mut cache = TileCache::new(width * height * 3);
+            let kept_tile = cache.tile(kept_key, 0, rect, || Ok(page)).unwrap();
+            let kept_bytes = cache.retained_bytes();
+            assert!(kept_bytes > 0);
+
+            // Trip cancellation mid-conversion after a few checkpoints (after
+            // entry check has passed and codec work has started).
+            let polls = Arc::new(AtomicUsize::new(0));
+            let polls_check = polls.clone();
+            let cancelled = cache.tile_cancellable(
+                target_key,
+                0,
+                rect,
+                || Ok(page),
+                move || polls_check.fetch_add(1, Ordering::AcqRel) >= 5,
+            );
+            assert!(
+                matches!(cancelled, Err(Error::Cancelled)),
+                "{name}: expected Error::Cancelled"
+            );
+            // Cancelled page was never inserted, and the previously cached
+            // finished page was not evicted.
+            assert_eq!(cache.retained_bytes(), kept_bytes, "{name}");
+            let decodes_after_cancel = cache.decodes();
+            let kept_again = cache.tile(kept_key, 0, rect, || Ok(page)).unwrap();
+            assert_eq!(kept_again.bytes, kept_tile.bytes, "{name}");
+            assert_eq!(cache.decodes(), decodes_after_cancel, "{name}");
+
+            // A subsequent uncancelled render of the same page succeeds cleanly
+            // (page layer cache was not poisoned) and matches the oracle.
+            let expected = oracle(page, target_key).unwrap();
+            let (_, _, want) = display(&expected, 0);
+            let full = Rectangle {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            let tile = cache.tile(target_key, 0, full, || Ok(page)).unwrap();
+            assert!(tile.present, "{name}");
+            assert_eq!(tile.bytes, want, "{name}");
+            assert_eq!(cache.retained_bytes(), width * height * 3, "{name}");
+        }
     }
 }

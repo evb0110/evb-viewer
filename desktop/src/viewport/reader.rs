@@ -442,7 +442,9 @@ enum Work {
     Pdf(TileRequest, Vec<Arc<Appearance>>),
     /// A page read ahead of its tiles, with their slice options.
     Prepare(u32, Value),
-    Djvu,
+    Djvu {
+        preview: bool,
+    },
     Text(Value),
     /// A `djvu-read` task on the open DjVu document (M16 search zones).
     DjvuText(Value),
@@ -456,13 +458,27 @@ struct Demand {
 }
 
 impl Demand {
-    /// The PDF page this work reads, unless it is only for a preview.
+    /// The page this work reads, unless it is only for a preview.
     fn view_page(&self) -> Option<u32> {
         match &self.work {
             Work::Pdf(tile, _) if !tile.preview => Some(tile.page),
             Work::Prepare(page, _) => Some(*page),
+            Work::Djvu { preview: false } => self.key.as_ref().map(|key| key.page),
             _ => None,
         }
+    }
+
+    fn tile_page(&self) -> Option<(u32, bool)> {
+        match &self.work {
+            Work::Pdf(tile, _) => Some((tile.page, tile.preview)),
+            Work::Djvu { preview } => self.key.as_ref().map(|key| (key.page, *preview)),
+            _ => None,
+        }
+    }
+
+    fn is_preview(&self) -> bool {
+        matches!(&self.work, Work::Pdf(tile, _) if tile.preview)
+            || matches!(&self.work, Work::Djvu { preview: true })
     }
 
     fn shared_with(&self, other: &Self) -> bool {
@@ -470,7 +486,7 @@ impl Demand {
             && self.key.is_some()
             && self.key == other.key
             && match (&self.work, &other.work) {
-                (Work::Djvu, Work::Djvu) => true,
+                (Work::Djvu { preview: a }, Work::Djvu { preview: b }) => a == b,
                 (Work::Pdf(a, left), Work::Pdf(b, right)) => {
                     a.matrix == b.matrix && a.slice == b.slice && left == right
                 }
@@ -584,12 +600,15 @@ impl Queue {
             .retain(|batch| batch.wanted() || !matches!(batch.demand.work, Work::Prepare(..)));
     }
 
-    /// The first request that does not rest.
+    /// The first request that does not rest, preferring visible page work over
+    /// thumbnails so queued previews never cut ahead of a newly requested page.
     fn ready(&self) -> Option<usize> {
         let now = Instant::now();
+        let is_ready = |batch: &Batch| batch.rests_until.is_none_or(|until| until <= now);
         self.pending
             .iter()
-            .position(|batch| batch.rests_until.is_none_or(|until| until <= now))
+            .position(|batch| is_ready(batch) && !batch.demand.is_preview())
+            .or_else(|| self.pending.iter().position(is_ready))
     }
 
     /// `batch` lost its process to `error`. A tile rests and is asked again a few times. Then its
@@ -648,16 +667,20 @@ impl Queue {
         let (abandoned, preview) = match &demand.work {
             Work::Pdf(tile, _) => (tile.page, tile.preview),
             Work::Prepare(page, _) => (*page, false),
+            Work::Djvu { preview } => match demand.key.as_ref() {
+                Some(key) => (key.page, *preview),
+                None => return CANCEL_DRAIN,
+            },
             _ => return CANCEL_DRAIN,
         };
         let mut other_page = false;
         for batch in self.active.iter().chain(&self.pending) {
             // A preview never hurries the page in view.
-            if let Work::Pdf(tile, _) = &batch.demand.work
+            if let Some((page, is_preview)) = batch.demand.tile_page()
                 && batch.wanted()
-                && (!tile.preview || preview)
+                && (!is_preview || preview)
             {
-                if tile.page == abandoned {
+                if page == abandoned {
                     return IDLE_CANCEL_DRAIN;
                 }
                 other_page = true;
@@ -781,8 +804,8 @@ impl Client {
         self.submit(Work::Pdf(tile, appearances), Some(key), generation)
     }
 
-    pub fn render_djvu(&self, key: TileKey, generation: u64) -> Result<(), Error> {
-        self.submit(Work::Djvu, Some(key), generation)
+    pub fn render_djvu(&self, key: TileKey, generation: u64, preview: bool) -> Result<(), Error> {
+        self.submit(Work::Djvu { preview }, Some(key), generation)
     }
 
     pub fn try_render_base(
@@ -796,7 +819,7 @@ impl Client {
     }
 
     pub fn try_render_djvu_base(&self, key: TileKey, generation: u64) -> Result<bool, Error> {
-        self.submit_work(Work::Djvu, Some(key), generation, true)
+        self.submit_work(Work::Djvu { preview: false }, Some(key), generation, true)
     }
 
     pub fn read_viewer_data(&self, generation: u64, query: Value) -> Result<(), Error> {
@@ -974,7 +997,7 @@ struct InFlight {
 
 fn can_pipeline(demand: &Demand, session: &Session) -> bool {
     match &demand.work {
-        Work::Djvu | Work::Prepare(..) => true,
+        Work::Djvu { .. } | Work::Prepare(..) => true,
         Work::Pdf(_, appearances) => {
             appearances.is_empty() && session.rejected_appearance().is_none()
         }
@@ -990,7 +1013,7 @@ fn send_pipelined_tile(session: &mut Session, demand: &Demand, serial: u64) -> R
             ..*tile
         }),
         Work::Prepare(page, slice) => session.prepare_pipelined(serial, *page, slice.clone()),
-        Work::Djvu => session
+        Work::Djvu { .. } => session
             .render_djvu_pipelined(viewport_djvu::request(demand.key.as_ref().unwrap(), serial)),
         _ => Err(Error::new("protocol", "non-pipelined work")),
     }
@@ -1006,7 +1029,7 @@ fn reply_matches(demand: &Demand, serial: u64, reply: &Reply) -> bool {
             answer.generation == serial
                 && (answer.width, answer.height) == (tile.width, tile.height)
         }
-        (Work::Djvu, Reply::DjvuTile(answer)) => {
+        (Work::Djvu { .. }, Reply::DjvuTile(answer)) => {
             answer.generation == serial
                 && demand
                     .key
@@ -1096,9 +1119,14 @@ fn run(
                 let next_demand = {
                     let mut guard = queue.lock().unwrap();
                     // A request that lost a process goes alone, so the next loss is its own.
+                    // Do not pipeline thumbnails behind already in-flight work: if the user
+                    // navigates before the current request finishes, still-wanted previews
+                    // already on the engine pipe would hold the engine ahead of the new page.
                     let eligible = guard.ready().is_some_and(|index| {
                         let batch = &guard.pending[index];
-                        batch.failures == 0 && can_pipeline(&batch.demand, &session)
+                        batch.failures == 0
+                            && can_pipeline(&batch.demand, &session)
+                            && (in_flight.is_empty() || !batch.demand.is_preview())
                     });
                     if max_in_flight > 1 && eligible {
                         guard.next()
@@ -1283,7 +1311,7 @@ fn execute(
     queue: &Mutex<Queue>,
 ) -> Result<Reply, Error> {
     let deadline = Instant::now() + TIMEOUT;
-    let cancellable = matches!(demand.work, Work::Pdf(..) | Work::Djvu);
+    let cancellable = matches!(demand.work, Work::Pdf(..) | Work::Djvu { .. });
     let mut cancel_sent: Option<Instant> = None;
     let mut next = |session: &mut Session| loop {
         if let Some(result) = session.next(POLL_STEP) {
@@ -1346,7 +1374,7 @@ fn execute(
                 ..*tile
             })?;
         }
-        Work::Djvu => {
+        Work::Djvu { .. } => {
             session.render_djvu(viewport_djvu::request(demand.key.as_ref().unwrap(), serial))?
         }
         Work::Prepare(page, slice) => session.prepare_pipelined(serial, *page, slice.clone())?,
@@ -2042,6 +2070,99 @@ mod tests {
         assert_eq!(drain(&[(2, true)]), IDLE_CANCEL_DRAIN, "a thumbnail");
         assert_eq!(drain(&[(2, false)]), CANCEL_DRAIN);
         assert_eq!(drain(&[(2, false), (1, false)]), IDLE_CANCEL_DRAIN);
+    }
+
+    fn djvu_demand_for(page: u32, preview: bool) -> Demand {
+        let mut key = key(1);
+        key.page = page;
+        Demand {
+            key: Some(key),
+            work: Work::Djvu { preview },
+            optional_base: false,
+        }
+    }
+
+    #[test]
+    fn djvu_cancel_drain_matches_pdf_grace_rule() {
+        let drain = |abandoned_preview: bool, waiting: &[(u32, bool)]| {
+            let mut queue = Queue::default();
+            let (view, _replies) = interest(1);
+            let sender = view.sender.clone();
+            queue.submit(djvu_demand_for(1, abandoned_preview), view);
+            let abandoned = queue.next().unwrap();
+            queue.withdraw(&sender, Some(&[]));
+            for (page, preview) in waiting {
+                let (view, _replies) = interest(2);
+                queue.submit(djvu_demand_for(*page, *preview), view);
+            }
+            queue.cancel_drain(&abandoned)
+        };
+        assert_eq!(drain(false, &[]), IDLE_CANCEL_DRAIN);
+        assert_eq!(drain(false, &[(2, true)]), IDLE_CANCEL_DRAIN, "a thumbnail");
+        assert_eq!(drain(false, &[(2, false)]), CANCEL_DRAIN);
+        assert_eq!(drain(false, &[(2, false), (1, false)]), IDLE_CANCEL_DRAIN);
+        assert_eq!(
+            drain(true, &[(2, true)]),
+            CANCEL_DRAIN,
+            "an abandoned thumbnail yields to another thumbnail"
+        );
+    }
+
+    #[test]
+    fn visible_page_jumps_ahead_of_pending_thumbnails() {
+        let mut queue = Queue::default();
+        queue.submit(djvu_demand_for(41, true), interest(1).0);
+        queue.submit(djvu_demand_for(42, true), interest(2).0);
+        queue.submit(djvu_demand_for(50, false), interest(3).0);
+        let first = queue.next().unwrap();
+        assert_eq!(first.view_page(), Some(50));
+        let second = queue.next().unwrap();
+        assert_eq!(second.key.as_ref().unwrap().page, 41);
+    }
+
+    #[test]
+    fn abandoned_djvu_decode_cancels_cooperatively_without_restart() {
+        let mut queue = Queue::default();
+        let (view, _replies) = interest(1);
+        let sender = view.sender.clone();
+        queue.submit(djvu_demand_for(1, false), view);
+        let abandoned = queue.next().unwrap();
+        queue.withdraw(&sender, Some(&[]));
+        queue.submit(djvu_demand_for(2, false), interest(2).0);
+        let mut in_flight = VecDeque::from([InFlight {
+            serial: 1,
+            demand: abandoned,
+            started: Instant::now(),
+            cancel_sent: None,
+        }]);
+        let mut session = Session::from_replies(Vec::new());
+        let (cancel_tx, cancel_rx) = mpsc::channel();
+        session.on_cancel(cancel_tx);
+        let engine = session.replies_for_test();
+        let cancel_reply = thread::spawn(move || {
+            assert_eq!(cancel_rx.recv_timeout(Duration::from_secs(30)).unwrap(), 1);
+            engine
+                .send((
+                    1,
+                    Ok(Reply::Failed {
+                        generation: Some(1),
+                        error: Error::new("cancelled", "The request was cancelled"),
+                    }),
+                ))
+                .unwrap();
+        });
+        let reply = wait_pipelined(&mut session, &mut in_flight, &Mutex::new(queue));
+        assert!(
+            matches!(
+                reply,
+                Ok(Reply::Failed {
+                    generation: Some(1),
+                    ref error,
+                }) if error.code == "cancelled"
+            ),
+            "cooperative cancel must return Ok(Failed) so the worker keeps the engine alive: got {reply:?}"
+        );
+        cancel_reply.join().unwrap();
     }
 
     #[test]

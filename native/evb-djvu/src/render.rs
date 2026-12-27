@@ -5,6 +5,7 @@ use djvu_rs::{
 };
 use scan_primitives::{GrayImage, RgbImage};
 use serde::Deserialize;
+use std::sync::Arc;
 
 #[derive(Default, Debug, Deserialize, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
@@ -101,14 +102,29 @@ fn jpeg_layer(bytes: &[u8]) -> Result<RgbImage> {
     image(w, h, data)
 }
 
-fn upright_layer(layer: RgbImage, rotation: Rotation) -> RgbImage {
+fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<()> {
+    if cancelled() {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+fn upright_layer(
+    layer: RgbImage,
+    rotation: Rotation,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<RgbImage> {
     let (w, h) = (layer.width(), layer.height());
     let mut output = match rotation {
-        Rotation::None => return layer,
+        Rotation::None => return Ok(layer),
         Rotation::Ccw90 | Rotation::Cw90 => RgbImage::new(h, w, [0; 3]),
         Rotation::Rot180 => RgbImage::new(w, h, [0; 3]),
     };
     for y in 0..h {
+        if (y & 63) == 0 {
+            check_cancelled(cancelled)?;
+        }
         for x in 0..w {
             let (u, v) = match rotation {
                 Rotation::Ccw90 => (y, w - 1 - x),
@@ -119,18 +135,23 @@ fn upright_layer(layer: RgbImage, rotation: Rotation) -> RgbImage {
             output.set(u, v, layer.get(x, y));
         }
     }
-    output
+    Ok(output)
 }
 
-fn native(page: &DjVuPage, mode: Mode) -> Result<Option<RgbImage>> {
+fn native(page: &DjVuPage, mode: Mode, cancelled: &dyn Fn() -> bool) -> Result<Option<RgbImage>> {
+    check_cancelled(cancelled)?;
     let (w, h, rotation) = dimensions(page);
     let has_mask = mask_bytes(page).is_some();
     if mode == Mode::Mask || mode == Mode::Black && has_mask {
         let Some(mask) = page.extract_mask()? else {
             return Ok(None);
         };
+        check_cancelled(cancelled)?;
         let mut out = RgbImage::new(w, h, [255; 3]);
         for y in 0..mask.height as usize {
+            if (y & 63) == 0 {
+                check_cancelled(cancelled)?;
+            }
             for x in 0..mask.width as usize {
                 if !mask.get(x as u32, y as u32) {
                     continue;
@@ -162,11 +183,16 @@ fn native(page: &DjVuPage, mode: Mode) -> Result<Option<RgbImage>> {
         let bg = page
             .decoded_bg44()
             .ok_or(Error::Invalid("Invalid large IW44 image"))?;
+        check_cancelled(cancelled)?;
         let gray = bg
             .to_gray8()
             .map_err(|_| Error::Invalid("Invalid grayscale layer"))?;
+        check_cancelled(cancelled)?;
         let mut bytes = Vec::with_capacity(gray.data.len() * 3);
-        for value in gray.data {
+        for (i, value) in gray.data.into_iter().enumerate() {
+            if (i & 65535) == 0 {
+                check_cancelled(cancelled)?;
+            }
             bytes.extend_from_slice(&[value; 3]);
         }
         return image(gray.width as usize, gray.height as usize, bytes).map(Some);
@@ -179,6 +205,7 @@ fn native(page: &DjVuPage, mode: Mode) -> Result<Option<RgbImage>> {
         } else {
             (page.extract_foreground()?, page.raw_chunk(b"FGjp"))
         };
+        check_cancelled(cancelled)?;
         let layer = match plane {
             Some(pixmap) => rgb(pixmap)?,
             None => match jpeg {
@@ -186,7 +213,8 @@ fn native(page: &DjVuPage, mode: Mode) -> Result<Option<RgbImage>> {
                 None => return Ok(None),
             },
         };
-        return Ok(Some(upright_layer(layer, page.rotation())));
+        check_cancelled(cancelled)?;
+        return upright_layer(layer, page.rotation(), cancelled).map(Some);
     }
     if w.checked_mul(h).is_none_or(|p| p > Pixmap::MAX_PIXELS) {
         return Err(Error::Invalid("DjVu page dimensions exceed limit"));
@@ -201,17 +229,23 @@ fn native(page: &DjVuPage, mode: Mode) -> Result<Option<RgbImage>> {
             validate_jpeg_chunk(bytes)?;
         }
     }
+    check_cancelled(cancelled)?;
     let request = RenderRequest::new(NativeOptions {
         width: page.width().into(),
         height: page.height().into(),
         ..Default::default()
     });
     let mut result = rgb(request.pixmap(page)?)?;
+    check_cancelled(cancelled)?;
     if mode == Mode::Foreground {
         let Some(mask) = page.extract_mask()? else {
             return Ok(None);
         };
+        check_cancelled(cancelled)?;
         for (i, pixel) in result.data_mut().chunks_exact_mut(3).enumerate() {
+            if (i & 65535) == 0 {
+                check_cancelled(cancelled)?;
+            }
             let (x, y) = (i % w, i / w);
             let (x, y) = match rotation {
                 90 => (h - 1 - y, x),
@@ -563,7 +597,9 @@ fn decode_bg_plane(
     raw_tw: usize,
     raw_th: usize,
     allow_relaxed_bg_subsample: bool,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<ColorPlane>> {
+    check_cancelled(cancelled)?;
     if page.raw_chunk(b"BG44").is_some() {
         let Some((bg_w, bg_h)) = bg44_header_dims(page) else {
             return Ok(None);
@@ -591,10 +627,12 @@ fn decode_bg_plane(
             page.decoded_bg44()
                 .ok_or(Error::Invalid("Invalid DjVu IW44 image"))?
         };
+        check_cancelled(cancelled)?;
         if is_grayscale_bg44(page) {
             let gray = bg_ref
                 .to_gray8_subsample(sub as u32)
                 .map_err(|_| Error::Invalid("Invalid grayscale layer"))?;
+            check_cancelled(cancelled)?;
             let img = GrayImage::from_vec(
                 gray.width as usize,
                 gray.height as usize,
@@ -606,9 +644,9 @@ fn decode_bg_plane(
                 return Ok(Some(ColorPlane::GrayExact(img)));
             }
             if img.width() > raw_tw || img.height() > raw_th {
-                return Ok(Some(ColorPlane::GrayExact(
-                    img.resample_to_dimensions(raw_tw, raw_th),
-                )));
+                let resampled = img.resample_to_dimensions(raw_tw, raw_th);
+                check_cancelled(cancelled)?;
+                return Ok(Some(ColorPlane::GrayExact(resampled)));
             }
             let x_lut = build_bilinear_lut(raw_tw, img.width());
             let y_lut = build_bilinear_lut(raw_th, img.height());
@@ -617,13 +655,15 @@ fn decode_bg_plane(
         let pm = bg_ref
             .to_rgb_subsample(sub as u32)
             .map_err(|_| Error::Invalid("Invalid IW44 background layer"))?;
+        check_cancelled(cancelled)?;
         let pm_w = pm.width as usize;
         let pm_h = pm.height as usize;
         if pm_w > raw_tw || pm_h > raw_th {
             let img = rgb(pm)?;
-            return Ok(Some(ColorPlane::RgbExact(
-                img.resample_to_dimensions(raw_tw, raw_th),
-            )));
+            check_cancelled(cancelled)?;
+            let resampled = img.resample_to_dimensions(raw_tw, raw_th);
+            check_cancelled(cancelled)?;
+            return Ok(Some(ColorPlane::RgbExact(resampled)));
         }
         if pm_w == raw_tw && pm_h == raw_th {
             return Ok(Some(ColorPlane::RgbExact(rgb(pm)?)));
@@ -638,13 +678,14 @@ fn decode_bg_plane(
     }
     if let Some(bytes) = page.raw_chunk(b"BGjp") {
         let img = jpeg_layer(bytes)?;
+        check_cancelled(cancelled)?;
         if img.width() == raw_tw && img.height() == raw_th {
             return Ok(Some(ColorPlane::RgbExact(img)));
         }
         if img.width() > raw_tw || img.height() > raw_th {
-            return Ok(Some(ColorPlane::RgbExact(
-                img.resample_to_dimensions(raw_tw, raw_th),
-            )));
+            let resampled = img.resample_to_dimensions(raw_tw, raw_th);
+            check_cancelled(cancelled)?;
+            return Ok(Some(ColorPlane::RgbExact(resampled)));
         }
         let x_lut = build_bilinear_lut(raw_tw, img.width());
         let y_lut = build_bilinear_lut(raw_th, img.height());
@@ -653,11 +694,18 @@ fn decode_bg_plane(
     Ok(Some(ColorPlane::Uniform([255, 255, 255])))
 }
 
-fn decode_fg_plane(page: &DjVuPage, raw_tw: usize, raw_th: usize) -> Result<Option<ColorPlane>> {
+fn decode_fg_plane(
+    page: &DjVuPage,
+    raw_tw: usize,
+    raw_th: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<ColorPlane>> {
+    check_cancelled(cancelled)?;
     if page.raw_chunk(b"FG44").is_some() {
         let pm = page
             .decoded_fg44()
             .ok_or(Error::Invalid("Invalid DjVu FG44 layer"))?;
+        check_cancelled(cancelled)?;
         let pm_w = pm.width as usize;
         let pm_h = pm.height as usize;
         if !iw44_reduction_is_legal(page.width() as usize, page.height() as usize, pm_w, pm_h) {
@@ -668,10 +716,11 @@ fn decode_fg_plane(page: &DjVuPage, raw_tw: usize, raw_th: usize) -> Result<Opti
             for px in pm.data.chunks_exact(4) {
                 data.extend_from_slice(&px[..3]);
             }
+            check_cancelled(cancelled)?;
             let img = image(pm_w, pm_h, data)?;
-            return Ok(Some(ColorPlane::RgbExact(
-                img.resample_to_dimensions(raw_tw, raw_th),
-            )));
+            let resampled = img.resample_to_dimensions(raw_tw, raw_th);
+            check_cancelled(cancelled)?;
+            return Ok(Some(ColorPlane::RgbExact(resampled)));
         }
         let x_lut = build_bilinear_lut(raw_tw, pm_w);
         let y_lut = build_bilinear_lut(raw_th, pm_h);
@@ -679,13 +728,14 @@ fn decode_fg_plane(page: &DjVuPage, raw_tw: usize, raw_th: usize) -> Result<Opti
     }
     if let Some(bytes) = page.raw_chunk(b"FGjp") {
         let img = jpeg_layer(bytes)?;
+        check_cancelled(cancelled)?;
         if img.width() == raw_tw && img.height() == raw_th {
             return Ok(Some(ColorPlane::RgbExact(img)));
         }
         if img.width() > raw_tw || img.height() > raw_th {
-            return Ok(Some(ColorPlane::RgbExact(
-                img.resample_to_dimensions(raw_tw, raw_th),
-            )));
+            let resampled = img.resample_to_dimensions(raw_tw, raw_th);
+            check_cancelled(cancelled)?;
+            return Ok(Some(ColorPlane::RgbExact(resampled)));
         }
         let x_lut = build_bilinear_lut(raw_tw, img.width());
         let y_lut = build_bilinear_lut(raw_th, img.height());
@@ -710,16 +760,17 @@ fn downscale_compound_mrc(
     rect: Rectangle,
     format: PixelFormat,
     stride: usize,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<Raster>> {
     let (raw_tw, raw_th) = if matches!(rotation, 90 | 270) {
         (th, tw)
     } else {
         (tw, th)
     };
-    let Some(bg) = decode_bg_plane(page, raw_tw, raw_th, true)? else {
+    let Some(bg) = decode_bg_plane(page, raw_tw, raw_th, true, cancelled)? else {
         return Ok(None);
     };
-    let Some(fg) = decode_fg_plane(page, raw_tw, raw_th)? else {
+    let Some(fg) = decode_fg_plane(page, raw_tw, raw_th, cancelled)? else {
         return Ok(None);
     };
     let gamma_lut = build_gamma_lut(page);
@@ -736,6 +787,9 @@ fn downscale_compound_mrc(
     let mut bytes = vec![0u8; stride * rect.height];
 
     for (row_idx, out_row) in bytes.chunks_exact_mut(stride).enumerate() {
+        if (row_idx & 63) == 0 {
+            check_cancelled(cancelled)?;
+        }
         let uy = rect.y + row_idx;
         let (first_y, y_weights) = y_taps.get(uy);
         let row_has_ink = accumulate_mask_row(
@@ -809,18 +863,22 @@ fn downscale_color_iw44(
     rect: Rectangle,
     format: PixelFormat,
     stride: usize,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<Raster>> {
     let (raw_tw, raw_th) = if matches!(rotation, 90 | 270) {
         (th, tw)
     } else {
         (tw, th)
     };
-    let Some(bg) = decode_bg_plane(page, raw_tw, raw_th, false)? else {
+    let Some(bg) = decode_bg_plane(page, raw_tw, raw_th, false, cancelled)? else {
         return Ok(None);
     };
     let gamma_lut = build_gamma_lut(page);
     let mut bytes = vec![0u8; stride * rect.height];
     for (row_idx, out_row) in bytes.chunks_exact_mut(stride).enumerate() {
+        if (row_idx & 63) == 0 {
+            check_cancelled(cancelled)?;
+        }
         let uy = rect.y + row_idx;
         for col in 0..rect.width {
             let ux = rect.x + col;
@@ -854,7 +912,8 @@ fn downscale_bitonal_mask(
     rect: Rectangle,
     format: PixelFormat,
     stride: usize,
-) -> Raster {
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Raster> {
     let x_taps = AreaTaps::new(w, tw);
     let y_taps = AreaTaps::new(h, th);
     let area = w as u64 * h as u64;
@@ -866,6 +925,9 @@ fn downscale_bitonal_mask(
     let mut bytes = vec![0u8; stride * rect.height];
 
     for (row_idx, out_row) in bytes.chunks_exact_mut(stride).enumerate() {
+        if (row_idx & 63) == 0 {
+            check_cancelled(cancelled)?;
+        }
         let (first_y, y_weights) = y_taps.get(rect.y + row_idx);
         let row_has_ink = accumulate_mask_row(
             mask,
@@ -896,11 +958,11 @@ fn downscale_bitonal_mask(
         }
     }
 
-    Raster {
+    Ok(Raster {
         width: rect.width,
         height: rect.height,
         bytes,
-    }
+    })
 }
 
 /// Bounded reduced-resolution decode for grayscale IW44 photographs: decodes at
@@ -915,10 +977,13 @@ fn downscale_grayscale_iw44(
     rect: Rectangle,
     format: PixelFormat,
     stride: usize,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Raster> {
+    check_cancelled(cancelled)?;
     let bg = page
         .decoded_bg44()
         .ok_or(Error::Invalid("Invalid DjVu IW44 image"))?;
+    check_cancelled(cancelled)?;
     let (raw_tw, raw_th) = if matches!(rotation, 90 | 270) {
         (th, tw)
     } else {
@@ -933,6 +998,7 @@ fn downscale_grayscale_iw44(
     let mut gray = bg
         .to_gray8_subsample(sub as u32)
         .map_err(|_| Error::Invalid("Invalid grayscale layer"))?;
+    check_cancelled(cancelled)?;
     let gamma = page.gamma();
     if gamma > 0.0 && gamma.is_finite() {
         let exponent = gamma / 2.2;
@@ -953,9 +1019,14 @@ fn downscale_grayscale_iw44(
         gray.data,
     )
     .ok_or(Error::Invalid("Invalid DjVu image size"))?;
+    check_cancelled(cancelled)?;
     let scaled = gray_image.resample_to_dimensions(raw_tw, raw_th);
+    check_cancelled(cancelled)?;
     let mut bytes = vec![0u8; stride * rect.height];
     for (row_idx, out_row) in bytes.chunks_exact_mut(stride).enumerate() {
+        if (row_idx & 63) == 0 {
+            check_cancelled(cancelled)?;
+        }
         let uy = rect.y + row_idx;
         for col in 0..rect.width {
             let ux = rect.x + col;
@@ -987,6 +1058,41 @@ const MAX_RASTER_BYTES: usize = if WASM {
 
 /// Render in upright coordinates. Rectangles are measured on the scaled page.
 pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>> {
+    render_inner(page, options, &|| false)
+}
+
+/// Like [`render`], polling `cancelled` between layers, codec steps, and
+/// bounded groups of rows. A cancelled render returns [`Error::Cancelled`]
+/// without poisoning the page's decoded-layer cache.
+pub fn render_cancellable(
+    page: &DjVuPage,
+    options: &RenderOptions,
+    cancelled: impl Fn() -> bool + 'static,
+) -> Result<Option<Raster>> {
+    let check: Arc<dyn Fn() -> bool> = Arc::new(cancelled);
+    if check() {
+        return Err(Error::Cancelled);
+    }
+    let _iw44 = djvu_rs::iw44::push_cancel_check(check.clone());
+    let _jb2 = djvu_rs::jb2::push_cancel_check(check.clone());
+    let result = render_inner(page, options, check.as_ref());
+    if result.is_err() && check() {
+        // A cancelled IW44/JB2 decode may have caused `djvu-rs`'s per-page
+        // `PageLayers` slot to memoise `None`. Clear only this page's render
+        // cache so future renders decode cleanly; shared JB2 dictionaries are
+        // never cancelled and stay intact.
+        page.evict_render_cache();
+        return Err(Error::Cancelled);
+    }
+    result
+}
+
+fn render_inner(
+    page: &DjVuPage,
+    options: &RenderOptions,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Raster>> {
+    check_cancelled(cancelled)?;
     let (w, h, rotation) = dimensions(page);
     if w == 0 || h == 0 || w > 32768 || h > 32768 || w * h > MAX_NATIVE_PIXELS {
         return Err(Error::Invalid("DjVu native dimensions exceed limit"));
@@ -1028,6 +1134,7 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
         let Some(mask) = page.extract_mask()? else {
             return Ok(None);
         };
+        check_cancelled(cancelled)?;
         if (mask.width as usize, mask.height as usize) == (w, h) {
             return Ok(Some(Raster {
                 width,
@@ -1048,18 +1155,20 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
                     || (options.mode == Mode::Color && !has_color_layers(page))));
         if bitonal_mask {
             let mask_arc = page.decoded_mask();
+            check_cancelled(cancelled)?;
             let mask_owned = if mask_arc.is_none() {
                 page.extract_mask()?
             } else {
                 None
             };
+            check_cancelled(cancelled)?;
             let mask_ref = mask_arc.as_deref().or(mask_owned.as_ref());
             match mask_ref {
                 Some(mask)
                     if (mask.width as usize, mask.height as usize)
                         == (page.width() as usize, page.height() as usize) =>
                 {
-                    return Ok(Some(downscale_bitonal_mask(
+                    return downscale_bitonal_mask(
                         mask,
                         w,
                         h,
@@ -1069,7 +1178,9 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
                         rect,
                         options.pixel_format,
                         stride,
-                    )));
+                        cancelled,
+                    )
+                    .map(Some);
                 }
                 None if options.mode != Mode::Color => return Ok(None),
                 _ => {}
@@ -1083,11 +1194,13 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
             && page.raw_chunk(b"FG2k").is_none()
         {
             let mask_arc = page.decoded_mask();
+            check_cancelled(cancelled)?;
             let mask_owned = if mask_arc.is_none() {
                 page.extract_mask()?
             } else {
                 None
             };
+            check_cancelled(cancelled)?;
             if let Some(mask) = mask_arc.as_deref().or(mask_owned.as_ref()) {
                 if (mask.width as usize, mask.height as usize)
                     == (page.width() as usize, page.height() as usize)
@@ -1103,6 +1216,7 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
                         rect,
                         options.pixel_format,
                         stride,
+                        cancelled,
                     )? {
                         return Ok(Some(raster));
                     }
@@ -1114,7 +1228,7 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
             && !matches!(options.mode, Mode::Mask | Mode::Foreground)
             && is_grayscale_bg44(page)
         {
-            return Ok(Some(downscale_grayscale_iw44(
+            return downscale_grayscale_iw44(
                 page,
                 rotation,
                 tw,
@@ -1122,7 +1236,9 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
                 rect,
                 options.pixel_format,
                 stride,
-            )?));
+                cancelled,
+            )
+            .map(Some);
         }
         if reduced
             && !has_mask
@@ -1132,19 +1248,28 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
             && page.raw_chunk(b"BGjp").is_none()
             && page.raw_chunk(b"BG2k").is_none()
         {
-            if let Some(raster) =
-                downscale_color_iw44(page, rotation, tw, th, rect, options.pixel_format, stride)?
-            {
+            if let Some(raster) = downscale_color_iw44(
+                page,
+                rotation,
+                tw,
+                th,
+                rect,
+                options.pixel_format,
+                stride,
+                cancelled,
+            )? {
                 return Ok(Some(raster));
             }
         }
     }
-    let Some(mut raster) = native(page, options.mode)? else {
+    let Some(mut raster) = native(page, options.mode, cancelled)? else {
         return Ok(None);
     };
     let (mut x, mut y) = (x, y);
     if (raster.width(), raster.height()) != (tw, th) {
+        check_cancelled(cancelled)?;
         raster = raster.resample_region((tw, th), (x, y), (width, height));
+        check_cancelled(cancelled)?;
         (x, y) = (0, 0);
     }
     if options.pixel_format == PixelFormat::Rgb
@@ -1158,6 +1283,9 @@ pub fn render(page: &DjVuPage, options: &RenderOptions) -> Result<Option<Raster>
     }
     let mut bytes = vec![0; stride * height];
     for (row, out) in bytes.chunks_exact_mut(stride).enumerate() {
+        if (row & 63) == 0 {
+            check_cancelled(cancelled)?;
+        }
         let src = &raster.row(y + row)[x * 3..(x + width) * 3];
         match options.pixel_format {
             PixelFormat::Rgb => out.copy_from_slice(src),
