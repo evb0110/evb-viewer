@@ -31,6 +31,8 @@ impl Mark {
 /// A highlight in the window, on its own page only.
 pub(in crate::viewport) struct PageMark {
     page: Bounds<Pixels>,
+    /// Painted sharp bands when the page is partially revealed; `None` means all of `page`.
+    clips: Option<Vec<Bounds<Pixels>>>,
     mark: Mark,
 }
 
@@ -44,11 +46,17 @@ impl PageMark {
             b: blue,
             a: self.mark.opacity,
         };
-        window.with_content_mask(Some(ContentMask { bounds: self.page }), |window| {
-            for line in &self.mark.lines {
-                fill(window, &line.map(|[x, y]| point(px(x), px(y))), ink.into());
-            }
-        });
+        let clips = self
+            .clips
+            .as_deref()
+            .unwrap_or(std::slice::from_ref(&self.page));
+        for &bounds in clips {
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                for line in &self.mark.lines {
+                    fill(window, &line.map(|[x, y]| point(px(x), px(y))), ink.into());
+                }
+            });
+        }
     }
 
     /// The highlight in the pixels of a page picture painted at `bounds`, which has a one pixel border.
@@ -217,13 +225,43 @@ fn page_mark(
     let lines: Vec<Rect> = serde_json::from_value(entity.fields["quadPoints"].clone()).ok()?;
     let [red, green, blue] = kinds::rgb(entity.fields.get("color"))?;
     let opacity = entity.fields.get("opacity").and_then(Value::as_f64);
+    let projected: Vec<[[f32; 2]; 4]> = lines
+        .into_iter()
+        .map(|line| placed.corners(line).map(|p| [p.x.into(), p.y.into()]))
+        .collect();
+    let clips = if held.is_none() {
+        let partial = doc
+            .text
+            .partial_painted_bounds(entity.page_index as usize + 1);
+        if let Some(bands) = partial {
+            let touches = projected.iter().any(|quad| {
+                let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
+                let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+                for [x, y] in quad {
+                    min_x = min_x.min(*x);
+                    min_y = min_y.min(*y);
+                    max_x = max_x.max(*x);
+                    max_y = max_y.max(*y);
+                }
+                let rect =
+                    Bounds::from_corners(point(px(min_x), px(min_y)), point(px(max_x), px(max_y)));
+                bands.iter().any(|band| band.intersects(&rect))
+            });
+            if !touches {
+                return None;
+            }
+            Some(bands.to_vec())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     Some(PageMark {
         page: placed.placement.bounds,
+        clips,
         mark: Mark {
-            lines: lines
-                .into_iter()
-                .map(|line| placed.corners(line).map(|p| [p.x.into(), p.y.into()]))
-                .collect(),
+            lines: projected,
             ink: [blue, green, red].map(|channel| f32::from(channel) / 255.),
             opacity: opacity.unwrap_or(1.) as f32 * alpha,
         },
@@ -326,6 +364,7 @@ mod tests {
     fn yellow(lines: Vec<[[f32; 2]; 4]>) -> PageMark {
         PageMark {
             page: bounds(),
+            clips: None,
             mark: Mark {
                 lines,
                 ink: [0., 1., 1.],

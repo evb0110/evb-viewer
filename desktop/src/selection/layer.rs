@@ -257,6 +257,9 @@ enum State {
 #[derive(Clone)]
 struct Page {
     placement: Placement,
+    /// When `Some`, only these window-space bands of the page are painted
+    /// (partially revealed sharp pages); `None` means all of `placement.bounds`.
+    painted: Option<Vec<Bounds<Pixels>>>,
     state: State,
     notes: Arc<Vec<Note>>,
     /// The notes cursor, read only while notes are asked for.
@@ -270,6 +273,20 @@ struct Page {
     links: Arc<Vec<Link>>,
     /// Where the page shows form fields that a reader would fill in, read along with the links.
     fields: Arc<Vec<[f64; 4]>>,
+}
+
+impl Page {
+    fn painted_slices(&self) -> &[Bounds<Pixels>] {
+        self.painted
+            .as_deref()
+            .unwrap_or(std::slice::from_ref(&self.placement.bounds))
+    }
+
+    fn painted_contains(&self, position: Point<Pixels>) -> bool {
+        self.painted_slices()
+            .iter()
+            .any(|bounds| bounds.contains(&position))
+    }
 }
 
 impl Page {
@@ -394,15 +411,24 @@ impl TextStatus {
 }
 
 impl Layer {
+    #[cfg(test)]
     pub fn place(&mut self, placements: impl Iterator<Item = Placement>) {
+        self.place_with_clips(placements.map(|placement| (placement, None)));
+    }
+
+    pub fn place_with_clips(
+        &mut self,
+        placements: impl Iterator<Item = (Placement, Option<Vec<Bounds<Pixels>>>)>,
+    ) {
         let mut old = std::mem::take(&mut self.pages);
         let turns = self.djvu_turns.clone();
-        for placement in placements {
+        for (placement, painted) in placements {
             let number = placement.number;
             let mut page = old.remove(&number).unwrap_or_else(|| {
                 self.deferred.remove(&number);
                 Page {
                     placement,
+                    painted: None,
                     state: self
                         .retained
                         .remove(&number)
@@ -424,6 +450,7 @@ impl Layer {
                 }
             });
             page.placement = placement;
+            page.painted = painted;
             self.pages.insert(number, page);
         }
         if let Some((a, b)) = self.range {
@@ -834,9 +861,27 @@ impl Layer {
         let place = self
             .pages
             .values()
-            .map(|page| page.placement)
-            .find(|place| place.bounds.contains(&position))?;
+            .find(|page| page.painted_contains(position))?
+            .placement;
         Some((place.number, place.pdf_point(position)))
+    }
+
+    /// Window-space painted bands for `number` (all of `placement.bounds` for a
+    /// complete page, or only the painted sharp rows on a partially revealed page).
+    pub fn painted_bounds(&self, number: usize) -> &[Bounds<Pixels>] {
+        self.pages.get(&number).map_or(&[], Page::painted_slices)
+    }
+
+    /// Painted bands only when `number` is partially revealed (`None` for a full page).
+    pub fn partial_painted_bounds(&self, number: usize) -> Option<&[Bounds<Pixels>]> {
+        self.pages.get(&number)?.painted.as_deref()
+    }
+
+    /// Whether `position` falls inside a painted area of placed page `number`.
+    pub fn painted_contains(&self, number: usize, position: Point<Pixels>) -> bool {
+        self.pages
+            .get(&number)
+            .is_some_and(|page| page.painted_contains(position))
     }
 
     /// The words of a shown page inside PDF rectangles, once its text is read.
@@ -924,10 +969,15 @@ impl Layer {
         let [l, b, r, t] = page.links.get(key.index)?.rect;
         let rect = bounds_of(&[[l, t, r, t, l, b, r, b]], page.placement.matrix, 1.)?;
         let at = |x: f64, y: f64| point(px(x as f32), px(y as f32));
-        Some(
-            Bounds::from_corners(at(rect.x0, rect.y0), at(rect.x1, rect.y1))
-                .intersect(&page.placement.bounds),
-        )
+        let raw = Bounds::from_corners(at(rect.x0, rect.y0), at(rect.x1, rect.y1));
+        match &page.painted {
+            None => Some(raw.intersect(&page.placement.bounds)),
+            Some(bands) => bands
+                .iter()
+                .map(|band| raw.intersect(band))
+                .filter(|clipped| !clipped.is_empty())
+                .reduce(|a, b| a.union(&b)),
+        }
     }
 
     pub fn link_target(&self, key: LinkKey) -> Option<LinkTarget> {
@@ -1460,12 +1510,40 @@ impl Layer {
         quads_fraction(page.placement, &self.mark_quads(mark)?)
     }
 
+    /// Whether `mark` intersects at least one painted area of its placed page.
+    #[cfg(test)]
+    pub fn mark_visible(&self, mark: &Mark) -> bool {
+        let Some(page) = self.pages.get(&mark.page) else {
+            return false;
+        };
+        let Some(quads) = self.mark_quads(mark) else {
+            return false;
+        };
+        let Some([x0, y0, x1, y1]) = window_rect(page.placement, &quads) else {
+            return false;
+        };
+        let rect = Bounds::from_corners(
+            point(px(x0 as f32), px(y0 as f32)),
+            point(px(x1 as f32), px(y1 as f32)),
+        );
+        page.painted_slices()
+            .iter()
+            .any(|band| band.intersects(&rect))
+    }
+
     pub fn paint(&self, window: &mut Window, marks: &[Mark]) {
         for mark in marks {
             if let Some(quads) = self.mark_quads(mark)
                 && let Some(page) = self.pages.get(&mark.page)
             {
-                paint_mark(window, page.placement, &quads, mark.current);
+                let color = if mark.current { CURRENT_MARK } else { MARK };
+                paint_at_color_clipped(
+                    window,
+                    page.placement,
+                    page.painted_slices(),
+                    &quads,
+                    rgba(color).into(),
+                );
             }
         }
         for (number, selection) in self.visible_selected() {
@@ -1511,7 +1589,7 @@ impl Layer {
             .collect()
     }
 
-    /// Paints transient page-space quads on `page` with a theme colour, clipped to the page.
+    /// Paints transient page-space quads on `page` with a theme colour, clipped to painted areas.
     pub fn paint_highlight(
         &self,
         window: &mut Window,
@@ -1520,13 +1598,19 @@ impl Layer {
         color: gpui::Hsla,
     ) {
         if let Some(page) = self.pages.get(&page) {
-            paint_at_color(window, page.placement, quads, color);
+            paint_at_color_clipped(window, page.placement, page.painted_slices(), quads, color);
         }
     }
 
     fn paint_quads(&self, window: &mut Window, number: usize, quads: &[[f64; 8]], color: u32) {
         if let Some(page) = self.pages.get(&number) {
-            paint_at(window, page.placement, quads, color);
+            paint_at_color_clipped(
+                window,
+                page.placement,
+                page.painted_slices(),
+                quads,
+                rgba(color).into(),
+            );
         }
     }
 
@@ -1790,21 +1874,52 @@ pub(crate) fn paint_at_color(
     quads: &[[f64; 8]],
     color: gpui::Hsla,
 ) {
-    let Placement { matrix, bounds, .. } = placement;
-    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        for [x0, y0, x1, y1, x2, y2, x3, y3] in super::project(quads, matrix) {
-            let p = |x: f64, y: f64| point(px(x as f32), px(y as f32));
-            let mut path = PathBuilder::fill();
-            path.move_to(p(x0, y0));
-            path.line_to(p(x1, y1));
-            path.line_to(p(x3, y3));
-            path.line_to(p(x2, y2));
-            path.close();
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
+    paint_at_color_clipped(
+        window,
+        placement,
+        std::slice::from_ref(&placement.bounds),
+        quads,
+        color,
+    );
+}
+
+fn paint_at_color_clipped(
+    window: &mut Window,
+    placement: Placement,
+    clips: &[Bounds<Pixels>],
+    quads: &[[f64; 8]],
+    color: gpui::Hsla,
+) {
+    if clips.is_empty() || quads.is_empty() {
+        return;
+    }
+    let Some([x0, y0, x1, y1]) = window_rect(placement, quads) else {
+        return;
+    };
+    let rect = Bounds::from_corners(
+        point(px(x0 as f32), px(y0 as f32)),
+        point(px(x1 as f32), px(y1 as f32)),
+    );
+    let matrix = placement.matrix;
+    for &bounds in clips {
+        if !bounds.intersects(&rect) {
+            continue;
         }
-    });
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for [x0, y0, x1, y1, x2, y2, x3, y3] in super::project(quads, matrix) {
+                let p = |x: f64, y: f64| point(px(x as f32), px(y as f32));
+                let mut path = PathBuilder::fill();
+                path.move_to(p(x0, y0));
+                path.line_to(p(x1, y1));
+                path.line_to(p(x3, y3));
+                path.line_to(p(x2, y2));
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        });
+    }
 }
 
 /// A quad set's bounding box in window logical pixels.

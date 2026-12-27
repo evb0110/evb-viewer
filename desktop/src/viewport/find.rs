@@ -3155,6 +3155,7 @@ impl Viewer {
             scroll = geometry.reveal_across(scroll, number, across);
             if scroll != self.scroll {
                 moved = true;
+                self.clear_quiet();
                 self.hold_for_jump(page);
                 self.scroll = scroll;
                 self.geometry = Some(geometry);

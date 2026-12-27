@@ -671,8 +671,48 @@ struct Frame {
     counts: FrameCounts,
     /// Missing pages whose picture was suppressed to a neutral sheet this frame.
     suppressed_pages: Vec<usize>,
+    /// Merged logical bounds of painted sharp rows for partially revealed sharp pages.
+    painted_clips: Vec<(usize, Vec<Bounds<Pixels>>)>,
     /// The floating page-number overlay while pages pass too fast to draw.
     strip: Option<quiet::Strip>,
+}
+
+/// Merges touching or overlapping tile rects into disjoint window-space bands.
+fn merge_painted_rects(rects: &mut Vec<Bounds<Pixels>>) {
+    if rects.len() <= 1 {
+        return;
+    }
+    rects.sort_by(|a, b| {
+        f32::from(a.origin.y)
+            .total_cmp(&f32::from(b.origin.y))
+            .then_with(|| f32::from(a.origin.x).total_cmp(&f32::from(b.origin.x)))
+    });
+    let eps = px(0.5);
+    let mut horiz: Vec<Bounds<Pixels>> = Vec::with_capacity(rects.len());
+    for rect in rects.drain(..) {
+        if let Some(last) = horiz.last_mut()
+            && (last.origin.y - rect.origin.y).abs() <= eps
+            && (last.bottom() - rect.bottom()).abs() <= eps
+            && rect.origin.x <= last.right() + eps
+        {
+            let right = last.right().max(rect.right());
+            last.size.width = right - last.origin.x;
+        } else {
+            horiz.push(rect);
+        }
+    }
+    for rect in horiz {
+        if let Some(last) = rects.last_mut()
+            && (last.origin.x - rect.origin.x).abs() <= eps
+            && (last.right() - rect.right()).abs() <= eps
+            && rect.origin.y <= last.bottom() + eps
+        {
+            let bottom = last.bottom().max(rect.bottom());
+            last.size.height = bottom - last.origin.y;
+        } else {
+            rects.push(rect);
+        }
+    }
 }
 
 /// Visible intersection of a page shell and the canvas area, returning `None`
@@ -2342,6 +2382,12 @@ impl Viewer {
     /// Keeps the complete picture on screen until the new view is complete.
     /// A hold already running keeps its picture and its limit.
     fn hold_picture(&mut self, zoom: bool) {
+        if !zoom && self.quiet.on {
+            // Fast-scroll suppression and a page-turn hold are mutually exclusive:
+            // let a paged turn during quiet show the neutral sheet instead of
+            // holding an old page behind the moving page-number overlay.
+            return;
+        }
         if let Some(hold) = self.page_turn_hold.as_mut() {
             // A change during a press is not made to wait for its release.
             hold.pressed = false;
@@ -2490,6 +2536,7 @@ impl Viewer {
     }
 
     fn jump(&mut self, page: usize) {
+        self.clear_quiet();
         self.wheel.fence();
         self.position_page(page);
     }
@@ -2517,6 +2564,7 @@ impl Viewer {
     /// An explicit jump to `fraction` down page `page` (an annotation's top), placed a third of the way down
     /// the view; Back returns from it.
     fn reveal_at(&mut self, page: usize, fraction: f64, cx: &gpui::App) {
+        self.clear_quiet();
         self.wheel.fence();
         let count = self.pages().len();
         if count == 0 {
@@ -2543,6 +2591,7 @@ impl Viewer {
     /// An explicit jump to `fraction` down `page`, placed at the top edge of the view without
     /// changing zoom; Back returns from it.
     fn jump_to_page_fraction(&mut self, page: usize, fraction: f64, cx: &gpui::App) {
+        self.clear_quiet();
         self.wheel.fence();
         let count = self.pages().len();
         if count == 0 {
@@ -3393,41 +3442,14 @@ impl Viewer {
         self.geometry = Some(geometry);
         self.navigation_tick(cx);
         let places = self.placements(&placed, scale_factor);
-        let held_places = self
-            .page_turn_hold
-            .as_ref()
-            .filter(|hold| hold.zoom)
-            .map(|hold| hold.frame.places.clone());
-        let holding = held_places.is_some();
-        // Nothing on a page under the strip can be seen, pressed or read out.
-        let quiet = self.quiet.on;
-        let seen = if quiet { &Vec::new() } else { &places };
-        // A match on the held page is sought where the page now lies, so the picture
-        // waits once, for the final place.
-        if let Some(held) = &held_places
-            && let Some(page) = self.page_to_reveal_in_scope(cx)
-            && held.iter().any(|place| place.number == page)
-        {
-            self.place_text(seen, bounds, read_notes);
-            if self.reveal_match_in_scope(cx) {
-                return self.prepare(bounds, scale_factor, read_notes, cx);
-            }
-        }
-        self.place_text(held_places.as_ref().unwrap_or(seen), bounds, read_notes);
-        // A search match on a page whose text just arrived comes into view:
-        // lay out and plan this frame again from there (once, as the reveal
-        // is then done).
-        if !holding && self.reveal_match_in_scope(cx) {
-            return self.prepare(bounds, scale_factor, read_notes, cx);
-        }
         let settling = self.zoom_settles.is_some_and(|until| now < until);
-        if !settling && self.engine_asks(cx).pages {
+        let asks_pages = !settling && self.engine_asks(cx).pages;
+        if asks_pages {
             self.zoom_settles = None;
             self.zoom_timer = None;
             let plan_started = Instant::now();
             self.plan(&placed, viewport, scale_factor, driven);
             layout_plan_secs += plan_started.elapsed().as_secs_f64();
-            self.send_requests(cx);
         }
         let mut frame = self.frame(&placed, bounds, scale_factor, now);
         // A page still opening has one loading mark, and a fast one has none.
@@ -3438,29 +3460,52 @@ impl Viewer {
         }
         self.start_page_turn_deadline(cx);
         self.fade_stretched(&placed, &mut frame, cx);
-        if holding && self.page_turn_hold.is_none() {
-            self.place_text(&places, bounds, read_notes);
+        self.quieten(&mut frame, now, cx);
+        let zoom_held_places = self
+            .page_turn_hold
+            .as_ref()
+            .filter(|hold| hold.zoom)
+            .map(|hold| hold.frame.places.clone());
+        let visible_places = || -> Vec<(Placement, Option<Vec<Bounds<Pixels>>>)> {
+            places
+                .iter()
+                .copied()
+                .filter(|place| !frame.suppressed_pages.contains(&place.number))
+                .map(|place| {
+                    let clip = frame
+                        .painted_clips
+                        .iter()
+                        .find(|(page, _)| *page == place.number)
+                        .map(|(_, bands)| bands.clone());
+                    (place, clip)
+                })
+                .collect()
+        };
+        if let Some(held) = zoom_held_places {
+            // A match on the held page is sought where the page now lies, so
+            // the picture waits once, for the final place.
+            if let Some(page) = self.page_to_reveal_in_scope(cx)
+                && held.iter().any(|place| place.number == page)
+            {
+                let seen = visible_places();
+                self.place_text_with_clips(seen, bounds, read_notes);
+                if self.reveal_match_in_scope(cx) {
+                    return self.prepare(bounds, scale_factor, read_notes, cx);
+                }
+            }
+            self.place_text(&held, bounds, read_notes);
+        } else {
+            let seen = visible_places();
+            self.place_text_with_clips(seen, bounds, read_notes);
+            // A search match on a page whose text just arrived comes into view:
+            // lay out and plan this frame again from there (once, as the reveal
+            // is then done).
             if self.reveal_match_in_scope(cx) {
                 return self.prepare(bounds, scale_factor, read_notes, cx);
             }
         }
-        self.quieten(&mut frame, now, cx);
-        if !holding || self.page_turn_hold.is_none() {
-            let all_suppressed = !places.is_empty() && frame.suppressed_pages.len() == places.len();
-            if all_suppressed {
-                if !quiet {
-                    self.place_text(&[], bounds, read_notes);
-                }
-            } else if !frame.suppressed_pages.is_empty() {
-                let visible: Vec<_> = places
-                    .iter()
-                    .copied()
-                    .filter(|place| !frame.suppressed_pages.contains(&place.number))
-                    .collect();
-                self.place_text(&visible, bounds, read_notes);
-            } else if quiet {
-                self.place_text(&places, bounds, read_notes);
-            }
+        if asks_pages {
+            self.send_requests(cx);
         }
         if self.page_turn_hold.is_none()
             && let Some(shown) = &mut self.last_complete_frame
@@ -3542,6 +3587,19 @@ impl Viewer {
     }
 
     fn place_text(&mut self, places: &[Placement], bounds: Bounds<Pixels>, read_notes: bool) {
+        self.place_text_with_clips(
+            places.iter().copied().map(|place| (place, None)),
+            bounds,
+            read_notes,
+        );
+    }
+
+    fn place_text_with_clips(
+        &mut self,
+        places: impl IntoIterator<Item = (Placement, Option<Vec<Bounds<Pixels>>>)>,
+        bounds: Bounds<Pixels>,
+        read_notes: bool,
+    ) {
         let Some(document) = &mut self.document else {
             return;
         };
@@ -3550,7 +3608,7 @@ impl Viewer {
             Source::Pdf(_) => None,
             Source::Djvu(view) => Some(view.turns.clone()),
         };
-        document.text.place(places.iter().copied());
+        document.text.place_with_clips(places.into_iter());
         document.text.retain_visible_link(bounds);
     }
 
@@ -4540,6 +4598,7 @@ impl Viewer {
             page_bounds: Bounds<Pixels>,
             ready: Option<(bool, usize)>,
         }
+        let count_rows = cfg!(test) || self.pilot.is_some() || evb_pointer::frames::on();
         let mut all_complete = !page_plans.is_empty();
         let mut cannot_draw = false;
         let mut page_states = Vec::with_capacity(page_plans.len());
@@ -4566,7 +4625,11 @@ impl Viewer {
                 });
                 continue;
             }
-            let (page_all_ready, page_ready_rows) = document.tiles.page_ready_summary(page_keys);
+            let (page_all_ready, page_ready_rows) = if count_rows {
+                document.tiles.page_ready_summary(page_keys)
+            } else {
+                (document.tiles.all_ready(page_keys), 0)
+            };
             frame.counts.ready_rows += page_ready_rows;
             if !page_all_ready {
                 all_complete = false;
@@ -4668,9 +4731,12 @@ impl Viewer {
                     if !already_sharp && !sharp.is_empty() {
                         document.tiles.counts.partial_visible_tile_frames += 1;
                     }
-                    frame.counts.painted_rows += tiles::ready_rows_matching(&page_keys, |key| {
-                        sharp.iter().any(|(shown, _)| shown == key)
-                    });
+                    if count_rows {
+                        frame.counts.painted_rows += tiles::complete_rows_in_subset(
+                            &page_keys,
+                            sharp.iter().map(|(shown, _)| shown),
+                        );
+                    }
                     if damaged {
                         frame.damaged.push((probe.page, page_bounds));
                     }
@@ -4680,12 +4746,15 @@ impl Viewer {
                     if let Some(stretched) = self.stretched.get_mut(page.page) {
                         stretched.sharp = true;
                     }
+                    let mut painted_rects = Vec::with_capacity(sharp.len());
                     for (key, image) in sharp {
                         let [tx, ty, tw, th] = key.rect.map(f64::from);
-                        frame
-                            .images
-                            .push((to_logical(x + tx, y + ty, tw, th), image, Some(key)));
+                        let rect = to_logical(x + tx, y + ty, tw, th);
+                        painted_rects.push(rect);
+                        frame.images.push((rect, image, Some(key)));
                     }
+                    merge_painted_rects(&mut painted_rects);
+                    frame.painted_clips.push((page.page, painted_rects));
                 }
                 Resolved::StandIns(stand_ins) => {
                     frame.missing += page_keys.len();
@@ -4777,6 +4846,7 @@ impl Viewer {
                 .collect();
             frame.shell_labels.clear();
             frame.suppressed_pages.clear();
+            frame.painted_clips.clear();
             frame.counts.painted_rows = 0;
         } else {
             // What is on screen is not whole: nothing to come back to.
@@ -5669,12 +5739,29 @@ impl Render for Viewer {
                         let mut keys = Vec::with_capacity(frame.images.len());
                         // G08: a tile that cannot be painted is reported, not left white.
                         let mut failures = Vec::new();
+                        let mut failed_rows: Vec<(u32, u32)> = Vec::new();
                         for (bounds, image, key) in frame.images {
                             match paint_page_picture(window, bounds, Corners::default(), image) {
                                 Ok(()) => keys.extend(key),
                                 Err(_) if entity.read(cx).pilot.is_some() => std::process::exit(74),
-                                Err(error) => failures.push(error),
+                                Err(error) => {
+                                    if let Some(key) = key {
+                                        let row = (key.page, key.rect[1]);
+                                        if !failed_rows.contains(&row) {
+                                            failed_rows.push(row);
+                                        }
+                                    }
+                                    failures.push(error);
+                                }
                             }
+                        }
+                        if !failed_rows.is_empty() {
+                            let actual =
+                                frame.counts.painted_rows.saturating_sub(failed_rows.len());
+                            entity.update(cx, |viewer, _| {
+                                viewer.last_frame_counts.painted_rows = actual;
+                            });
+                            evb_pointer::frames::painted_rows(actual);
                         }
                         for picture in &mut fading {
                             picture.paint(window, cx);
@@ -5700,7 +5787,7 @@ impl Render for Viewer {
                                 _ => viewer.with_search_marks(cx, |marks| {
                                     viewer.document.as_ref().map_or(0, |document| {
                                         (marks.iter())
-                                            .filter(|mark| document.text.mark_quads(mark).is_some())
+                                            .filter(|mark| document.text.mark_visible(mark))
                                             .count()
                                     })
                                 }),

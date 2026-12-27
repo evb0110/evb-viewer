@@ -222,6 +222,15 @@ pub fn view(view: View) {
     update(|frame| frame.view = Some(view));
 }
 
+/// Updates the painted sharp row count after GPU painting if any tile failed.
+pub fn painted_rows(rows: usize) {
+    update(|frame| {
+        if let Some(view) = &mut frame.view {
+            view.painted_rows = rows;
+        }
+    });
+}
+
 /// The layout is done and the first page area draws, under `limits`.
 pub fn painting(limits: impl FnOnce() -> Limits) {
     update(|frame| {

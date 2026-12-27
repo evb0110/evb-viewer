@@ -181,6 +181,53 @@ pub fn ready_rows_matching(
         + overflow.into_iter().filter(|(_, all)| *all).count()
 }
 
+/// Counts distinct tile rows in `page_keys` whose every visible tile appears in
+/// `shown` (assumed to be a deduplicated subset of `page_keys`) in O(N + K).
+pub fn complete_rows_in_subset<'a>(
+    page_keys: &[TileKey],
+    shown: impl IntoIterator<Item = &'a TileKey>,
+) -> usize {
+    const INLINE_ROWS: usize = 16;
+    let mut inline = [(0u32, 0u32, 0u32); INLINE_ROWS];
+    let mut inline_len = 0usize;
+    let mut overflow: Vec<(u32, u32, u32)> = Vec::new();
+    for key in page_keys {
+        let y = key.rect[1];
+        if let Some((_, expected, _)) = inline[..inline_len]
+            .iter_mut()
+            .find(|(row, _, _)| *row == y)
+        {
+            *expected += 1;
+        } else if let Some((_, expected, _)) = overflow.iter_mut().find(|(row, _, _)| *row == y) {
+            *expected += 1;
+        } else if inline_len < INLINE_ROWS {
+            inline[inline_len] = (y, 1, 0);
+            inline_len += 1;
+        } else {
+            overflow.push((y, 1, 0));
+        }
+    }
+    for key in shown {
+        let y = key.rect[1];
+        if let Some((_, _, present)) = inline[..inline_len]
+            .iter_mut()
+            .find(|(row, _, _)| *row == y)
+        {
+            *present += 1;
+        } else if let Some((_, _, present)) = overflow.iter_mut().find(|(row, _, _)| *row == y) {
+            *present += 1;
+        }
+    }
+    inline[..inline_len]
+        .iter()
+        .filter(|(_, expected, present)| *expected > 0 && *present == *expected)
+        .count()
+        + overflow
+            .into_iter()
+            .filter(|(_, expected, present)| *expected > 0 && *present == *expected)
+            .count()
+}
+
 /// The tiles of a `width`×`height` page raster that meet `visible` (x0, y0,
 /// x1, y1 in raster pixels), nearest the centre of `visible` first.
 pub fn grid(width: u32, height: u32, visible: [i64; 4], size: u32) -> Vec<[u32; 4]> {

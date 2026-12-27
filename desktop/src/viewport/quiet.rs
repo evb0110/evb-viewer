@@ -126,6 +126,12 @@ impl Viewer {
 
     /// Updates the independent page-number overlay without touching painted pages.
     pub(super) fn quieten(&mut self, frame: &mut Frame, now: Instant, cx: &App) {
+        // A real page-turn hold and the fast-scroll overlay are mutually exclusive:
+        // never paint the moving page number over a held old page.
+        if frame.held {
+            self.clear_quiet();
+            return;
+        }
         // A slow frame lengthens a fade. It does not make it jump.
         let elapsed = (self.quiet.stepped.replace(now))
             .map_or(Duration::ZERO, |at| now.duration_since(at))
@@ -715,10 +721,11 @@ mod tests {
             deliver_tiles(viewer, &mut generation);
             next(viewer, cx);
             // Put the quiet strip up as if after a fast fling, then stop on a cold page.
+            viewer.jump(10);
+            viewer.clear_page_turn_hold();
             viewer.quiet.on = true;
             viewer.quiet.fast = false;
             viewer.quiet.moved = Some(cx.background_executor().now());
-            viewer.jump(10);
             let area = viewer.page_hitbox.as_ref().unwrap().bounds;
             viewer.prepare(area, 1.0, false, cx);
             let same_keys: Vec<_> = viewer
@@ -745,7 +752,7 @@ mod tests {
             viewer.ahead.clear();
             let frame = viewer.prepare(area, 1.0, false, cx);
             assert!(
-                viewer.quiet.on && frame.held,
+                viewer.quiet.on && frame.strip.is_some() && frame.images.is_empty(),
                 "quiet strip must not drop onto a same-key disk preview"
             );
             // Deliver all sharp visible tiles (loop since in_flight limit may batch).
@@ -1459,6 +1466,479 @@ mod tests {
             assert_eq!(done.missing, 0);
             assert_eq!(done.counts.painted_rows, done.counts.ready_rows);
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn sharp_page_keeps_text_links_and_focused_link_across_quiet_frames(cx: &mut TestAppContext) {
+        use crate::selection::layer::{PageData, TextStatus};
+        use serde_json::json;
+
+        let (dir, view, cx) = editable_tab("quiet-keep-text", cx);
+        let mut generation = 1000;
+        let page_box = PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page_box; 40];
+            doc.pages_generation += 1;
+            viewer.continuous = true;
+            viewer.zoom = super::super::Zoom::Manual(0.75);
+            next(viewer, cx);
+            deliver_tiles(viewer, &mut generation);
+            next(viewer, cx);
+        });
+        // Warm page 10 sharp, leave page 11 cold so quiet stays latched while both are in view.
+        warm_pages(&view, &[10], 1, &mut generation, cx);
+
+        // Fling fast into the boundary where page 10 (sharp) and page 11 (cold) share the viewport.
+        let target_top = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let geom = viewer.geometry.as_ref().unwrap();
+            geom.scroll_for_anchor(&super::super::layout::Anchor::page_start(10), None)
+                .top
+                + 260.0
+        });
+        for dy in [800.0, 1400.0, 1800.0] {
+            tick(&view, dy, cx);
+        }
+        let focused_key = view.update(cx, |viewer, cx| {
+            viewer.scroll.top = target_top;
+            wheel(viewer, 40.0, cx);
+            let frame = next(viewer, cx);
+            assert!(viewer.quiet.on, "quiet overlay must be active");
+            assert!(
+                frame
+                    .images
+                    .iter()
+                    .any(|(_, _, key)| key.as_ref().is_some_and(|k| k.page == 10)),
+                "sharp page 10 must paint while quiet is active"
+            );
+            assert!(
+                frame.suppressed_pages.contains(&11),
+                "cold page 11 must stay suppressed to keep quiet latched"
+            );
+
+            // Populate text, structure, and a link on page 10, then focus the link.
+            let doc = viewer.document.as_mut().unwrap();
+            let text_req = doc.text.request(1, 10);
+            assert!(text_req.is_some());
+            doc.text.receive(
+                1,
+                PageData::decode(json!({
+                    "kind": "text",
+                    "content": {
+                        "items": [{
+                            "str": "Hello",
+                            "dir": "ltr",
+                            "transform": [12.0, 0.0, 0.0, 12.0, 60.0, 420.0],
+                            "width": 40.0,
+                            "height": 12.0,
+                            "fontName": "f0",
+                            "hasEOL": false
+                        }],
+                        "styles": {
+                            "f0": {
+                                "fontFamily": "sans-serif",
+                                "ascent": 0.8,
+                                "descent": -0.2,
+                                "vertical": false
+                            }
+                        }
+                    }
+                })),
+            );
+            assert!(doc.text.request(2, 10).is_some());
+            doc.text.receive(
+                2,
+                PageData::decode(json!({"kind": "structure", "tree": null})),
+            );
+            assert!(doc.text.request(3, 10).is_some());
+            doc.text.receive(
+                3,
+                PageData::decode(json!({
+                    "kind": "annotations",
+                    "nextIndex": null,
+                    "annotations": [{
+                        "subtype": "Link",
+                        "id": "link-10",
+                        "rect": [50.0, 380.0, 180.0, 440.0],
+                        "url": "https://example.com"
+                    }]
+                })),
+            );
+            let place10 = doc.text.placement(10).unwrap();
+            let [a, b, c, d, e, f] = place10.matrix;
+            let link_pt = point(
+                px((a * 100.0 + c * 410.0 + e) as f32),
+                px((b * 100.0 + d * 410.0 + f) as f32),
+            );
+            let key = doc.text.link_key(link_pt).expect("link on page 10");
+            doc.text.focus_link(key);
+            assert_eq!(doc.text.status(10), TextStatus::Ready);
+            assert_eq!(doc.text.focused_link(), Some(key));
+            assert!(doc.text.request(4, 10).is_none());
+            key
+        });
+
+        // Advance several frames while quiet stays latched; text, links, and focus must survive
+        // without ever being destroyed or re-requested.
+        for step in 0..5 {
+            let frame = tick(&view, 2.0, cx);
+            view.update(cx, |viewer, _| {
+                assert!(viewer.quiet.on, "quiet must stay latched on step {step}");
+                assert!(
+                    frame
+                        .images
+                        .iter()
+                        .any(|(_, _, k)| k.as_ref().is_some_and(|k| k.page == 10)),
+                    "page 10 must keep painting sharp on step {step}"
+                );
+                let doc = viewer.document.as_mut().unwrap();
+                assert_eq!(
+                    doc.text.status(10),
+                    TextStatus::Ready,
+                    "page 10 text must not be reset to Pending on step {step}"
+                );
+                assert_eq!(
+                    doc.text.focused_link(),
+                    Some(focused_key),
+                    "focused link on sharp page 10 must survive quiet frame {step}"
+                );
+                assert!(
+                    doc.text.link_bounds(focused_key).is_some(),
+                    "link geometry on sharp page 10 must stay intact on step {step}"
+                );
+                assert!(
+                    doc.text.request(100 + step as u64, 10).is_none(),
+                    "already-ready sharp page 10 must not issue new text/link requests on step {step}"
+                );
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn partial_sharp_page_hides_marks_annotations_and_hits_on_blank_row(cx: &mut TestAppContext) {
+        use crate::selection::layer::PageData;
+        use serde_json::json;
+
+        let (dir, view, cx) = editable_tab("quiet-partial-clip", cx);
+        let mut generation = 1000;
+        let tall = PageBox {
+            view_box: [0.0, 0.0, 512.0, 2048.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![tall; 2];
+            doc.pages_generation += 1;
+            viewer.options.tile = 256 * (viewer.scale_factor.round() as u32).max(1);
+            viewer.continuous = true;
+            viewer.zoom = super::super::Zoom::Manual(1.0);
+            viewer.clear_page_turn_hold();
+            viewer.jump(1);
+            viewer.clear_page_turn_hold();
+            next(viewer, cx);
+            for _ in 0..32 {
+                deliver_tiles(viewer, &mut generation);
+                if viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .all_ready(&viewer.planned)
+                {
+                    break;
+                }
+            }
+            let first = next(viewer, cx);
+            assert!(!first.waiting && !first.images.is_empty());
+        });
+        let init_keys: Vec<_> = tick(&view, 0.0, cx)
+            .images
+            .into_iter()
+            .filter_map(|(_, _, k)| k)
+            .collect();
+        let init_keys_len = init_keys.len();
+        assert!(
+            init_keys_len > 0,
+            "initial tall page frame must paint sharp tiles"
+        );
+        let sf = cx.read(|cx| f64::from(view.read(cx).scale_factor));
+        let painted_bottom = init_keys
+            .iter()
+            .map(|k| f64::from(k.rect[1] + k.rect[3]) / sf)
+            .fold(0.0_f64, f64::max);
+        // Place one item safely inside the last painted sharp row and one safely inside
+        // the first newly exposed blank row right below `painted_bottom`.
+        let sharp_y = (painted_bottom - 100.0).max(40.0);
+        let blank_y = painted_bottom + 80.0;
+        assert!(
+            blank_y + 40.0 < 2048.0,
+            "tall page must have unready rows below painted_bottom={painted_bottom}"
+        );
+        let sharp_pdf_y = 2048.0 - sharp_y;
+        let blank_pdf_y = 2048.0 - blank_y;
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let _ = viewer.painted(init_keys, false, window, cx);
+            });
+        });
+
+        let (sharp_link, blank_link) = view.update(cx, |viewer, _| {
+            let doc = viewer.document.as_mut().unwrap();
+            assert!(doc.text.request(1, 1).is_some());
+            doc.text.receive(
+                1,
+                PageData::decode(json!({
+                    "kind": "text",
+                    "content": {
+                        "items": [
+                            {
+                                "str": "Sharp",
+                                "dir": "ltr",
+                                "transform": [14.0, 0.0, 0.0, 14.0, 40.0, sharp_pdf_y],
+                                "width": 60.0,
+                                "height": 14.0,
+                                "fontName": "f0",
+                                "hasEOL": true
+                            },
+                            {
+                                "str": "Blank",
+                                "dir": "ltr",
+                                "transform": [14.0, 0.0, 0.0, 14.0, 40.0, blank_pdf_y],
+                                "width": 60.0,
+                                "height": 14.0,
+                                "fontName": "f0",
+                                "hasEOL": false
+                            }
+                        ],
+                        "styles": {
+                            "f0": {
+                                "fontFamily": "sans-serif",
+                                "ascent": 0.8,
+                                "descent": -0.2,
+                                "vertical": false
+                            }
+                        }
+                    }
+                })),
+            );
+            assert!(doc.text.request(2, 1).is_some());
+            doc.text.receive(
+                2,
+                PageData::decode(json!({"kind": "structure", "tree": null})),
+            );
+            assert!(doc.text.request(3, 1).is_some());
+            doc.text.receive(
+                3,
+                PageData::decode(json!({
+                    "kind": "annotations",
+                    "nextIndex": null,
+                    "annotations": [
+                        {
+                            "subtype": "Link",
+                            "id": "link-sharp",
+                            "rect": [40.0, sharp_pdf_y - 25.0, 140.0, sharp_pdf_y + 25.0],
+                            "url": "https://example.com/sharp"
+                        },
+                        {
+                            "subtype": "Link",
+                            "id": "link-blank",
+                            "rect": [40.0, blank_pdf_y - 25.0, 140.0, blank_pdf_y + 25.0],
+                            "url": "https://example.com/blank"
+                        }
+                    ]
+                })),
+            );
+            let place = doc.text.placement(1).unwrap();
+            let sharp_link = doc
+                .text
+                .link_key(place.bounds.origin + point(px(80.0), px(sharp_y as f32)))
+                .expect("sharp link key before scroll");
+            let blank_link = doc
+                .text
+                .link_key(place.bounds.origin + point(px(80.0), px(blank_y as f32)))
+                .expect("blank link key before scroll");
+            let edits = doc.edits.as_mut().unwrap();
+            // Highlight purely inside the blank row.
+            edits
+                .highlight(
+                    0,
+                    tall,
+                    &[[
+                        40.0,
+                        blank_pdf_y + 10.0,
+                        140.0,
+                        blank_pdf_y + 10.0,
+                        40.0,
+                        blank_pdf_y - 10.0,
+                        140.0,
+                        blank_pdf_y - 10.0,
+                    ]],
+                )
+                .unwrap();
+            // Ink stroke purely inside the blank row.
+            let norm_y = blank_y / 2048.0;
+            edits
+                .ink(
+                    0,
+                    &[vec![[0.1, norm_y], [0.3, norm_y + 0.005]]],
+                    "#ff0000",
+                    3.0,
+                    1.0,
+                )
+                .unwrap();
+            (sharp_link, blank_link)
+        });
+
+        // Scroll down by 240px so already-painted sharp rows stay visible while the blank row enters view.
+        let partial = tick(&view, 240.0, cx);
+        assert!(partial.waiting && partial.missing > 0);
+        assert!(
+            !partial.painted_clips.is_empty(),
+            "partially revealed sharp page must carry painted clips (init_keys={}, images={}, held={}, suppressed={:?}, missing={}, quiet={})",
+            init_keys_len,
+            partial.images.len(),
+            partial.held,
+            partial.suppressed_pages,
+            partial.missing,
+            cx.read(|cx| view.read(cx).quiet.on),
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let mut frame = partial;
+                viewer.multiply_highlights(&mut frame, window);
+                assert!(
+                    frame.highlights.is_empty(),
+                    "highlight purely in the blank row must not be painted on paper"
+                );
+                let doc = viewer.document.as_ref().unwrap();
+                let placement = doc.text.placement(1).unwrap();
+                let sharp_pt = placement.bounds.origin + point(px(80.0), px(sharp_y as f32));
+                let blank_pt = placement.bounds.origin + point(px(80.0), px(blank_y as f32));
+
+                // Hit-testing succeeds on the sharp row and returns None on the blank row.
+                assert!(
+                    doc.text.pdf_point(sharp_pt).is_some(),
+                    "sharp row must remain hit-testable"
+                );
+                assert!(
+                    doc.text.pdf_point(blank_pt).is_none(),
+                    "blank unready row must reject pointer hit-testing"
+                );
+                assert_eq!(
+                    doc.text.link_key(sharp_pt),
+                    Some(sharp_link),
+                    "link on sharp row must remain interactive"
+                );
+                assert_eq!(
+                    doc.text.link_key(blank_pt),
+                    None,
+                    "link on blank row must not hit-test"
+                );
+                assert!(
+                    doc.text.link_bounds(sharp_link).is_some(),
+                    "link on sharp row must keep visible bounds"
+                );
+                assert!(
+                    doc.text.link_bounds(blank_link).is_none(),
+                    "link on blank row must not be exposed for focus/outline"
+                );
+                assert!(
+                    doc.entity_at(blank_pt).is_none(),
+                    "annotation on blank row must not hit-test"
+                );
+                let painted = viewer.paint_annotations(window, cx);
+                assert!(
+                    painted.is_empty(),
+                    "annotations purely on the blank row must not paint, got {painted:?}"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn explicit_jump_during_latched_quiet_never_shows_strip_over_held_page(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("quiet-jump-no-strip-on-hold", cx);
+        let mut generation = 1000;
+        let page_box = PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page_box; 80];
+            doc.pages_generation += 1;
+            viewer.continuous = true;
+            viewer.zoom = super::super::Zoom::Manual(0.75);
+            next(viewer, cx);
+            deliver_tiles(viewer, &mut generation);
+            next(viewer, cx);
+        });
+        // Warm pages 10 and 11 sharp so landing on page 10 installs last_complete_frame
+        // while quiet.on is still latched (near-ahead page 12 is cold).
+        warm_pages(&view, &[10, 11], 1, &mut generation, cx);
+
+        let page10_top = cx.read(|cx| {
+            let viewer = view.read(cx);
+            viewer
+                .geometry
+                .as_ref()
+                .unwrap()
+                .scroll_for_anchor(&super::super::layout::Anchor::page_start(10), None)
+                .top
+        });
+        for dy in [900.0, 1600.0, 2000.0] {
+            tick(&view, dy, cx);
+        }
+        view.update(cx, |viewer, cx| {
+            viewer.scroll.top = page10_top;
+            wheel(viewer, 30.0, cx);
+            let warm_frame = next(viewer, cx);
+            assert!(
+                viewer.quiet.on,
+                "quiet must still be latched on warm page 10"
+            );
+            assert!(
+                !warm_frame.waiting && !warm_frame.images.is_empty(),
+                "warm page 10 must be complete and sharp"
+            );
+            assert!(
+                viewer.last_complete_frame.is_some(),
+                "complete sharp page must populate last_complete_frame"
+            );
+
+            // Explicit jump to distant cold page 50 while quiet was latched.
+            viewer.jump(50);
+        });
+
+        for step in 0..2 {
+            let frame = tick(&view, 0.0, cx);
+            view.update(cx, |viewer, _| {
+                assert!(
+                    !(frame.held && frame.strip.is_some()),
+                    "step {step}: held old page and moving page-number strip must be mutually exclusive"
+                );
+                assert!(
+                    frame.held,
+                    "step {step}: explicit jump should keep normal page-turn hold"
+                );
+                assert!(
+                    frame.strip.is_none() && !viewer.quiet.on,
+                    "step {step}: explicit jump must leave quiet cleanly"
+                );
+            });
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }
