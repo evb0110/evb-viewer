@@ -158,7 +158,7 @@ export async function generatedBooks(root, seed, orderOnly = false) {
 /**
  * @param {{dimensions:number[],id?:string,tilt:number}} sheet
  * @param {Leaf} leaf
- * @param {{angle:number, semanticMode:string, renderGeometry:Geometry, letter?:number|null, resized?:boolean, shifted?:boolean, clipped?:boolean, erased?:boolean, toneLost?:boolean, margins?:boolean, leftover?:boolean, inspected?:boolean}} row
+ * @param {{angle:number, semanticMode:string, renderGeometry:Geometry, letter?:number|null, resized?:boolean, shifted?:boolean, clipped?:boolean, erased?:boolean, toneLost?:boolean, margins?:boolean, narrowInput?:boolean, leftover?:boolean, inspected?:boolean}} row
  * @param {{pixels:Uint8Array,width:number}} raster
  * @param {[number,number]} box
  */
@@ -188,6 +188,10 @@ export function inspect(sheet, leaf, row, { pixels, width }, box) {
     }
     const mask = new Uint8Array(pixels.length);
     const radius = 3;
+    let left = Infinity,
+        top = Infinity,
+        right = Infinity,
+        bottom = Infinity;
     let minX = width,
         minY = H,
         maxX = 0,
@@ -199,6 +203,12 @@ export function inspect(sheet, leaf, row, { pixels, width }, box) {
         for (let j = 0; j < points.length; j += 2) {
             const x = (points[j] ?? NaN) + leaf.offset + 0.5 - w / 2,
                 y = (points[j + 1] ?? NaN) + 0.5 - h / 2;
+            if (leaf.kind === 'clean') {
+                left = Math.min(left, w / 2 + x);
+                top = Math.min(top, h / 2 + y);
+                right = Math.min(right, w / 2 - x);
+                bottom = Math.min(bottom, h / 2 - y);
+            }
             const u = ((x * cos - y * sin + w / 2) * g.inputWidthPx) / w;
             const v = ((x * sin + y * cos + h / 2) * g.inputHeightPx) / h;
             const px = Math.floor(((g.placementOffsetXPx + sx * (a.x * u + a.y * v + a.z)) * width) / g.canvasWidthPx);
@@ -240,9 +250,19 @@ export function inspect(sheet, leaf, row, { pixels, width }, box) {
     }
     // Allow one millimetre of rounding on the default five millimetre margins.
     const mm = 25.4 / 72;
+    // For clean originals compare each margin against its own input, so a
+    // narrow right margin cannot hide new damage on the left. Allow one
+    // output sample for rounding. Other fixture families keep the 4 mm test.
+    const dx = (box[0] * mm) / width,
+        dy = (box[1] * mm) / H;
+    const original = [left, top, right, bottom].map((distance) => (distance * 25.4) / 150);
+    row.narrowInput = original.some((distance) => distance < 4);
     row.margins =
         leaf.groups.length > 0 &&
-        Math.min((Math.min(minX, width - 1 - maxX) * box[0]) / width, (Math.min(minY, H - 1 - maxY) * box[1]) / H) * mm < 4;
+        [minX, minY, width - 1 - maxX, H - 1 - maxY].some((distance, i) => {
+            const step = i % 2 ? dy : dx;
+            return distance * step < 4 && (distance + 1) * step < (original[i] ?? Infinity);
+        });
     let outside = 0,
         paper = 0,
         background = 0;

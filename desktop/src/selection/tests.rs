@@ -463,7 +463,7 @@ fn fit_bounding_links_keep_their_height() {
         let Some(layer::LinkTarget::Page(1, at)) = text.target_at(pointer(120., 92.)) else {
             panic!("no link");
         };
-        assert_eq!(at.fraction(page, 0), Some(expected));
+        assert_eq!(at.fractions(page, 0)[1], Some(expected));
     }
 }
 
@@ -694,7 +694,7 @@ fn saved_notes_follow_visible_pages_and_reject_stale_or_repeated_cursors() {
     assert!(text.request(1, 1).is_none());
     text.read_notes = true;
     let first = json!({"kind":"annotations","pageNumber":1,"intent":"display","startIndex":0});
-    assert_eq!(text.request(1, 1), Some(first.clone()));
+    assert_eq!(text.request(1, 1), Some(first));
     assert!(text.request(1, 1).is_none());
     let batch = || {
         layer::PageData::decode(json!({
@@ -706,7 +706,10 @@ fn saved_notes_follow_visible_pages_and_reject_stale_or_repeated_cursors() {
     // An answer to another request is not this one's.
     text.receive(7, batch());
     assert_eq!(text.bytes(), text_bytes);
-    assert_eq!(text.request(1, 1), Some(first));
+    assert!(
+        text.request(8, 1).is_none(),
+        "the original read is still owed"
+    );
     text.receive(1, batch());
     assert!(text.bytes() > text_bytes);
     assert_eq!(text.request(2, 1).unwrap()["startIndex"], 2);
@@ -1038,7 +1041,7 @@ fn a_named_destination_resolves_through_the_catalog_and_page_reference() {
         user_unit: 1.,
         rotation: 0,
     };
-    assert_eq!(at.fraction(page, 0), Some(232. / 792.));
+    assert_eq!(at.fractions(page, 0)[1], Some(232. / 792.));
 }
 
 #[test]
@@ -1088,9 +1091,18 @@ fn xyz_and_fit_h_keep_the_destination_coordinate_and_normalized_uri() {
     let Some(layer::LinkTarget::External(url)) = text.target_at(pointer(310., 92.)) else {
         panic!()
     };
-    assert_eq!(xyz.fraction(page, 0), Some(0.25));
-    assert_eq!(xyz.fraction(page, 90), Some(0.25));
-    assert_eq!(fit.fraction(page, 0), Some(0.5));
+    assert_eq!(xyz.fractions(page, 0), [Some(0.25), Some(0.25)]);
+    assert_eq!(xyz.fractions(page, 90), [Some(0.75), Some(0.25)]);
+    assert_eq!(fit.fractions(page, 0), [None, Some(0.5)]);
+    for kind in ["FitV", "FitBV"] {
+        let dest = layer::Destination::bookmark(&json!({"kind":kind,"coordinates":[480]}));
+        assert_eq!(dest.fractions(page, 0), [Some(0.75), None]);
+        assert_eq!(dest.fractions(page, 270), [None, Some(0.25)]);
+    }
+    let rect =
+        layer::Destination::bookmark(&json!({"kind":"FitR","coordinates":[330,240,630,640]}));
+    assert_eq!(rect.fractions(page, 0), [Some(0.75), Some(0.25)]);
+    assert_eq!(rect.fractions(page, 90), [Some(0.5), Some(0.5)]);
     assert_eq!(url.as_str(), "http://example.invalid/a%20b");
 }
 
@@ -3003,4 +3015,25 @@ fn stored_ocr_marks_keep_old_and_new_quotations() {
         assert_eq!(text.words_in(&rects), selection.text);
         assert_eq!(text.words_under(page, &marks), selection.text);
     }
+}
+
+#[test]
+fn late_text_for_the_same_page_does_not_take_its_new_read() {
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    assert_eq!(text.request(41, 1), Some(text_query(1)));
+    text.place(std::iter::empty());
+    text.cancelled(41);
+    text.place([placed(1)].into_iter());
+    assert_eq!(text.request(42, 1), Some(text_query(1)));
+    text.cancelled(41);
+    assert_eq!(
+        text.receive(41, Some(layer::PageData::Text(inventory_empty()))),
+        None
+    );
+    assert_eq!(
+        text.receive(42, Some(layer::PageData::Text(inventory_partial()))),
+        Some(1)
+    );
+    assert_eq!(text.status(1), layer::TextStatus::Partial);
 }

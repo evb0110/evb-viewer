@@ -1,9 +1,32 @@
 //! Dark-side edge structure that keeps a blank-looking leaf from being erased:
 //! standalone glyphs, short aligned text, and not a column of crease fragments.
 
-use crate::edge_artifacts::side_edge_rails;
+use crate::edge_artifacts::{horizontal_edge_rails_with_map, side_edge_rails_with_map};
+use crate::engine::edge_band::mark_rail_body;
 use crate::mode_select::{BLANK_EDGE_BAND_FRACTION, BLANK_EDGE_DIFFERENCE};
 use scan_primitives::{BinaryImage, Component, ComponentMap, GrayImage};
+
+/// A scanner rail explains its strip only. A connected remainder must
+/// still be considered even when the entire component hugs the edge.
+fn without_rails(ink: &BinaryImage) -> ComponentMap {
+    let (w, h) = (ink.width(), ink.height());
+    let map = ComponentMap::from_binary(ink);
+    let sides = side_edge_rails_with_map(w, h, &map, None).0;
+    let ends = horizontal_edge_rails_with_map(w, h, &map).0;
+    let mut body = None;
+    for c in map.components() {
+        let Some(x) = (c.left..=c.right).find(|&x| map.label_at(x, c.top) == c.label) else {
+            continue;
+        };
+        if sides.get(x, c.top) || ends.get(x, c.top) {
+            mark_rail_body(&map, c, body.get_or_insert_with(|| BinaryImage::new(w, h)));
+        }
+    }
+    match body {
+        Some(mask) => ComponentMap::from_binary(&ink.subtract(&mask)),
+        None => map,
+    }
+}
 
 /// Global coverage is intentionally not sufficient to erase a page: a short
 /// word or page number can occupy less than the blank-coverage hysteresis. This
@@ -33,8 +56,7 @@ pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
     let minimum_area = minimum_height.saturating_mul(3);
     let maximum_width = (image.width() / 5).max(1);
     let maximum_height = (image.height() / 5).max(1);
-    let (rails, _) = side_edge_rails(&edges, None);
-    let components = ComponentMap::from_binary(&edges.subtract(&rails));
+    let components = without_rails(&edges);
     let candidates = components
         .components()
         .iter()
@@ -323,8 +345,7 @@ pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
         return false;
     }
 
-    let (rails, _) = side_edge_rails(&dark, None);
-    let components = ComponentMap::from_binary(&dark.subtract(&rails));
+    let components = without_rails(&dark);
     let maximum_height = (height / 5).max(1);
     let min_short_rule = (width / 36).max(24);
     let paper = crate::mode_select::grayscale_percentile(image, 0.7);
@@ -407,6 +428,36 @@ pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
 mod tests {
     use crate::mode_select::is_blank_scan_candidate;
     use scan_primitives::GrayImage;
+
+    #[test]
+    fn a_digit_touching_a_rail_vetoes_blankness() {
+        for side in 0..4 {
+            let mut gray = GrayImage::new(600, 600, 255);
+            let point = |x, y| match side {
+                0 => (x, y),
+                1 => (599 - x, y),
+                2 => (y, x),
+                _ => (y, 599 - x),
+            };
+            for y in 0..600 {
+                for x in 0..3 {
+                    let (u, v) = point(x, y);
+                    gray.set(u, v, 0);
+                }
+            }
+            assert!(!super::has_unexplained_source_mark(&gray), "rail {side}");
+            for y in 300..314 {
+                for x in 3..14 {
+                    if y == 300 || (x >= 6 && (!(8..12).contains(&x) || y >= 312)) {
+                        let (u, v) = point(x, y);
+                        gray.set(u, v, 0);
+                    }
+                }
+            }
+            assert!(super::has_unexplained_source_mark(&gray), "digit {side}");
+            assert!(super::has_coherent_edge_structure(&gray), "contour {side}");
+        }
+    }
 
     #[test]
     fn a_rule_with_stacked_numerals_beside_it_is_not_a_blank_candidate() {

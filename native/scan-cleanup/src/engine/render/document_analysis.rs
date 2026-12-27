@@ -179,46 +179,72 @@ pub(crate) fn analyze_page(
         let manual_picture_crop_authority = manual_picture_crop_authority
             .as_ref()
             .map(|mask| crop_binary(mask, analysis_region));
-        let (detected_content, content_diagnostics) = if let Some(manual) =
-            options.resolved_content_for(half, prepared.full_width, prepared.full_height)
+        use blankness_policy::LeafKind;
+        let kind = if options.has_leaf_manual_override(
+            half,
+            region,
+            (prepared.full_width, prepared.full_height),
+        ) || prepared.preserve_confirmed_photo_tones
         {
-            let left = manual.x.clamp(0.0, region.width.max(1.0) - 1.0);
-            let top = manual.y.clamp(0.0, region.height.max(1.0) - 1.0);
-            let right = manual.right().clamp(left + 1.0, region.width);
-            let bottom = manual.bottom().clamp(top + 1.0, region.height);
-            (Some(Rect::new(left, top, right - left, bottom - top)), None)
+            LeafKind::Ordinary
         } else {
-            let detected = detect_content_and_margins_calibrated_with_crop_authority(
-                &working,
-                content_picture_mask.as_ref(),
-                manual_picture_crop_authority.as_ref(),
-                faint_stroke_masks.each_ref().map(Option::as_ref),
-                acquisition_edge_mask.as_ref(),
-                prepared.calibration.effective_dpi,
-                None,
-                Some([0.0; 4]),
-                prepared.calibration,
-            );
-            let content = detected.content.map(|content| {
-                map_analysis_rect_to_source_support(
-                    content,
-                    prepared.scale_x,
-                    prepared.scale_y,
-                    region.width,
-                    region.height,
-                    SourceContentSupport::Rectilinear {
-                        image: &support_source,
-                        sample_scale: options.dpi / options.source_dpi(),
-                        to_source: Affine::translation(region.x, region.y),
-                        acquisition_excluded: prepared
-                            .acquisition_edge_mask
-                            .as_deref()
-                            .map(|mask| (mask, prepared.scale_x, prepared.scale_y)),
-                    },
-                )
-            });
-            (content, detected.diagnostics)
+            blankness_policy::leaf_kind(
+                &crop_gray_cow(&prepared.canonical_routing_source, region),
+                prepared.canonical_routing_dpi,
+                prepared.source_effectively_blank,
+            )
         };
+        let blank_verdict = match kind {
+            LeafKind::Blank => BlankVerdict::Blank,
+            LeafKind::Sparse(_) | LeafKind::Ordinary => BlankVerdict::Kept,
+        };
+        let (detected_content, content_diagnostics, analysis_ink) =
+            if !matches!(kind, LeafKind::Ordinary) {
+                (None, None, None)
+            } else if let Some(manual) =
+                options.resolved_content_for(half, prepared.full_width, prepared.full_height)
+            {
+                let left = manual.x.clamp(0.0, region.width.max(1.0) - 1.0);
+                let top = manual.y.clamp(0.0, region.height.max(1.0) - 1.0);
+                let right = manual.right().clamp(left + 1.0, region.width);
+                let bottom = manual.bottom().clamp(top + 1.0, region.height);
+                (
+                    Some(Rect::new(left, top, right - left, bottom - top)),
+                    None,
+                    None,
+                )
+            } else {
+                let detected = detect_content_and_margins_calibrated_with_crop_authority(
+                    &working,
+                    content_picture_mask.as_ref(),
+                    manual_picture_crop_authority.as_ref(),
+                    faint_stroke_masks.each_ref().map(Option::as_ref),
+                    acquisition_edge_mask.as_ref(),
+                    prepared.calibration.effective_dpi,
+                    None,
+                    Some([0.0; 4]),
+                    prepared.calibration,
+                );
+                let content = detected.content.map(|content| {
+                    map_analysis_rect_to_source_support(
+                        content,
+                        prepared.scale_x,
+                        prepared.scale_y,
+                        region.width,
+                        region.height,
+                        SourceContentSupport::Rectilinear {
+                            image: &support_source,
+                            sample_scale: options.dpi / options.source_dpi(),
+                            to_source: Affine::translation(region.x, region.y),
+                            acquisition_excluded: prepared
+                                .acquisition_edge_mask
+                                .as_deref()
+                                .map(|mask| (mask, prepared.scale_x, prepared.scale_y)),
+                        },
+                    )
+                });
+                (content, detected.diagnostics, detected.analysis_ink)
+            };
         let detected_content = detected_content.map(|content| {
             options.content_over_annotations(
                 half,
@@ -283,7 +309,83 @@ pub(crate) fn analyze_page(
         } else {
             Rect::new(0.0, 0.0, region.width, region.height)
         };
+        // The shipped content box can deliberately omit scanner marks. Verify
+        // the perimeter on the original samples, including marks outside it.
+        let w = source.width();
+        let h = source.height();
+        let measure_sheet = options.measure_paper
+            && half == PageHalf::Full
+            && options.rotation == OrthogonalRotation::None
+            && options.crop_content;
+        let clear_frame = measure_sheet
+            && w > 4
+            && h > 4
+            && (0..2).all(|i| {
+                (0..w).all(|x| source.get(x, i) >= 225 && source.get(x, h - 1 - i) >= 225)
+                    && (0..h).all(|y| source.get(i, y) >= 225 && source.get(w - 1 - i, y) >= 225)
+            })
+            && acquisition_edge_mask
+                .as_ref()
+                .is_none_or(|mask| mask.count_black() == 0);
+        // Trim only dust at the original position. A larger outside mark may be print.
+        let trim_margin_specks = clear_frame
+            && analysis_ink.is_some_and(|ink| {
+                let outside = |l: usize, t: usize, r: usize, b: usize| {
+                    (l as f64) < local_crop.x * prepared.scale_x
+                        || (t as f64) < local_crop.y * prepared.scale_y
+                        || (r + 1) as f64 > local_crop.right() * prepared.scale_x
+                        || (b + 1) as f64 > local_crop.bottom() * prepared.scale_y
+                };
+                let extends = |mask: &BinaryImage| {
+                    mask.black_bounds()
+                        .is_some_and(|(l, t, r, b)| outside(l, t, r, b))
+                };
+                if !extends(&ink) || faint_stroke_masks[0].as_ref().is_some_and(extends) {
+                    return false;
+                }
+                for c in ComponentMap::from_binary(&ink).components() {
+                    if outside(c.left, c.top, c.right, c.bottom)
+                        && (!crate::content::filled_spot(c)
+                            || ((c.right - c.left).max(c.bottom - c.top) + 1) as f64 * 25.4
+                                > prepared.calibration.effective_dpi)
+                    {
+                        return false;
+                    }
+                }
+                // The thresholded mask cannot speak for pale writing. Ask the
+                // leaf policy about the original margins after removing only
+                // the shipped box and the explained spots above.
+                if (ink.width(), ink.height()) != (w, h) {
+                    return false;
+                }
+                let paper = crate::mode_select::grayscale_percentile(source, 0.7);
+                let mut margin = GrayImage::new(w, h, paper);
+                for y in 0..h {
+                    for (x, &v) in source.row(y).iter().enumerate() {
+                        if outside(x, y, x, y) && !ink.get(x, y) {
+                            margin.set(x, y, v);
+                        }
+                    }
+                }
+                matches!(
+                    blankness_policy::leaf_kind(&margin, options.dpi, true),
+                    LeafKind::Blank
+                )
+            });
+        let skew = measure_sheet.then(|| {
+            crate::deskew::detect_skew_excluding(
+                &working,
+                prepared.calibration.effective_dpi,
+                content_picture_mask.as_ref(),
+            )
+        });
+        // Abstention permits keeping the paper but must not suppress final deskew.
+        let zero = skew.is_some_and(|s| s.angle_degrees == 0.);
         Ok(AnalysisOutputMetadata {
+            intact_straight_frame: clear_frame && zero,
+            trim_margin_specks: trim_margin_specks && zero,
+            straight_confirmed: zero && skew.is_some_and(|s| s.accepted),
+            blank_verdict,
             half,
             source_region: region,
             content_box: content.content,
@@ -1392,7 +1494,7 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
             }),
         );
         if let Some(acq) = acq_dilated.as_ref() {
-            qualified = drop_acquisition_owned_components(&qualified, rotated, acq);
+            qualified = drop_acquisition_owned_components(&qualified, rotated, acq, false);
         }
         (qualified.count_black() > 0).then(|| Arc::new(qualified))
     });
@@ -1422,7 +1524,7 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
                 }),
             );
             if let Some(acq) = acq_dilated.as_ref() {
-                qualified = drop_acquisition_owned_components(&qualified, rotated, acq);
+                qualified = drop_acquisition_owned_components(&qualified, rotated, acq, true);
             }
             (qualified.count_black() > 0).then(|| Arc::new(qualified))
         });

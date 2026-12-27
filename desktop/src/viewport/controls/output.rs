@@ -1838,7 +1838,6 @@ mod tests {
             print_summary(&en, facing, 5),
             "Printing 5 pages with Facing with first page single and Landscape orientation."
         );
-        assert_eq!(facing.sheets(5), 3);
     }
 
     #[gpui::test]

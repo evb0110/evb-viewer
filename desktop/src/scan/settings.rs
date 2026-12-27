@@ -20,7 +20,7 @@ pub const MANUAL_SKEW_MAX_DEGREES: f64 = 15.0;
 pub const AUTO_DEWARP_DEPTH_MIN: f64 = 0.5;
 pub const AUTO_DEWARP_DEPTH_MAX: f64 = 4.0;
 /// `SCAN_CLEANUP_PAGE_PLAN_RECIPE_EPOCH` and `SCAN_CLEANUP_PRINT_FRAME_EPOCH`.
-const PAGE_PLAN_EPOCH: u32 = 2;
+const PAGE_PLAN_EPOCH: u32 = 3;
 const PRINT_FRAME_EPOCH: u32 = 2;
 
 macro_rules! choice {

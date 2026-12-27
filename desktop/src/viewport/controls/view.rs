@@ -1,5 +1,6 @@
 //! The command snapshot is shared by buttons, the compact menu and the
 //! keyboard. Labels and enabled states are projected on every render.
+use super::super::FailedZoomReason;
 use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
 use crate::bounded_json::shown;
@@ -1387,6 +1388,7 @@ impl Viewer {
         let zoom_w = zoom_field_width(&active.strings, scale, window);
         // Stable's `PdfZoomDropdown.vue` displays a bare percentage (`113%`, `113 %` in German)
         // with no chevron; clicking it still opens the zoom/view-mode popover.
+        let pending = self.pending_zoom_percents();
         let mut display = div()
             .id("zoom-label")
             .role(Role::Button)
@@ -1398,7 +1400,6 @@ impl Viewer {
             .flex()
             .items_center()
             .justify_center()
-            .w(px(zoom_w))
             .h(px(control_h))
             .px(px(6.0 * scale))
             .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
@@ -1407,7 +1408,14 @@ impl Viewer {
             .text_size(px(tokens::TEXT_SIZE_BODY * scale))
             .text_color(ink)
             .whitespace_nowrap()
-            .child(zoom)
+            .when_some(pending, |item, (shown, wanted)| {
+                let s = &active.strings;
+                let arrow = format!(" → {}", Self::format_zoom_pct(s, wanted));
+                item.min_w(px(zoom_w))
+                    .child(Self::format_zoom_pct(s, shown))
+                    .child(div().text_color(theme.muted).child(arrow))
+            })
+            .when(pending.is_none(), |item| item.w(px(zoom_w)).child(zoom))
             .when(!enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
@@ -2229,7 +2237,7 @@ impl Viewer {
                                 TaskTrigger {
                                     id: "toolbar-scan-ocr",
                                     label_key: "toolbar.scanAndOcr",
-                                    icon: (!show_label).then_some("ph:scan"),
+                                    icon: (!show_label).then_some(icons::SCAN_TEXT),
                                     show_label,
                                     actions: super::SCAN_OCR_MENU,
                                 },
@@ -3031,6 +3039,19 @@ impl Viewer {
                     },
                 ));
         }
+        if notice_key == Some("zoom.memoryLimited")
+            && self
+                .failed_zoom
+                .is_some_and(|f| f.reason == FailedZoomReason::Memory)
+        {
+            let retry_viewer = weak.clone();
+            item = item.lifetime(ToastLifetime::Persistent).action(
+                ToastAction::new("zoom-retry", text(cx, "common.retry"), move |_, cx| {
+                    let _ = retry_viewer.update(cx, |viewer, cx| viewer.retry_failed_zoom(cx));
+                })
+                .primary(),
+            );
+        }
         if item.tone == ToastTone::Error && self.missed_reopen(cx) {
             let retry_viewer = weak.clone();
             item = item.lifetime(ToastLifetime::Persistent).action(
@@ -3045,12 +3066,14 @@ impl Viewer {
         Some(
             item.on_dismiss(move |_, cx| {
                 let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                    let _ = viewer.take_failed_zoom(Some(FailedZoomReason::Memory));
                     viewer.editor.feedback_key("");
                     cx.notify();
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_viewer.update(cx, |viewer, cx| {
+                    let _ = viewer.take_failed_zoom(Some(FailedZoomReason::Memory));
                     viewer.editor.feedback_key("");
                     cx.notify();
                 });
@@ -5481,6 +5504,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             let viewer = view.read(cx);
+            assert!(viewer.can_navigate(crate::workspace::navigation::Step::Back, cx));
             assert_eq!(viewer.page, 2);
             assert!(viewer.controls.page_editor_field().is_none());
             assert!(
@@ -5826,6 +5850,16 @@ mod tests {
             show(cx, continuous, Zoom::FitHeight);
             assert_eq!(press(cx, "space").0, 2, "continuous: {continuous}");
             assert_eq!(press(cx, "shift-space").0, 1, "continuous: {continuous}");
+        }
+        show(cx, true, Zoom::FitHeight);
+        for (key, direction) in [("space", 1.), ("shift-space", -1.)] {
+            let (before, height) = view.update(cx, |v, _| {
+                v.jump(2);
+                v.scroll_by(0., -direction * v.viewport.1 / 4.);
+                (v.scroll.top, v.viewport.1)
+            });
+            let distance = (press(cx, key).1 - before) * direction;
+            assert!(distance > 0. && distance < height);
         }
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -28,8 +28,8 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, Mutex, MutexGuard, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -392,6 +392,8 @@ struct Job {
 
 #[derive(Default)]
 struct State {
+    // Quit owns cancellation, but optional reads never occupy a job slot or appear in prompts.
+    probe: Option<Weak<AtomicBool>>,
     next_job: JobId,
     next_attempt: AttemptId,
     jobs: HashMap<JobId, Job>,
@@ -427,6 +429,50 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
+    pub(crate) fn probe_language(
+        &self,
+        request: &Weak<AtomicBool>,
+        inputs: &[&Path],
+        job: Value,
+        deadline: Instant,
+    ) -> Option<Value> {
+        let scratch = crate::engine::Scratch::create().ok()?;
+        if !self.admit_probe(request.clone()) {
+            return None;
+        }
+        let cancel = || {
+            request.upgrade().is_none_or(|r| !r.load(Ordering::Relaxed))
+                || Instant::now() >= deadline
+                || self.probe_interrupted()
+        };
+        let result = crate::engine::run_cancellable_typed::<Value>(
+            &self.shared.config.engine,
+            inputs,
+            &scratch,
+            job,
+            &cancel,
+            |_| {},
+        );
+        self.shared.lock().probe = None;
+        self.shared.settled.notify_all();
+        (!cancel()).then_some(result.ok()?.report)
+    }
+
+    /// Optional work never queues or makes a reader's job wait.
+    fn admit_probe(&self, request: Weak<AtomicBool>) -> bool {
+        let mut state = self.shared.lock();
+        if state.closed || state.running != 0 || !state.queue.is_empty() || state.probe.is_some() {
+            return false;
+        }
+        state.probe = Some(request);
+        true
+    }
+
+    pub(crate) fn probe_interrupted(&self) -> bool {
+        let state = self.shared.lock();
+        state.closed || state.running != 0 || !state.queue.is_empty()
+    }
+
     /// A supervisor whose checkpoints are directories under `config.root`.
     pub fn new(config: Config) -> Self {
         let checkpoints = Box::new(DirCheckpoints::new(&config.root));
@@ -651,12 +697,15 @@ impl Supervisor {
     pub fn stop_all(&self, keep_checkpoints: bool, deadline: Instant) -> bool {
         let mut state = self.shared.lock();
         state.closed = true;
+        if let Some(request) = state.probe.as_ref().and_then(Weak::upgrade) {
+            request.store(false, Ordering::Relaxed);
+        }
         let ids: Vec<_> = state.jobs.keys().copied().collect();
         for id in ids {
             self.shared.stop(&mut state, id, keep_checkpoints);
         }
         self.shared.settled.notify_all();
-        while state.running > 0 {
+        while state.running > 0 || state.probe.is_some() {
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 return false;
             };
@@ -1299,6 +1348,18 @@ fn a_folder_for_scratch_that_cannot_be_made_is_told_from_missing_tools() {
     assert!(is_root_unavailable(&own_root(&file).unwrap_err()));
     assert!(!is_root_unavailable(&io::ErrorKind::NotFound.into()));
     own_root(&dir.path().join("jobs")).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn an_unconfirmed_probe_cannot_extend_the_shutdown_deadline() {
+    let supervisor = Supervisor::new(Config::for_app().unwrap());
+    let request = Arc::new(AtomicBool::new(true));
+    assert!(supervisor.admit_probe(Arc::downgrade(&request)));
+    assert!(!supervisor.admit_probe(Weak::new()));
+    assert!(!supervisor.stop_all(true, Instant::now()));
+    assert!(!request.load(Ordering::Relaxed));
+    assert!(!supervisor.admit_probe(Weak::new()));
 }
 
 #[cfg(test)]

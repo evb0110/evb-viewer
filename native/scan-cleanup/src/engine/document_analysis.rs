@@ -342,7 +342,7 @@ pub(crate) fn next_analysis_step(
                 pdf_page,
                 metadata.rotation_degrees,
                 options,
-                document.document_canvas,
+                options.original_paper.or(document.document_canvas),
                 document.preview,
             );
         }

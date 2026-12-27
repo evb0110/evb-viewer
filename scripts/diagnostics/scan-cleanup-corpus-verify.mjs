@@ -1815,6 +1815,7 @@ export function scoreSheet(sheet, rows) {
             status: faults.length ? 'fail' : known ? 'pass' : 'unknown',
             faults,
             settings,
+            narrowInput: row?.narrowInput,
             greyText: leaf && !blank && leaf.kind !== 'plate' && row?.semanticMode === 'grayscale',
             mode: row?.semanticMode,
         };
@@ -1834,6 +1835,7 @@ export function summarize(books) {
     const pages = counts(leaves);
     return {
         pages,
+        narrowInputPages: leaves.filter((l) => l.narrowInput).length,
         greyTextPages: leaves.filter((l) => l.greyText).length,
         settings: leaves.some((l) => l.settings)
             ? Object.fromEntries(
@@ -2032,7 +2034,7 @@ async function reportQuality(args, orderOnly = false) {
             result.details = books.map(({ name, seed, leaves, conversionMs, firstSeconds, order, detectMs }) => ({
                 name,
                 seed,
-                leaves: leaves.map(({ status, faults, mode }) => ({ status, faults, mode })),
+                leaves: leaves.map(({ status, faults, mode, narrowInput }) => ({ status, faults, mode, narrowInput })),
                 firstSeconds,
                 order,
                 detectMs,

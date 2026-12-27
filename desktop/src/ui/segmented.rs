@@ -197,15 +197,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         let palette = crate::ui::contrast::palette(dark);
         let field_border: Hsla = rgba(palette.field_border).into();
         let group_disabled = self.disabled;
-        let selected_ix = self
-            .options
-            .iter()
-            .position(|o| o.value == self.selected)
-            .unwrap_or(0);
+        let selected_ix = self.options.iter().position(|o| o.value == self.selected);
 
         let handles: Vec<FocusHandle> = (0..self.options.len())
             .map(|ix| {
-                let is_tab_stop = !group_disabled && ix == selected_ix;
+                let is_tab_stop = !group_disabled && ix == selected_ix.unwrap_or(0);
                 let handle = self
                     .focus_handles
                     .as_ref()
@@ -393,7 +389,9 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     if let Some(next_ix) = target {
                         cx.stop_propagation();
                         window.focus(&nav_handles[next_ix], cx);
-                        if let Some(handler) = &on_key_change {
+                        if Some(next_ix) != selected_ix
+                            && let Some(handler) = &on_key_change
+                        {
                             handler(nav_options[next_ix].value.clone(), window, cx);
                         }
                     }
@@ -616,6 +614,10 @@ mod tests {
         cx.simulate_click(point(px(430.), px(28.)), Modifiers::default());
         cx.run_until_parked();
         assert_eq!(view.read_with(&cx, |h, _| h.selected), "large");
+        assert_eq!(changes.get(), 1);
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("space enter");
         assert_eq!(changes.get(), 1);
 
         // Equal-width mode also renders and switches cleanly.
