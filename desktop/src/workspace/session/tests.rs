@@ -1523,6 +1523,98 @@ fn write_queued(writes: &mpsc::Receiver<Job>, checkpoints: &Checkpoints) {
     }
 }
 
+#[gpui::test]
+fn closing_during_a_checkpoint_keeps_the_other_window_editable(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing as hooks;
+    use std::time::Duration;
+
+    let root = crate::store::testing::scratch("close-during-write");
+    let ledger = Ledger::new(Checkpoints::new(Store::open(&root).unwrap()));
+    let (sender, writes) = mpsc::channel();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            ledger: ledger.clone(),
+        });
+        let (mut seed, _) = noted_tab(&root.join("closing.pdf"), "", false, cx);
+        seed.tab.note = None;
+        window::open(options.clone(), vec![seed], None, cx);
+        options
+    });
+    cx.run_until_parked();
+    let closing = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(write_checkpoints);
+    let first = writes.try_recv().unwrap();
+    let Job::Write { window, stored, .. } = &first else {
+        panic!("expected a checkpoint")
+    };
+    let stale = (window.clone(), stored.clone());
+    let book = root.join("remaining.pdf");
+    cx.update(|cx| {
+        let (seed, _) = noted_tab(&book, "Typ", false, cx);
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let other = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .find(|w| w.window_id() != closing.window_id())
+            .unwrap()
+    });
+    cx.update(write_checkpoints);
+
+    let (entered, held) = mpsc::channel();
+    let (release, input) = mpsc::sync_channel(0);
+    let writer = std::thread::spawn(move || {
+        hooks::on("manifest-temp-written", move || {
+            entered.send(()).unwrap();
+            // Break the deadlock on a regression so the input assertion can fail.
+            let _ = input.recv_timeout(Duration::from_secs(5));
+            Ok(())
+        });
+        ledger.perform(first);
+        hooks::clear();
+        ledger
+    });
+    held.recv_timeout(Duration::from_secs(30)).unwrap();
+    closing
+        .update(cx, |workspace, window, cx| {
+            workspace.finish_close(cx);
+            window.remove_window();
+        })
+        .unwrap();
+    cx.simulate_keystrokes(other.window(), "e");
+    cx.read(|cx| {
+        let viewer = other.read(cx).unwrap().agent_tabs().1[0].3;
+        assert_eq!(viewer.read(cx).note_draft(cx).unwrap().text, "Type");
+    });
+    release
+        .send(())
+        .expect("input must arrive before the held write finishes");
+    let ledger = writer.join().unwrap();
+
+    let (failed, failure) = mpsc::channel();
+    hooks::on("workspace-remove", move || {
+        hooks::on("workspace-remove", || Ok(()));
+        failed.send(()).unwrap();
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    });
+    cx.read(|cx| checkpoint(&stale.0, *stale.1, None, None, cx));
+    let drained = cx.update(|cx| checkpoints_written(cx));
+    for job in writes.try_iter() {
+        ledger.perform(job);
+    }
+    hooks::clear();
+    failure.try_recv().expect("the first removal failed");
+    assert!(futures::executor::block_on(drained).unwrap());
+    let restarted = Checkpoints::new(Store::open(&root).unwrap());
+    let mut found = restarted.read_all().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found.pop().unwrap().1.unwrap().unwrap().sources(), [book]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A write that failed is not on disk, however often a quit asks, until it was written again.
 #[gpui::test]
 fn a_failed_checkpoint_stays_unwritten_until_it_is_written_again(cx: &mut gpui::TestAppContext) {
