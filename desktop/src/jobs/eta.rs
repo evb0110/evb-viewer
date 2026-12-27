@@ -20,6 +20,7 @@ pub struct Estimate {
     started: Option<(Instant, u32)>,
     /// Pages finished by a moment: the last `RECENT_PAGES`, oldest first.
     recent: VecDeque<(Instant, u32)>,
+    activity: Option<Instant>,
     shown: Option<f64>,
     higher: Option<(Instant, u32)>,
 }
@@ -42,6 +43,7 @@ impl Estimate {
             };
             return;
         }
+        self.activity = Some(now);
         if last == Some(done) {
             return;
         }
@@ -98,6 +100,9 @@ impl Estimate {
         if let Some((started, _)) = &mut self.started {
             *started += pause;
         }
+        if let Some(active) = &mut self.activity {
+            *active += pause;
+        }
         if let Some((since, _)) = &mut self.higher {
             *since += pause;
         }
@@ -121,10 +126,16 @@ impl Estimate {
         let (from, before) = *self.recent.front()?;
         let page = last.duration_since(from).as_secs_f64() / f64::from(done - before);
         let stall = (3. * page).max(10.);
-        Some(if idle >= stall * 3. {
+        let quiet = now
+            .saturating_duration_since(self.activity.unwrap_or(last))
+            .as_secs_f64();
+        Some(if quiet >= stall * 3. {
             0
+        } else if quiet >= stall {
+            rounded(shown + quiet)
         } else if idle >= stall {
-            rounded(shown + idle)
+            // Frames keep arriving, but the number of whole files no longer predicts the time.
+            return None;
         } else {
             rounded(shown - idle)
         })
@@ -289,6 +300,22 @@ mod tests {
         assert!(times.windows(2).filter(|pair| pair[1] > pair[0]).count() <= 1);
         assert!(times.last().unwrap().abs_diff(40) < 8);
         assert!(estimate.left_at(now + Duration::from_secs(12)) > estimate.left_at(now));
+        assert_eq!(estimate.left_at(now + Duration::from_secs(31)), Some(0));
+    }
+
+    #[test]
+    fn tiff_frames_show_activity_without_completing_an_input() {
+        let mut now = Instant::now();
+        let mut estimate = Estimate::default();
+        estimate.observe_at(0, 50, now);
+        run(&mut estimate, &mut now, 1, 10, 50, 1.);
+        for frame in 1..=60 {
+            now += Duration::from_secs(1);
+            estimate.observe_at(10, 50, now);
+            if frame >= 10 {
+                assert_eq!(estimate.left_at(now), None);
+            }
+        }
         assert_eq!(estimate.left_at(now + Duration::from_secs(31)), Some(0));
     }
 

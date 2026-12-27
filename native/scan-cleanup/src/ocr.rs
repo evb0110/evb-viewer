@@ -236,22 +236,28 @@ pub fn classify_ocr_paper(
 ) -> Result<(Vec<u8>, bool), NativeError> {
     let raw = RgbImage::from_vec(width, height, pixels)
         .ok_or_else(|| invalid("Invalid OCR RGB dimensions"))?;
-    let scale = (1600.0 / width.max(height) as f64).min(1.);
-    let reduced = (scale < 1.).then(|| {
-        raw.resample_to_dimensions(
-            ((width as f64 * scale).round() as usize).max(1),
-            ((height as f64 * scale).round() as usize).max(1),
-        )
-    });
-    let rgb = reduced.as_ref().unwrap_or(&raw);
     let gray = InMemoryRgbSource {
-        width: rgb.width(),
-        height: rgb.height(),
-        rgb: rgb.data(),
+        width,
+        height,
+        rgb: raw.data(),
     }
     .to_gray()?;
-    let blank = crate::mode_select::is_blank_scan_candidate(&gray, Some(rgb));
+    let blank = width >= 8
+        && height >= 8
+        && crate::mode_select::is_blank_scan_candidate(&gray, Some(&raw))
+        && !crate::coherent_edges::has_unexplained_source_mark(&gray);
     Ok((raw.into_data(), blank))
+}
+
+#[test]
+fn a_faint_folio_in_the_margin_is_not_empty_paper() {
+    let (mut rgb, empty) = classify_ocr_paper(3200, 400, vec![255; 3200 * 400 * 3]).unwrap();
+    assert!(empty);
+    for y in 10..15 {
+        let start = (y * 3200 + 1580) * 3;
+        rgb[start..start + 6].fill(235);
+    }
+    assert!(!classify_ocr_paper(3200, 400, rgb).unwrap().1);
 }
 
 /// Preprocesses one rendered RGB page raster directly in memory.

@@ -1488,10 +1488,7 @@ export default {
         complete: 'OCR concluído. O PDF agora é pesquisável.',
         partialComplete: 'OCR concluído com avisos',
         existingTextKept: 'Páginas que mantiveram o texto existente: {count}',
-        emptyPages: plural({
-            one: '{count} página vazia',
-            other: '{count} páginas vazias',
-        }),
+        emptyPages: 'Páginas vazias: {pages}',
         noTextPagesOne: 'Nenhum texto encontrado na página {page}.',
         noTextPagesMany: 'Nenhum texto encontrado em {count} páginas: {pages}.',
         noTextPagesMore: 'Nenhum texto encontrado em {count} páginas: {pages} e mais {more}.',

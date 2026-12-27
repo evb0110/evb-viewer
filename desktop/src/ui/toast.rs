@@ -180,6 +180,7 @@ pub struct ToastItem {
     /// Optional monotonic revision so a new outcome of the same job with identical
     /// wording always shows as a fresh toast.
     pub revision: Option<u64>,
+    pub countdown: bool,
     pub spinning: bool,
     pub progress_percent: Option<u8>,
     pub show_status_icon: bool,
@@ -212,6 +213,7 @@ impl ToastItem {
             visible: true,
             wait_for_active_window: false,
             revision: None,
+            countdown: false,
             spinning: false,
             progress_percent: None,
             show_status_icon: true,
@@ -361,6 +363,7 @@ impl ToastItem {
         self.dismissible.hash(&mut hasher);
         self.wait_for_active_window.hash(&mut hasher);
         self.revision.hash(&mut hasher);
+        self.countdown.hash(&mut hasher);
         self.spinning.hash(&mut hasher);
         self.progress_percent.hash(&mut hasher);
         self.show_status_icon.hash(&mut hasher);
@@ -1487,6 +1490,7 @@ impl Render for ToastHost {
                     .bg(popover_bg)
                     .text_color(popover_fg)
                     .shadow(shadows.clone())
+                    .children(item.countdown.then_some(super::motion::Countdown))
                     .children((item.spinning || item.show_status_icon).then(|| {
                         div()
                             .flex_none()

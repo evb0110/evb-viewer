@@ -1488,10 +1488,7 @@ export default {
         complete: 'OCR voltooid. De PDF is nu doorzoekbaar.',
         partialComplete: 'OCR voltooid met waarschuwingen',
         existingTextKept: 'Pagina’s die hun bestaande tekst hebben behouden: {count}',
-        emptyPages: plural({
-            one: '{count} lege pagina',
-            other: '{count} lege pagina’s',
-        }),
+        emptyPages: 'Lege pagina’s: {pages}',
         noTextPagesOne: 'Geen tekst gevonden op pagina {page}.',
         noTextPagesMany: 'Geen tekst gevonden op {count} pagina’s: {pages}.',
         noTextPagesMore: 'Geen tekst gevonden op {count} pagina’s: {pages} en {more} meer.',

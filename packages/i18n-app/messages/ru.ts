@@ -867,12 +867,7 @@ export default {
         complete: 'Распознавание завершено. Теперь по PDF можно искать.',
         partialComplete: 'OCR завершён с предупреждениями',
         existingTextKept: 'Страниц, сохранивших прежний текст: {count}',
-        emptyPages: plural({
-            one: '{count} пустая страница',
-            few: '{count} пустые страницы',
-            many: '{count} пустых страниц',
-            other: '{count} пустые страницы',
-        }),
+        emptyPages: 'Пустые страницы: {pages}',
         noTextPagesOne: 'На странице {page} текст не найден.',
         noTextPagesMany: 'Текст не найден на {count} стр.: {pages}.',
         noTextPagesMore: 'Текст не найден на {count} стр.: {pages} и ещё {more}.',

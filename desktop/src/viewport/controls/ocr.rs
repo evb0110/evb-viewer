@@ -1268,6 +1268,7 @@ impl Viewer {
                                     caption.child(
                                         div()
                                             .id("ocr-time-left")
+                                            .child(crate::ui::motion::Countdown)
                                             .debug_selector(|| "ocr-time-left".into())
                                             .child(format!("\u{a0}· {time}")),
                                     )
@@ -1341,10 +1342,7 @@ impl Viewer {
             ) => {
                 show_document_subtitle = true;
                 let (headline, warn, mut lines) = session::outcome(outcome, &strings);
-                let empty = outcome.empty_pages().len();
-                if empty > 0 {
-                    lines.push(strings.count("ocr.emptyPages", empty));
-                }
+                lines.extend(outcome.empty_detail(&strings));
                 let voice = match (ocr.announce_result, warn) {
                     (false, _) => Voice::Quiet,
                     (true, false) => Voice::Status,
@@ -2171,6 +2169,9 @@ impl Viewer {
                     .lifetime(ToastLifetime::Persistent)
                     .dismissible(false)
                     .action(details);
+                toast.countdown =
+                    matches!(session.status, Status::Running(Phase::Processing { .. }))
+                        && session.estimate.left().is_some();
                 toast.spinning = true;
                 if matches!(session.status, Status::Running(_)) && !session.stopping {
                     let document = document.downgrade();

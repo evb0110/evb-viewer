@@ -1495,10 +1495,7 @@ export default {
         complete: 'OCR abgeschlossen. Das PDF ist jetzt durchsuchbar.',
         partialComplete: 'OCR mit Warnungen abgeschlossen',
         existingTextKept: 'Seiten, die ihren vorhandenen Text behalten haben: {count}',
-        emptyPages: plural({
-            one: '{count} leere Seite',
-            other: '{count} leere Seiten',
-        }),
+        emptyPages: 'Leere Seiten: {pages}',
         noTextPagesOne: 'Auf Seite {page} wurde kein Text gefunden.',
         noTextPagesMany: 'Auf {count} Seiten wurde kein Text gefunden: {pages}.',
         noTextPagesMore: 'Auf {count} Seiten wurde kein Text gefunden: {pages} und {more} weitere.',

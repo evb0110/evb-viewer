@@ -1485,10 +1485,7 @@ export default {
         complete: 'OCR completado. Ahora se puede buscar en el PDF.',
         partialComplete: 'OCR completado con advertencias',
         existingTextKept: 'Páginas que conservaron su texto existente: {count}',
-        emptyPages: plural({
-            one: '{count} página vacía',
-            other: '{count} páginas vacías',
-        }),
+        emptyPages: 'Páginas vacías: {pages}',
         noTextPagesOne: 'No se encontró texto en la página {page}.',
         noTextPagesMany: 'No se encontró texto en {count} páginas: {pages}.',
         noTextPagesMore: 'No se encontró texto en {count} páginas: {pages} y {more} más.',
