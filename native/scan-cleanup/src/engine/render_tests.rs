@@ -11,6 +11,59 @@ mod tests {
     use std::{io::Cursor, sync::atomic::AtomicBool};
 
     #[test]
+    fn measured_paper_preserves_a_printed_grey_footer_at_the_edge() {
+        let mut scan = rotated_text_page(0.);
+        for y in 274..280 {
+            for x in 0..360 {
+                scan.set(x, y, 136);
+            }
+        }
+        for crop_content in [false, true] {
+            let options = CleanupOptions {
+                dpi: 150.,
+                crop_content,
+                // Explicitly retain the footer while trimming the blank top.
+                manual_content_boxes: crate::ManualContentBoxes {
+                    full: crop_content.then_some(crate::NormalizedRect {
+                        x: 0.,
+                        y: 0.1,
+                        width: 1.,
+                        height: 0.9,
+                        rotation: OrthogonalRotation::None,
+                    }),
+                    ..Default::default()
+                },
+                match_page_size: false,
+                manual_skew_degrees: Some(0.),
+                layout: crate::LayoutMode::Single,
+                margins_mm: None,
+                margins_pixels: Some([0.; 4]),
+                output_mode: OutputMode::Grayscale,
+                ..Default::default()
+            };
+            let output = clean_page(&scan, &options, 0).unwrap().outputs.remove(0);
+            let image = output.image.to_gray();
+            for x in [10., 180., 350.] {
+                let p = output
+                    .metadata
+                    .forward_transform
+                    .unwrap()
+                    .apply(Point::new(x, 277.));
+                assert!(
+                    p.x >= 0.
+                        && p.y >= 0.
+                        && p.x < image.width() as f64
+                        && p.y < image.height() as f64
+                        && image.get(p.x as usize, p.y as usize) < 200,
+                    "crop={crop_content}, {p:?}, {}x{}",
+                    image.width(),
+                    image.height()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn measured_paper_keeps_a_digit_and_rule_touching_a_horizontal_bar_without_crop() {
         let options = CleanupOptions {
             dpi: 150.,
@@ -45,7 +98,6 @@ mod tests {
             assert_eq!((image.width(), image.height()), (360 * scale, 280 * scale));
             let pixel =
                 |x: usize, y: usize| image.get(x * scale + scale / 2, y * scale + scale / 2);
-            assert!(pixel(150, row(3)) > 200);
             for i in 9..23 {
                 assert!(pixel(90, row(i)) < 128, "digit {bottom} {i}");
                 assert!(pixel(210, row(i)) < 128, "rule {bottom} {i}");
@@ -78,15 +130,14 @@ mod tests {
                 }
             }
         }
-        for side in 0..4 {
+        for right in [false, true] {
             let mut scan = page.clone();
             for i in 0..9 {
-                for j in 0..if side < 2 { 960 } else { 720 } {
-                    let (x, y) = [(i, j), (719 - i, j), (j, i), (j, 959 - i)][side];
-                    scan.set(x, y, 136);
+                for y in 0..960 {
+                    scan.set(if right { 719 - i } else { i }, y, 136);
                 }
             }
-            assert!(intact(&scan), "side {side}");
+            assert!(intact(&scan), "right={right}");
         }
         for y in (115..840).step_by(32) {
             for i in 0..11 {

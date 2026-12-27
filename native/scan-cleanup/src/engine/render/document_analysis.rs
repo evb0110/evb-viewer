@@ -2434,40 +2434,12 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 let leaf_manual = page_manual_protected
                     .as_ref()
                     .map(|mask| domain_plane(mask, crop, crop_binary));
-                let mut verdict = detect_acquisition_edge_bars(
+                let verdict = detect_acquisition_edge_bars(
                     &leaf_rotated,
                     effective_dpi,
                     allowed_acquisition_sides(half),
                     leaf_manual.as_deref(),
                 );
-                // A flat grey scanner strip can have too little tonal variation
-                // for the shaded-bed detector. Own only its full-width rows,
-                // never a connected digit or rule continuing onto the paper.
-                let (w, h) = (leaf_rotated.width(), leaf_rotated.height());
-                if half == PageHalf::Full && leaf_manual.is_none() && w >= 32 && h >= 120 {
-                    for bottom in [false, true] {
-                        let row = |i| if bottom { h - 1 - i } else { i };
-                        let grey = leaf_rotated.get(0, row(0));
-                        if !(90..225).contains(&grey) {
-                            continue;
-                        }
-                        let depth = (0..=h / 40)
-                            .take_while(|&i| leaf_rotated.row(row(i)).iter().all(|&v| v == grey))
-                            .count();
-                        if (3..=h / 40).contains(&depth)
-                            && leaf_rotated
-                                .row(row(depth))
-                                .iter()
-                                .filter(|&&v| v < 225)
-                                .count()
-                                <= w / 50
-                        {
-                            for i in 0..depth {
-                                verdict.mask.set_row_range(row(i), 0, w - 1);
-                            }
-                        }
-                    }
-                }
                 (!verdict.is_empty()).then(|| Arc::new(verdict.mask))
             };
             let leaf_masks: Vec<Option<Arc<BinaryImage>>> =
