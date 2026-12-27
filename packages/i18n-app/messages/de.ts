@@ -39,20 +39,36 @@ export default {
             changedOn: '„{name}“ ist ein',
             changedOff: '„{name}“ ist aus',
             tabs: {
-                document: 'Dokument',
+                document: 'Alle Seiten',
                 page: 'Seite {page}',
                 pages: '{count} Seiten',
             },
             scope: {
                 pageCustomized: 'Diese Seite hat eigene Einstellungen',
             },
-            applyThisPageTo: 'Einstellungen dieser Seite kopieren nach…',
+            applyThisPageTo: 'Diese Einstellungen verwenden für',
             rotation: 'Drehung',
             rotationDegrees: '{value}°',
             mixed: '— Gemischt',
             override: 'Überschreibung',
             resetToDocument: 'Auf Dokumenteinstellung zurücksetzen',
             manualSplit: 'Trennlinie',
+            divider: 'Trennlinie',
+            movedByHand: 'Von Hand verschoben',
+            findAutomatically: 'Automatisch finden',
+            changedHere: 'Hier geändert: {changes}',
+            changedFields: {
+                output: 'Ausgabe',
+                layout: 'Layout',
+                rotation: 'Drehung',
+                margins: 'Ränder',
+                divider: 'Trennlinie',
+                crop: 'Zuschnitt',
+                zones: 'Bereiche',
+                deskew: 'Winkel',
+                placement: 'Platzierung',
+                excluded: 'ausgeschlossen',
+            },
             contentBox: 'Inhaltsrahmen',
             automatic: 'Automatisch',
             manual: 'Manuell',
@@ -72,7 +88,7 @@ export default {
             applyScopes: {
                 menuLabel: 'Kopieren nach',
                 allPages: 'Alle Seiten',
-                fromHere: 'Ab dieser Seite',
+                fromHere: 'Seiten ab hier',
                 selectedPages: 'Ausgewählte Seiten',
                 everyOther: 'Jede zweite Seite',
             },
@@ -249,6 +265,11 @@ export default {
             },
             outputModeFollowDocument: 'Dokumenteinstellung übernehmen',
             outputModeFollowDocumentWithMode: 'Dokumenteinstellung übernehmen · {mode}',
+            changed: 'Geändert',
+            sameAsAllPages: 'Wie alle Seiten',
+            outputChosenForPage: 'Für diese Seite wurde „{mode}“ gewählt.',
+            outputAllPagesUse: 'Alle Seiten verwenden „{mode}“.',
+            outputForThisPage: '„{mode}“ für diese Seite',
             processed: 'Verarbeitet',
             processing: 'Seite {page} wird verarbeitet',
             sourceLoading: 'Quellseiten werden geladen…',
@@ -422,6 +443,7 @@ export default {
         imageOnly: 'Seiten werden als Bilder neu aufgebaut.',
         details: 'Details',
         cleanUp: 'Bereinigen',
+        stop: 'Stoppen',
         cleanUpPage: 'Seite {page} bereinigen',
         cleanUpPages: '{count} Seiten bereinigen',
         cleanUpAll: plural({
@@ -434,7 +456,7 @@ export default {
         }),
         start: {
             copy: 'Erstellt eine bereinigte Kopie. Ihr Original bleibt unverändert.',
-            checking: 'Seiten werden geprüft: {done} von {total}. Sie können jetzt starten.',
+            checking: 'Seiten werden geprüft: {done} von {total}',
             step: 'Seiten werden geprüft',
             ready: 'Bereit. Starten Sie die Bereinigung oder passen Sie erst eine Seite an.',
             worthALook: plural({
@@ -442,8 +464,7 @@ export default {
                 other: '{count} Seiten sind einen Blick wert',
             }),
         },
-        estimateExact: 'Quellseiten: {input} → Ausgabeseiten: {output}',
-        estimateAbout: 'Quellseiten: {input} → Ausgabeseiten: ca. {output}',
+        estimateExact: '{input} Scans werden zu {output} Seiten',
         detectAll: {
             action: 'Alle Seiten prüfen',
             cancelDetection: 'Seitenprüfung stoppen – bereits geprüfte Seiten behalten ihr Ergebnis',
@@ -1470,6 +1491,10 @@ export default {
         complete: 'OCR abgeschlossen. Das PDF ist jetzt durchsuchbar.',
         partialComplete: 'OCR mit Warnungen abgeschlossen',
         existingTextKept: 'Seiten, die ihren vorhandenen Text behalten haben: {count}',
+        noTextPagesOne: 'Auf Seite {page} wurde kein Text gefunden.',
+        noTextPagesMany: 'Auf {count} Seiten wurde kein Text gefunden: {pages}.',
+        noTextPagesMore: 'Auf {count} Seiten wurde kein Text gefunden: {pages} und {more} weitere.',
+        noTextPagesCount: 'Seiten ohne erkannten Text: {count}',
         noPagesToProcess: 'Für keine Seite war OCR erforderlich',
         exportDocx: 'Word-Dokument exportieren',
         start: 'OCR starten',
@@ -2361,6 +2386,7 @@ export default {
         saveOriginal: 'In {name} speichern',
         saveChanges: 'Änderungen speichern',
         savingChanges: 'Änderungen werden gespeichert',
+        checkingOriginalFile: 'Originaldatei wird geprüft…',
         fileSizeUnknown: 'Größe: -',
         fileSizeValue: 'Größe: {size}',
         zoomValue: 'Zoom: {zoom} %',
@@ -2874,6 +2900,8 @@ export default {
                 'Eine frühere Fassung dieses PDFs wurde daneben als {path} aufbewahrt. Ist dieses PDF richtig, können Sie {path} löschen. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
             unclearVersionKept:
                 'Eine frühere Fassung dieses PDFs oder eines PDFs, dessen Name sich nur in der Groß- und Kleinschreibung unterscheidet, wurde als {path} aufbewahrt. Vergleichen Sie die Dateien, bevor Sie {path} löschen. Dieser Hinweis erscheint bei jedem Öffnen eines der beiden PDFs erneut, bis Sie ihn schließen.',
+            unverifiedVersionKept:
+                'Unter {path} befindet sich eine Datei an der Stelle, an der eine frühere Fassung dieses PDFs aufbewahrt werden sollte, aber EVB Viewer konnte nicht prüfen, ob es diese Fassung ist. Vergleichen Sie die beiden Dateien, bevor Sie etwas unternehmen. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
             browserStorageTitle: 'Browserspeicher ist nicht verfügbar',
             browserStorageDescription: '„{name}“ ist im Arbeitsspeicher geöffnet, erscheint nach dem Neuladen aber nicht wieder.',
             xfaFormUnsupportedTitle: 'XFA-Formular nicht unterstützt',
@@ -2926,9 +2954,13 @@ export default {
             fileReadOnly:
                 'Dieses PDF ist schreibgeschützt oder gesperrt, daher konnte EVB Viewer es nicht speichern. Heben Sie den Schreibschutz oder die Sperre der Datei auf und speichern Sie erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen als neue Datei zu speichern.',
             takesLong:
-                'Das Speichern von {fileName} dauert lange. Das Laufwerk antwortet vielleicht nicht. Bis dahin kann dieser Tab nicht speichern, auch nicht unter einem anderen Namen. Beenden Sie die App und starten Sie sie neu, um weiterzuarbeiten: Ihre Änderungen sind auf diesem Computer gesichert und kommen zurück.',
+                'Das Speichern von {fileName} dauert länger als erwartet. Ihre Änderungen sind auf diesem Computer noch nicht gesichert, und die App versucht es weiter.',
+            takesLongKept:
+                'Das Speichern von {fileName} dauert länger als erwartet. Bis dahin kann dieser Tab nicht speichern, auch nicht unter einem anderen Namen. Ihre Änderungen sind auf diesem Computer gesichert; Sie können die App beenden und neu starten, dann kommen sie zurück.',
             driveSilent:
                 'Das Laufwerk dieser Datei antwortet nicht, daher wurde nichts geschrieben. Ihre Änderungen sind noch geöffnet. Versuchen Sie es erneut, wenn es antwortet, oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
+            choiceTimedOut:
+                'Die Prüfung wurde nicht rechtzeitig abgeschlossen, daher wurde nichts geschrieben. Ihre Änderungen sind noch geöffnet. Versuchen Sie es erneut oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             fileBusy:
                 'Die Datei wird gerade von einem anderen Programm verwendet, daher konnte sie nicht geschrieben werden. Schließen Sie das Programm und versuchen Sie es erneut, oder wählen Sie „Speichern unter“, um Ihre Änderungen an einem anderen Ort zu speichern.',
             diskFull:
@@ -3459,6 +3491,7 @@ export default {
         completeTitle: 'Ihre Arbeit aus EVB Viewer Next ist jetzt in EVB Viewer.',
         completeDescription: 'Sie können EVB Viewer Next löschen.',
         checkPersonalFiles: 'Prüfen Sie vor dem Löschen, ob die App eigene Dateien von Ihnen enthält.',
+        chooseDefaultBeforeRemoving: 'Wählen Sie vor dem Entfernen EVB Viewer für PDF-Dateien unter Einstellungen > Allgemein.',
         checkFolder:
             'Der Ordner {path} enthält Einträge, die nicht zur App gehören. Verschieben Sie Ihre Dateien vor der Deinstallation von EVB Viewer Next in einen anderen Ordner.',
         unreadable:

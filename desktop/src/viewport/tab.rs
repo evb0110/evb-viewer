@@ -1109,6 +1109,70 @@ impl Viewer {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn edit_draft_for_test(
+        &mut self,
+        note: NoteDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_draft(note, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_stroke_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(bounds) = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.text.placement(1))
+            .map(|placed| placed.bounds)
+        else {
+            return false;
+        };
+        let at = bounds.origin + gpui::point(px(40.), px(50.));
+        self.arm(super::editor::Tool::Draw, cx);
+        self.stroke_from(at) && self.stroke_to(at + gpui::point(px(25.), px(30.)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_active_stroke_for_test(&self) -> bool {
+        self.editor.stroke.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn end_stroke_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        self.stroke_end(cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_search_field_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::field::Field> {
+        self.focus_search(window, cx);
+        self.tab
+            .sidebar
+            .as_ref()
+            .and_then(|s| s.query.clone())
+            .expect("search query field")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_dropping_slot_for_test(&self) -> Option<u32> {
+        self.rail.dropping_slot()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rail_thumb_drag_for_test(&mut self, grab: Option<f64>) {
+        self.rail.set_thumb_drag_for_test(grab);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_thumb_drag_for_test(&self) -> Option<f64> {
+        self.rail.thumb_drag_for_test()
+    }
+
     pub fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
         self.editor.note_draft(cx)
     }
@@ -6457,6 +6521,165 @@ pub(super) mod tests {
         let new_revision = engine::file_revision(&path).unwrap();
         final_edits.save(None, &new_revision, &[PAGE]).unwrap();
         assert_eq!(render(&path), expected);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn seal_during_handover_ends_drag_refuses_stroke_and_typing_with_notice_and_reopens(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::editor::Tool;
+        use crate::application::update::{StateSummary, test_support};
+
+        let (dir, view, cx) = editable_tab("seal-handover-ui", cx);
+        cx.update(|_, cx| {
+            test_support::install_mock(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+        });
+        let bounds = page_bounds(&view, cx).unwrap();
+        let at = bounds.origin + gpui::point(px(40.), px(50.));
+
+        // 1. An ink drag in progress holds restart admission (`is_changing` -> `Busy`).
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.arm(Tool::Draw, cx);
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(25.), px(30.)));
+                assert!(viewer.editor.stroke.is_some());
+                assert!(viewer.is_changing());
+                assert_eq!(
+                    viewer.restart_state(cx),
+                    crate::viewport::RestartState::Busy
+                );
+                viewer.cancel_annotation();
+            });
+            test_support::set_state(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+        });
+
+        // 2. A refused stroke during Rechecking does NOT stay visible and shows the restarting notice.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(30.), px(45.)));
+                viewer.stroke_end(cx);
+            });
+        });
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.editor.stroke.is_none());
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .live()
+                    .count(),
+                0,
+                "refused stroke must not stay visible in the view"
+            );
+            assert_eq!(
+                viewer
+                    .shared()
+                    .unwrap()
+                    .read(cx)
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .live()
+                    .count(),
+                0,
+                "refused stroke must not be admitted to SharedDocument"
+            );
+        });
+
+        // 3. Reopening on cancel/failure allows opening a note;
+        // sealing again locks typing so refused letters do not appear; reopening unlocks typing & ink.
+        cx.update(|window, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            view.update(cx, |viewer, cx| {
+                viewer.dismiss_update_restart_prompt(window, cx);
+                assert!(viewer.editor.feedback_state().is_none());
+                viewer.arm(Tool::Note, cx);
+                assert!(viewer.note_pointer(at, false, window, cx));
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("before");
+        cx.update(|_, cx| {
+            test_support::set_state(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" blocked");
+        cx.read(|cx| {
+            let text = view.read(cx).editor.note_draft(cx).unwrap().text;
+            assert_eq!(text, "before", "typed text while sealed must not appear");
+        });
+
+        // Reopen again: typing and drawing work normally.
+        cx.update(|window, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            view.update(cx, |viewer, cx| {
+                viewer.dismiss_update_restart_prompt(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" after");
+        cx.read(|cx| {
+            let text = view.read(cx).editor.note_draft(cx).unwrap().text;
+            assert_eq!(text, "before after", "typing must work again after reopen");
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.cancel_note(window, cx);
+                viewer.arm(Tool::Draw, cx);
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(30.), px(45.)));
+                viewer.stroke_end(cx);
+            });
+        });
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .live()
+                    .count(),
+                1,
+                "drawing must succeed and stay visible after reopen"
+            );
+        });
         let _ = fs::remove_dir_all(dir);
     }
 }

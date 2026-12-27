@@ -34,7 +34,11 @@ import {
     writeBytesToHandle,
 } from '@app/platform/browser-api/browserFilePickerAdapter';
 import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
-import { getPdfLosslessOptimizationSkipReason, PDF_LOSSLESS_OPTIMIZE_MIN_BYTES } from '@pdf-core/pdfConformanceHelpers';
+import {
+    getPdfLosslessOptimizationSkipReason,
+    hasOnlyStandardPdfTrailerKeys,
+    PDF_LOSSLESS_OPTIMIZE_MIN_BYTES,
+} from '@pdf-core/pdfConformanceHelpers';
 import { runBrowserEngine } from '@app/platform/browser-api/runBrowserEngine';
 import { runBrowserFingerprint } from '@app/platform/browser-api/browserPdfOperation';
 import { repairBrowserPdfBytes } from '@app/platform/browser-api/browserWorkingCopyService';
@@ -350,6 +354,10 @@ export async function finishBrowserPdfCandidate(input: Blob, options: { fileName
     const { signal } = options;
     try {
         signal?.throwIfAborted();
+        if (!(await hasOnlyStandardPdfTrailerKeys(input))) {
+            return null;
+        }
+        signal?.throwIfAborted();
         const { output } = await runBrowserEngine({ kind: 'pdf-structure', options: { kind: 'lossless-rewrite' } }, [input], { signal });
         signal?.throwIfAborted();
         if (!output?.size || output.size >= input.size) {
@@ -370,7 +378,10 @@ export async function finishBrowserPdfCandidate(input: Blob, options: { fileName
 /** Ordinary Save As skips optional optimization unless strict analysis proves the PDF eligible. */
 async function isEligibleForSaveAsOptimization(source: Uint8Array | Blob, signal?: AbortSignal) {
     try {
-        return getPdfLosslessOptimizationSkipReason(await analyzeBrowserPdfConformanceData(source, signal ? { signal } : {})) === null;
+        if (getPdfLosslessOptimizationSkipReason(await analyzeBrowserPdfConformanceData(source, signal ? { signal } : {})) !== null) {
+            return false;
+        }
+        return await hasOnlyStandardPdfTrailerKeys(source);
     } catch (error) {
         if (isAbortError(error)) {
             throw error;
@@ -447,6 +458,7 @@ export async function savePdfAsFromWorkingCopy(
     await browserDocumentStore.assertDocumentRevisionCurrent(workingCopyPath, expected.token, revisionCheckOptions);
     const saveTarget = await browserDocumentStore.getSaveTarget(workingCopyPath);
     const previousSourceRef = publication?.sourceRef ?? (await browserDocumentStore.getSourceRef(workingCopyPath));
+    browserDocumentStore.primeDeferredBaseline(workingCopyPath);
     const saveResult =
         publication?.target ??
         (await pickSaveTarget({
@@ -498,13 +510,13 @@ export async function savePdfAsFromWorkingCopy(
     let input: Blob = staged ? staged.blob : (appendedContent ?? workingCopyRevision!.blob);
     let expectedSameHandleWitness =
         overwritesBackingHandle && saveResult.handle
-            ? (workingEntry?.doc?.state().baseline ?? (input instanceof File ? fileFact(input) : null))
+            ? ((await browserDocumentStore.ensureBaselineReady(workingCopyPath)) ?? (input instanceof File ? fileFact(input) : null))
             : null;
     if (overwritesBackingHandle && saveResult.handle) {
         input = await ensureReadableBlobForSameHandleOverwrite(input, saveResult.handle, expectedSameHandleWitness, previousSourceRef);
-        // Freshly opened handle-backed documents may record only size + mtime in their
-        // baseline; bind a streaming content-v2 witness from the captured input bytes so
-        // the pre-publish conflict check catches same-size/same-mtime external edits.
+        // Freshly opened handle-backed documents without a document directory baseline
+        // may record only size + mtime; bind a streaming content-v2 witness from the
+        // captured input bytes so the pre-publish conflict check catches same-size/same-mtime edits.
         if (expectedSameHandleWitness && !contentOf(expectedSameHandleWitness)) {
             expectedSameHandleWitness = `${expectedSameHandleWitness} ${await blobContentWitness(input)}`;
         }

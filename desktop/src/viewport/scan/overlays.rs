@@ -1392,6 +1392,14 @@ impl Viewer {
     /// Handles a left mouse press on the Original canvas. Returns `true` if the press engaged a
     /// zone, spread cutter, or content box overlay (so zoomed panning does not fight it).
     pub(super) fn scan_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        let handled = self.scan_press_inner(event, cx);
+        if handled {
+            self.scan_consume_auto_switch();
+        }
+        handled
+    }
+
+    fn scan_press_inner(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
         if self.scan_stage_held(cx)
@@ -1942,6 +1950,7 @@ impl Viewer {
         {
             return;
         }
+        self.scan_consume_auto_switch();
         self.scan.active_placement = Some(half);
         let Some((_, bounds)) = self
             .scan

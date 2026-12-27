@@ -189,6 +189,39 @@ struct Composition {
     marked: Range<usize>,
 }
 
+#[derive(Default)]
+struct ActiveCompositions(Vec<gpui::WeakEntity<Field>>);
+
+impl gpui::Global for ActiveCompositions {}
+
+/// Whether any composing [`Field`] still holds its window's logical focus.
+pub(crate) fn any_composing(cx: &mut App) -> bool {
+    let fields: Vec<_> = cx
+        .try_global::<ActiveCompositions>()
+        .map(|active| {
+            active
+                .0
+                .iter()
+                .filter_map(gpui::WeakEntity::upgrade)
+                .filter(|field| {
+                    let field = field.read(cx);
+                    field.composition.is_some() && !field.disabled
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    !fields.is_empty()
+        && cx.windows().into_iter().any(|window| {
+            window
+                .update(cx, |_, window, cx| {
+                    fields
+                        .iter()
+                        .any(|field| field.read(cx).focus_handle.is_focused(window))
+                })
+                .unwrap_or(false)
+        })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Probe,
@@ -2037,8 +2070,8 @@ impl Field {
 }
 
 impl EntityInputHandler for Field {
-    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.takes_input()
+    fn accepts_text_input(&self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.takes_input() && !crate::application::update::sealed(cx)
     }
 
     fn text_for_range(
@@ -2091,7 +2124,7 @@ impl EntityInputHandler for Field {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode == Mode::Pending || self.read_only {
+        if self.mode == Mode::Pending || self.read_only || crate::application::update::sealed(cx) {
             return;
         }
         if self.mode == Mode::Probe {
@@ -2110,7 +2143,11 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled || self.read_only || self.mode == Mode::Pending {
+        if self.disabled
+            || self.read_only
+            || self.mode == Mode::Pending
+            || crate::application::update::sealed(cx)
+        {
             return;
         }
         let range = range_utf16
@@ -2138,7 +2175,11 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled || self.read_only || self.mode == Mode::Pending {
+        if self.disabled
+            || self.read_only
+            || self.mode == Mode::Pending
+            || crate::application::update::sealed(cx)
+        {
             return;
         }
         let range = range_utf16
@@ -2163,6 +2204,10 @@ impl EntityInputHandler for Field {
                 before: self.snapshot(),
                 marked,
             });
+            let weak = cx.entity().downgrade();
+            let list = &mut cx.default_global::<ActiveCompositions>().0;
+            list.retain(|f| f.is_upgradable() && f.entity_id() != weak.entity_id());
+            list.push(weak);
         }
         self.typing = false;
         self.drag = DragMode::None;

@@ -31,7 +31,7 @@ pub(crate) fn legacy_note_marker_as_text(
     if !legacy_marker_on_page(document, dict, source, source_page_id)? {
         return Ok(());
     }
-    let pdf_rect = parse_rect(document.resolved(dict.get(b"Rect")?)?)?;
+    let pdf_rect = read_annotation_rect(document, dict)?;
     // The shared conversion reads the dates as direct strings, so resolve them
     // here, where the object they refer to can still be read.
     for key in [b"CreationDate".as_slice(), b"M"] {

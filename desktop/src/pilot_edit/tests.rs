@@ -2223,7 +2223,7 @@ fn a_save_without_a_private_copy_keeps_a_change_no_metadata_shows() {
             "{case}"
         );
         assert_eq!(
-            kept_original.map(|path| std::fs::read(path).unwrap()),
+            kept_original.map(|kept| std::fs::read(&kept.kept).unwrap()),
             foreign.then_some(changed),
             "{case}"
         );
@@ -2615,7 +2615,7 @@ fn a_save_after_a_crash_still_compares_the_bytes() {
             SaveResult::Saved {
                 kept_original: Some(kept),
                 ..
-            } => kept,
+            } => kept.kept,
             saved => panic!("{case}: {saved:?}"),
         };
         assert_eq!(std::fs::read(kept).unwrap(), other, "{case}");
@@ -2794,7 +2794,7 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
                 else {
                     panic!("{case}: {saved:?}");
                 };
-                assert_eq!(std::fs::read(kept).unwrap(), bytes, "{case}");
+                assert_eq!(std::fs::read(&kept.kept).unwrap(), bytes, "{case}");
                 continue;
             }
             assert!(matches!(saved, SaveResult::Conflict { .. }), "{case}");
@@ -5085,5 +5085,61 @@ fn deleting_note_with_locked_reply_refuses_whole_batch() {
     assert_eq!(
         edit.remove(&parent_id).unwrap_err().user_reason,
         Some(crate::engine::UserReason::LockedReply)
+    );
+}
+
+#[test]
+fn edits_differing_only_in_zero_width_space_or_bom_are_kept_and_imported_ones_stay_clean() {
+    let mut edit = PilotEdit::new("source.pdf".into(), None);
+    let mut imported = entity(
+        Kind::Note,
+        0,
+        None,
+        json!({
+            "contents": "legacy\u{200B}note\u{FEFF}\u{200B}",
+            "position": {"left": 0.2, "top": 0.3, "width": 0.04, "height": 0.04},
+            "color": "#f59e0b",
+            "open": false
+        }),
+    );
+    imported.identity.pdf_ref = Some("5 0 R".into());
+    imported.materialized = true;
+    let imported_id = imported.identity.id.clone();
+    edit.import(vec![imported], "rev-1").unwrap();
+    assert!(
+        !edit.dirty(),
+        "opening an existing file whose note ends with U+200B or contains U+FEFF must not mark it changed"
+    );
+
+    // Editing a note by only inserting U+200B or inner U+FEFF must not be dropped.
+    let mut sticky = NoteDraft::sticky(0, page(), [120., 60.], "#f59e0b").unwrap();
+    sticky.text = "ab".into();
+    let sticky_id = sticky.base.identity.id.clone();
+    edit.accept_sticky(sticky).unwrap();
+    for next in ["a\u{200B}b", "a\u{200B}b\u{200B}", "a\u{FEFF}b"] {
+        let mut draft = NoteDraft::editing(edit.get(&sticky_id).unwrap()).unwrap();
+        draft.text = next.into();
+        edit.accept_sticky(draft).unwrap();
+        assert_eq!(edit.get(&sticky_id).unwrap().fields["contents"], next);
+    }
+    assert!(edit.undo());
+    assert_eq!(
+        edit.get(&sticky_id).unwrap().fields["contents"],
+        "a\u{200B}b\u{200B}"
+    );
+    assert!(edit.undo());
+    assert_eq!(
+        edit.get(&sticky_id).unwrap().fields["contents"],
+        "a\u{200B}b"
+    );
+
+    // Removing a trailing U+200B from an imported note marks the document dirty.
+    let mut patch = serde_json::Map::new();
+    patch.insert("contents".into(), json!("legacy\u{200B}note\u{FEFF}"));
+    edit.update(&imported_id, patch).unwrap();
+    assert!(edit.dirty());
+    assert_eq!(
+        edit.get(&imported_id).unwrap().fields["contents"],
+        "legacy\u{200B}note\u{FEFF}"
     );
 }

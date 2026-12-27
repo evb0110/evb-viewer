@@ -171,6 +171,9 @@ impl SharedDocument {
         shown_revision: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
+        if crate::application::update::sealed(cx) {
+            return Err("updates.restartingStatus");
+        }
         if self.scan.run.is_some() || self.scan.has_queued_run() {
             return Err("scanCleanup.errors.alreadyRunning");
         }
@@ -274,8 +277,9 @@ impl SharedDocument {
             json!({"event": "scan-run-started", "pages": total, "partial": partial}),
             cx,
         );
+        let place = self.work_lane(basis.file_revision.is_none());
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        files::run_detached(self.destination(), cx.background_executor(), move || {
+        let (cancel, done) = files::run(place, cx.background_executor(), move || {
             crate::store::drill::delay_at("scan-run");
             let progress = tx.clone();
             let cleaned = job::convert(
@@ -322,8 +326,11 @@ impl SharedDocument {
                 other => other,
             };
             let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
-        });
+        })
+        .cancellable();
+        self.scan_run = Some(cancel);
         cx.spawn(async move |this, cx| {
+            let _done = done;
             let mut had_progress = false;
             while let Some(first) = rx.next().await {
                 let mut events = vec![first];
@@ -492,6 +499,7 @@ impl SharedDocument {
             }
             return;
         }
+        self.scan_run = None;
         self.scan_progress.clear();
         let mut line = json!({"event": "scan-run-finished"});
         if let (Some(line), Some(outcome)) = (line.as_object_mut(), outcome.as_object()) {
@@ -527,13 +535,18 @@ impl SharedDocument {
     }
 
     pub fn stop_scan_run(&mut self, cx: &mut Context<Self>) {
-        if self.scan.run.is_some() {
+        if let Some(serial) = self.scan.run.as_ref().map(|run| run.serial) {
             self.scan.stop_run();
             self.scan_progress.clear();
             session::log(json!({"event": "scan-run-stop-requested"}), cx);
+            if self.scan_run.take().is_some_and(|c| c.cancel()) {
+                self.scan.end_run(serial, RunEnd::Stopped);
+                let done = json!({"event": "scan-run-finished", "outcome": "stopped"});
+                session::log(done, cx);
+            }
             cx.notify();
         } else if self.scan.cancel_queued_run() {
-            self.scan.ran = Some(RunEnd::Stopped);
+            self.scan.set_ran(RunEnd::Stopped);
             self.scan_progress.clear();
             session::log(
                 json!({"event": "scan-run-stop-requested", "queued": true}),
@@ -588,8 +601,9 @@ impl SharedDocument {
         let (serial, stop) = (detecting.serial, detecting.stop.clone());
         let owner = self.key;
         session::log(json!({"event": "scan-detect-started", "pages": pages}), cx);
+        let place = self.work_lane(basis.file_revision.is_none());
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        files::run_detached(self.destination(), cx.background_executor(), move || {
+        files::run_detached(place, cx.background_executor(), move || {
             // A drill holds detection here so a lane can stop it before the engine starts.
             crate::store::drill::delay_at("scan-detection");
             let progress = tx.clone();
@@ -689,7 +703,8 @@ impl SharedDocument {
         );
         if settled && let Some(queued) = self.scan.queued_run.take() {
             if queued.basis.generation != self.generation {
-                self.scan.ran = Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"));
+                self.scan
+                    .set_ran(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"));
             } else {
                 match outcome_kind {
                     DetectionOutcome::Ready => {
@@ -732,14 +747,15 @@ impl SharedDocument {
                             Ok(())
                         })();
                         if let Err(key) = launched {
-                            self.scan.ran = Some(RunEnd::Failed(key));
+                            self.scan.set_ran(RunEnd::Failed(key));
                         }
                     }
                     DetectionOutcome::Stopped => {
-                        self.scan.ran = Some(RunEnd::Stopped);
+                        self.scan.set_ran(RunEnd::Stopped);
                     }
                     DetectionOutcome::Failed => {
-                        self.scan.ran = Some(RunEnd::Failed("scanCleanup.detectAll.failed"));
+                        self.scan
+                            .set_ran(RunEnd::Failed("scanCleanup.detectAll.failed"));
                     }
                 }
             }
@@ -827,7 +843,7 @@ impl SharedDocument {
         let bytes = self.view_path();
         // The lease keeps the bytes until they are hashed.
         let lease = self.lease();
-        let place = file.clone();
+        let place = self.work_lane(on_disk.is_none() && lease.is_some());
         let read = move || {
             let now = preferences::now_ms();
             let saved = profile
@@ -1574,7 +1590,10 @@ impl SharedDocument {
         pages: u32,
         edit: impl FnOnce(&mut crate::scan::settings::Options),
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        if crate::application::update::sealed(cx) {
+            return false;
+        }
         let held = self.scan_geometry_held(cx);
         let edited = self.scan.edit(|options| {
             let mut next = options.clone();
@@ -1588,9 +1607,13 @@ impl SharedDocument {
             self.save_scan(cx);
             cx.notify();
         }
+        edited
     }
 
-    pub fn step_scan(&mut self, pages: u32, redo: bool, cx: &mut Context<Self>) {
+    pub fn step_scan(&mut self, pages: u32, redo: bool, cx: &mut Context<Self>) -> bool {
+        if crate::application::update::sealed(cx) {
+            return false;
+        }
         let stepped = if redo {
             self.scan.redo()
         } else {
@@ -1601,6 +1624,7 @@ impl SharedDocument {
             self.save_scan(cx);
             cx.notify();
         }
+        stepped
     }
 }
 
@@ -4330,6 +4354,106 @@ mod tests {
                     "cancelled cleanup must retire its generated candidate"
                 );
             });
+        });
+    }
+
+    #[gpui::test]
+    fn cancel_of_queued_scan_cleanup_answers_behind_three_held_folder_calls(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            layout::PageBox,
+            scan::job::{Layout, PageRecord, Records},
+        };
+
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("doc4.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let page = PageBox {
+            view_box: [0., 0., 595., 842.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let document = cx.update(|cx| {
+            install_test_session(store_dir.path().into(), cx);
+            let store = crate::store::Store::open(&store_dir.path().join("store")).unwrap();
+            let edits = PilotEdit::new(pdf.clone(), Some(store));
+            cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
+        });
+
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                let (basis, _lease) = doc.scan_basis().unwrap();
+                assert!(basis.file_revision.is_some());
+                let serial = doc.scan.begin(basis.clone(), 1).serial;
+                let records = Records::for_test(
+                    store_dir.path(),
+                    basis,
+                    doc.scan.options.detection_signature(),
+                    vec![PageRecord {
+                        page: 1,
+                        layout: Layout::Single,
+                        confidence: 0.95,
+                        recommended: None,
+                        reason: None,
+                        rotation: 0,
+                        content: Default::default(),
+                        cut: None,
+                        conflict: false,
+                        cohort_conflict: None,
+                        decision_basis: None,
+                        text_axis_sideways: false,
+                        suggested_keep_half: None,
+                    }],
+                );
+                assert!(doc.finish_scan_detection(serial, Ok(records), cx));
+            });
+        });
+
+        let mut guard =
+            crate::jobs::files::testing::Guard::new(4, std::time::Duration::from_secs(3600));
+        for n in 1..=3 {
+            guard.hold(dir.path().join(format!("{n}.pdf")));
+        }
+
+        for round in 0..3 {
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.start_scan_run(
+                        None,
+                        [page].into(),
+                        gpui::WeakEntity::new_invalid(),
+                        None,
+                        cx,
+                    )
+                    .unwrap();
+                    assert!(doc.scan.run.is_some());
+                    assert_eq!(guard.waiting_count(), 1);
+                    doc.stop_scan_run(cx);
+                    assert!(
+                        doc.scan.run.is_none(),
+                        "Cancel of a queued cleanup must settle Running immediately (round {round})"
+                    );
+                    assert_eq!(doc.scan.ran, Some(RunEnd::Stopped));
+                });
+            });
+            assert_eq!(
+                guard.waiting_count(),
+                0,
+                "cancelled scan cleanup must be removed from the queue before held calls release (round {round})"
+            );
+        }
+
+        guard.release();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let doc = document.read(cx);
+            assert!(doc.scan.output.is_none());
+            assert_eq!(doc.scan.ran, Some(RunEnd::Stopped));
         });
     }
 

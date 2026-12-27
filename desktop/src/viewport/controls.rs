@@ -593,12 +593,13 @@ impl Viewer {
             || self.controls.closing.is_some()
             || self.editor.busy()
             || self.has_unsaved_note(cx)
+            || self.is_changing()
             || self.exporting()
             || self.converting()
             || self.combine_running()
             || self.optimize_job().is_some()
             || matches!(self.capture, super::capture::Capture::Copying)
-            || self.review_applying()
+            || self.review_applying(cx)
             || (self
                 .controls
                 .dialog
@@ -641,6 +642,23 @@ impl Viewer {
         if let Some(focused) = focused {
             window.focus(&focused, cx);
         }
+    }
+
+    /// Whether a document-changing gesture is currently under way in this view
+    /// that update preservation must wait for.
+    pub(crate) fn is_changing(&self) -> bool {
+        self.editor.annotation_button().is_some()
+            || self.scan_dragging()
+            || self.rail.dropping_slot().is_some()
+            || self
+                .tab
+                .sidebar
+                .as_ref()
+                .is_some_and(|sidebar| sidebar.outline.is_dragging())
+    }
+
+    pub(crate) fn cancel_rail_drag(&mut self) {
+        self.rail.cancel_drag();
     }
 
     /// Dismisses an update-restart confirmation dialog when the restart is
@@ -1157,14 +1175,17 @@ impl Viewer {
                 || self.controls.picker
                 || self.converting()
                 || self.dialog_holds_close(cx)
-                || self.review_applying()
+                || (self.review_applying(cx)
+                    && self
+                        .shared()
+                        .is_none_or(|s| !s.read(cx).correction_queued()))
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
                     let doc = shared.read(cx);
                     !survives
                         && (doc.saving && !leaves_save
-                            || doc.paging
-                            || doc.correcting
+                            || (doc.paging && !doc.paging_queued())
+                            || (doc.correcting && !doc.correction_queued())
                             || doc.ocr.applying())
                 })
         };
@@ -1209,6 +1230,21 @@ impl Viewer {
                 .collect(),
         };
         if answers.covers(&changes) {
+            if scope != Scope::UpdateRestart
+                && let Some(shared) = self.shared().cloned()
+                && (!survives || self.review_applying(cx))
+            {
+                let blocked = shared.update(cx, |d, cx| {
+                    d.cancel_correction(cx);
+                    if !survives {
+                        d.cancel_paging(cx);
+                    }
+                    d.correcting || (!survives && d.paging)
+                });
+                if blocked {
+                    return Decision::Blocked;
+                }
+            }
             return Decision::Ready;
         }
         // ED-34 (C9), R02.3, A36.01: a whiteboard the app manages saves on close without prompting.
@@ -1332,11 +1368,18 @@ impl Viewer {
                 || self.converting()
                 || self.controls.closing.is_some()
                 || self.dialog_holds_close(cx)
-                || self.review_applying()
+                || (self.review_applying(cx)
+                    && self
+                        .shared()
+                        .is_none_or(|s| !s.read(cx).correction_queued()))
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
                     let doc = shared.read(cx);
-                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
+                    !survives
+                        && (doc.saving
+                            || (doc.paging && !doc.paging_queued())
+                            || (doc.correcting && !doc.correction_queued())
+                            || doc.ocr.applying())
                 })
         }
     }
@@ -2177,6 +2220,17 @@ impl Viewer {
         self.commit_inline_editors(window, cx);
     }
 
+    /// Commits inline editors for update-restart preparation, keeping an unfocused composing
+    /// bookmark rename before drafts are written and proved.
+    pub(crate) fn commit_inline_editors_for_restart(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep_unfocused_composing_rename(window, cx);
+        self.commit_inline_editors(window, cx);
+    }
+
     /// Whether a field that changes the document holds a value `commit_inline_editors` would apply.
     pub(super) fn has_typed_value(&self, cx: &App) -> bool {
         self.has_typed_style(cx)
@@ -2703,13 +2757,15 @@ impl Viewer {
         if action == DeleteAnnotation
             && self.editor.composing()
             && let Some((_, edits)) = self.edit_snapshot()
-            && self
+            && let Some(error) = self
                 .editor
                 .selected
                 .iter()
-                .any(|id| edits.has_locked_reply_id(id))
+                .filter(|id| edits.get(id).is_some())
+                .find_map(|id| edits.check_delete(id).err())
         {
-            self.editor.feedback_key("errors.annotation.lockedReply");
+            self.editor
+                .feedback_error("errors.annotation.delete", &error);
             cx.notify();
             return;
         }

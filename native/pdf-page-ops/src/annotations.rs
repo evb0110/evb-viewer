@@ -136,7 +136,7 @@ fn text_note_pdf_rect_from_existing(
     page_view: PdfRect,
     page_rotation: i64,
 ) -> Result<PdfRect> {
-    let existing_rect = parse_rect(document.resolved(dict.get(b"Rect")?)?)?;
+    let existing_rect = read_annotation_rect(document, dict)?;
     let marker_rect = pdf_rect_to_marker_rect(existing_rect, page_view, page_rotation)?;
     text_note_pdf_rect(marker_rect, page_view, page_rotation)
 }

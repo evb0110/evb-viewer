@@ -2492,15 +2492,44 @@ pub(crate) fn annotation_subtype_name(
         .unwrap_or_default()
 }
 
+pub(crate) fn read_annotation_rect_object(
+    document: &impl PdfObjectSource,
+    object: &Object,
+) -> std::result::Result<PdfRect, String> {
+    let resolved = document
+        .resolved(object)
+        .map_err(|error| error.to_string())?;
+    let values = resolved.as_array().map_err(|error| error.to_string())?;
+    if values.len() != 4 {
+        return Err("PDF rectangle must contain 4 values".to_string());
+    }
+    let mut coords = [0.0f64; 4];
+    for (slot, value) in coords.iter_mut().zip(values.iter()) {
+        let resolved = document
+            .resolved(value)
+            .map_err(|error| error.to_string())?;
+        *slot = object_to_f64(resolved).map_err(|error| error.to_string())?;
+    }
+    let rect = PdfRect {
+        x1: coords[0].min(coords[2]),
+        y1: coords[1].min(coords[3]),
+        x2: coords[0].max(coords[2]),
+        y2: coords[1].max(coords[3]),
+    };
+    let width = rect.width();
+    let height = rect.height();
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Err("Invalid /Rect".to_string());
+    }
+    Ok(rect)
+}
+
 pub(crate) fn read_annotation_rect(
     document: &impl PdfObjectSource,
     dict: &Dictionary,
 ) -> std::result::Result<PdfRect, String> {
     let object = dict.get(b"Rect").map_err(|_| "Missing /Rect".to_string())?;
-    let resolved = document
-        .resolved(object)
-        .map_err(|error| error.to_string())?;
-    parse_rect(resolved).map_err(|error| error.to_string())
+    read_annotation_rect_object(document, object)
 }
 
 fn is_dangling_reference(

@@ -1470,3 +1470,117 @@ fn text_that_only_strict_readers_refused_counts_as_existing_text() {
         assert_eq!(report.diagnostics[0].severity, OcrDiagnosticSeverity::Info);
     }
 }
+
+#[test]
+fn ocr_reports_every_page_without_recognized_text_including_empty_pages() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("skipping: resources/tesseract/tessdata/eng.traineddata missing");
+        return;
+    };
+    // Build a 3-page PDF:
+    //  1) readable text in an unmapped font (OCR recognizes words),
+    //  2) empty white page (still reported as no text — no pixel blank-page guessing),
+    //  3) geometric blocks with no text (reported as no text).
+    let stream = |data: &[u8]| {
+        [
+            format!("<< /Length {} >>\nstream\n", data.len()).as_bytes(),
+            data,
+            b"\nendstream",
+        ]
+        .concat()
+    };
+    let map = to_unicode("1 beginbfrange <61> <7A> <D800> endbfrange");
+    let bodies: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F2 9 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 8 0 R >>".to_vec(),
+        stream(b"BT /F2 24 Tf 72 700 Td (Readable harvest notes) Tj ET"),
+        stream(b""),
+        stream(b"0.15 0.15 0.15 rg 120 300 360 220 re f 0.8 0.1 0.1 rg 140 200 320 40 re f"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 10 0 R >>".to_vec(),
+        stream(&map),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in bodies.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n", index + 1).bytes());
+        pdf.extend(body);
+        pdf.extend(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).bytes());
+    for offset in &offsets {
+        pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+    }
+    pdf.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            offsets.len() + 1
+        )
+        .bytes(),
+    );
+
+    let options_for = |pages| OcrOptions {
+        pages,
+        models: vec!["eng".into()],
+        render_dpi: Some(150),
+        quality_profile: Some(OcrQualityProfile::Balanced),
+        preprocessing_mode: Some(OcrPreprocessingMode::Off),
+        page_segmentation_mode: None,
+        supersession_policy: Some(OcrSupersessionPolicy::ReplaceAll),
+        replace_all_acknowledged: Some(true),
+        select_only: None,
+    };
+
+    // Mixed run: page 1 recognized, both page 2 and page 3 counted and named without text.
+    let host = MemoryHost::new(vec![pdf.clone(), eng.clone()], 1);
+    let report = run(
+        &host,
+        &options_for(OcrPageSelection::All {
+            page_count: Some(3),
+            languages: vec!["eng".into()],
+        }),
+    )
+    .unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written, "{report:?}");
+    assert_eq!(report.recognized_pages, 1, "{report:?}");
+    assert_eq!(report.no_text_pages, Some(2), "{report:?}");
+    let no_text_pages: Vec<Option<u32>> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == OcrDiagnosticCode::NoTextRecognized)
+        .map(|d| d.page_number)
+        .collect();
+    assert_eq!(no_text_pages, vec![Some(2), Some(3)], "{report:?}");
+
+    // Running OCR on only an empty page or a drawing page reports NoTextRecognized (never NoPagesToProcess).
+    for page in [2u32, 3u32] {
+        let single_host = MemoryHost::new(vec![pdf.clone(), eng.clone()], 1);
+        let single_report = run(
+            &single_host,
+            &options_for(OcrPageSelection::Range {
+                first_page: page,
+                last_page: page,
+                languages: vec!["eng".into()],
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            single_report.outcome,
+            OcrOutcome::NoTextRecognized,
+            "page {page}: {single_report:?}"
+        );
+        assert_eq!(single_report.no_text_pages, Some(1), "{single_report:?}");
+        assert!(
+            single_report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == OcrDiagnosticCode::NoTextRecognized
+                    && d.page_number == Some(page)),
+            "page {page}: {single_report:?}"
+        );
+    }
+}

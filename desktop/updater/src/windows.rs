@@ -1228,6 +1228,16 @@ impl Launcher<'_> {
             && image_missing(&app)
     }
 
+    fn only_proxies(&self, running: &[PathBuf], app: &Path) -> bool {
+        !running.is_empty()
+            && running.iter().all(|image| {
+                image
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(APP_EXECUTABLE))
+            })
+            && self.platform.app_runs(app).is_ok_and(|app_runs| !app_runs)
+    }
+
     fn wait_for_quiet_installation(&self, dir: &Path) -> Result<(), Blocked> {
         let deadline = Instant::now() + self.timeouts.residual;
         let app = dir.join(APP_EXECUTABLE);
@@ -1241,14 +1251,7 @@ impl Launcher<'_> {
                 .map_err(|e| format!("listing processes: {e}"))?;
             // A client that starts its proxy at once leaves no quiet moment. Setup ends
             // that proxy and moves the folder in the same breath.
-            if !running.is_empty()
-                && running.iter().all(|image| {
-                    image
-                        .file_name()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(APP_EXECUTABLE))
-                })
-                && self.platform.app_runs(&app).is_ok_and(|app_runs| !app_runs)
-            {
+            if self.only_proxies(&running, &app) {
                 return Ok(());
             }
             let reason = if let Some(image) = running.first() {
@@ -1260,6 +1263,15 @@ impl Launcher<'_> {
                 .locked_file(dir)
                 .map_err(|e| format!("checking installation locks: {e}"))?
             {
+                // A client can start its proxy after `processes_inside` took its
+                // snapshot and before `locked_file` probes the folder.
+                let running = self
+                    .platform
+                    .processes_inside(dir)
+                    .map_err(|e| format!("listing processes: {e}"))?;
+                if self.only_proxies(&running, &app) {
+                    return Ok(());
+                }
                 format!(
                     "{} is still in use",
                     path.file_name().unwrap_or_default().to_string_lossy()

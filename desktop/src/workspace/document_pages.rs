@@ -287,6 +287,9 @@ impl SharedDocument {
         (stop, on_progress): (Stop, impl FnMut(PageProgress) + Send + 'static),
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<Paged, Error>>, Error> {
+        if crate::application::update::sealed(cx) {
+            return Err(Error::new("busy", "updates.restartingStatus"));
+        }
         self.current(generation)?;
         if let Some(key) = self.pages_blocked() {
             return Err(Error::new("busy", key));
@@ -306,6 +309,7 @@ impl SharedDocument {
             .with_reason(crate::engine::UserReason::FinishPicture));
         }
         let name = op.name();
+        let local = !self.published_destination && !matches!(op, PageOp::Insert { .. });
         let revision = self.revision.clone();
         let prior_agent_removals = by_agent.then(|| self.agent_removed_count());
         let edits = self.edits.as_mut().expect("checked above");
@@ -321,11 +325,16 @@ impl SharedDocument {
             cx,
         );
         cx.notify();
-        let task = files::run(self.destination(), cx.background_executor(), move || {
-            ticket.run_cancellable(&stop, on_progress)
-        });
+        let (cancel, task) =
+            files::run(self.work_lane(local), cx.background_executor(), move || {
+                ticket.run_cancellable(&stop, on_progress)
+            })
+            .cancellable();
+        self.paging_work = Some(cancel);
         Ok(cx.spawn(async move |this, cx| {
-            let done = task.await;
+            let Some(done) = task.await else {
+                return Err(Error::new("cancelled", "Cancelled"));
+            };
             this.update(cx, |document, cx| {
                 document.finish_pages(name, by_agent, done, cx)
             })
@@ -340,6 +349,7 @@ impl SharedDocument {
         done: PagesDone,
         cx: &mut Context<Self>,
     ) -> Result<Paged, Error> {
+        self.paging_work = None;
         self.paging = false;
         let edits = self.edits.as_mut().expect("a page operation ran on edits");
         edits.set_paging(false);
@@ -385,6 +395,9 @@ impl SharedDocument {
         agent: Option<Commit>,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<(), Error>>, Error> {
+        if crate::application::update::sealed(cx) {
+            return Err(Error::new("busy", "updates.restartingStatus"));
+        }
         let held = self.saving || self.paging || self.correcting || self.ocr.applying();
         let removed = self.agent_removed_after_step(&ticket, agent.is_some());
         let Some(edits) = self
@@ -402,17 +415,39 @@ impl SharedDocument {
         self.paging = true;
         cx.notify();
         ticket.set_review(self.review.snapshot());
-        let task = files::run(self.destination(), cx.background_executor(), move || {
-            ticket.run()
-        });
+        let place = self.work_lane(!self.published_destination);
+        let (cancel, task) =
+            files::run(place, cx.background_executor(), move || ticket.run()).cancellable();
+        self.paging_work = Some(cancel);
         Ok(cx.spawn(async move |this, cx| {
-            let done = task.await;
+            let Some(done) = task.await else {
+                return Err(Error::new("cancelled", "Cancelled"));
+            };
             this.update(cx, |document, cx| document.finish_step(done, cx))
                 .unwrap_or_else(|_| Err(Error::new("closed", "The document closed")))
         }))
     }
 
+    pub fn paging_queued(&self) -> bool {
+        self.paging_work.is_some_and(|c| c.is_queued())
+    }
+
+    pub fn cancel_paging(&mut self, cx: &mut Context<Self>) -> bool {
+        let cancelled = self.paging_work.is_some_and(|c| c.cancel());
+        if cancelled {
+            self.paging_work = None;
+            self.paging = false;
+            self.agent_step = None;
+            if let Some(edits) = self.edits.as_mut() {
+                edits.set_paging(false);
+            }
+            cx.notify();
+        }
+        cancelled
+    }
+
     fn finish_step(&mut self, done: StepDone, cx: &mut Context<Self>) -> Result<(), Error> {
+        self.paging_work = None;
         self.paging = false;
         let edits = self.edits.as_mut().expect("a step ran on edits");
         edits.set_paging(false);
