@@ -1119,7 +1119,8 @@ impl Viewer {
             .filter(|_| page_scrolls && active == StartRailSection::Settings)
             .map(|page| page.scroll.clone());
         let shell = if let Some(scroll) = settings_scroll {
-            div()
+            // The bar sits beside the scroll area: as its child it would scroll away.
+            let area = div()
                 .id("settings-scroll")
                 .debug_selector(|| "settings-scroll".into())
                 .size_full()
@@ -1128,8 +1129,8 @@ impl Viewer {
                 .justify_center()
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
-                .child(shell.h_auto().flex_none())
-                .vertical_scrollbar(&scroll)
+                .child(shell.h_auto().flex_none());
+            ui::vertical_scrollbar(div().relative().size_full().child(area), &scroll)
                 .into_any_element()
         } else if page_scrolls || active == StartRailSection::Combine {
             // The scroll area spans the pane: wrapping the shell itself would drop
@@ -2673,6 +2674,7 @@ impl Viewer {
                 if page_scrolls {
                     main.child(bands)
                 } else {
+                    // The bar sits beside the scroll area: as its child it would scroll away.
                     main.child(bands.vertical_scrollbar(&page.scroll))
                 }
             })
@@ -3031,6 +3033,49 @@ mod tests {
         assert!(cx.debug_bounds("settings-scroll").is_none());
         let grid = cx.debug_bounds("settings-grid").unwrap();
         assert!(grid.bottom() <= px(760.), "{grid:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The scrollbar stays beside the settings while its thumb is dragged, in a tall window (the
+    /// list scrolls) and in a short one (the whole page does).
+    #[gpui::test]
+    fn the_thumb_follows_the_pointer_through_the_settings(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("settings-thumb", cx);
+        let none = gpui::Modifiers::none();
+        for (window_size, area) in [
+            (gpui::size(px(1024.), px(760.)), "settings-grid"),
+            (gpui::size(px(480.), px(320.)), "settings-scroll"),
+        ] {
+            cx.simulate_resize(window_size);
+            open_on_empty_tab(&view, cx);
+            let scroll = cx.read(|cx| {
+                let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+                page.scroll.clone()
+            });
+            scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = cx.debug_bounds(area).unwrap();
+            let end = scroll.max_offset().y;
+            assert!(end > px(100.), "{area}: {end:?}");
+            let shown = f32::from(bounds.size.height);
+            // The library's thumb is never shorter than 48 px.
+            let free = shown - (shown * shown / (shown + f32::from(end))).max(48.0);
+            // Inside the thumb, whether or not the area bleeds out for a focus ring.
+            let x = bounds.right() - px(9.);
+            let at = |share: f32| gpui::point(x, bounds.top() + px(12.0 + free * share));
+            cx.simulate_mouse_move(at(0.0), None::<gpui::MouseButton>, none);
+            cx.simulate_mouse_down(at(0.0), gpui::MouseButton::Left, none);
+            for share in [0.05, 0.25, 0.5, 0.75, 1.0, 0.6, 0.3, 0.0, 0.4] {
+                cx.simulate_mouse_move(at(share), gpui::MouseButton::Left, none);
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(20));
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let moved = -scroll.offset().y / end;
+                assert!((moved - share).abs() < 0.06, "{area}: {moved} at {share}");
+            }
+            cx.simulate_mouse_up(at(0.4), gpui::MouseButton::Left, none);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
