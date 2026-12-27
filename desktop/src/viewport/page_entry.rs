@@ -160,36 +160,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn space_keeps_the_unread_edge_on_screen(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = editable_tab("partial-page", cx);
-        cx.update(|window, cx| {
-            window.activate_window();
-            window.focus(&view.read(cx).focus.clone(), cx);
-        });
-        for forward in [true, false] {
-            view.update(cx, |viewer, cx| {
-                viewer.continuous = true;
-                viewer.zoom_to(crate::viewport::Zoom::FitHeight, viewer.centre());
-                viewer.jump(2);
-                let delta = viewer.viewport.1 * 0.25;
-                viewer.scroll_by(0., if forward { -delta } else { delta });
-                cx.notify();
-            });
-            cx.run_until_parked();
-            let before = cx.read(|cx| view.read(cx).scroll.top);
-            cx.simulate_keystrokes(if forward { "space" } else { "shift-space" });
-            cx.run_until_parked();
-            cx.read(|cx| {
-                let viewer = view.read(cx);
-                let delta = viewer.scroll.top - before;
-                assert!(if forward { delta > 0. } else { delta < 0. });
-                assert!(delta.abs() < viewer.viewport.1);
-            });
-        }
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
     fn leaving_the_reader_cancels_a_pending_jump(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("page-entry-blur", cx);
         cx.update(|window, cx| {

@@ -2287,9 +2287,21 @@ impl Viewer {
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.selected = page;
         }
-        // Only unplaced pages need a first layout to request the hit's text.
-        let placed = self.document.as_ref().and_then(|d| d.text.placement(page));
-        if placed.is_none() {
+        // Text can still be placed on the held picture from the previous jump.
+        let visible = if self.continuous {
+            self.geometry.as_ref().is_some_and(|g| {
+                let top = self.scroll.top + g.physical_scroll_origin;
+                g.page_rects.get(page.saturating_sub(1)).is_some_and(|r| {
+                    r.bottom() > top
+                        && r.top < top + self.viewport.1
+                        && r.left + r.width > self.scroll.left
+                        && r.left < self.scroll.left + self.viewport.0
+                })
+            })
+        } else {
+            self.navigation_rows().same(self.page, page)
+        };
+        if !visible {
             self.position_page(page);
         }
         cx.notify();

@@ -5667,6 +5667,16 @@ mod tests {
             assert_eq!(press(cx, "space").0, 2, "continuous: {continuous}");
             assert_eq!(press(cx, "shift-space").0, 1, "continuous: {continuous}");
         }
+        show(cx, true, Zoom::FitHeight);
+        for (key, direction) in [("space", 1.), ("shift-space", -1.)] {
+            let (before, height) = view.update(cx, |v, _| {
+                v.jump(2);
+                v.scroll_by(0., -direction * v.viewport.1 / 4.);
+                (v.scroll.top, v.viewport.1)
+            });
+            let distance = (press(cx, key).1 - before) * direction;
+            assert!(distance > 0. && distance < height);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
