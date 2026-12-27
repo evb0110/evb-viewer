@@ -2599,3 +2599,63 @@ fn same_tab_cards_and_label_recover_even_when_a_sibling_outgrows_the_record() {
     assert!(read.late.is_empty());
     assert_eq!(read.entities.len(), 1);
 }
+
+#[test]
+fn sibling_cards_keep_last_stored_text_on_partial_writes() {
+    for saving in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("book.pdf");
+        fs::write(&source, b"%PDF-1.7\n%%EOF\n").unwrap();
+        let store = Store::open(&root.path().join("document-store")).unwrap();
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        edits.import(Vec::new(), "1").unwrap();
+        let permit = Arc::new(());
+        let revision = crate::engine::file_revision(&source).unwrap();
+        let mut notes = NoteDrafts::new();
+        for text in ["protected", "old"] {
+            let mut n = NoteDraft::sticky(0, page(0), [40., 80.], "#ffd400").unwrap();
+            n.text = text.into();
+            notes.insert("tab".into(), n);
+        }
+        edits
+            .clone()
+            .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
+            .unwrap();
+        let id = edits.directory_id().unwrap();
+        let during = crate::pilot_edit::DuringSave::new(edits.clone());
+        if saving {
+            let mut slot = edits.document.directory.lock().unwrap();
+            let doc = slot.as_mut().unwrap();
+            let (files, _) = doc.begin_meanwhile();
+            during.begin(files, doc.id(), 1);
+        }
+        notes.0[0].1.text = "x".repeat(MAX_TEXT + 1);
+        for text in ["new", "newest"] {
+            notes.0[1].1.text = text.into();
+            if saving {
+                during.update(edits.clone(), notes.clone());
+                assert!(!during.write());
+            } else {
+                edits
+                    .clone()
+                    .store_drafts(&revision, &notes, &Arc::downgrade(&permit))
+                    .unwrap_err();
+            }
+        }
+        drop(during);
+        drop(edits);
+        let doc = DocumentDirectory::open(&store, &id).unwrap();
+        let (_, restored) =
+            PilotEdit::recover(source, &store, doc, "tab", |_| Some(page(0))).unwrap();
+        for ((_, n), expected) in notes.iter().zip(["protected", "newest"]) {
+            assert_eq!(
+                restored
+                    .for_tab("tab")
+                    .find(|r| r.id() == n.id())
+                    .map(|r| r.text.as_str()),
+                Some(expected),
+                "saving={saving}"
+            );
+        }
+    }
+}

@@ -5240,3 +5240,120 @@ fn sibling_cards_survive_commit_save_and_exhausted_local_undo(cx: &mut gpui::Tes
     });
     let _ = fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn sibling_cards_shortcuts_target_focused_card(cx: &mut gpui::TestAppContext) {
+    use gpui::Focusable as _;
+    for key in [
+        "escape",
+        if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        },
+    ] {
+        let (dir, view, cx) = editable_tab(key, cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |v, cx| {
+                v.open_draft(Ok(sticky("A")), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let field = cx.read(|cx| view.read(cx).editor.drafts().next().unwrap().field.clone());
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let mut b = NoteDraft::new(0, PAGE, [20., 80., 200., 120.], 22.).unwrap();
+                b.text = "unfinished".into();
+                v.open_draft(Ok(b), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(
+                v.editor.snapshots(cx).map(|n| n.text).collect::<Vec<_>>(),
+                ["unfinished"],
+                "{key}"
+            );
+            assert!(
+                v.edit_snapshot()
+                    .unwrap()
+                    .1
+                    .live()
+                    .any(|e| e.fields["contents"] == "A")
+            );
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[gpui::test]
+fn sibling_cards_composition_blocks_save_visibly(cx: &mut gpui::TestAppContext) {
+    use gpui::{EntityInputHandler as _, Focusable as _};
+    let (dir, view, cx) = editable_tab("card-ime", cx);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.open_draft(Ok(sticky("A")), window, cx);
+            let field = v.editor.drafts().next().unwrap().field.clone();
+            field.update(cx, |f, cx| {
+                f.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx)
+            });
+            v.open_draft(Ok(sticky("B")), window, cx);
+            v.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            assert_eq!(
+                v.editor.feedback_state().map(|n| n.key()),
+                Some("errors.annotation.finishNote")
+            );
+            assert!(field.focus_handle(cx).is_focused(window));
+            assert!(field.read(cx).entry().is_none());
+            assert_eq!(v.editor.last_publish_target, None);
+        })
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn sibling_cards_refuse_publish_from_other_view(cx: &mut gpui::TestAppContext) {
+    let (views, cx) = linked(cx, "cards-other-view");
+    cx.update(|window, cx| {
+        let views = views.read(cx);
+        let (a, b) = (views.a.clone(), views.b.clone());
+        a.update(cx, |v, cx| v.edit_draft(sticky("unfinished"), window, cx));
+        b.update(cx, |v, cx| {
+            v.publish_with_receipt(FailedSave::Save, None, cx);
+            assert_eq!(
+                v.editor.feedback_state().map(|n| n.key()),
+                Some("errors.annotation.finishNote")
+            );
+            assert_eq!(v.editor.last_publish_target, None);
+        });
+    });
+}
+
+#[gpui::test]
+fn sibling_cards_missing_page_focuses_blocker(cx: &mut gpui::TestAppContext) {
+    use gpui::Focusable as _;
+    let (dir, view, cx) = editable_tab("card-missing-page", cx);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let mut note = NoteDraft::sticky(99, PAGE, [30., 150.], "#ffd400").unwrap();
+            note.text = "off page".into();
+            v.open_draft(Ok(note), window, cx);
+            let focus = v.editor.draft_focus(cx).unwrap();
+            v.open_draft(Ok(sticky("B")), window, cx);
+            v.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            assert_eq!(
+                v.editor.feedback_state().map(|n| n.key()),
+                Some("errors.annotation.notePageUnavailable")
+            );
+            assert!(focus.is_focused(window));
+            assert_eq!(v.editor.note_draft(cx).unwrap().text, "off page");
+            assert_eq!(v.editor.last_publish_target, None);
+        })
+    });
+    let _ = fs::remove_dir_all(dir);
+}
