@@ -243,7 +243,7 @@ impl Viewer {
         }
     }
 
-    /// Shows a one-based page; false when there is no document or no such page.
+    /// Shows a one-based page only when the reader is visible and the page exists.
     pub fn agent_go_to_page(&mut self, page: u64, cx: &mut Context<Self>) -> bool {
         let count = self.pages().len() as u64;
         if self.scan_open() || self.document.is_none() || page == 0 || page > count {

@@ -321,6 +321,27 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn a_same_page_search_refits_a_partly_scrolled_page(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.toggle_sidebar(window, cx);
+            viewer.run_search("", cx);
+            viewer
+                .found_mut()
+                .unwrap()
+                .results
+                .push(hit(2, 0, 0, "hit"));
+            viewer.continuous = true;
+            viewer.zoom_to(super::super::Zoom::FitHeight, viewer.centre());
+            viewer.jump(2);
+            let fitted = viewer.scroll.top;
+            viewer.scroll_by(0., 75.);
+            assert!(viewer.scroll.top > fitted);
+            viewer.select_match(0, cx);
+            assert!((viewer.scroll.top - fitted).abs() < 0.001);
+        });
+    }
+
+    #[gpui::test]
     fn a_command_tail_keeps_the_reveal_but_the_readers_scroll_cancels_it(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -2927,7 +2948,7 @@ impl Viewer {
             json!({"event": "search-current", "index": index, "ordinal": ordinal,
             "page": page}),
         );
-        if page != self.page || !self.continuous {
+        if page != self.page || !self.continuous || self.zoom == super::Zoom::FitHeight {
             self.jump_from_sidebar(page, crate::workspace::navigation::History::search_jump, cx);
         }
         cx.notify();

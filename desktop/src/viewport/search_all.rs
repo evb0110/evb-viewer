@@ -1785,7 +1785,7 @@ impl Viewer {
         }
         self.wheel.fence();
         self.rested = false;
-        if page != self.page || !self.continuous {
+        if page != self.page || !self.continuous || self.zoom == super::Zoom::FitHeight {
             self.jump_from_sidebar(page, History::search_jump, cx);
         }
         self.reveal_current_all_row(cx);
