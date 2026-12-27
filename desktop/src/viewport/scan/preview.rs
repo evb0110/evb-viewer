@@ -3732,6 +3732,11 @@ impl Viewer {
             .child(stage_controls);
 
         div()
+            .on_children_prepainted(move |bounds, _, cx| {
+                if let [_, bar] = bounds.as_slice() {
+                    entity.update(cx, |v, _| v.scan.preview_ui.zone_bottom = bar.bottom());
+                }
+            })
             .id("scan-preview")
             .debug_selector(|| "scan-preview".into())
             .role(Role::Region)
@@ -3752,11 +3757,6 @@ impl Viewer {
             .relative()
             .child(stage)
             .children(zone_bar)
-            .on_children_prepainted(move |bounds, _, cx| {
-                if let [_, bar] = bounds.as_slice() {
-                    entity.update(cx, |v, _| v.scan.preview_ui.zone_bottom = bar.bottom());
-                }
-            })
             .into_any_element()
     }
 }
