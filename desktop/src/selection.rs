@@ -584,6 +584,94 @@ impl Inventory {
             .map(|(index, _)| self.stops[index].utf16)
     }
 
+    /// Resolve a PDF-space drag endpoint even when released in a margin, below the last line,
+    /// or in a gap between lines, clamping to the nearest text boundary in the direction of
+    /// the drag relative to `anchor_ref`.
+    pub fn clamp_drag(&self, point: [f64; 2], anchor_ref: usize) -> usize {
+        if let Some(offset) = self.hit(point) {
+            return offset;
+        }
+        let mut any = false;
+        let mut all_below = true; // every run is above `point` (point is below all text)
+        let mut all_above = true; // every run is below `point` (point is above all text)
+        let mut best_above: Option<(f64, f64, usize)> = None;
+        let mut best_below: Option<(f64, f64, usize)> = None;
+        for run in &self.runs {
+            let Some((dy, dx, run_above)) = run.drag_relation(point) else {
+                continue;
+            };
+            any = true;
+            if run_above {
+                all_above = false;
+                let better = best_above.is_none_or(|(bdy, bdx, bend)| {
+                    if dy + 1.0 < bdy {
+                        true
+                    } else if bdy + 1.0 < dy {
+                        false
+                    } else if (dx - bdx).abs() > 1.0 {
+                        dx < bdx
+                    } else {
+                        run.bytes.end > bend
+                    }
+                });
+                if better {
+                    best_above = Some((dy, dx, run.bytes.end));
+                }
+            } else {
+                all_below = false;
+                let better = best_below.is_none_or(|(bdy, bdx, bstart)| {
+                    if dy + 1.0 < bdy {
+                        true
+                    } else if bdy + 1.0 < dy {
+                        false
+                    } else if (dx - bdx).abs() > 1.0 {
+                        dx < bdx
+                    } else {
+                        run.bytes.start < bstart
+                    }
+                });
+                if better {
+                    best_below = Some((dy, dx, run.bytes.start));
+                }
+            }
+        }
+        if !any {
+            return 0;
+        }
+        if all_above {
+            return 0;
+        }
+        if all_below {
+            return self.end_offset();
+        }
+        let stop_at = |byte: usize, end: bool| {
+            let index = match self.stops.binary_search_by_key(&byte, |s| s.byte) {
+                Ok(i) => i,
+                Err(i) if end => i.min(self.stops.len().saturating_sub(1)),
+                Err(i) => i.saturating_sub(1),
+            };
+            self.stops.get(index).map_or(0, |s| s.utf16)
+        };
+        match (best_above, best_below) {
+            (Some((ady, _, a_end)), Some((bdy, _, b_start))) => {
+                let above_offset = stop_at(a_end, true);
+                let below_offset = stop_at(b_start, false);
+                if anchor_ref <= above_offset {
+                    above_offset
+                } else if anchor_ref >= below_offset {
+                    below_offset
+                } else if ady <= bdy {
+                    above_offset
+                } else {
+                    below_offset
+                }
+            }
+            (Some((_, _, a_end)), None) => stop_at(a_end, true),
+            (None, Some((_, _, b_start))) => stop_at(b_start, false),
+            (None, None) => 0,
+        }
+    }
+
     /// The start of the letter under the pointer, or of the nearest one beside a line. A double
     /// click on the right half of a word's last letter means that word, not what follows it.
     pub fn letter_at(&self, point: [f64; 2]) -> Option<usize> {

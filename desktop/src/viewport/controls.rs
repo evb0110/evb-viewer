@@ -752,9 +752,9 @@ impl Viewer {
     }
 
     /// The pages the selection comes from as they are printed, in brackets for a quotation.
-    fn cited_pages(&self, cx: &App) -> Option<String> {
+    fn cited_pages(&self, pages: Option<(usize, usize)>, cx: &App) -> Option<String> {
         let document = self.document.as_ref()?;
-        let (first, last) = document.text.copied_pages()?;
+        let (first, last) = pages?;
         let printed = |page: usize| {
             let label = document.labels.label(page);
             label.unwrap_or_else(|| page.to_string())
@@ -780,18 +780,7 @@ impl Viewer {
             layer::CopyPlan,
         };
         let collapse_paragraphs = form != CopyForm::Lines;
-        let cited = (form == CopyForm::WithPage)
-            .then(|| self.cited_pages(cx))
-            .flatten();
-        let cite = move |mut text: String| {
-            if let Some(pages) = &cited
-                && !text.is_empty()
-            {
-                text.push(' ');
-                text.push_str(pages);
-            }
-            text
-        };
+        let with_page = form == CopyForm::WithPage;
         self.controls.copy_notice = None;
         self.controls.copy_task = None;
         let Some(document) = &self.document else {
@@ -799,29 +788,38 @@ impl Viewer {
         };
         match document.text.copy_plan() {
             CopyPlan::Empty => {}
-            CopyPlan::Immediate(text) => {
-                let text = if collapse_paragraphs {
+            CopyPlan::Immediate { text, text_pages } => {
+                let mut text = if collapse_paragraphs {
                     let evidence = document.text.resident_evidence();
                     collapse_with_evidence(&text, &evidence)
                 } else {
                     text
                 };
                 if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(cite(text)));
+                    if with_page && let Some(pages) = self.cited_pages(text_pages, cx) {
+                        text.push(' ');
+                        text.push_str(&pages);
+                    }
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }
             CopyPlan::Partial {
                 text,
                 problem_pages,
+                text_pages,
             } => {
-                let text = if collapse_paragraphs {
+                let mut text = if collapse_paragraphs {
                     let evidence = document.text.resident_evidence();
                     collapse_with_evidence(&text, &evidence)
                 } else {
                     text
                 };
                 if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(cite(text)));
+                    if with_page && let Some(pages) = self.cited_pages(text_pages, cx) {
+                        text.push(' ');
+                        text.push_str(&pages);
+                    }
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
                     self.controls.copy_notice = Some((
                         NoticeText::Count("errors.copy.partial", problem_pages),
                         None,
@@ -871,11 +869,15 @@ impl Viewer {
                                 let wrote_text = !outcome.text.is_empty();
                                 if wrote_text {
                                     // Text cut short does not reach the last page.
-                                    let text = if outcome.truncated {
-                                        outcome.text
-                                    } else {
-                                        cite(outcome.text)
-                                    };
+                                    let mut text = outcome.text;
+                                    if with_page
+                                        && !outcome.truncated
+                                        && let Some(pages) =
+                                            viewer.cited_pages(outcome.text_pages, cx)
+                                    {
+                                        text.push(' ');
+                                        text.push_str(&pages);
+                                    }
                                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                                 }
                                 if outcome.truncated {
@@ -4056,12 +4058,12 @@ fn t476_copy_modes_use_shared_hyphen_rule_and_resident_evidence(cx: &mut gpui::T
         let mut text = layer::Layer::default();
         text.place([p1, p2].into_iter());
         text.request(1, 1);
-        text.receive(1, Some(layer::PageData::Text(make_inv(&[("One", 700.)]))));
+        text.receive(1, Some(layer::PageData::Text(make_inv(&[("   ", 700.)]))));
         text.request(2, 2);
         let inc = Inventory::from_data(json!({
             "kind": "text",
             "content": {
-                "items": [{"str": "Two", "dir": "ltr", "transform": [12., 0., 0., 12., 50., 700.], "width": 60., "height": 12., "fontName": "f", "hasEOL": false}],
+                "items": [{"str": "Only two", "dir": "ltr", "transform": [12., 0., 0., 12., 50., 700.], "width": 60., "height": 12., "fontName": "f", "hasEOL": false}],
                 "styles": {"f": {"fontFamily": "sans-serif", "ascent": 0.8, "descent": -0.2}},
                 "hasUnsupportedActualText": true
             }
@@ -4070,7 +4072,7 @@ fn t476_copy_modes_use_shared_hyphen_rule_and_resident_evidence(cx: &mut gpui::T
         text.receive(2, Some(layer::PageData::Text(inc)));
         assert!(text.select_all());
         doc.text = text;
-        viewer.run_canvas_choice(CanvasChoice::CopySelectionParagraphs, window, cx);
+        viewer.run_canvas_choice(CanvasChoice::CopySelectionWithPage, window, cx);
         let strings = &cx.global::<Settings>().active.strings;
         let rendered = viewer
             .controls
@@ -4084,7 +4086,7 @@ fn t476_copy_modes_use_shared_hyphen_rule_and_resident_evidence(cx: &mut gpui::T
             "partial-copy notice must name page 2: {rendered:?}"
         );
     });
-    assert_eq!(copied(cx).as_deref(), Some("One Two"));
+    assert_eq!(copied(cx).as_deref(), Some("Only two (p. 2)"));
 
     std::fs::remove_dir_all(dir).unwrap();
 }

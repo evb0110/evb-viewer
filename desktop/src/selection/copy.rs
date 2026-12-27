@@ -113,6 +113,8 @@ pub(crate) struct CopyOutcome {
     pub copied_pages: usize,
     pub failed_pages: usize,
     pub problem_pages: ProblemPages,
+    /// First and last 1-based pages that contributed non-whitespace text.
+    pub text_pages: Option<(usize, usize)>,
     pub truncated: bool,
 }
 
@@ -303,6 +305,15 @@ fn append_page_text(
     true
 }
 
+fn record_text_page(text_pages: &mut Option<(usize, usize)>, page: usize, raw: &str) {
+    if !raw.trim().is_empty() {
+        *text_pages = Some(match *text_pages {
+            None => (page, page),
+            Some((first, _)) => (first, page),
+        });
+    }
+}
+
 /// Runs a multi-page copy in portions of at most `COPY_PORTION_PAGES` pages,
 /// appending each page straight into one `String` without buffering all pages.
 pub(crate) fn copy_in_portions<F>(
@@ -323,6 +334,7 @@ where
     let mut copied_pages = 0usize;
     let mut failed_pages = 0usize;
     let mut problem_pages = ProblemPages::default();
+    let mut text_pages = None;
     let mut truncated = false;
 
     if request.first_page == 0 || request.first_page > request.last_page {
@@ -331,6 +343,7 @@ where
             copied_pages,
             failed_pages,
             problem_pages,
+            text_pages,
             truncated,
         });
     }
@@ -367,6 +380,7 @@ where
                 &mut pending_hyphens,
             ) {
                 copied_pages += 1;
+                record_text_page(&mut text_pages, request.first_page, first);
                 if request.first_incomplete {
                     problem_pages.push(request.first_page);
                 }
@@ -389,6 +403,7 @@ where
                         &mut pending_hyphens,
                     ) {
                         copied_pages += 1;
+                        record_text_page(&mut text_pages, p, &extracted.text);
                         if extracted.incomplete {
                             problem_pages.push(p);
                         }
@@ -423,6 +438,7 @@ where
                 &mut pending_hyphens,
             ) {
                 copied_pages += 1;
+                record_text_page(&mut text_pages, request.last_page, last);
                 if request.last_incomplete {
                     problem_pages.push(request.last_page);
                 }
@@ -443,6 +459,7 @@ where
         copied_pages,
         failed_pages,
         problem_pages,
+        text_pages,
         truncated,
     })
 }

@@ -75,10 +75,14 @@ fn one_line(text: &str) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CopyPlan {
     Empty,
-    Immediate(String),
+    Immediate {
+        text: String,
+        text_pages: Option<(usize, usize)>,
+    },
     Partial {
         text: String,
         problem_pages: ProblemPages,
+        text_pages: Option<(usize, usize)>,
     },
     Portioned(CopyRequest),
 }
@@ -352,6 +356,13 @@ enum Drag {
     Link(Point<Pixels>, LinkKey),
 }
 
+/// A drag endpoint landed on a page whose text has not arrived yet.
+#[derive(Clone, Copy)]
+struct PendingFocus {
+    page: usize,
+    pdf_point: [f64; 2],
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Layer {
     pages: BTreeMap<usize, Page>,
@@ -371,6 +382,7 @@ pub(crate) struct Layer {
     /// document has text to read, but no structure, notes or links.
     pub djvu_turns: Option<Arc<BTreeMap<u32, u16>>>,
     range: Option<(End, End)>,
+    pending_focus: Option<PendingFocus>,
     drag: Option<Drag>,
     focused_link: Option<LinkKey>,
     // GPUI's debug tree omits the AccessKit node's active descendant. Share
@@ -502,10 +514,12 @@ impl Layer {
     /// is active; remaining off-screen pages stream in portions on Copy.
     fn missing(&self) -> impl Iterator<Item = usize> + '_ {
         let allow_eager = !self.streamed_all && self.retained_text_bytes() < RETAINED_TEXT_BYTES;
+        let pending_page = self.pending_focus.map(|f| f.page);
         self.range
             .filter(|(a, b)| allow_eager && a != b)
             .into_iter()
             .flat_map(|(a, b)| a.page.min(b.page)..=a.page.max(b.page))
+            .chain(pending_page)
             .filter(|number| {
                 !self.pages.contains_key(number)
                     && !self.retained.contains_key(number)
@@ -561,6 +575,9 @@ impl Layer {
         let Some((_, number, read)) = self.pending.take() else {
             return;
         };
+        if matches!(read, Read::Text) && self.pending_focus.is_some_and(|f| f.page == number) {
+            self.pending_focus = None;
+        }
         if let Some(page) = self.pages.get_mut(&number) {
             Self::give_up(page, read);
         } else if matches!(read, Read::Text) {
@@ -612,16 +629,24 @@ impl Layer {
         if matches!(read, Read::Text) && self.missing().any(|missing| missing == number) {
             match data {
                 Some(PageData::Text(text)) => {
+                    let text = Arc::new(text);
                     let cost = text.retained_bytes();
+                    let resolved = self.resolve_pending_focus(number, &text);
                     if self.retained_text_bytes() + cost <= RETAINED_TEXT_BYTES
                         && self.text_bytes() + cost <= TEXT_BYTES
                     {
-                        self.retained.insert(number, Arc::new(text));
+                        self.retained.insert(number, text);
                     } else {
                         self.deferred.insert(number);
                     }
+                    if resolved {
+                        return Some(number);
+                    }
                 }
                 _ => {
+                    if self.pending_focus.is_some_and(|f| f.page == number) {
+                        self.pending_focus = None;
+                    }
                     self.unread.insert(number);
                 }
             }
@@ -764,10 +789,23 @@ impl Layer {
                     }
                     _ => State::Unavailable,
                 };
+                let ready_text = match &next_state {
+                    State::Ready(text) => Some(Arc::clone(text)),
+                    _ => None,
+                };
                 let page = self.pages.get_mut(&number)?;
                 page.state = next_state;
                 if page.structure.as_ref().and_then(Option::as_ref).is_some() {
                     page.refresh_tagged_plan(number);
+                }
+                match ready_text {
+                    Some(text) => {
+                        self.resolve_pending_focus(number, &text);
+                    }
+                    None if self.pending_focus.is_some_and(|f| f.page == number) => {
+                        self.pending_focus = None;
+                    }
+                    None => {}
                 }
                 Some(number)
             }
@@ -1008,6 +1046,90 @@ impl Layer {
         text.hit(point).map(|offset| End { page, offset })
     }
 
+    /// Locate a pointer for an active drag, falling back to the nearest placed
+    /// page when the pointer is in the canvas margin or between pages.
+    fn drag_target(
+        &self,
+        position: Point<Pixels>,
+        anchor_page: usize,
+    ) -> Option<(usize, [f64; 2])> {
+        if let Some(hit) = self.pdf_point(position) {
+            return Some(hit);
+        }
+        let px_x = f64::from(f32::from(position.x));
+        let px_y = f64::from(f32::from(position.y));
+        let place = self
+            .pages
+            .values()
+            .map(|page| page.placement)
+            .min_by(|a, b| {
+                let dist = |place: Placement| {
+                    let left = f64::from(f32::from(place.bounds.left()));
+                    let right = f64::from(f32::from(place.bounds.right()));
+                    let top = f64::from(f32::from(place.bounds.top()));
+                    let bottom = f64::from(f32::from(place.bounds.bottom()));
+                    let dy = if px_y < top {
+                        top - px_y
+                    } else if px_y > bottom {
+                        px_y - bottom
+                    } else {
+                        0.0
+                    };
+                    let dx = if px_x < left {
+                        left - px_x
+                    } else if px_x > right {
+                        px_x - right
+                    } else {
+                        0.0
+                    };
+                    (dy, dx, place.number.abs_diff(anchor_page))
+                };
+                let (ady, adx, adist) = dist(*a);
+                let (bdy, bdx, bdist) = dist(*b);
+                ady.total_cmp(&bdy)
+                    .then_with(|| adx.total_cmp(&bdx))
+                    .then_with(|| adist.cmp(&bdist))
+            })?;
+        Some((place.number, place.pdf_point(position)))
+    }
+
+    fn resolve_drag_offset(
+        anchor: End,
+        page: usize,
+        text: &Inventory,
+        pdf_point: [f64; 2],
+    ) -> usize {
+        let anchor_ref = if page > anchor.page {
+            0
+        } else if page < anchor.page {
+            text.end_offset()
+        } else {
+            anchor.offset
+        };
+        text.clamp_drag(pdf_point, anchor_ref)
+    }
+
+    fn resolve_pending_focus(&mut self, number: usize, text: &Inventory) -> bool {
+        let Some(pending) = self.pending_focus.filter(|f| f.page == number) else {
+            return false;
+        };
+        self.pending_focus = None;
+        let Some((anchor, old)) = self.range else {
+            return false;
+        };
+        let offset = Self::resolve_drag_offset(anchor, number, text, pending.pdf_point);
+        let focus = End {
+            page: number,
+            offset,
+        };
+        if focus != old {
+            self.set_focus(anchor, focus);
+            true
+        } else {
+            false
+        }
+    }
+
     /// A press: one click starts a drag, two select the word and three
     /// the line under the pointer.
     pub fn begin(&mut self, position: Point<Pixels>, clicks: usize) {
@@ -1015,6 +1137,7 @@ impl Layer {
         self.deferred.clear();
         self.unread.clear();
         self.streamed_all = false;
+        self.pending_focus = None;
         let anchor = self.hit(position);
         self.range = anchor.map(|anchor| {
             let State::Ready(text) = &self.pages[&anchor.page].state else {
@@ -1096,13 +1219,31 @@ impl Layer {
             }
             Some(Drag::Text) => {}
         }
-        let (Some((anchor, old)), Some(focus)) = (self.range, self.hit(position)) else {
+        let Some((anchor, old)) = self.range else {
             return false;
         };
-        if focus != old {
-            self.set_focus(anchor, focus);
+        let Some((page, pdf_point)) = self.drag_target(position, anchor.page) else {
+            return false;
+        };
+        match self.pages.get(&page).map(|p| &p.state) {
+            Some(State::Ready(text)) => {
+                self.pending_focus = None;
+                let offset = Self::resolve_drag_offset(anchor, page, text, pdf_point);
+                let focus = End { page, offset };
+                if focus != old {
+                    self.set_focus(anchor, focus);
+                }
+                focus != old
+            }
+            Some(State::Waiting) => {
+                self.pending_focus = Some(PendingFocus { page, pdf_point });
+                false
+            }
+            Some(State::Unavailable) | None => {
+                self.pending_focus = None;
+                false
+            }
         }
-        focus != old
     }
 
     fn set_focus(&mut self, anchor: End, focus: End) {
@@ -1119,6 +1260,7 @@ impl Layer {
         match self.drag.take() {
             Some(Drag::Link(_, key)) if self.link_key(position) == Some(key) => {
                 self.range = None;
+                self.pending_focus = None;
                 Some(key)
             }
             _ => None,
@@ -1132,6 +1274,7 @@ impl Layer {
     pub fn clear(&mut self) {
         self.end();
         self.range = None;
+        self.pending_focus = None;
         self.retained.clear();
         self.deferred.clear();
         self.unread.clear();
@@ -1198,6 +1341,7 @@ impl Layer {
             return false;
         };
         self.end();
+        self.pending_focus = None;
         self.retained.clear();
         self.deferred.clear();
         self.unread.clear();
@@ -1228,6 +1372,7 @@ impl Layer {
             return self.select_all();
         }
         self.end();
+        self.pending_focus = None;
         self.retained.clear();
         self.deferred.clear();
         self.unread.clear();
@@ -1304,7 +1449,8 @@ impl Layer {
         result
     }
 
-    /// Already-extracted resident page texts, borrowed without reading extra pages.
+    /// Text of all currently resident pages, already in memory, used as zero-cost
+    /// document evidence for resolving line-end hard hyphens during Copy.
     pub fn resident_evidence(&self) -> Vec<&str> {
         let mut slices = Vec::with_capacity(self.pages.len() + self.retained.len());
         for page in self.pages.values() {
@@ -1329,6 +1475,11 @@ impl Layer {
         let (first, last) = (a.min(b), a.max(b));
         let blank = |number: usize| {
             (number == last.page && last.offset == 0)
+                || self.unread.contains(&number)
+                || matches!(
+                    self.pages.get(&number).map(|p| &p.state),
+                    Some(State::Unavailable)
+                )
                 || self
                     .resident(number)
                     .and_then(|text| self.slice_page(text, number, first, last))
@@ -1388,9 +1539,11 @@ impl Layer {
         let mut total_bytes = 0usize;
         let mut non_empty_count = 0usize;
         let mut problem_pages = ProblemPages::default();
+        let mut text_pages: Option<(usize, usize)> = None;
         for number in first.page..=last.page {
             if let Some(inv) = lookup(number) {
                 let sel = self.slice_page(inv, number, first, last);
+                let has_range = sel.as_ref().is_some_and(|s| !s.text.is_empty());
                 let untouched_edge = (number == last.page && last.offset == 0)
                     || (number == first.page
                         && first.offset > 0
@@ -1399,16 +1552,22 @@ impl Layer {
                     problem_pages.push(number);
                 }
                 if let Some(sel) = sel
-                    && !sel.text.is_empty()
+                    && has_range
                 {
                     total_bytes += sel.text.len();
                     non_empty_count += 1;
+                    if !sel.text.trim().is_empty() {
+                        text_pages = Some(match text_pages {
+                            None => (number, number),
+                            Some((start, _)) => (start, number),
+                        });
+                    }
                 }
-            } else {
+            } else if !(number == last.page && last.offset == 0) {
                 problem_pages.push(number);
             }
         }
-        let mut out = String::with_capacity(total_bytes + non_empty_count.saturating_sub(1));
+        let mut out = String::with_capacity(total_bytes + non_empty_count * 2);
         let mut had_gap = false;
         for number in first.page..=last.page {
             if let Some(inv) = lookup(number) {
@@ -1418,8 +1577,8 @@ impl Layer {
                     if !out.is_empty() {
                         out.push_str(if had_gap { "\n\n" } else { "\n" });
                     }
-                    out.push_str(sel.text);
                     had_gap = false;
+                    out.push_str(sel.text);
                 }
             } else if !out.is_empty() {
                 had_gap = true;
@@ -1429,11 +1588,15 @@ impl Layer {
             CopyPlan::Partial {
                 text: out,
                 problem_pages,
+                text_pages,
             }
         } else if out.is_empty() {
             CopyPlan::Empty
         } else {
-            CopyPlan::Immediate(out)
+            CopyPlan::Immediate {
+                text: out,
+                text_pages,
+            }
         }
     }
 

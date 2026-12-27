@@ -345,6 +345,39 @@ impl Run {
         })
     }
 
+    /// Position of `point` outside this run's vertical band, in PDF units:
+    /// `(cross_distance, inline_distance, run_is_above_point)`.
+    /// `run_is_above_point == true` means `point` lies below the line (`v < 0`);
+    /// `false` means `point` lies above the line (`v > 1`).
+    pub fn drag_relation(&self, point: [f64; 2]) -> Option<(f64, f64, bool)> {
+        if self.clusters.is_empty() {
+            return None;
+        }
+        let [u, v] = inverse(self.matrix, point);
+        if !u.is_finite() || !v.is_finite() {
+            return None;
+        }
+        let inline_scale = self.matrix[0].hypot(self.matrix[1]);
+        let cross_scale = self.matrix[2].hypot(self.matrix[3]);
+        if inline_scale <= 0.0 || cross_scale <= 0.0 {
+            return None;
+        }
+        let dx = if u < 0.0 {
+            -u * inline_scale
+        } else if u > 1.0 {
+            (u - 1.0) * inline_scale
+        } else {
+            0.0
+        };
+        if v < 0.0 {
+            Some((-v * cross_scale, dx, true))
+        } else if v > 1.0 {
+            Some(((v - 1.0) * cross_scale, dx, false))
+        } else {
+            None
+        }
+    }
+
     fn quad(&self, start: f64, end: f64) -> [f64; 8] {
         let [a, b, c, d, x, y] = self.matrix;
         let (l, r) = (x + a * start, x + a * end);

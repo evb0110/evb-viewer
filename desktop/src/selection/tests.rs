@@ -2978,7 +2978,10 @@ fn t476_p2_incomplete_text_flags_and_copy_plan() {
     assert!(complete_layer.select_all());
     assert!(matches!(
         complete_layer.copy_plan(),
-        layer::CopyPlan::Immediate(_)
+        layer::CopyPlan::Immediate {
+            text_pages: Some((1, 1)),
+            ..
+        }
     ));
 
     // Resident incomplete page emits Partial plan naming the page; notice formats it in multiple locales.
@@ -2995,11 +2998,13 @@ fn t476_p2_incomplete_text_flags_and_copy_plan() {
     let layer::CopyPlan::Partial {
         text,
         problem_pages,
+        text_pages,
     } = layer.copy_plan()
     else {
         panic!("incomplete resident page must produce CopyPlan::Partial");
     };
     assert_eq!(text, "Hello");
+    assert_eq!(text_pages, Some((1, 1)));
     assert_eq!(problem_pages.count, 1);
     assert_eq!(problem_pages.runs, vec![(1, 1)]);
 
@@ -3042,6 +3047,7 @@ fn t476_p2_incomplete_text_flags_and_copy_plan() {
         Ok(())
     })
     .unwrap();
+    assert_eq!(outcome.text_pages, Some((2, 4)));
     assert_eq!(outcome.problem_pages.count, 3);
     assert_eq!(outcome.problem_pages.runs, vec![(2, 4)]);
     let en = crate::shell::catalog::Strings::new(crate::shell::catalog::language("en"));
@@ -3055,4 +3061,56 @@ fn t476_p2_incomplete_text_flags_and_copy_plan() {
         total_notice.ends_with("(pp. 2–4)."),
         "expected page range suffix, got {total_notice:?}"
     );
+}
+
+#[test]
+fn t476_p3_copied_pages_and_margin_or_late_drag() {
+    // 1. Drag into bottom margin clamps to end of page text; reverse drag into top margin clamps to start.
+    let mut layer = layer::Layer::default();
+    layer.place([placed(1), placed(2)].into_iter());
+    layer.request(1, 1);
+    layer.receive(1, Some(layer::PageData::Text(inventory("ligature"))));
+    layer.request(2, 2);
+    layer.receive(2, None); // Page 2 unavailable
+    layer.begin(pointer(100., 92.), 1);
+    assert!(
+        layer.extend(pointer(100., 760.)),
+        "drag into bottom margin should clamp to end of page text"
+    );
+    assert_eq!(layer.copy_text(), "oﬃce");
+    assert_eq!(layer.copied_pages(), Some((1, 1)));
+    // Reverse drag into top margin clamps to the start of the text.
+    layer.begin(pointer(130., 92.), 1);
+    assert!(layer.extend(pointer(100., 10.)));
+    assert!(layer.copy_text().starts_with('o'));
+    // A plain click in the margin still clears the selection.
+    layer.begin(pointer(10., 10.), 1);
+    assert_eq!(layer.release(pointer(10., 10.)), None);
+    assert!(!layer.has_selection());
+
+    // 2. Link click still activates the link without starting a selection.
+    let mut links = linked_page(json!([{
+        "subtype": "Link",
+        "id": "l1",
+        "rect": [100., 680., 150., 720.],
+        "url": "https://example.invalid/"
+    }]));
+    links.begin(pointer(120., 92.), 1);
+    assert!(links.release(pointer(120., 92.)).is_some());
+    assert!(!links.has_selection());
+
+    // 3. Drag released on a Waiting page resolves once its text arrives.
+    let mut late = layer::Layer::default();
+    late.place([placed(1), placed(2)].into_iter());
+    late.request(1, 1);
+    late.receive(1, Some(layer::PageData::Text(inventory("ligature"))));
+    // Page 2 is still State::Waiting.
+    late.begin(pointer(100., 92.), 1);
+    // Release in lower margin of page 2 (placed(2) spans y=812..1604).
+    assert_eq!(late.release(pointer(200., 1550.)), None);
+    // Now page 2's text arrives.
+    assert_eq!(late.request(2, 2), Some(text_query(2)));
+    late.receive(2, Some(layer::PageData::Text(inventory("emoji"))));
+    assert_eq!(late.copy_text(), "oﬃce\nA😀");
+    assert_eq!(late.copied_pages(), Some((1, 2)));
 }
