@@ -1311,6 +1311,12 @@ impl Viewer {
             };
             *selected = index;
             window.focus(focus, cx);
+            if let Some(select) = d.selects.iter().find(|select| select.row == row) {
+                select
+                    .field
+                    .update(cx, |field, cx| field.cycle(delta, window, cx));
+                return;
+            }
             match row {
                 Row::All | Row::Current | Row::Selected | Row::Range => {
                     d.scope = row;
@@ -1329,10 +1335,8 @@ impl Viewer {
                     }
                 }
                 Row::Layout | Row::Orientation => {
-                    let options = if let Target::Print(print) = &mut d.target {
-                        print
-                    } else {
-                        &mut d.layout.print
+                    let Target::Print(options) = &mut d.target else {
+                        return;
                     };
                     if row == Row::Layout {
                         options.layout = chooser::step(
@@ -1377,17 +1381,13 @@ impl Viewer {
                     self.dismiss(window, cx);
                     return;
                 }
-                Row::Paper => {
-                    d.layout.paper = chooser::step(&Paper::ALL, d.layout.paper, delta);
-                }
-                Row::Order => d.layout.rtl = !d.layout.rtl,
+                Row::Paper | Row::Order | Row::Marks => return,
                 Row::Attachments => {
                     d.layout.extras.include_attachments = !d.layout.extras.include_attachments
                 }
                 Row::Metadata => {
                     d.layout.extras.include_metadata = !d.layout.extras.include_metadata
                 }
-                Row::Marks => d.layout.marks = !d.layout.marks,
                 Row::Previous | Row::Next => {
                     if let Some(Ok((total, _, _, Some(_)))) = d.picture.current() {
                         d.sheet = if row == Row::Next {

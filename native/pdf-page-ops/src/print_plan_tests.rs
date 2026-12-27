@@ -306,16 +306,9 @@ fn legacy_counts_agree_with_written_pages() {
 
 #[test]
 fn local_preview_of_second_sheet_does_not_pair_the_cover_again() {
-    let (count, pages, file) = output(
-        page_document(&[(letter(), 0)]),
-        r#"{"resolveCount":4,"viewMode":"facing-first-single","number":2}"#,
-    );
-    assert_eq!(count, 3);
-    assert_eq!(pages, serde_json::json!([2, 3]));
-    assert!(file.is_none());
     let mut plan = request();
     plan["choice"] = "all".into();
-    plan["previewCount"] = 4.into();
+    plan["sheet"] = serde_json::json!([[1, 0], 3]);
     plan["previewPage"] = 2.into();
     plan["renderPreview"] = true.into();
     let (count, data, pdf) = output(page_document(&[(letter(), 0); 2]), &plan.to_string());
@@ -327,17 +320,17 @@ fn local_preview_of_second_sheet_does_not_pair_the_cover_again() {
 }
 
 #[test]
-fn malformed_lookup_reports_the_missing_sheet_number() {
+fn local_preview_rejects_out_of_bounds_slots() {
     let mut data = Vec::new();
     mixed().save_to(&mut data).unwrap();
     let error = print_layout_to_source(
         data.as_slice(),
         data.len() as u64,
         &[],
-        br#"{"resolveCount":5,"viewMode":"facing"}"#,
+        br#"{"choice":"all","viewMode":"facing","direction":"rtl","orientation":"auto","target":"natural","renderPreview":true,"previewPage":1,"sheet":[[4,2],2]}"#,
         |_| unreachable!(),
         &mut Vec::new(),
     )
     .unwrap_err();
-    assert!(error.to_string().contains("number"), "{error}");
+    assert!(error.to_string().contains("slots"), "{error}");
 }

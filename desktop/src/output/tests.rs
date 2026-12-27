@@ -510,3 +510,46 @@ pub(crate) fn pdf_with_attachments_and_metadata() -> Vec<u8> {
     ));
     pdf.into_bytes()
 }
+#[test]
+fn conversion_reports_keep_sparse_source_numbers_and_limits_through_publication() {
+    let export = request(Format::Pdf, &[3, 19]);
+    let report = json!({"pageCount":2, "sourceTextNotPreserved":true, "sourceTextLostPages":[19],
+        "dpiClamped":{"requestedDpi":600,"usedDpi":300,"pageCount":1}});
+    let result = export.conversion_report(&report).unwrap().published(
+        Ok(vec!["converted.pdf".into()]),
+        &Stop::default(),
+        &Strings::default(),
+    );
+    let Outcome::Saved {
+        text_lost,
+        dpi_clamped,
+        ..
+    } = result
+    else {
+        panic!("missing saved copy")
+    };
+    assert_eq!(text_lost, [19]);
+    assert_eq!(dpi_clamped, Some((600, 300, 1)));
+    for lost in [Value::Null, json!([2]), json!([19, 19]), json!([])] {
+        let mut bad = report.clone();
+        bad["sourceTextLostPages"] = lost;
+        assert!(export.conversion_report(&bad).is_err());
+    }
+}
+
+#[test]
+fn all_pages_with_either_omission_still_require_extraction() {
+    for (include_attachments, include_metadata) in
+        [(false, true), (true, false), (false, false), (true, true)]
+    {
+        let options = ExtractOptions {
+            include_attachments,
+            include_metadata,
+        };
+        assert!(options.requires_extraction(1, 2));
+        assert_eq!(
+            options.requires_extraction(2, 2),
+            !(include_attachments && include_metadata)
+        );
+    }
+}

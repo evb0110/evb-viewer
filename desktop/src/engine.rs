@@ -902,8 +902,11 @@ pub(crate) fn layout_result(
     };
     if sheet.number == 0
         || sheet.number > sheet.output_count
-        || u64::from(sheet.output_count)
-            > payload["previewCount"].as_u64().unwrap_or(sources.into())
+        || payload["sheet"]
+            .get(1)
+            .map_or(sheet.output_count > sources, |total| {
+                *total != sheet.output_count
+            })
         || payload["previewPage"] != sheet.number
         || !(1..=2).contains(&sheet.placements.len())
         || ![

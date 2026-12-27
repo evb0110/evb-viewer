@@ -2447,6 +2447,7 @@ export default {
         submitDisabled: 'Algumas ações de envio do formulário foram desativadas.',
         resetDisabled: 'Algumas ações de reposição do formulário foram desativadas.',
         buttonDisabled: 'Algumas ações dos botões do formulário foram desativadas.',
+        rewrittenSignatures: 'As assinaturas digitais do original não se aplicam a este novo PDF.',
         signatureRemoved: 'As assinaturas digitais foram removidas. Verifique os originais.',
         xfaRemoved: 'O XFA foi removido. Verifique os campos restantes do formulário.',
         scriptDisabled: 'Alguns scripts do documento foram desativados.',

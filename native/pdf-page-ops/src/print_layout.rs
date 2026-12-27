@@ -997,21 +997,7 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
         if !pages.is_empty() {
             return Err("Export choice cannot be combined with legacy pages".into());
         }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        struct Lookup {
-            resolve_count: u32,
-            view_mode: PrintViewMode,
-            number: u32,
-        }
-        let request: serde_json::Value = serde_json::from_str(options)?;
-        if request.get("resolveCount").is_some() {
-            let lookup: Lookup = serde_json::from_value(request)?;
-            let groups = Groups::new(lookup.resolve_count as usize, lookup.view_mode, false);
-            let group = groups.resolve(lookup.number, &Choice::All)?;
-            return Ok((groups.len as u32, false, serde_json::to_vec(&group.pages)?));
-        }
-        let plan: ExportPlan = serde_json::from_value(request)?;
+        let plan: ExportPlan = serde_json::from_str(options)?;
         let (count, data) = compose(
             source,
             len,
@@ -1137,23 +1123,26 @@ fn build_print_layout_with_spellings(
     if groups.len == 0 {
         return Err("PDF print layout produced no pages".into());
     }
-    let mut preview = export
-        .and_then(|p| p.preview_page)
-        .map(|n| groups.resolve(n, choice).map(|group| (n, group)))
-        .transpose()?;
-    if export.is_some_and(|plan| plan.preview_count.is_some()) {
-        let (_, group) = preview.as_mut().ok_or("Missing preview page")?;
-        if group.pages.len() != page_ids.len() {
-            return Err("Incomplete preview group".into());
+    let preview = match export.and_then(|p| p.preview_page.map(|n| (p, n))) {
+        Some((plan, n)) => {
+            let (group, count) = if let Some((slots, count)) = plan.sheet {
+                (
+                    print_plan::Resolved {
+                        pages: (1..=page_ids.len() as u32).collect(),
+                        slots,
+                    },
+                    count as usize,
+                )
+            } else {
+                (groups.resolve(n, choice)?, groups.len)
+            };
+            Some((n, group, count))
         }
-        let first = *group.pages.iter().min().ok_or("Empty preview")?;
-        for page in &mut group.pages {
-            *page = *page - first + 1;
-        }
-    }
+        None => None,
+    };
     let mut placed = Vec::with_capacity(preview.as_ref().map_or_else(
         || choice.count(page_ids.len()),
-        |(_, group)| group.pages.len(),
+        |(_, group, _)| group.pages.len(),
     ));
     let mut fonts = PrintFonts::default();
     let mut report = PrintLayoutReport::default();
@@ -1181,7 +1170,7 @@ fn build_print_layout_with_spellings(
         )?);
         Ok(())
     };
-    if let Some((_, group)) = &preview {
+    if let Some((_, group, _)) = &preview {
         group.pages.iter().copied().try_for_each(embed)?;
     } else {
         choice.pages(page_ids.len()).try_for_each(embed)?;
@@ -1197,7 +1186,7 @@ fn build_print_layout_with_spellings(
     };
     for index in range {
         let spread = match &preview {
-            Some((_, group)) => group.slots,
+            Some((_, group, _)) => group.slots,
             None => groups.at(index).unwrap(),
         };
         let sheet = if export.is_none() && view_mode == PrintViewMode::Single {
@@ -1205,8 +1194,8 @@ fn build_print_layout_with_spellings(
         } else {
             spread_sheet(&placed, spread, orientation, export.map(|plan| plan.target))?
         };
-        if let Some((number, _)) = &preview {
-            report.preview = Some(sheet.preview_data(&placed, *number, groups.len));
+        if let Some((number, _, count)) = &preview {
+            report.preview = Some(sheet.preview_data(&placed, *number, *count));
         }
         sheet_ids.push(add_sheet(
             document,

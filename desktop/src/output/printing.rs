@@ -169,7 +169,7 @@ impl Print {
             conversion: Conversion::Original,
             bookmarks: false,
         };
-        let pdf = export.selected_pdf(source, stop, progress)?;
+        let (pdf, _) = export.selected_pdf(source, Default::default(), stop, progress)?;
         pdf.compose(source, &export.pages, self.payload().into(), stop, progress)
             .map(|(prepared, _)| prepared)
     }
@@ -180,25 +180,26 @@ impl Export {
     fn selected_pdf(
         &self,
         source: &Source,
+        extras: super::ExtractOptions,
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
-    ) -> Result<Pdf, Error> {
+    ) -> Result<(Pdf, super::ConversionReport), Error> {
         if !valid_pages(&self.pages, source.total) {
             return Err(Error::new("pages", "Invalid print selection"));
         }
-        let snapshot = source.snapshot(stop)?;
-        let job = if source.components.is_some() {
-            self.job(Format::Pdf, true, &snapshot.components)
-        } else if self.pages.len() != source.total as usize {
-            json!({"kind":"pdf-operation","options":{"operation":"extractPages","pages":self.pages}})
-        } else {
-            return Ok(Pdf::Original(snapshot));
-        };
-        let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
-        if report["pageCount"] != self.pages.len() {
-            return Err(Error::new("pages", "Incomplete PDF selection"));
+        if source.components.is_some() {
+            let snapshot = source.snapshot(stop)?;
+            let job = self.job(Format::Pdf, true, &snapshot.components);
+            let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
+            let notices = self.conversion_report(&report)?;
+            return Ok((Pdf::Generated(output), notices));
         }
-        Ok(Pdf::Generated(output))
+        let pdf = if extras.requires_extraction(self.pages.len(), source.total) {
+            Pdf::Generated(source.selected(&self.pages, extras, stop)?)
+        } else {
+            Pdf::Original(source.snapshot(stop)?)
+        };
+        Ok((pdf, Default::default()))
     }
 }
 
@@ -264,6 +265,10 @@ fn preview_image(
         .map(|r| r.image)
 }
 
+use crate::layout::ViewMode as PrintViewMode;
+#[path = "../../../packages/contracts/print_groups.rs"]
+mod grouping;
+
 type PreviewPage = (u32, Vec<u32>, [f64; 2], Option<image::RgbaImage>);
 
 impl Export {
@@ -274,36 +279,21 @@ impl Export {
         number: u32,
         stop: &Stop,
     ) -> Result<PreviewPage, Error> {
-        let count = self.pages.len();
-        let job = json!({"kind":"pdf-operation","options":{"operation":"printLayoutFile","payload":{
-            "resolveCount":count,"viewMode":layout.print.names().0,"number":number}}});
-        let result = engine::run_cancellable(
-            &[&source.grant.path],
-            &engine::Scratch::create()?,
-            job,
-            &|| stop.stopped(),
-            |_, _| {},
-        )?;
         let invalid = || Error::new("preview", "Invalid page plan");
-        let total = result.report["pageCount"]
-            .as_u64()
-            .filter(|n| *n >= number as u64 && *n <= count as u64)
-            .ok_or_else(invalid)? as u32;
-        let slots: Vec<u32> =
-            serde_json::from_value(result.report["data"].clone()).map_err(|_| invalid())?;
-        if !(1..=2).contains(&slots.len()) {
-            return Err(invalid());
-        }
-        self.pages = slots
-            .iter()
-            .map(|n| {
-                self.pages
-                    .get(n.wrapping_sub(1) as usize)
-                    .copied()
-                    .ok_or_else(invalid)
-            })
-            .collect::<Result<_, _>>()?;
-        let pdf = self.selected_pdf(source, stop, &mut |_, _| {})?;
+        let groups = grouping::Groups::new(self.pages.len(), layout.print.layout, layout.rtl);
+        let total = groups.len as u32;
+        let indices = groups
+            .at(number.checked_sub(1).ok_or_else(invalid)? as usize)
+            .ok_or_else(invalid)?;
+        let mut selected: Vec<_> = indices
+            .into_iter()
+            .flatten()
+            .map(|i| self.pages[i])
+            .collect();
+        selected.sort_unstable();
+        let slots = indices.map(|slot| slot.map(|i| usize::from(self.pages[i] != selected[0])));
+        self.pages = selected;
+        let (pdf, _) = self.selected_pdf(source, layout.extras, stop, &mut |_, _| {})?;
         if !layout.imposed() && !layout.marks {
             let sizes = engine::read_page_sizes_cancellable(pdf.path(), &|| stop.stopped())?;
             let page = sizes.pages.first().ok_or_else(invalid)?;
@@ -318,7 +308,7 @@ impl Export {
             return Ok((total, self.pages, size, image));
         }
         let mut plan = layout.payload();
-        plan["previewCount"] = count.into();
+        plan["sheet"] = json!([slots, total]);
         plan["previewPage"] = number.into();
         plan["renderPreview"] = true.into();
         let (_, preview) = pdf.compose(source, &self.pages, plan, stop, &mut |_, _| {})?;
@@ -338,32 +328,6 @@ impl Export {
         ))
     }
 
-    fn layout_source(
-        &self,
-        layout: PdfLayout,
-        source: &Source,
-        stop: &Stop,
-        progress: &mut dyn FnMut(u32, u32),
-    ) -> Result<Pdf, Error> {
-        if !layout.imposed()
-            && !layout.marks
-            && source.components.is_none()
-            && self.pages.len() < source.total as usize
-        {
-            if !valid_pages(&self.pages, source.total) {
-                return Err(Error::new("pages", "Invalid PDF selection"));
-            }
-            return source
-                .selected(
-                    self.pages.iter().map(|p| p - 1).collect(),
-                    layout.extras,
-                    stop,
-                )
-                .map(Pdf::Generated);
-        }
-        self.selected_pdf(source, stop, progress)
-    }
-
     pub fn prepare_layout(
         &self,
         layout: PdfLayout,
@@ -371,7 +335,18 @@ impl Export {
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<Prepared, Error> {
-        let pdf = self.layout_source(layout, source, stop, progress)?;
+        self.prepare_with_report(layout, source, stop, progress)
+            .map(|(pdf, _)| pdf)
+    }
+
+    fn prepare_with_report(
+        &self,
+        layout: PdfLayout,
+        source: &Source,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<(Prepared, super::ConversionReport), Error> {
+        let (pdf, report) = self.selected_pdf(source, layout.extras, stop, progress)?;
         let payload = if layout.imposed() || layout.marks {
             layout.payload()
         } else {
@@ -388,7 +363,7 @@ impl Export {
                 prepared.warnings.first().map_or(0, |w| w.page),
             ));
         }
-        Ok(prepared)
+        Ok((prepared, report))
     }
 
     pub(super) fn save_layout(
@@ -401,26 +376,27 @@ impl Export {
         progress: &mut dyn FnMut(u32, u32),
     ) -> super::Outcome {
         let result = (|| {
-            let pdf = if layout.imposed() || layout.marks {
-                self.prepare_layout(layout, source, stop, progress)?.pdf
+            if layout.imposed() || layout.marks {
+                let (prepared, report) =
+                    self.prepare_with_report(layout, source, stop, progress)?;
+                Ok((prepared.pdf, report))
             } else {
-                let file = self.layout_source(layout, source, stop, progress)?;
+                let (file, report) = self.selected_pdf(source, layout.extras, stop, progress)?;
                 let count = engine::read_page_sizes_cancellable(file.path(), &|| stop.stopped())?
                     .page_count;
                 if count as usize != self.pages.len() || layout.expected.is_some_and(|n| n != count)
                 {
                     return Err(Error::new("protocol", "Unexpected output count"));
                 }
-                file
-            };
-            copy.write_unless(stop, pdf.path(), strings)
+                Ok((file, report))
+            }
         })();
         match result {
-            Ok(file) => super::Outcome::Saved {
-                paths: vec![file.path],
-                text_lost: vec![],
-                dpi_clamped: None,
-            },
+            Ok((pdf, report)) => report.published(
+                copy.publish(stop, pdf.path()).map(|file| vec![file.path]),
+                stop,
+                strings,
+            ),
             Err(e) if stop.stopped() || e.code == "cancelled" => super::Outcome::Cancelled,
             Err(e) => super::Outcome::Warning(super::OutputNotice::plain(if e.code == "omitted" {
                 strings.text("print.missing").replace("{page}", &e.message)

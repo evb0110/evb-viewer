@@ -27,6 +27,12 @@ impl Default for ExtractOptions {
     }
 }
 
+impl ExtractOptions {
+    pub(super) fn requires_extraction(self, count: usize, total: u32) -> bool {
+        count != total as usize || self != Self::default()
+    }
+}
+
 fn failed(error: Error) -> Error {
     Error {
         code: "extract".into(),
@@ -64,7 +70,10 @@ impl Source {
             return Err(Error::new("extract", "Invalid pages"));
         }
         // Whatever step of the preparation the stop reached, it is the same end.
-        let output = self.selected(pages, options, stop).map_err(|error| {
+        for page in &mut pages {
+            *page += 1;
+        }
+        let output = self.selected(&pages, options, stop).map_err(|error| {
             if stop.stopped() {
                 Error::new("cancelled", "Job stopped")
             } else {
@@ -82,10 +91,10 @@ impl Source {
             })
     }
 
-    /// A PDF of `pages`, in order and without repeats, in the engine's scratch folder.
+    /// A PDF of one-based `pages`, in order and without repeats, in the engine's scratch folder.
     pub(super) fn selected(
         &self,
-        pages: Vec<u32>,
+        pages: &[u32],
         options: ExtractOptions,
         stop: &Stop,
     ) -> Result<Output, Error> {
@@ -99,7 +108,6 @@ impl Source {
             ));
         }
         let count = pages.len() as u32;
-        let pages: Vec<_> = pages.into_iter().map(|i| i + 1).collect();
         let mut job_options = json!({"operation": "extractPages", "pages": pages});
         if !options.include_attachments || !options.include_metadata {
             job_options["payload"] = json!({

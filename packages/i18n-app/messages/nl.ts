@@ -2451,6 +2451,7 @@ export default {
         submitDisabled: 'Sommige acties voor het verzenden van het formulier zijn uitgeschakeld.',
         resetDisabled: 'Sommige acties voor het opnieuw instellen van het formulier zijn uitgeschakeld.',
         buttonDisabled: 'Sommige acties van formulierknoppen zijn uitgeschakeld.',
+        rewrittenSignatures: 'Digitale handtekeningen van het origineel gelden niet voor deze nieuwe PDF.',
         signatureRemoved: 'Digitale handtekeningen zijn verwijderd. Controleer de originelen.',
         xfaRemoved: 'XFA is verwijderd. Controleer de resterende formuliervelden.',
         scriptDisabled: 'Sommige documentscripts zijn uitgeschakeld.',

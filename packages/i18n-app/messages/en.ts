@@ -2418,6 +2418,7 @@ export default {
         submitDisabled: 'Some form submission actions were disabled.',
         resetDisabled: 'Some form reset actions were disabled.',
         buttonDisabled: 'Some form button actions were disabled.',
+        rewrittenSignatures: 'Digital signatures on the original do not apply to this new PDF.',
         signatureRemoved: 'Digital signatures were removed. Verify the originals.',
         xfaRemoved: 'XFA was removed. Check the remaining form fields.',
         scriptDisabled: 'Some document scripts were disabled.',

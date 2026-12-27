@@ -213,7 +213,13 @@ impl Viewer {
         self.export.extracted = Some(seq);
         self.export.outcome = Some(ExportOutcome {
             seq,
-            description: None,
+            description: Some(
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("pageOps.rewrittenSignatures")
+                    .to_owned(),
+            ),
             detail: None,
             line,
             warn: false,
