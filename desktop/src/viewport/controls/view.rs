@@ -5481,6 +5481,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             let viewer = view.read(cx);
+            assert!(viewer.can_navigate(crate::workspace::navigation::Step::Back, cx));
             assert_eq!(viewer.page, 2);
             assert!(viewer.controls.page_editor_field().is_none());
             assert!(
@@ -5826,6 +5827,16 @@ mod tests {
             show(cx, continuous, Zoom::FitHeight);
             assert_eq!(press(cx, "space").0, 2, "continuous: {continuous}");
             assert_eq!(press(cx, "shift-space").0, 1, "continuous: {continuous}");
+        }
+        show(cx, true, Zoom::FitHeight);
+        for (key, direction) in [("space", 1.), ("shift-space", -1.)] {
+            let (before, height) = view.update(cx, |v, _| {
+                v.jump(2);
+                v.scroll_by(0., -direction * v.viewport.1 / 4.);
+                (v.scroll.top, v.viewport.1)
+            });
+            let distance = (press(cx, key).1 - before) * direction;
+            assert!(distance > 0. && distance < height);
         }
         let _ = std::fs::remove_dir_all(dir);
     }

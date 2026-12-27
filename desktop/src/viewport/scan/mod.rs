@@ -676,7 +676,11 @@ impl Workspace {
     /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed.
     /// With `keep_visible_detail` the zoomed high-DPI tiles of an open workspace stay, so a
     /// pressured window keeps its sharp picture.
-    pub(super) fn clear_caches(&mut self, keep_visible_detail: bool) -> u64 {
+    pub(super) fn clear_caches(
+        &mut self,
+        keep_visible_detail: bool,
+        registered: impl Fn(gpui::ImageId) -> bool,
+    ) -> u64 {
         let retain_detail = keep_visible_detail && self.open;
         let mut retained = std::collections::HashSet::new();
         if let Some(shown) = self.shown_rendered() {
@@ -696,7 +700,7 @@ impl Workspace {
         let mut seen = retained;
         let mut freed = 0u64;
         let mut count = |image: &Arc<RenderImage>| {
-            if seen.insert(Arc::as_ptr(image) as usize) {
+            if !registered(image.id) && seen.insert(Arc::as_ptr(image) as usize) {
                 freed = freed.saturating_add(preview::image_bytes(image));
             }
         };
@@ -2394,6 +2398,9 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
                 assert!(viewer.scan_scope(cx).pages > 0);
+                let before = viewer.page;
+                assert!(!viewer.agent_go_to_page(2, cx));
+                assert_eq!(viewer.page, before);
                 let total = viewer.scan_page_count();
                 viewer.scan_edit(
                     |options| {
@@ -6476,7 +6483,7 @@ mod tests {
                 .detail
                 .set_ready(detail_key.clone(), Some(vec![detail_tile]));
 
-            let freed = viewer.free_rebuildable_caches(cx);
+            let freed = viewer.free_rebuildable_caches(cx).0;
             assert!(viewer.scan.raw_cache.entries.is_empty());
             assert!(viewer.scan.preview_cache.entries.is_empty());
             assert!(viewer.scan.detail.shown().is_none());

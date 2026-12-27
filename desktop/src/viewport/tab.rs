@@ -230,6 +230,11 @@ impl ViewState {
         self.page
     }
 
+    #[cfg(test)]
+    pub(super) fn link_destination(&self) -> Anchor {
+        self.anchor.expect("link tab destination")
+    }
+
     pub(super) fn go_to(&mut self, anchor: Anchor) {
         self.page = anchor.page;
         self.anchor = Some(anchor);
@@ -2055,6 +2060,7 @@ impl Viewer {
     pub fn release(&mut self, cx: &mut Context<Self>) {
         self.remember(cx);
         self.close(cx);
+        self.retire_tab_images(cx);
     }
 
     /// Release after confirming every discard in the close request. A
@@ -2071,6 +2077,7 @@ impl Viewer {
             self.discard_open_note(cx);
         }
         self.close_document(discard, cx);
+        self.retire_tab_images(cx);
     }
 
     /// Drops an open note composition whose discard the user already confirmed.
@@ -2153,6 +2160,13 @@ impl Viewer {
         self.shared().map(|shared| shared.read(cx).key)
     }
 
+    pub(super) fn history_anchor(&self) -> navigation::Target {
+        navigation::Target {
+            page: self.page,
+            ..self.live_anchor().into()
+        }
+    }
+
     /// After each frame: the first resting place of an open, and a settle one second after the reader
     /// stops moving (`VIEW_NAVIGATION_HISTORY_SETTLE_MS`).
     pub(super) fn navigation_tick(&mut self, cx: &mut Context<Self>) {
@@ -2164,7 +2178,7 @@ impl Viewer {
             return;
         }
         if self.tab.history.needs_rest(key) {
-            let live = self.live_anchor();
+            let live = self.history_anchor();
             self.tab.history.initial(key, live);
         }
         if self.page != self.tab.page_seen {
@@ -2191,7 +2205,7 @@ impl Viewer {
                 if let Some(key) = viewer.history_key(cx)
                     && viewer.geometry.is_some()
                 {
-                    let live = viewer.live_anchor();
+                    let live = viewer.history_anchor();
                     let rows = viewer.navigation_rows();
                     viewer.tab.history.settle(key, live, rows, Distance::Far);
                     viewer.remember(cx);
@@ -2205,7 +2219,7 @@ impl Viewer {
         self.tab.history.can(
             self.history_key(cx),
             step,
-            self.live_anchor().page,
+            self.history_anchor(),
             self.navigation_rows(),
         )
     }
@@ -2215,7 +2229,7 @@ impl Viewer {
         self.tab.history.target(
             self.history_key(cx),
             Step::Back,
-            self.live_anchor().page,
+            self.history_anchor(),
             self.navigation_rows(),
         )
     }
@@ -2232,16 +2246,17 @@ impl Viewer {
         let Some(key) = self.history_key(cx) else {
             return;
         };
-        let live = self.live_anchor();
+        let live = self.history_anchor();
         let rows = self.navigation_rows();
         let Some(target) = self.tab.history.step(key, step, live, rows) else {
             return;
         };
+        self.clear_quiet();
         self.wheel.fence();
-        self.position_anchor(target);
+        self.position_anchor(target, None);
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
-            "pageY": target.page_y_fraction}),
+            "pageY": target.anchor.page_y_fraction}),
         );
         cx.notify();
     }
@@ -2286,25 +2301,51 @@ impl Viewer {
     }
 
     pub(super) fn sidebar_jump(&mut self, page: usize, cx: &mut Context<Self>) {
-        self.jump_from_sidebar(page, History::explicit_jump, cx);
-    }
-
-    pub(super) fn jump_from_sidebar(
-        &mut self,
-        page: usize,
-        record: fn(&mut History, u64, Anchor, navigation::Rows),
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(key) = self.history_key(cx) {
-            let live = self.live_anchor();
-            let rows = self.navigation_rows();
-            record(&mut self.tab.history, key, live, rows);
-        }
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.selected = page;
         }
         self.input("sidebar", json!({"page": page}));
-        self.jump(page);
+        self.explicit_jump(page, cx);
+        cx.notify();
+    }
+
+    pub(super) fn search_jump(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.clear_quiet();
+        self.wheel.fence();
+        if let Some(key) = self.history_key(cx) {
+            let live = self.history_anchor();
+            self.tab
+                .history
+                .search_jump(key, live, self.navigation_rows());
+        }
+        if let Some(sidebar) = &mut self.tab.sidebar {
+            sidebar.selected = page;
+        }
+        // Text can still be placed on the held picture from the previous jump.
+        let current_row = self.continuous || self.navigation_rows().same(self.page, page);
+        let local = self.geometry_page(page).saturating_sub(1);
+        let visible = current_row
+            && self.geometry.as_ref().is_some_and(|g| {
+                g.page_rects
+                    .get(local)
+                    .is_some_and(|r| g.visible_area(r, self.scroll, 0.) > 0.)
+            });
+        if !current_row
+            && self
+                .document
+                .as_ref()
+                .and_then(|d| d.text.placement(page))
+                .is_some()
+        {
+            // A → B → A before paint: A still owns the last prepared scroll.
+            self.hold_for_jump(page);
+            self.land(page, |v| {
+                v.geometry = Some(v.layout(v.viewport, v.scale_factor));
+                v.scroll = v.last_scroll;
+            });
+        } else if !visible {
+            self.position_page(page);
+        }
         cx.notify();
     }
 
@@ -2316,12 +2357,10 @@ impl Viewer {
 
     /// A jump to the top of `page` that Back returns from.
     pub(super) fn explicit_jump(&mut self, page: usize, cx: &gpui::App) {
-        if let Some(key) = self.history_key(cx) {
-            let live = self.live_anchor();
-            let rows = self.navigation_rows();
-            self.tab.history.explicit_jump(key, live, rows);
+        let count = self.pages().len();
+        if count > 0 {
+            self.explicit_anchor(Anchor::page_start(page.clamp(1, count)), None, cx);
         }
-        self.jump(page);
     }
 
     /// Number of pages in the open document, or 0 when none is loaded.
@@ -2507,7 +2546,12 @@ impl Viewer {
         }
     }
 
-    fn number_pages_footer(&self, open: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn number_pages_footer(
+        &self,
+        open: bool,
+        column: crate::ui::panel::Column,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let doc = self.document.as_ref()?;
         if !matches!(doc.source, super::Source::Pdf(_)) || doc.pages.is_empty() {
             return None;
@@ -2544,7 +2588,8 @@ impl Viewer {
             .unwrap_or_default();
 
         Some(
-            div()
+            column
+                .element()
                 .id("sidebar-number-pages")
                 .debug_selector(|| "sidebar-number-pages".into())
                 .flex()
@@ -2553,7 +2598,6 @@ impl Viewer {
                 .border_t_1()
                 .border_color(theme.border)
                 .bg(theme.chrome)
-                .px_2()
                 .py_1p5()
                 .gap_1p5()
                 .child(
@@ -2785,6 +2829,7 @@ impl Viewer {
         } else {
             live_px.unwrap_or_else(|| docked_sidebar_width(persisted_width, pane_width, scale))
         };
+        let column = ui::panel::Column::new(effective_width, scale);
         let compact_tabs = effective_width < 460.0;
         let text = sidebar.text.clone();
         let search_label = strings.text("sidebar.search").to_owned();
@@ -2798,8 +2843,8 @@ impl Viewer {
         let pages = (panel == Panel::Pages).then(|| {
             self.sync_sidebar_numbering(window, cx);
             (
-                self.rail_element(cx),
-                self.number_pages_footer(numbering_open, cx),
+                self.rail_element(column, cx),
+                self.number_pages_footer(numbering_open, column, cx),
             )
         });
         let search = (panel == Panel::Search).then(|| {
@@ -2812,7 +2857,7 @@ impl Viewer {
             (
                 query,
                 self.search_step_buttons(cx),
-                self.results_element(ring, window, cx),
+                self.results_element(ring, column, window, cx),
             )
         });
         let notes = (panel == Panel::Annotations).then(|| {
@@ -2821,7 +2866,7 @@ impl Viewer {
         });
         let outline = (panel == Panel::Bookmarks).then(|| {
             self.rail.hide();
-            self.bookmarks_element(cx)
+            self.bookmarks_element(column, cx)
         });
         if panel != Panel::Annotations {
             self.clear_note_bounds();
@@ -2901,9 +2946,10 @@ impl Viewer {
                         .min_h_0()
                         // The list runs the sidebar's width (`DocumentSearchPanel.vue`).
                         .child(
-                            div()
+                            column
+                                .element()
+                                .debug_selector(|| "search-query-column".into())
                                 .flex_none()
-                                .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                                 .py(px(tokens::SPACE_3XL * scale))
                                 .child(search_input),
                         )
@@ -2917,7 +2963,6 @@ impl Viewer {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .px_2()
                         .pb_2()
                         .child(notes),
                 )
@@ -2929,7 +2974,6 @@ impl Viewer {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .px_2()
                         .pb_2()
                         .child(outline),
                 )
@@ -5097,6 +5141,55 @@ pub(super) mod tests {
             })
         });
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn agent_rotation_previews_and_dispatches_the_same_named_pages(cx: &mut TestAppContext) {
+        let (linked, cx) = linked(cx, "agent-named-rotation");
+        let (view, log, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.log.clone(), linked.dir.clone())
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page = 4;
+                viewer.rail.selection.click(2, toggle());
+                let id = "page_ops.rotate_ccw_selected";
+                let input = json!({"range":"1,3"});
+                let input = input.as_object().unwrap();
+                let preview = viewer.agent_action(id, input, true, window, cx).unwrap();
+                let crate::viewport::agent::Run::Done(reply) = preview else {
+                    panic!("expected preview")
+                };
+                assert_eq!(reply["selectedPages"], json!([1, 3]));
+                assert_eq!(reply["clockwiseDegrees"], 270);
+                let legacy = viewer
+                    .agent_action(id, &serde_json::Map::new(), true, window, cx)
+                    .unwrap();
+                let crate::viewport::agent::Run::Done(reply) = legacy else {
+                    panic!("expected preview")
+                };
+                assert_eq!(reply["selectedPages"], json!([2]));
+                assert!(
+                    viewer
+                        .agent_action(
+                            id,
+                            json!({"pages":[1,1]}).as_object().unwrap(),
+                            false,
+                            window,
+                            cx
+                        )
+                        .is_err()
+                );
+                assert!(operated(&log, "tab-a").is_empty());
+                let _ = viewer.agent_action(id, input, false, window, cx).unwrap();
+                assert_eq!(viewer.page, 4);
+            });
+        });
+        assert_eq!(operated(&log, "tab-a"), [json!([1, 3])]);
+        assert_eq!(selected(&view, cx), [2]);
+        cx.run_until_parked();
         let _ = fs::remove_dir_all(dir);
     }
 

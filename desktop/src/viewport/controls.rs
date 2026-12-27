@@ -2080,7 +2080,7 @@ impl Viewer {
         if editor.field.read(cx).text() != editor.synced_text
             && let Some(page) = self.entry_target(editor.field.read(cx))
         {
-            self.jump(page);
+            self.explicit_jump(page, cx);
         }
         match return_focus {
             FocusReturn::Page => window.focus(&self.focus, cx),

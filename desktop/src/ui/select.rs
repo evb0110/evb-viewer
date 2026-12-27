@@ -552,7 +552,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                         },
                         |el| {
                             el.when_else(
-                                self.fit_content,
+                                self.fit_content && !self.whole_label,
                                 |el| el.whitespace_nowrap(),
                                 |el| {
                                     el.flex_1()
@@ -618,6 +618,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
         let mut wrapper = div()
             .relative()
             .when(!borderless && !self.fit_content, |el| el.w_full())
+            .when(self.fit_content, |el| el.max_w_full())
             .child(trigger);
 
         if is_open {

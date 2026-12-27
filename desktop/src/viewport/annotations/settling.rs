@@ -141,11 +141,16 @@ pub(super) mod tests {
 
     /// One frame of page 1: the revision its picture shows, and the kinds the view draws over it.
     fn frame(view: &gpui::Entity<Viewer>, cx: &mut VisualTestContext) -> (String, Vec<Kind>) {
-        view.update(cx, |viewer, _| {
+        view.update(cx, |viewer, cx| {
             let geometry = viewer.geometry.clone().unwrap();
             let placed = viewer.place(&geometry, viewer.scale_factor);
             let bounds = gpui::Bounds::new(point(px(0.), px(0.)), size(px(900.), px(700.)));
-            let frame = viewer.frame(&placed, bounds, viewer.scale_factor);
+            let frame = viewer.frame(
+                &placed,
+                bounds,
+                viewer.scale_factor,
+                cx.background_executor().now(),
+            );
             let picture = frame
                 .images
                 .iter()
