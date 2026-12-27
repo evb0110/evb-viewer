@@ -207,8 +207,7 @@ pub(super) fn resolve(
     if let Some(x) = ownership.divider_x.filter(|_| {
         sealed.is_none()
             && !options.has_split_evidence()
-            && (ownership.same_fold
-                || split.classification != LayoutClassification::TwoPageSpread
+            && (split.classification != LayoutClassification::TwoPageSpread
                 || split.decision_basis == LayoutDecisionBasis::AbstentionFallback)
             && matches!(options.layout, LayoutMode::Auto | LayoutMode::TwoPage)
     }) {
@@ -247,7 +246,7 @@ pub(super) fn resolve(
         || unseeded_keep_half_spread
     {
         let binary = threshold_global(layout_plane, threshold);
-        let mut cutter_owned = ownership.cutter_support_mask(width, height);
+        let mut cutter_owned = ownership.mask(width, height);
         if let Some(cutter) = split
             .cutter_x
             .filter(|&cutter| split.diagnostics.fold_band.has_suppression(cutter))
@@ -284,7 +283,35 @@ pub(super) fn resolve(
                 x_height_px: x_height,
             })
         };
+        // Cut-only acquisition evidence cannot justify dropping a fold.
+        if let Some(x) = split
+            .cutter_x
+            .filter(|&x| split.diagnostics.fold_band.has_suppression(x))
+        {
+            let (l, r) = split.diagnostics.fold_band.edges(x, full_width);
+            let band = cut_columns(l * scale_x)..cut_columns((r * scale_x).ceil()).min(width);
+            if (0..height).any(|y| {
+                band.clone()
+                    .any(|x| (binary.get(x, y) || ink.ink.get(x, y)) && !cutter_owned.get(x, y))
+            }) {
+                split.collapse_fold_band(full_width, full_height);
+            }
+        }
+        if !automatic_offcut {
+            ownership.add_cut_support(&mut cutter_owned);
+        }
         let support = measure_support(&cutter_owned);
+        if ownership.same_fold
+            && !options.has_split_evidence()
+            && split.classification == LayoutClassification::TwoPageSpread
+            && split
+                .cutter_x
+                .is_some_and(|cut| !support.cut_clear(cut.round() * scale_x))
+        {
+            if let Some(x) = ownership.divider_x {
+                split.move_to_certified_cut(x / scale_x, x, full_width, full_height);
+            }
+        }
         let scanner_support = || {
             let mut frame = scanner_frame_support(
                 rotated,

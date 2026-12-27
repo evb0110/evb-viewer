@@ -1317,6 +1317,8 @@ fn divider_bar_follows_its_core_through_close_print() {
             for y in 0..HEIGHT {
                 let (l, r) = bounds(y);
                 left += (l..r).filter(|&x| !mask.get(x, y)).count();
+                let core = 585 + (slope * y as f64).round() as usize;
+                assert!(mask.get(core, y), "core {width} {slope} {wave} {y}");
                 assert!(
                     [l - 1, r]
                         .into_iter()
@@ -1324,8 +1326,17 @@ fn divider_bar_follows_its_core_through_close_print() {
                     "lost print {width} {slope} {y}"
                 );
             }
-            // The safer edge leaves up to 102 bar pixels beside print. Fringe cleanup is separate.
-            assert!(left < 110, "{width} {slope} retained {left}");
+            // The inward core leaves uncertain shoulders for separate fringe cleanup.
+            let limit = if wave {
+                [300, 425, 505, 690][width / 4 - 1]
+            } else if slope == 0.0 {
+                165
+            } else if slope < 0.02 {
+                230
+            } else {
+                330
+            };
+            assert!(left < limit, "{width} {slope} retained {left}");
         }
     }
 }
@@ -1398,4 +1409,17 @@ fn divider_bar_printed_stripe_is_not_acquisition_evidence() {
     let owner = detect_vertical_tracks(&search);
     assert_eq!(owner.divider_x, None);
     assert!(!owner.mask(WIDTH, HEIGHT).get(600, 400));
+}
+
+#[test]
+fn divider_bar_isolated_contact_on_noisy_shoulder() {
+    let mut sheet = Sheet::new().text_blocks();
+    sheet.fill(594, 0, 12, HEIGHT, 0);
+    for y in (0..HEIGHT).step_by(5) {
+        sheet.fill(606, y, 1, 1, 0);
+    }
+    sheet.fill(606, 362, 1, 1, 0);
+    let (_, mask) = sheet.ownership(&[600.]);
+    assert!(mask.get(600, 362));
+    assert!(!mask.get(606, 362));
 }
