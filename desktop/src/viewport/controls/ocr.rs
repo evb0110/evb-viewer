@@ -177,6 +177,7 @@ pub(in crate::viewport) struct OcrDialog {
     /// Keeps the initial open state visually calm (no focus ring until Tab/Arrows).
     keyboard_nav: bool,
     reveal_language: std::cell::Cell<bool>,
+    language_scroll: gpui::ScrollHandle,
     selected_scroll: gpui::ScrollHandle,
     _changes: Vec<Subscription>,
 }
@@ -320,6 +321,7 @@ impl Viewer {
                 refusal: None,
                 keyboard_nav: false,
                 reveal_language: Default::default(),
+                language_scroll: Default::default(),
                 selected_scroll: Default::default(),
                 _changes: changes,
             })),
@@ -626,6 +628,7 @@ impl Viewer {
         dialog.announce_result = false;
         dialog.keyboard_nav = false;
         dialog.edited.clear();
+        dialog.language_scroll = Default::default();
         dialog.selected_scroll = Default::default();
         dialog.draft = (page != Page::Main).then_some(settings);
         let search = dialog.search.clone();
@@ -764,6 +767,9 @@ impl Viewer {
                     _ => {}
                 });
                 if let Some(dialog) = self.ocr_dialog() {
+                    if window.last_input_was_keyboard() {
+                        dialog.language_scroll.scroll_to_item(0);
+                    }
                     let search = &dialog.search;
                     window.focus(&search.focus_handle(cx), cx);
                 }
@@ -903,7 +909,18 @@ impl Viewer {
                 state.selected = next;
                 if let Panel::Ocr(ocr) = &mut state.panel {
                     ocr.keyboard_nav = true;
-                    ocr.reveal_language.set(page == Page::Languages);
+                    if page == Page::Languages {
+                        // Body order: search, selected languages, available languages.
+                        match targets[next] {
+                            Act::Search => ocr.language_scroll.scroll_to_item(0),
+                            Act::Promote(_) | Act::Remove(_) => {
+                                ocr.language_scroll.scroll_to_item(1)
+                            }
+                            Act::Toggle(_) => ocr.language_scroll.scroll_to_item(2),
+                            _ => {}
+                        }
+                        ocr.reveal_language.set(true);
+                    }
                 }
                 window.focus(&field_of(targets[next]).unwrap_or(state.focus.clone()), cx);
                 cx.notify();
@@ -2097,6 +2114,7 @@ impl Viewer {
             body = body
                 .flex_auto()
                 .px(pad(tokens::SPACE_12XL))
+                .track_scroll(&ocr.language_scroll)
                 .overflow_y_scroll();
         }
         let mut modal = ui::Dialog::new(&dialog.focus, title)
@@ -2949,6 +2967,73 @@ mod tests {
             Segmentation::SparseText,
             "untouched linked view must retain the confirmed layout choice"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn language_keys_reveal_both_lists_in_a_short_pane(cx: &mut gpui::TestAppContext) {
+        struct Half(Entity<Viewer>);
+        impl gpui::Render for Half {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let pane = gpui::size(px(1200.), px(480.));
+                self.0.update(cx, |viewer, _| viewer.set_pane(pane));
+                div()
+                    .flex()
+                    .w(pane.width)
+                    .h(pane.height)
+                    .child(self.0.clone())
+            }
+        }
+        let (dir, view, cx) = editable_tab("ocr-half", cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(960.)));
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(Some(2.));
+            window.replace_root(cx, |_, _| Half(view.clone()));
+            let doc = view.read(cx).ocr_document().unwrap();
+            doc.update(cx, |doc, _| {
+                doc.ocr.own_languages = true;
+                doc.ocr.settings.languages = vec!["eng", "deu", "fra", "rus"]
+            });
+        });
+        open(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Languages, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        let targets = cx.read(|cx| view.read(cx).ocr_targets(cx));
+        let mut visited = [0; 4];
+        for action in targets.iter().cycle().take(targets.len() + 1).skip(1) {
+            press("tab", cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let (kind, id) = match action {
+                Act::Search => (0, "ocr-language-search".to_owned()),
+                Act::Remove(code) | Act::Promote(code) => (1, format!("ocr-selected-row-{code}")),
+                Act::Toggle(code) => (2, format!("ocr-avail-row-{code}")),
+                Act::EditorDone => (3, "dialog-button-1".to_owned()),
+                Act::EditorCancel => continue,
+                _ => unreachable!(),
+            };
+            visited[kind] += 1;
+            let row = cx.debug_bounds(id.leak()).unwrap();
+            let clip = cx
+                .debug_bounds(if kind == 3 {
+                    "dialog-surface"
+                } else {
+                    "dialog-body"
+                })
+                .unwrap();
+            assert!(
+                row.top() >= clip.top()
+                    && row.bottom() <= clip.bottom()
+                    && row.bottom() <= px(480.),
+                "{action:?}: {row:?} outside {clip:?}"
+            );
+        }
+        assert_eq!(visited, [1, 7, 4, 1]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
