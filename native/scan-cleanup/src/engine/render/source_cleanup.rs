@@ -214,8 +214,7 @@ pub(super) fn resolve(
             split.collapse_fold_band(full_width, full_height);
         }
     }
-    let mut ownership_mask =
-        (!ownership.is_empty()).then(|| Arc::new(ownership.mask(width, height)));
+    let ownership_mask = (!ownership.is_empty()).then(|| Arc::new(ownership.mask(width, height)));
     let automatic_offcut = split.classification == LayoutClassification::PageWithOffcut
         && options.manual_split_x.is_none()
         && matches!(
@@ -227,7 +226,6 @@ pub(super) fn resolve(
     } else if split.classification == LayoutClassification::TwoPageSpread
         || automatic_offcut
         || unseeded_keep_half_spread
-        || manual_physical_fold.is_some()
     {
         let binary = threshold_global(layout_plane, threshold);
         let mut cutter_owned = ownership.cutter_support_mask(width, height);
@@ -289,36 +287,6 @@ pub(super) fn resolve(
             }
             (frame.count_black() != 0).then(|| measure_support(&cutter_owned.or(&frame)))
         };
-        // When an operator moves the divider away from the physical fold, keep
-        // the leaf boundary at the operator's cut and exclude the physical fold
-        // band only when protected support certifies no real print crosses it.
-        if let Some(physical) = manual_physical_fold {
-            let (left, right) = physical.fold_band.edges(physical.cutter_x, full_width);
-            let from = cut_columns(left * scale_x);
-            let to = cut_columns((right * scale_x).ceil()).min(width);
-            let fold_clean = from < to
-                && (support.clean(from.saturating_sub(1), to)
-                    || scanner_support()
-                        .is_some_and(|fallback| fallback.clean(from.saturating_sub(1), to)));
-            if fold_clean {
-                let mut mask = ownership_mask
-                    .as_deref()
-                    .cloned()
-                    .unwrap_or_else(|| BinaryImage::new(width, height));
-                let mut added = false;
-                for y in 0..height {
-                    for x in from..to {
-                        if !manual_protected.is_some_and(|protected| protected.get(x, y)) {
-                            mask.set(x, y, true);
-                            added = true;
-                        }
-                    }
-                }
-                if added {
-                    ownership_mask = Some(Arc::new(mask));
-                }
-            }
-        }
         if automatic_offcut {
             let cutter = split.cutter_x.expect("an offcut has a cutter").round() * scale_x;
             // A populated offcut is a fragment of the adjacent leaf. Its own
