@@ -4873,6 +4873,63 @@ fn store_drafts(check: &Check) {
         .unwrap();
 }
 
+fn recover_same_name_notes(case: &str, left: &str) {
+    use crate::store::directory::DocumentDirectory;
+    let mut check = check_pdf(case, |path| {
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [5 0 R] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [6 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Text /P 3 0 R /Rect [20 20 40 40] /NM (N) /C [1 1 0] /Contents (first) >>".into(),
+            format!("<< /Type /Annot /Subtype /Text /P 4 0 R /Rect [{left} 40 80 60] /NM (N) /C [1 1 0] /Contents (second) >>"),
+            "60".into(),
+        ]);
+    });
+    assert_eq!(check.edits.live().count(), 2);
+    let pages = boxes(&check);
+    check.edits.remove("N").unwrap();
+    check.edits.save(None, &check.revision, &pages).unwrap();
+    check.revision = engine::file_revision(&check.source).unwrap();
+    assert!(check.edits.undo());
+    store_drafts(&check);
+    let store = check.edits.document.store.clone().unwrap();
+    let id = check.edits.directory_id().unwrap();
+    let source = check.source.clone();
+    drop(check);
+
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (mut restored, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
+        pages.get(page as usize).copied()
+    })
+    .unwrap();
+    let revision = engine::file_revision(&source).unwrap();
+    let read = PilotEdit::read_annotations(&source).unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].identity.id, "N");
+    restored.import_with_pages(read, &revision, &pages).unwrap();
+    restored.save(None, &revision, &pages).unwrap();
+    let notes = PilotEdit::read_annotations(&source).unwrap();
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].page_index, 0);
+    assert_eq!(notes[0].fields["contents"], "first");
+    assert_eq!(notes[1].page_index, 1);
+    assert_eq!(notes[1].fields["contents"], "second");
+    assert_eq!(notes[1].identity.pdf_ref.as_deref(), Some("6 0 R"));
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_keep_both_pages_after_save() {
+    recover_same_name_notes("same-name", "60");
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_same_name_notes_keep_a_survivor_with_an_indirect_coordinate() {
+    recover_same_name_notes("same-name-indirect", "7 0 R");
+}
+
 /// The Save published an edit that the bytes an Undo brings back lack. The live state equals the
 /// published file there, so only the drafts can carry the edit over a crash.
 #[test]

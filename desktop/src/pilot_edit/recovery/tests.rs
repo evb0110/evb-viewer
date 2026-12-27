@@ -730,6 +730,90 @@ fn a_new_label_opened_again_keeps_its_accepted_and_its_typed_text() {
     check(&rewritten_by_the_predecessor(&output));
 }
 
+fn recover_notes(edits: &PilotEdit, parsed: Vec<Entity>) -> PilotEdit {
+    let record = encode(edits, &NoteDrafts::new(), "book", 2)
+        .unwrap()
+        .unwrap();
+    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    let mut restored = PilotEdit::new("unused.pdf".into(), None);
+    restored.baseline = crate::pilot_edit::Baseline::Recovering;
+    Arc::make_mut(&mut restored.history).recover(read.entities, read.changed_fields);
+    restored
+        .import_with_pages(parsed, "2", &[square_page(); 2])
+        .unwrap();
+    restored
+}
+
+#[test]
+fn recovered_note_updates_its_own_object_once() {
+    let note = read_of_the_same_bytes().remove(0);
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(vec![note.clone()], "2").unwrap();
+    edits
+        .update(
+            &note.identity.id,
+            Map::from_iter([("contents".into(), json!("edited"))]),
+        )
+        .unwrap();
+    let restored = recover_notes(&edits, vec![note]);
+    assert_eq!(restored.live().count(), 1);
+    let note = restored.live().next().unwrap();
+    assert_eq!(note.fields["contents"], "edited");
+    assert_eq!(note.identity.pdf_ref.as_deref(), Some("5 0 R"));
+    assert!(note.is_dirty());
+}
+
+#[test]
+fn undoing_a_saved_note_deletion_never_claims_its_namesake_on_another_page() {
+    for edit_survivor in [false, true] {
+        let first = read_of_the_same_bytes().remove(0);
+        let mut second = first.clone();
+        second.page_index = 1;
+        second.identity = Identity {
+            id: "minted".into(),
+            pdf_ref: Some("6 0 R".into()),
+        };
+        second.fields.insert("contents".into(), json!("second"));
+        let name = first.identity.id.clone();
+        let mut edits = PilotEdit::new("unused.pdf".into(), None);
+        edits.import(vec![first, second.clone()], "1").unwrap();
+        edits.remove(&name).unwrap();
+        let history = Arc::make_mut(&mut edits.history);
+        let save = history.begin_save(None);
+        history.settle(save, Settled::Published(&[])).unwrap();
+        assert!(edits.undo());
+        if edit_survivor {
+            edits
+                .update(
+                    "minted",
+                    Map::from_iter([("contents".into(), json!("also edited"))]),
+                )
+                .unwrap();
+        }
+        // The remaining note is now the first occurrence of the shared PDF name.
+        second.identity.id = name;
+        let restored = recover_notes(&edits, vec![second]);
+        assert_eq!(restored.live().count(), 2);
+        let first = restored.live().find(|note| note.page_index == 0).unwrap();
+        assert_eq!(first.fields["contents"], "hello note");
+        assert!(first.is_dirty() && first.identity.pdf_ref.is_none());
+        let second = restored.live().find(|note| note.page_index == 1).unwrap();
+        assert_eq!(second.identity.pdf_ref.as_deref(), Some("6 0 R"));
+        assert_eq!(
+            second.fields["contents"],
+            if edit_survivor {
+                "also edited"
+            } else {
+                "second"
+            }
+        );
+        assert_eq!(second.is_dirty(), edit_survivor);
+    }
+}
+
 /// A change made while a Save was under way: the predecessor's next read sets its saved revision to -1.
 #[test]
 fn a_change_that_raced_with_a_save_binds_to_the_read_of_the_bytes() {
