@@ -216,18 +216,8 @@ pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
     })
 }
 
-/// Returns whether a blank-looking leaf contains any unexplained locally
-/// contrasted mark — including tiny printed signs (e.g. 2x5 px) or very faint
-/// pencil strokes — that is not explained as paper grain, a scanner/fold side
-/// rail, an outer-edge scanner bar, or a faint fold crease.
-///
-/// Called only after fast luminance/blank heuristics nominate a leaf as
-/// probably blank, so normal printed pages pay zero cost.
-pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
+pub(crate) fn local_ink(image: &GrayImage) -> (BinaryImage, usize) {
     let (width, height) = (image.width(), image.height());
-    if width < 8 || height < 8 {
-        return false;
-    }
     const TILE: usize = 32;
     let tiles_x = width.div_ceil(TILE);
     let tiles_y = height.div_ceil(TILE);
@@ -290,9 +280,6 @@ pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
         .saturating_add(4)
         .clamp(10, 28);
 
-    let inset_x = (width as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
-    let inset_y = (height as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
-
     let mut dark = BinaryImage::new(width, height);
     let mut dark_count = 0usize;
     for y in 0..height {
@@ -319,8 +306,26 @@ pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
             }
         }
     }
+    (dark, dark_count)
+}
+
+/// Returns whether a blank-looking leaf contains any unexplained locally
+/// contrasted mark — including tiny printed signs (e.g. 2x5 px) or very faint
+/// pencil strokes — that is not explained as paper grain, a scanner/fold side
+/// rail, an outer-edge scanner bar, or a faint fold crease.
+///
+/// Called only after fast luminance/blank heuristics nominate a leaf as
+/// probably blank, so normal printed pages pay zero cost.
+pub(crate) fn source_marks(image: &GrayImage) -> SourceMarks {
+    let (width, height) = (image.width(), image.height());
+    if width < 8 || height < 8 {
+        return SourceMarks::None;
+    }
+    let (dark, dark_count) = local_ink(image);
+    let inset_x = (width as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
+    let inset_y = (height as f64 * BLANK_EDGE_BAND_FRACTION).round() as usize;
     if dark_count < 4 {
-        return false;
+        return SourceMarks::None;
     }
 
     let (rails, _) = side_edge_rails(&dark, None);
@@ -374,7 +379,9 @@ pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
         }
     };
 
-    components.components().iter().any(|component| {
+    let mut grains = Vec::new();
+    let mut strongest = 0;
+    let ink = components.components().iter().any(|component| {
         let cw = component.right - component.left + 1;
         let ch = component.bottom - component.top + 1;
         // Ignore single-pixel / 2-pixel impulse noise only.
@@ -399,8 +406,44 @@ pub(crate) fn has_unexplained_source_mark(image: &GrayImage) -> bool {
         if faint_horizontal_crease || is_crease_fragment(component) {
             return false;
         }
-        true
-    })
+        // Bound the comparison work. A stroke, a row, a cluster or even
+        // three aligned dots rules out the scattered-grain explanation.
+        if cw != 2 || ch != 2 || grains.len() >= 32 {
+            return true;
+        }
+        let (x, y) = (component.left as i64, component.top as i64);
+        for (i, &(a, b)) in grains.iter().enumerate() {
+            let (dx, dy): (i64, i64) = (x - a, y - b);
+            if dx.abs() < 8
+                || dy.abs() < 8
+                || grains[..i].iter().any(|&(u, v): &(i64, i64)| {
+                    (dx * (v - b) - dy * (u - a)).abs() <= 2 * (dx.abs() + dy.abs())
+                })
+            {
+                return true;
+            }
+        }
+        grains.push((x, y));
+        for r in component.top..=component.bottom {
+            for c in component.left..=component.right {
+                strongest = strongest.max(paper.saturating_sub(image.get(c, r)));
+            }
+        }
+        false
+    });
+    match grains.len() {
+        _ if ink => SourceMarks::Ink,
+        0 => SourceMarks::None,
+        1..=3 => SourceMarks::Ink,
+        _ => SourceMarks::Scattered(strongest),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SourceMarks {
+    None,
+    Ink,
+    Scattered(u8),
 }
 
 #[cfg(test)]

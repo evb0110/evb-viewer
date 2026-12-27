@@ -581,6 +581,9 @@ pub struct CleanupOptions {
     /// sample. This is runtime state, never caller-authored manifest input.
     #[serde(skip)]
     pub page_ink_consistency: Option<PageInkConsistencyContext>,
+    /// Measured on nearby printed leaves during document detection.
+    #[serde(skip)]
+    pub neighboring_print_contrast: Option<u8>,
     pub requested_render_dpi: Option<f64>,
     /// Optional preview tile in normalized final intrinsic-output space.
     pub render_crop: Option<NormalizedRect>,
@@ -725,6 +728,7 @@ impl Default for CleanupOptions {
             trusted_selection_incomplete: false,
             trusted_mrc_source_available: false,
             page_ink_consistency: None,
+            neighboring_print_contrast: None,
             requested_render_dpi: None,
             render_crop: None,
             binarization: BinarizationMode::Auto,

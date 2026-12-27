@@ -4784,11 +4784,27 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     });
     let binary = fold_output.kept;
     let fold_removed_edge_bands = fold_output.removed;
-    let image = if should_fallback_bilevel_collapse(
-        &binary,
-        suppress_bilevel_collapse,
-        pale_tonal_structure,
-    ) {
+    let collapsed =
+        should_fallback_bilevel_collapse(&binary, suppress_bilevel_collapse, pale_tonal_structure);
+    let rescued = (collapsed
+        && source_content_box.is_none()
+        && !pale_tonal_structure
+        && !is_dark_background_ocr
+        && rendered_picture_mask.is_none_or(|m| m.count_black() == 0))
+    .then(|| crate::coherent_edges::local_ink(&rendered_source_gray))
+    .filter(|(_, count)| *count > 0 && *count <= rendered_source_gray.data().len() / 100);
+    let image = if let Some((mut marks, _)) = rescued {
+        for removed in [
+            fold_removed_edge_bands.as_ref(),
+            fold_output.acquisition_removed.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            marks = marks.into_subtract(removed);
+        }
+        CleanupRaster::Bilevel(binary.or(&marks))
+    } else if collapsed {
         conservation_warnings.push(format!(
             "Black-and-white rendering left source page {} ({}) empty although the leaf carries structure; the grayscale rendition was emitted instead",
             source_page_index + 1,

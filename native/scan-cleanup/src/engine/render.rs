@@ -1046,9 +1046,24 @@ pub struct PageClassificationResult {
     pub output_mode_recommendation: Option<OutputModeRecommendation>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BlankVerdict {
+    Blank,
+    Kept,
+    #[default]
+    Unknown,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalysisOutputMetadata {
+    #[serde(default)]
+    pub blank_verdict: BlankVerdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grain_contrast: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print_contrast: Option<u8>,
     pub half: PageHalf,
     #[serde(with = "pixel_rect_serde")]
     pub source_region: Rect,

@@ -460,7 +460,13 @@ impl Sheet {
                 }
             }
         }
-        let options: evb_scan_cleanup::CleanupOptions = serde_json::from_value(effective(&input))?;
+        let mut options: evb_scan_cleanup::CleanupOptions =
+            serde_json::from_value(effective(&input))?;
+        if replay && !detect {
+            options.neighboring_print_contrast = evidence["neighboringPrintContrast"]
+                .as_u64()
+                .and_then(|v| u8::try_from(v).ok());
+        }
         let alternate = self.media.as_ref().filter(|_| detect).map(|media| {
             let (w, h) = physical(media);
             let mut alt = options.clone();
@@ -1051,13 +1057,10 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         let dx = (margins.left_mm + margins.right_mm) * 72. / 25.4;
         let dy = (margins.top_mm + margins.bottom_mm) * 72. / 25.4;
         let scale = placement_scale(sheet_width.max(y), g.source_dpi);
-        let measured = p.options.skip_blank_pages
-            && evidence_compatible
-            && !p.options.experimental.auto_dewarp;
-        let mut skipped_blank = 0usize;
         outputs.reserve(halves.len());
         for half in halves {
             if let Some((whole, printed)) = content_box_for_half(p, half, compatible_evidence) {
+                crop_vote_weight += 1;
                 let size = |(w, h): Size| (sheet_width * w + dx * scale, y * h + dy * scale);
                 let (cw, ch) = size(printed);
                 if cw.is_finite() && ch.is_finite() && cw > 0. && ch > 0. {
@@ -1070,11 +1073,18 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
                         annotated: size(whole),
                     });
                 }
-            } else if measured {
-                skipped_blank += 1;
+            } else if !p.options.experimental.auto_dewarp {
+                // No crop geometry is needed for a retained leaf to count
+                // towards its paper cohort. Legacy evidence abstains.
+                let verdict = compatible_evidence
+                    .and_then(|ev| ev["outputs"][half.key()]["blankVerdict"].as_str());
+                if verdict == Some("kept")
+                    || (verdict == Some("blank") && !p.options.skip_blank_pages)
+                {
+                    crop_vote_weight += 1;
+                }
             }
         }
-        crop_vote_weight = produced_count.saturating_sub(skipped_blank);
     }
     Some(ClassifiedPage {
         key,
@@ -1595,6 +1605,25 @@ mod tests {
         assert_eq!(review["heightDriver"]["pageNumber"], 3);
         assert_eq!(review["heightDriver"]["half"], "right");
         assert_eq!(review["heightDriver"]["heightPoints"], 650.0);
+    }
+
+    #[test]
+    fn retained_leaf_without_a_crop_votes_for_its_paper() {
+        let mut page = synthetic_page(0, (500., 700.), None, None);
+        page.options.skip_blank_pages = true;
+        let mut record =
+            json!({"pagePlanEvidence":{"pageNumber":1,"rotationDegrees":0,"outputs":{"full":{}}}});
+        for (verdict, weight) in [
+            (V::Null, 0),
+            (json!("unknown"), 0),
+            (json!("blank"), 0),
+            (json!("kept"), 1),
+        ] {
+            record["pagePlanEvidence"]["outputs"]["full"]["blankVerdict"] = verdict;
+            let classified = classify_page(&page, &record, false).unwrap();
+            assert_eq!(classified.crop_vote_weight, weight);
+            assert!(classified.outputs.is_empty());
+        }
     }
 
     fn synthetic_page(

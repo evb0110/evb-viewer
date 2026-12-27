@@ -2070,6 +2070,7 @@ fn facing_page_proof_handles_diagonal_unrelated_moved_divider_and_tilted_page() 
 #[ignore = "print per-leaf measurements with --ignored --nocapture"]
 fn generated_leaf_measurements() {
     let options = CleanupOptions {
+        neighboring_print_contrast: Some(191),
         dpi: 150.0,
         source_dpi: Some(150.0),
         output_mode: OutputMode::Bw,
@@ -2155,4 +2156,40 @@ fn generated_leaf_measurements() {
             println!("leaf {i} blank - 0 {us} false");
         }
     }
+}
+
+#[test]
+fn weak_scattered_grains_need_print_evidence_and_a_single_dot_survives() {
+    let mut gray = GrayImage::new(620, 877, 236);
+    let mut options = CleanupOptions {
+        dpi: 150.,
+        source_dpi: Some(150.),
+        output_mode: OutputMode::Bw,
+        layout: crate::LayoutMode::Single,
+        crop_content: false,
+        match_page_size: false,
+        skip_blank_pages: true,
+        manual_skew_degrees: Some(0.),
+        ..CleanupOptions::default()
+    };
+    for (x, y) in [(41, 217), (158, 55), (237, 737), (315, 413)] {
+        for r in y..y + 2 {
+            gray.row_mut(r)[x..x + 2].fill(174);
+        }
+    }
+    let render = |g: &GrayImage, options: &CleanupOptions| {
+        clean_page_with_color(g, None, options, 0).unwrap()
+    };
+    assert_eq!(render(&gray, &options).outputs.len(), 1);
+    options.neighboring_print_contrast = Some(190);
+    assert_eq!(render(&gray, &options).blank_outputs_skipped, 1);
+    for r in 560..562 {
+        gray.row_mut(r)[310..312].fill(35);
+    }
+    let result = render(&gray, &options);
+    let ink = result.outputs[0]
+        .image
+        .bilevel()
+        .expect("a full stop belongs on white paper");
+    assert!(ink.get(311 * ink.width() / 620, 561 * ink.height() / 877));
 }

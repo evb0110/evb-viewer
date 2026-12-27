@@ -283,7 +283,46 @@ pub(crate) fn analyze_page(
         } else {
             Rect::new(0.0, 0.0, region.width, region.height)
         };
+        use crate::coherent_edges::SourceMarks;
+        let mut grain_contrast = None;
+        let blank_verdict = if options.has_leaf_manual_override(
+            half,
+            region,
+            (prepared.full_width, prepared.full_height),
+        ) {
+            BlankVerdict::Kept
+        } else if prepared.source_effectively_blank || detected_content.is_none() {
+            let raw = crop_gray_cow(&prepared.canonical_routing_source, region);
+            let dpi = prepared.canonical_routing_dpi;
+            let candidate = prepared.source_effectively_blank
+                || (!has_pale_tonal_structure(&raw)
+                    && blankness_policy::is_effectively_blank(&raw, dpi));
+            match blankness_policy::leaf_marks(&raw, dpi) {
+                SourceMarks::None if candidate => BlankVerdict::Blank,
+                SourceMarks::Scattered(contrast) if candidate => {
+                    grain_contrast = Some(contrast);
+                    BlankVerdict::Kept
+                }
+                _ => BlankVerdict::Kept,
+            }
+        } else {
+            BlankVerdict::Kept
+        };
+        let print_contrast = print_landmarks
+            .filter(|lm| lm.body_rows >= 4)
+            .and_then(|_| {
+                let mut sample: Vec<_> = working.data().iter().step_by(97).copied().collect();
+                let n = sample.len();
+                if n < 100 {
+                    return None;
+                }
+                sample.sort_unstable();
+                Some(sample[n / 2].saturating_sub(sample[n / 100]))
+            });
         Ok(AnalysisOutputMetadata {
+            blank_verdict,
+            grain_contrast,
+            print_contrast,
             half,
             source_region: region,
             content_box: content.content,

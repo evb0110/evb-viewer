@@ -1051,6 +1051,9 @@ mod tests {
             input_height: input.1,
             pdf_placement: None,
             print_landmarks: None,
+            blank_verdict: Default::default(),
+            grain_contrast: None,
+            print_contrast: None,
         }
     }
 
@@ -2014,6 +2017,9 @@ mod tests {
                 input_height: 600,
                 pdf_placement: None,
                 print_landmarks: None,
+                blank_verdict: Default::default(),
+                grain_contrast: None,
+                print_contrast: None,
             };
         // Left half overflows (360 > 300 pt) because of likely surplus; right half fits (280 <= 300 pt).
         let mut outputs = vec![
