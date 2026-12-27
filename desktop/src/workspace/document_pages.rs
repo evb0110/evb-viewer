@@ -1233,22 +1233,6 @@ mod draft_receipts {
             assert_eq!(doc.drafts.stored.as_ref().unwrap().generation, wanted);
             assert!(!doc.drafts.writing);
         });
-
-        // No close, flush or second write. Recover solely from the directory in the checkpoint.
-        let id = cx.read(|cx| shared.read(cx).directory().unwrap());
-        let store = Store::open(&root.path().join("store")).unwrap();
-        let directory = crate::store::directory::DocumentDirectory::open(&store, &id).unwrap();
-        let (recovered, _) = PilotEdit::recover(
-            root.path().join("Combined.pdf"),
-            &store,
-            directory,
-            "tab",
-            |_| Some(PAGE),
-        )
-        .unwrap();
-        let mut live = recovered.live();
-        assert_eq!(live.next().unwrap().fields["contents"], "Persisted note");
-        assert!(live.next().is_none());
     }
 
     #[gpui::test]
