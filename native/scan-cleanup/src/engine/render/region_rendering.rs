@@ -1543,6 +1543,11 @@ fn process_region_output(
         canonical_routing_dpi,
         force_clean_blank,
         content_present,
+        leaf_manual_override: options.has_leaf_manual_override(
+            half,
+            region,
+            (normalized_width, normalized_height),
+        ),
         options,
         manual_protected_mask: rendered_manual_protected_mask.as_ref(),
         rendered_picture_mask,
@@ -4231,43 +4236,44 @@ fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutpu
     })
     .flatten()
     .filter(|mask| mask.count_black() > 0);
-    let rendered_manual_protected_mask = rendered_acquisition_edge_mask.as_ref().and_then(|_| {
+    let rendered_manual_protected_mask = {
         let manual_picture =
             manual_picture_crop_authority(options, normalized.width(), normalized.height());
         let manual_content =
             options.resolved_manual_content_for(half, normalized.width(), normalized.height());
         if manual_picture.is_none() && manual_content.is_none() {
-            return None;
-        }
-        let mut protected = manual_picture.map_or_else(
-            || BinaryImage::new(rendered_width, rendered_height),
-            |mask| {
-                render_auxiliary_mask(
-                    &mask,
-                    normalized,
+            None
+        } else {
+            let mut protected = manual_picture.map_or_else(
+                || BinaryImage::new(rendered_width, rendered_height),
+                |mask| {
+                    render_auxiliary_mask(
+                        &mask,
+                        normalized,
+                        render_plan,
+                        rendered_width,
+                        rendered_height,
+                    )
+                },
+            );
+            if let Some(manual) = manual_content {
+                let source_manual = Rect::new(
+                    region.x + manual.x.clamp(0.0, region.width),
+                    region.y + manual.y.clamp(0.0, region.height),
+                    manual.width.clamp(0.0, region.width),
+                    manual.height.clamp(0.0, region.height),
+                );
+                let manual_box_mask = render_binary_mask_from_source_rect(
                     render_plan,
                     rendered_width,
                     rendered_height,
-                )
-            },
-        );
-        if let Some(manual) = manual_content {
-            let source_manual = Rect::new(
-                region.x + manual.x.clamp(0.0, region.width),
-                region.y + manual.y.clamp(0.0, region.height),
-                manual.width.clamp(0.0, region.width),
-                manual.height.clamp(0.0, region.height),
-            );
-            let manual_box_mask = render_binary_mask_from_source_rect(
-                render_plan,
-                rendered_width,
-                rendered_height,
-                source_manual,
-            );
-            protected = protected.or(&manual_box_mask);
+                    source_manual,
+                );
+                protected = protected.or(&manual_box_mask);
+            }
+            (protected.count_black() > 0).then_some(protected)
         }
-        (protected.count_black() > 0).then_some(protected)
-    });
+    };
     if mixed {
         partition_mixed_picture_mask(
             &mut rendered_picture_mask,

@@ -164,11 +164,31 @@ pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
     if candidates.iter().any(|component| {
         let width = component.right - component.left + 1;
         let height = component.bottom - component.top + 1;
-        height >= minimum_height.saturating_mul(3)
+        let large_mark = height >= minimum_height.saturating_mul(3)
             && component.area >= minimum_area.saturating_mul(2)
             && width.saturating_mul(8) >= height
-            && height.saturating_mul(8) >= width
-            && !is_crease_fragment(component)
+            && height.saturating_mul(8) >= width;
+        // A solitary folio numeral (e.g. "1") or tiny sign on an otherwise empty
+        // page can be smaller than 3*minimum_height while still larger than dust
+        // specks (~5x5) and carrying clear ink contrast below paper.
+        let compact_mark = !large_mark
+            && height >= 8
+            && width <= height.saturating_mul(3)
+            && height <= width.saturating_mul(6)
+            && {
+                let mut luminance_sum = 0usize;
+                let mut count = 0usize;
+                for y in component.top..=component.bottom {
+                    for x in component.left..=component.right {
+                        if components.label_at(x, y) == component.label {
+                            luminance_sum += usize::from(image.get(x, y));
+                            count += 1;
+                        }
+                    }
+                }
+                count > 0 && luminance_sum + 24 * count <= usize::from(paper) * count
+            };
+        (large_mark || compact_mark) && !is_crease_fragment(component)
     }) {
         return true;
     }

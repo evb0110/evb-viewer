@@ -589,6 +589,7 @@ fn blankness_policy_fails_closed_for_a_forced_blank_leaf() {
         canonical_routing_dpi: 300.0,
         force_clean_blank: true,
         content_present: false,
+        leaf_manual_override: false,
         options: &options,
         manual_protected_mask: None,
         rendered_picture_mask: None,
@@ -1238,5 +1239,151 @@ fn auto_dewarp_abstains_when_colored_footer_falls_outside_text_envelope() {
     assert!(
         zoned_result.outputs[0].metadata.dewarp_model.is_none(),
         "auto-dewarp should abstain when an explicit Picture zone falls outside its envelope"
+    );
+}
+
+#[test]
+fn tiny_solitary_folio_on_nearly_empty_page_is_neither_whitened_nor_dropped() {
+    let mut gray = GrayImage::new(1_240, 1_754, 236);
+    let mut color = RgbImage::new(1_240, 1_754, [236, 234, 230]);
+    for y in 1_610..1_620 {
+        for x in 618..620 {
+            gray.set(x, y, 40);
+            color.set(x, y, [40, 40, 40]);
+        }
+    }
+    for output_mode in [
+        OutputMode::Color,
+        OutputMode::Grayscale,
+        OutputMode::Bw,
+        OutputMode::Auto,
+    ] {
+        let options = CleanupOptions {
+            dpi: 150.0,
+            source_dpi: Some(150.0),
+            output_mode,
+            layout: crate::LayoutMode::Single,
+            crop_content: false,
+            match_page_size: false,
+            normalize_illumination: false,
+            skip_blank_pages: true,
+            manual_skew_degrees: Some(0.0),
+            ..CleanupOptions::default()
+        };
+        let result = clean_page_with_color(&gray, Some(&color), &options, 0).unwrap();
+        assert_eq!(
+            result.outputs.len(),
+            1,
+            "{output_mode:?}: tiny folio leaf was dropped as blank"
+        );
+        assert_eq!(result.blank_outputs_skipped, 0, "{output_mode:?}");
+        let output = &result.outputs[0];
+        assert!(
+            !output.effectively_blank,
+            "{output_mode:?}: tiny folio leaf was marked effectively_blank"
+        );
+        if output_mode == OutputMode::Color {
+            let dark_rgb = output
+                .color_image
+                .as_ref()
+                .expect("Color output should emit RGB")
+                .data()
+                .chunks_exact(3)
+                .filter(|rgb| rgb[0] < 180 && rgb[1] < 180 && rgb[2] < 180)
+                .count();
+            assert!(
+                dark_rgb >= 10,
+                "Color output whitened the tiny folio ({dark_rgb} dark RGB pixels)"
+            );
+        } else {
+            let dark_pixels = output
+                .image
+                .to_gray()
+                .data()
+                .iter()
+                .filter(|&&value| value < 180)
+                .count();
+            assert!(
+                dark_pixels >= 10,
+                "{output_mode:?}: tiny folio became pure white ({dark_pixels} dark pixels)"
+            );
+        }
+    }
+}
+
+#[test]
+fn annotation_and_manual_zone_veto_blank_page_removal() {
+    let mut gray = GrayImage::new(800, 1_000, 240);
+    let mut color = RgbImage::new(800, 1_000, [240, 238, 234]);
+    for y in 498..501 {
+        for x in 398..401 {
+            gray.set(x, y, 40);
+            color.set(x, y, [40, 40, 40]);
+        }
+    }
+    let base = CleanupOptions {
+        dpi: 150.0,
+        source_dpi: Some(150.0),
+        output_mode: OutputMode::Color,
+        layout: crate::LayoutMode::Single,
+        crop_content: false,
+        match_page_size: false,
+        normalize_illumination: false,
+        skip_blank_pages: true,
+        manual_skew_degrees: Some(0.0),
+        ..CleanupOptions::default()
+    };
+
+    let mut annotated = base.clone();
+    annotated.annotation_rects.push(crate::NormalizedRect {
+        x: 0.45,
+        y: 0.45,
+        width: 0.1,
+        height: 0.1,
+        rotation: OrthogonalRotation::None,
+    });
+    let res = clean_page_with_color(&gray, Some(&color), &annotated, 0).unwrap();
+    assert_eq!(res.outputs.len(), 1, "annotated leaf was dropped as blank");
+    assert_eq!(res.blank_outputs_skipped, 0);
+    assert!(!res.outputs[0].effectively_blank);
+    let rgb = res.outputs[0]
+        .color_image
+        .as_ref()
+        .expect("Color output should emit RGB")
+        .get(399, 499);
+    assert!(
+        rgb[0] < 180 && rgb[1] < 180 && rgb[2] < 180,
+        "annotated leaf was whitened to pure white (rgb={rgb:?})"
+    );
+
+    let mut manual_zoned = base;
+    manual_zoned.manual_zones.picture.push(crate::PictureZone {
+        layer: crate::PictureZoneLayer::Painter2,
+        polygon: crate::NormalizedZonePolygon {
+            points: vec![
+                crate::NormalizedZonePoint { x: 0.45, y: 0.45 },
+                crate::NormalizedZonePoint { x: 0.55, y: 0.45 },
+                crate::NormalizedZonePoint { x: 0.55, y: 0.55 },
+                crate::NormalizedZonePoint { x: 0.45, y: 0.55 },
+            ],
+            rotation: OrthogonalRotation::None,
+        },
+    });
+    let res = clean_page_with_color(&gray, Some(&color), &manual_zoned, 0).unwrap();
+    assert_eq!(
+        res.outputs.len(),
+        1,
+        "manual-zone leaf was dropped as blank"
+    );
+    assert_eq!(res.blank_outputs_skipped, 0);
+    assert!(!res.outputs[0].effectively_blank);
+    let rgb = res.outputs[0]
+        .color_image
+        .as_ref()
+        .expect("Color output should emit RGB")
+        .get(399, 499);
+    assert!(
+        rgb[0] < 180 && rgb[1] < 180 && rgb[2] < 180,
+        "manual-zone leaf was whitened to pure white (rgb={rgb:?})"
     );
 }
