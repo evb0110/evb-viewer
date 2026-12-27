@@ -1048,6 +1048,7 @@ fn fail_closed_blank_in_auto_mode_emits_bilevel_white_bw() {
         rendered_trusted_foreground_mask: None,
         rendered_acquisition_edge_mask: None,
         rendered_manual_protected_mask: None,
+        rendered_faint_writing: None,
         canonical_routing_sample: &white,
         options: &options,
         resolved_output_mode: ResolvedOutputMode::Grayscale,
@@ -1385,5 +1386,77 @@ fn annotation_and_manual_zone_veto_blank_page_removal() {
     assert!(
         rgb[0] < 180 && rgb[1] < 180 && rgb[2] < 180,
         "manual-zone leaf was whitened to pure white (rgb={rgb:?})"
+    );
+}
+
+#[test]
+fn grayscale_cleanup_keeps_faint_pencil_note_and_manual_protection() {
+    let mut page = GrayImage::new(600, 800, 246);
+    // Dark body text near top so the page is clearly nonblank.
+    for row in 0..4 {
+        let top = 80 + row * 28;
+        for glyph in 0..18 {
+            let left = 80 + glyph * 20;
+            for y in top..top + 12 {
+                for x in left..left + 8 {
+                    page.set(x, y, 30);
+                }
+            }
+        }
+    }
+    // Isolated faint pencil note: 22 levels below 246 paper, well away from body text.
+    for y in 500..503 {
+        for x in 120..220 {
+            page.set(x, y, 224);
+        }
+    }
+    let options = CleanupOptions {
+        dpi: 150.0,
+        source_dpi: Some(150.0),
+        output_mode: OutputMode::Grayscale,
+        layout: crate::LayoutMode::Single,
+        crop_content: false,
+        match_page_size: false,
+        normalize_illumination: false,
+        manual_skew_degrees: Some(0.0),
+        ..CleanupOptions::default()
+    };
+    let out = clean_page(&page, &options, 0).unwrap().outputs.remove(0);
+    let rendered = out.image.to_gray();
+    assert!(
+        (120..220).all(|x| rendered.get(x, 501) <= 230),
+        "faint 22-level pencil note was whitened in grayscale output (center={})",
+        rendered.get(170, 501)
+    );
+    assert_eq!(
+        rendered.get(500, 650),
+        255,
+        "plain unmarked paper away from marks should still be whitened"
+    );
+
+    // Even a very pale mark (15 levels below paper) inside a manual content box must survive.
+    let mut page2 = page;
+    for y in 620..628 {
+        for x in 120..180 {
+            page2.set(x, y, 231);
+        }
+    }
+    let mut manual_opts = options;
+    manual_opts.manual_content_boxes.full = Some(crate::NormalizedRect {
+        x: 110.0 / 600.0,
+        y: 610.0 / 800.0,
+        width: 80.0 / 600.0,
+        height: 28.0 / 800.0,
+        rotation: OrthogonalRotation::None,
+    });
+    let out2 = clean_page(&page2, &manual_opts, 0)
+        .unwrap()
+        .outputs
+        .remove(0);
+    let rendered2 = out2.image.to_gray();
+    assert!(
+        (120..180).all(|x| rendered2.get(x, 624) <= 235),
+        "manual-protected faint mark was whitened (center={})",
+        rendered2.get(150, 624)
     );
 }

@@ -1117,6 +1117,7 @@ fn assemble_region_result(
 
 struct OutputProcessingInput<'a> {
     faint_strokes: Option<BinaryImage>,
+    rendered_faint_writing: Option<BinaryImage>,
     rendered_gray: GrayImage,
     rendered_source_gray: Option<GrayImage>,
     rendered_color: Option<RgbImage>,
@@ -1183,6 +1184,7 @@ struct OutputModeProcessingInput<'a> {
     rendered_trusted_foreground_mask: Option<BinaryImage>,
     rendered_acquisition_edge_mask: Option<BinaryImage>,
     rendered_manual_protected_mask: Option<BinaryImage>,
+    rendered_faint_writing: Option<BinaryImage>,
     canonical_routing_sample: &'a GrayImage,
     options: &'a CleanupOptions,
     resolved_output_mode: ResolvedOutputMode,
@@ -1241,6 +1243,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
         rendered_manual_protected_mask,
+        rendered_faint_writing,
         canonical_routing_sample,
         options,
         resolved_output_mode,
@@ -1427,9 +1430,12 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                 // Running `whiten_unmarked_paper` without a picture mask punches pure-white
                 // holes into bright photo highlights (sky, clouds, sunlit surfaces).
                 if resolved_output_mode == ResolvedOutputMode::Grayscale && analyze_layout {
-                    super::paper_cleanup::whiten_unmarked_paper(
+                    super::paper_cleanup::whiten_unmarked_paper_protected(
                         &mut rendered_gray,
                         rendered_picture_mask.as_ref(),
+                        rendered_faint_writing.as_ref(),
+                        rendered_manual_protected_mask.as_ref(),
+                        rendered_acquisition_edge_mask.as_ref(),
                         calibration,
                         options.dpi,
                     );
@@ -1470,6 +1476,7 @@ fn process_region_output(
 ) -> Result<RegionSemanticOutput, super::AnalysisError> {
     let OutputProcessingInput {
         faint_strokes,
+        rendered_faint_writing,
         rendered_gray,
         rendered_source_gray,
         rendered_color,
@@ -1582,6 +1589,7 @@ fn process_region_output(
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
         rendered_manual_protected_mask,
+        rendered_faint_writing,
         canonical_routing_sample,
         options,
         resolved_output_mode,
@@ -4220,22 +4228,23 @@ fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutpu
         )
     });
     let rendered_acquisition_edge_mask = (!options.ocr_mode
-        && output_mode_uses_source_gray(options.output_mode))
-    .then(|| {
-        acquisition_edge_mask
-            .filter(|mask| mask.count_black() > 0)
-            .map(|mask| {
-                render_auxiliary_mask(
-                    mask,
-                    normalized,
-                    render_plan,
-                    rendered_width,
-                    rendered_height,
-                )
-            })
-    })
-    .flatten()
-    .filter(|mask| mask.count_black() > 0);
+        && (output_mode_uses_source_gray(options.output_mode)
+            || options.output_mode == OutputMode::Grayscale))
+        .then(|| {
+            acquisition_edge_mask
+                .filter(|mask| mask.count_black() > 0)
+                .map(|mask| {
+                    render_auxiliary_mask(
+                        mask,
+                        normalized,
+                        render_plan,
+                        rendered_width,
+                        rendered_height,
+                    )
+                })
+        })
+        .flatten()
+        .filter(|mask| mask.count_black() > 0);
     let rendered_manual_protected_mask = {
         let manual_picture =
             manual_picture_crop_authority(options, normalized.width(), normalized.height());
@@ -5511,6 +5520,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         timings,
     } = input;
     render_policy.check_canceled()?;
+    let source_faint_writing = faint_stroke_masks[0];
     let working_width = region.width.round().max(1.0) as usize;
     let working_height = region.height.round().max(1.0) as usize;
     let region_preparation = region_preparation::prepare(region_preparation::Input {
@@ -5626,6 +5636,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
             calibration,
             color_source,
             faint_core,
+            faint_writing: source_faint_writing,
             source_picture_mask,
             halftone_zone_mask,
             spatial_tone_mask,
@@ -5685,6 +5696,7 @@ struct LeafRenderInput<'a, 'p> {
     calibration: PageCalibration,
     color_source: Option<&'a RgbImage>,
     faint_core: Option<&'a BinaryImage>,
+    faint_writing: Option<&'a BinaryImage>,
     source_picture_mask: Option<&'a BinaryImage>,
     halftone_zone_mask: Option<&'a BinaryImage>,
     spatial_tone_mask: Option<&'a BinaryImage>,
@@ -5740,6 +5752,7 @@ fn render_leaf_output(
         calibration,
         color_source,
         faint_core,
+        faint_writing,
         source_picture_mask,
         halftone_zone_mask,
         spatial_tone_mask,
@@ -5953,10 +5966,26 @@ fn render_leaf_output(
         })
         .map(|point| point.x)
         .filter(|x| x.is_finite());
+    let rendered_faint_writing = (resolved_output_mode == ResolvedOutputMode::Grayscale
+        && render_policy.analyze_layout)
+        .then(|| {
+            faint_writing.map(|mask| {
+                render_auxiliary_mask(
+                    mask,
+                    normalized,
+                    &render_plan,
+                    rendered_width,
+                    rendered_height,
+                )
+            })
+        })
+        .flatten()
+        .filter(|mask| mask.count_black() > 0);
     let output = process_region_output(OutputProcessingInput {
         rendered_source_ownership: rendered_source_ownership.as_ref(),
         content_present: content.content.is_some(),
         faint_strokes,
+        rendered_faint_writing,
         rendered_gray,
         rendered_source_gray,
         rendered_color,

@@ -1660,11 +1660,13 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
             [None, None]
         }
     });
-    let light_writing =
-        (options.crop_content && render_policy.analyze_layout && !source_effectively_blank)
-            .then(|| crate::faint_core::light_writing(layout_normalized))
-            .flatten()
-            .map(Arc::new);
+    let light_writing = ((options.crop_content
+        || resolved_output_mode == ResolvedOutputMode::Grayscale)
+        && render_policy.analyze_layout
+        && !source_effectively_blank)
+        .then(|| crate::faint_core::light_writing(layout_normalized))
+        .flatten()
+        .map(Arc::new);
     let bw = resolved_output_mode == ResolvedOutputMode::Bw;
     let faint_stroke_masks = [
         preserved.filter(|_| bw),

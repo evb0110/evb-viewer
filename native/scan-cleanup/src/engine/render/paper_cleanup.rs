@@ -8,6 +8,12 @@ use scan_primitives::morphology::reconstruct_binary;
 
 /// Ink contrast against nearby paper, excluding slow paper gradients.
 const MARK_CONTRAST: u8 = 24;
+/// Minimum depth below page paper for stroke-scale faint pencil marks that
+/// show clear contrast on both sides of the stroke.
+const FAINT_MARK_CONTRAST: u8 = 14;
+/// Opposed two-sided stroke contrast (sum of both sides) required for a faint
+/// mark below `MARK_CONTRAST`, rejecting monotonic binding shadows and clouds.
+const FAINT_OPPOSED_CONTRAST: u8 = 20;
 /// Strong solid ink also survives without nearby paper.
 const SOLID_MARK_CONTRAST: u8 = 64;
 /// Dark pages have no light paper to clean.
@@ -293,9 +299,22 @@ fn periodic_speck_labels(
     joined
 }
 
+#[cfg(test)]
 pub(crate) fn whiten_unmarked_paper(
     gray: &mut GrayImage,
     picture: Option<&BinaryImage>,
+    calibration: PageCalibration,
+    dpi: f64,
+) {
+    whiten_unmarked_paper_protected(gray, picture, None, None, None, calibration, dpi);
+}
+
+pub(crate) fn whiten_unmarked_paper_protected(
+    gray: &mut GrayImage,
+    picture: Option<&BinaryImage>,
+    faint_writing: Option<&BinaryImage>,
+    manual_protected: Option<&BinaryImage>,
+    acquisition_edge: Option<&BinaryImage>,
     calibration: PageCalibration,
     dpi: f64,
 ) {
@@ -329,11 +348,10 @@ pub(crate) fn whiten_unmarked_paper(
                 .saturating_sub(value)
                 .saturating_mul(2)
         };
+        let opposed = opposed_contrast(paper_radius, 0).max(opposed_contrast(0, paper_radius));
         paper.get(x, y).saturating_sub(value) >= MARK_CONTRAST
             || depth >= SOLID_MARK_CONTRAST
-            || (depth >= MARK_CONTRAST
-                && opposed_contrast(paper_radius, 0).max(opposed_contrast(0, paper_radius))
-                    >= MARK_CONTRAST)
+            || (depth >= FAINT_MARK_CONTRAST && opposed >= FAINT_OPPOSED_CONTRAST)
     });
     drop(paper);
     let speck_area = (stroke * stroke).round().max(4.0) as usize;
@@ -396,10 +414,33 @@ pub(crate) fn whiten_unmarked_paper(
     let cores = BinaryImage::from_fn_parallel(width, height, |x, y| {
         kept.get(x, y) || page_paper.saturating_sub(gray.get(x, y)) >= MARK_CONTRAST
     });
-    let strip = scanner_strip(&marks, stroke);
+    let mut strip = scanner_strip(&marks, stroke);
+    if let Some(acquisition_edge) = acquisition_edge {
+        strip = strip.or(acquisition_edge);
+    }
+    // A picture component that extends into the page interior beyond the edge
+    // strip is a bleed-to-edge plate, not an edge-confined scanner shadow.
+    if let Some(picture_mask) = picture {
+        if strip.count_black() > 0 {
+            let interior_picture = reconstruct_binary(&picture_mask.subtract(&strip), picture_mask);
+            strip = strip.subtract(&interior_picture);
+        }
+    }
+    if let Some(faint_writing) = faint_writing {
+        strip = strip.subtract(faint_writing);
+    }
+    if let Some(manual_protected) = manual_protected {
+        strip = strip.subtract(manual_protected);
+    }
     let kept = reconstruct_binary(&kept, &cores).subtract(&strip);
     let halo = ((x_height / 2.0).round() as usize).max(2);
-    let keep = dilate(&kept, halo, halo);
+    let mut keep = dilate(&kept, halo, halo);
+    if let Some(faint_writing) = faint_writing {
+        keep = keep.or(&dilate(faint_writing, halo, halo));
+    }
+    if let Some(manual_protected) = manual_protected {
+        keep = keep.or(manual_protected);
+    }
     whiten_unkept(gray, &keep, picture, &strip);
 }
 
