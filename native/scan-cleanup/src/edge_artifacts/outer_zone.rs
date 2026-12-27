@@ -305,6 +305,31 @@ pub(super) fn outer_zone(
         if band_end + 1 - start > px(BAND_MAX_MM) {
             break;
         }
+        // A wide side plate can have the same silhouette as a scanner bed.
+        // Look for sustained tone changes along the edge, not just the gradient
+        // across a binding shadow. Measure the band without its paper halo.
+        let depth = band_end + 1 - start;
+        if matches!(side, Side::Left | Side::Right) && depth > px(super::MAX_TRUNK_RUN_MM) {
+            let mut band = scan_primitives::GrayImage::new(depth, sampled.len(), 0);
+            let mut levels = Vec::with_capacity(sampled.len());
+            for (row, &along) in sampled.iter().enumerate() {
+                let values = band.row_mut(row);
+                for (i, value) in values.iter_mut().enumerate() {
+                    let (x, y) = frame.point(start + i, along);
+                    *value = search.raw.get(x, y);
+                }
+                levels.push(values.iter().map(|&v| usize::from(v)).sum::<usize>() / depth);
+            }
+            let tail = levels.len() / 10;
+            let high = levels.len() - 1 - tail;
+            let spread = *levels.select_nth_unstable(high).1 - *levels.select_nth_unstable(tail).1;
+            if spread as f64 > 2. * super::GROW_CONTRAST
+                && crate::tonal_evidence::measure_bilevel_tonal_evidence(&band)
+                    .requires_tonal_preservation()
+            {
+                break;
+            }
+        }
         // At head and tail, print runs in lines along the edge too: running
         // heads, folios, head and foot rules. A leaf's edge or a scanner bar
         // is the edge of something larger than the page, so it runs past the

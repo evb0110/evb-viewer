@@ -58,6 +58,55 @@ mod tests {
     }
 
     #[test]
+    fn auto_preserves_a_dark_full_bleed_side_photo_on_grainy_paper() {
+        for paper in [225., 240., 250.] {
+            let mut raw = GrayImage::new(320, 400, 0);
+            let mut state = 28731u64;
+            for y in 0..400 {
+                for x in 0..320 {
+                    // Approximate normal grain before JPEG compression.
+                    let mut grain = -6.;
+                    for _ in 0..12 {
+                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        grain += (state >> 32) as f64 / 4294967296.;
+                    }
+                    let tone = if x < 64 {
+                        68. + 29. * (x as f64 / 22.).sin()
+                            + 17. * (y as f64 / 14.).cos()
+                            + 10. * ((x + y) as f64 / 5.).sin()
+                    } else if (280..305).contains(&x) && y % 27 < 4 {
+                        23.
+                    } else {
+                        paper - 5. + 10. * x as f64 / 319.
+                    };
+                    raw.set(x, y, (tone + grain * 4.).round().clamp(0., 255.) as u8);
+                }
+            }
+            let source = jpeg_luma_roundtrip(&raw, 90);
+            let output = clean_page_on_own_grid(
+                &source,
+                &CleanupOptions {
+                    dpi: 150.,
+                    output_mode: OutputMode::Auto,
+                    layout: crate::LayoutMode::Single,
+                    normalize_illumination: false,
+                    crop_content: false,
+                    match_page_size: false,
+                    ..Default::default()
+                },
+            );
+            let image = output.image.to_gray();
+            for y in 0..400 {
+                assert_eq!(
+                    &image.row(y)[..64],
+                    &source.row(y)[..64],
+                    "paper {paper}, row {y}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn sparse_marks_keep_their_tone_and_whole_leaf_on_white_paper() {
         for scale in [1usize, 2, 4] {
             let dpi = (150 * scale) as f64;
