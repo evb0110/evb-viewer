@@ -1190,9 +1190,7 @@ fn draft_commands_drop_an_empty_label_and_commit_before_a_tool_or_page_turn(
 /// draft owner must include the label once without reverting the first edit.
 #[gpui::test]
 #[ignore = "requires evb-engine beside the test executable"]
-fn draft_commands_save_from_a_sibling_keeps_the_focused_label_on_the_new_revision(
-    cx: &mut gpui::TestAppContext,
-) {
+fn draft_commands_sibling_save_waits_for_the_focused_label(cx: &mut gpui::TestAppContext) {
     use crate::{engine, store::Store, viewport::page_boxes_from_sizes};
 
     let (views, cx) = linked(cx, "draft-sibling-save");
@@ -1248,16 +1246,14 @@ fn draft_commands_save_from_a_sibling_keeps_the_focused_label_on_the_new_revisio
     });
     cx.run_until_parked();
     let first = engine::file_revision(&path).unwrap();
-    assert_ne!(first, revision);
-    let saved = PilotEdit::read_annotations(&path).unwrap();
-    assert_eq!(saved.len(), 3);
-    assert!(saved.iter().any(|e| {
-        e.fields
-            .get("contents")
-            .is_some_and(|v| v == "Already committed")
-    }));
+    assert_eq!(first, revision);
+    assert_eq!(PilotEdit::read_annotations(&path).unwrap().len(), 2);
     cx.update(|window, cx| {
-        assert!(!a.read(cx).unsaved(cx));
+        assert!(a.read(cx).unsaved(cx));
+        assert_eq!(
+            a.read(cx).editor.feedback_state().map(|n| n.key()),
+            Some("errors.annotation.finishNote")
+        );
         b.update(cx, |viewer, cx| {
             assert_eq!(viewer.document.as_ref().unwrap().revision.as_ref(), first);
             assert_eq!(viewer.note_draft(cx), Some(draft));
@@ -1270,6 +1266,11 @@ fn draft_commands_save_from_a_sibling_keeps_the_focused_label_on_the_new_revisio
     });
     cx.run_until_parked();
     let saved = PilotEdit::read_annotations(&path).unwrap();
+    assert!(saved.iter().any(|e| {
+        e.fields
+            .get("contents")
+            .is_some_and(|v| v == "Already committed")
+    }));
     assert_eq!(saved.len(), 4);
     assert!(
         saved
@@ -1415,7 +1416,7 @@ fn a_dropped_label_commit_never_cancels_a_later_close(cx: &mut gpui::TestAppCont
         });
         // The worker has not returned yet.
         view.update_in(cx, |viewer, _, _| {
-            assert!(viewer.editor.draft.is_none(), "{way}");
+            assert!(viewer.editor.active().is_none(), "{way}");
             viewer.controls.closing = Some((Scope::Window, Changes::default()));
             viewer.editor.set_busy_for_test(true);
         });
@@ -1906,7 +1907,7 @@ fn save_keeps_open_note_open_preserves_caret_marks_later_typing_unsaved_and_uses
     cx.simulate_input("Hello");
     cx.run_until_parked();
     cx.update(|window, cx| {
-        let field = view.read(cx).editor.draft.as_ref().unwrap().field.clone();
+        let field = view.read(cx).editor.active().unwrap().field.clone();
         field.update(cx, |f, cx| {
             f.replace_text_in_range(Some(1..3), "el", window, cx);
             f.select_range_for_test(1, 3, window, cx);
@@ -1928,7 +1929,7 @@ fn save_keeps_open_note_open_preserves_caret_marks_later_typing_unsaved_and_uses
             viewer.editor.draft_focus(cx).unwrap().is_focused(window),
             "Save must keep keyboard focus in the open note field"
         );
-        let field = viewer.editor.draft.as_ref().unwrap().field.read(cx);
+        let field = viewer.editor.active().unwrap().field.read(cx);
         assert_eq!(field.text(), "Hello");
         assert_eq!(
             field.caret(),
@@ -1946,7 +1947,7 @@ fn save_keeps_open_note_open_preserves_caret_marks_later_typing_unsaved_and_uses
 
     // 2. Typing more marks the note unsaved again; second Save keeps it open too.
     cx.update(|window, cx| {
-        let field = view.read(cx).editor.draft.as_ref().unwrap().field.clone();
+        let field = view.read(cx).editor.active().unwrap().field.clone();
         field.update(cx, |f, cx| f.select_range_for_test(5, 5, window, cx));
     });
     cx.simulate_input(" world");
@@ -2140,7 +2141,7 @@ fn note_follow_linked_undo_and_save_does_not_rewrite_old_edit(cx: &mut gpui::Tes
                 .unwrap()
                 .clone();
             viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
-            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            let field = viewer.editor.active().unwrap().field.clone();
             field.update(cx, |f, cx| f.set_text("New", window, cx));
             viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
         });
@@ -2244,7 +2245,7 @@ fn minimizing_an_untouched_note_after_a_linked_undo_keeps_redo(cx: &mut gpui::Te
             let (_, edits) = viewer.edit_snapshot().unwrap();
             let draft = NoteDraft::editing(edits.get(note_id).unwrap()).unwrap();
             viewer.edit_draft(draft, window, cx);
-            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            let field = viewer.editor.active().unwrap().field.clone();
             field.update(cx, |f, cx| f.set_text("New", window, cx));
             viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
         });
@@ -2298,7 +2299,7 @@ fn note_follow_one_pane_undo_from_menu_and_save_does_not_rewrite(cx: &mut gpui::
                 .unwrap()
                 .clone();
             viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
-            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            let field = viewer.editor.active().unwrap().field.clone();
             field.update(cx, |f, cx| f.set_text("New", window, cx));
             viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
         });
@@ -2381,7 +2382,7 @@ fn note_follow_page_moved_updates_page_and_keeps_cursor_and_card_size(
                 .unwrap()
                 .clone();
             viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
-            let draft = viewer.editor.draft.as_mut().unwrap();
+            let draft = viewer.editor.active_mut().unwrap();
             draft.window.size = Some(custom_size);
             let field = draft.field.clone();
             field.update(cx, |f, cx| f.select_range_for_test(2, 5, window, cx));
@@ -2404,8 +2405,7 @@ fn note_follow_page_moved_updates_page_and_keeps_cursor_and_card_size(
         let viewer = a.read(cx);
         let draft = viewer
             .editor
-            .draft
-            .as_ref()
+            .active()
             .expect("card must stay open after page move");
         assert_eq!(
             draft.note.page(),
@@ -2466,7 +2466,7 @@ fn note_follow_page_deleted_closes_clean_card_and_blocks_when_unsaved(
                 .unwrap()
                 .clone();
             viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
-            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            let field = viewer.editor.active().unwrap().field.clone();
             field.update(cx, |f, cx| f.set_text("Unsaved typing", window, cx));
             viewer.sync_note(cx);
         });
@@ -2574,7 +2574,7 @@ fn note_follow_typed_text_survives_linked_undo_and_does_not_coalesce_undone_step
                 .unwrap()
                 .clone();
             viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
-            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            let field = viewer.editor.active().unwrap().field.clone();
             field.update(cx, |f, cx| f.set_text("New", window, cx));
             viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
         });
@@ -2582,7 +2582,7 @@ fn note_follow_typed_text_survives_linked_undo_and_does_not_coalesce_undone_step
     cx.run_until_parked();
     cx.update(|window, cx| {
         a.update(cx, |viewer, cx| {
-            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            let field = viewer.editor.active().unwrap().field.clone();
             field.update(cx, |f, cx| f.set_text("New plus", window, cx));
             viewer.sync_note(cx);
         });
@@ -2598,7 +2598,7 @@ fn note_follow_typed_text_survives_linked_undo_and_does_not_coalesce_undone_step
     // Pane A must keep "New plus" unsaved, and clear session_undo_key.
     cx.read(|cx| {
         let viewer = a.read(cx);
-        let draft = viewer.editor.draft.as_ref().expect("card must stay open");
+        let draft = viewer.editor.active().expect("card must stay open");
         assert_eq!(draft.field.read(cx).text(), "New plus");
         assert!(viewer.has_unsaved_note(cx));
         assert!(shared.read(cx).has_open_note());
@@ -2775,7 +2775,7 @@ fn note_follow_open_freetext_label_follows_undo_page_move_and_delete(
 
     // 2. Move page 4 -> page 1 -> A's open label follows to page 1 and preserves caret.
     cx.update(|window, cx| {
-        let field = a.read(cx).editor.draft.as_ref().unwrap().field.clone();
+        let field = a.read(cx).editor.active().unwrap().field.clone();
         field.update(cx, |f, cx| f.select_range_for_test(1, 4, window, cx));
     });
     let moved_label = saved_label_entity(label_id, 0, "Old label");
@@ -2788,7 +2788,7 @@ fn note_follow_open_freetext_label_follows_undo_page_move_and_delete(
     cx.run_until_parked();
     cx.read(|cx| {
         let viewer = a.read(cx);
-        let draft = viewer.editor.draft.as_ref().expect("label stays open");
+        let draft = viewer.editor.active().expect("label stays open");
         assert_eq!(draft.note.page(), 1);
         assert_eq!(draft.field.read(cx).caret(), (1, 4));
         assert!(!viewer.has_unsaved_note(cx));
@@ -2842,7 +2842,7 @@ fn an_open_note_takes_no_text_while_its_pages_are_moving(cx: &mut gpui::TestAppC
     // This window paints nothing, so the lock is read from the field the keys would reach.
     let locked = |cx: &mut gpui::VisualTestContext| {
         cx.read(|cx| {
-            let draft = a.read(cx).editor.draft.as_ref().unwrap();
+            let draft = a.read(cx).editor.active().unwrap();
             draft.field.read(cx).is_read_only()
         })
     };
@@ -2901,7 +2901,7 @@ fn text_typed_into_a_saved_note_survives_undo_of_its_creation(cx: &mut gpui::Tes
     let write = |text: &'static str, cx: &mut gpui::VisualTestContext| {
         cx.update(|window, cx| {
             a.update(cx, |viewer, cx| {
-                let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+                let field = viewer.editor.active().unwrap().field.clone();
                 field.update(cx, |field, cx| field.set_text(text, window, cx));
                 viewer.sync_note(cx);
             });
@@ -2977,7 +2977,7 @@ fn an_emptied_label_keeps_its_new_style_when_the_document_changes(cx: &mut gpui:
         a.update(cx, |viewer, cx| {
             viewer.edit_draft(NoteDraft::editing(&seed).unwrap(), window, cx);
             viewer.restyle_label("fontSize", serde_json::json!(20.0), cx);
-            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            let field = viewer.editor.active().unwrap().field.clone();
             field.update(cx, |field, cx| field.set_text("", window, cx));
         });
     });
@@ -3119,7 +3119,7 @@ fn a_note_refused_while_its_pane_is_left_does_not_take_the_focus_back(
             let mut open = seed.clone();
             open.fields.remove("readOnly");
             viewer.edit_draft(NoteDraft::editing(&open).unwrap(), window, cx);
-            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            let field = viewer.editor.active().unwrap().field.clone();
             field.update(cx, |f, cx| f.set_text("New", window, cx));
         });
         let page = a.read(cx).focus.clone();
@@ -3174,7 +3174,7 @@ fn text_typed_into_an_annotation_deleted_in_the_other_pane_is_never_lost(
             a.update(cx, |viewer, cx| {
                 let entity = viewer.edit_snapshot().unwrap().1.get(id).unwrap().clone();
                 viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
-                let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+                let field = viewer.editor.active().unwrap().field.clone();
                 field.update(cx, |f, cx| f.set_text("Typed in pane A", window, cx));
             })
         });
@@ -5028,7 +5028,7 @@ fn refused_note_commit_keeps_draft_and_settles_close_and_callers_stay_clean(
         view.update(cx, |viewer, cx| {
             let note = NoteDraft::sticky(0, PAGE, [40., 120.], "#ffd400").unwrap();
             viewer.edit_draft(note, window, cx);
-            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            let field = viewer.editor.active().unwrap().field.clone();
             field.update(cx, |f, cx| {
                 f.set_text("First", window, cx);
                 f.end_undo_step();
@@ -5055,7 +5055,7 @@ fn refused_note_commit_keeps_draft_and_settles_close_and_callers_stay_clean(
     cx.read(|cx| {
         let viewer = view.read(cx);
         assert!(
-            viewer.editor.draft.is_some(),
+            viewer.editor.active().is_some(),
             "refused note commit must keep draft open"
         );
         assert_eq!(field.read(cx).text(), "First second");
@@ -5260,7 +5260,7 @@ fn sibling_cards_shortcuts_target_focused_card(cx: &mut gpui::TestAppContext) {
             });
         });
         cx.run_until_parked();
-        let field = cx.read(|cx| view.read(cx).editor.drafts().next().unwrap().field.clone());
+        let field = cx.read(|cx| view.read(cx).editor.cards.first().unwrap().field.clone());
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
                 let mut b = NoteDraft::new(0, PAGE, [20., 80., 200., 120.], 22.).unwrap();
@@ -5298,7 +5298,7 @@ fn sibling_cards_composition_blocks_save_visibly(cx: &mut gpui::TestAppContext) 
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
             v.open_draft(Ok(sticky("A")), window, cx);
-            let field = v.editor.drafts().next().unwrap().field.clone();
+            let field = v.editor.cards.first().unwrap().field.clone();
             field.update(cx, |f, cx| {
                 f.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx)
             });
@@ -5324,7 +5324,7 @@ fn sibling_cards_refuse_publish_from_other_view(cx: &mut gpui::TestAppContext) {
         let (a, b) = (views.a.clone(), views.b.clone());
         a.update(cx, |v, cx| v.edit_draft(sticky("unfinished"), window, cx));
         b.update(cx, |v, cx| {
-            v.publish_with_receipt(FailedSave::Save, None, cx);
+            let _wait = v.agent_save(window, cx);
             assert_eq!(
                 v.editor.feedback_state().map(|n| n.key()),
                 Some("errors.annotation.finishNote")

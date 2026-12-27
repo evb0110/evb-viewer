@@ -1573,30 +1573,6 @@ impl<const N: usize> From<[(String, NoteDraft); N]> for NoteDrafts {
         items.into_iter().collect()
     }
 }
-#[cfg(test)]
-impl std::ops::Index<&str> for NoteDrafts {
-    type Output = NoteDraft;
-    fn index(&self, tab: &str) -> &NoteDraft {
-        self.get(tab).unwrap()
-    }
-}
-#[cfg(test)]
-impl NoteDrafts {
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-    pub fn get(&self, tab: &str) -> Option<&NoteDraft> {
-        self.iter().find_map(|(t, n)| (t == tab).then_some(n))
-    }
-    pub fn get_mut(&mut self, tab: &str) -> Option<&mut NoteDraft> {
-        self.0.iter_mut().find_map(|(t, n)| (t == tab).then_some(n))
-    }
-    pub fn remove(&mut self, tab: &str) -> Option<NoteDraft> {
-        let i = self.0.iter().position(|(t, _)| t == tab)?;
-        Some(self.0.remove(i).1)
-    }
-}
-
 fn history_revision(directory: &DocumentDirectory) -> u64 {
     directory.snapshot().current.as_ref().map_or(1, |r| r.id)
 }
@@ -3402,7 +3378,7 @@ impl PilotEdit {
             .current
             .as_ref()
             .map(|current| current.id);
-        let (notes, oversized) = recovery::recoverable(notes);
+        let (notes, oversized) = recovery::recoverable(notes, || document.next_drafts())?;
         let drafts = if pending {
             recovery::encode(&self, &notes, document.id(), expected.unwrap_or(1))?
         } else {

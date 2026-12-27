@@ -525,7 +525,7 @@ impl Viewer {
                 done(json!({"comment": self.agent_comment(&entity)}))
             }
             "annotation.update_note" => {
-                if !self.flush_cards(false, cx) {
+                if !self.flush_cards(false, window, cx) {
                     return Err("The open notes could not be applied.".into());
                 }
                 let entity = self.agent_find(input)?;

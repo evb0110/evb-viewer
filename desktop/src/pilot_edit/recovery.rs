@@ -523,19 +523,35 @@ fn portable(entity: Entity) -> Entity {
     entity
 }
 
-pub(super) fn recoverable(notes: &NoteDrafts) -> (std::borrow::Cow<'_, NoteDrafts>, Option<Error>) {
+pub(super) fn recoverable(
+    notes: &NoteDrafts,
+    prior: impl FnOnce() -> std::io::Result<Option<(String, Value)>>,
+) -> Result<(std::borrow::Cow<'_, NoteDrafts>, Option<Error>), Error> {
     if !notes.values().any(is_too_long) {
-        return (std::borrow::Cow::Borrowed(notes), None);
+        return Ok((std::borrow::Cow::Borrowed(notes), None));
     }
+    let old = prior().map_err(|e| super::store_error(crate::store::StoreError::Io(e)))?;
     let mut kept = notes.clone();
-    kept.retain(|_, n| !is_too_long(n));
-    (
+    kept.0.retain_mut(|(_, n)| {
+        if !is_too_long(n) {
+            return true;
+        }
+        let Some(text) = old
+            .as_ref()
+            .and_then(|(_, record)| stored_text(record, n.id()))
+        else {
+            return false;
+        };
+        n.text = text.to_owned();
+        true
+    });
+    Ok((
         std::borrow::Cow::Owned(kept),
         Some(
             Error::new("drafts", "The open note is too long to recover")
                 .with_reason(crate::engine::UserReason::RecoveryNoteTooLong),
         ),
-    )
+    ))
 }
 
 pub(super) fn is_too_long(note: &NoteDraft) -> bool {
@@ -544,21 +560,17 @@ pub(super) fn is_too_long(note: &NoteDraft) -> bool {
 
 /// Whether the `record` holds the text of an open editor of one of the annotations `ids`.
 pub(super) fn holds_note(record: &Value, ids: &[String]) -> bool {
+    ids.iter().any(|id| stored_text(record, id).is_some())
+}
+
+fn stored_text<'a>(record: &'a Value, id: &str) -> Option<&'a str> {
     let payload = &record["annotationRecovery"]["payload"];
-    let is_one = |id: &Value| {
-        id.as_str()
-            .is_some_and(|id| ids.iter().any(|one| one == id))
-    };
-    let any = |list: &str, holds: &dyn Fn(&Value) -> bool| {
-        payload[list]
-            .as_array()
-            .is_some_and(|list| list.iter().any(holds))
-    };
-    any("drafts", &|draft| is_one(&draft["annotationId"]))
-        || any("entities", &|entity| {
-            let identity = &entity["identity"];
-            is_one(&identity["id"]) && identity.get(DRAFT_EDITOR).is_some()
-        })
+    let list = |key: &str| payload[key].as_array().into_iter().flatten();
+    let folded = list("entities").map(|e| &e["identity"][DRAFT_EDITOR]["draft"]);
+    list("drafts")
+        .chain(folded)
+        .find(|draft| draft["annotationId"] == id)?["text"]
+        .as_str()
 }
 
 /// The record a crash leaves of the edits the working bytes lack.

@@ -168,7 +168,7 @@ pub struct SharedDocument {
     views: usize,
     /// The views whose Scan Cleanup workspace shows this document's review.
     pub(super) scan_views: Vec<gpui::WeakEntity<crate::viewport::Viewer>>,
-    owners: std::collections::HashMap<String, (String, gpui::EntityId)>,
+    owners: std::collections::HashMap<String, (String, gpui::EntityId, Option<usize>)>,
     notes: NoteDrafts,
     pictures: Vec<Picture>,
     drafts: Drafts,
@@ -1104,23 +1104,32 @@ impl SharedDocument {
     }
 
     pub fn release_cards(&mut self, view: gpui::EntityId) {
-        self.owners.retain(|_, (_, v)| *v != view);
+        self.owners.retain(|_, (_, v, _)| *v != view);
     }
 
     pub fn sync_cards(
         &mut self,
         tab: &str,
         view: gpui::EntityId,
-        mut notes: Vec<NoteDraft>,
+        mut notes: Vec<(NoteDraft, bool)>,
         cx: &mut Context<Self>,
     ) {
-        notes.retain(|n| self.note_owner(n.id()).is_none_or(|owner| owner == tab));
-        self.release_cards(view);
-        for n in &notes {
-            self.owners
-                .insert(n.id().to_owned(), (tab.to_owned(), view));
+        if self.owners.values().any(|(t, v, _)| t == tab && *v != view) {
+            return;
         }
-        self.replace_notes(tab, notes, cx);
+        notes.retain(|(n, _)| self.note_owner(n.id()).is_none_or(|owner| owner == tab));
+        self.release_cards(view);
+        for (n, composing) in &notes {
+            self.owners.insert(
+                n.id().to_owned(),
+                (
+                    tab.to_owned(),
+                    view,
+                    (*composing || n.has_local_changes()).then_some(n.page()),
+                ),
+            );
+        }
+        self.replace_notes(tab, notes.into_iter().map(|(n, _)| n).collect(), cx);
     }
 
     fn replace_notes(&mut self, tab: &str, mut notes: Vec<NoteDraft>, cx: &mut Context<Self>) {
@@ -1272,15 +1281,21 @@ impl SharedDocument {
     }
 
     #[cfg(test)]
-    pub fn note(&self, tab: &str) -> Option<&NoteDraft> {
-        self.notes.get(tab)
+    pub fn note<'a>(&'a self, tab: &'a str) -> Option<&'a NoteDraft> {
+        self.notes.for_tab(tab).next()
     }
     pub fn notes_for(&self, tab: &str) -> Vec<NoteDraft> {
         self.notes.for_tab(tab).cloned().collect()
     }
 
+    pub fn unfinished_note(&self) -> Option<(&str, usize)> {
+        self.owners
+            .iter()
+            .find_map(|(id, (_, _, page))| page.map(|p| (id.as_str(), p)))
+    }
+
     pub fn note_owner(&self, id: &str) -> Option<&str> {
-        self.owners.get(id).map(|(t, _)| t.as_str()).or_else(|| {
+        self.owners.get(id).map(|(t, _, _)| t.as_str()).or_else(|| {
             self.notes
                 .iter()
                 .find_map(|(t, n)| (n.id() == id).then_some(t.as_str()))
@@ -1295,7 +1310,7 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) -> NoteDraft {
         self.owners
-            .insert(note.id().to_owned(), (tab.to_owned(), view));
+            .insert(note.id().to_owned(), (tab.to_owned(), view, None));
         let live = self.notes.values().find(|n| n.id() == note.id()).cloned();
         if let Some(n) = &live {
             self.notes.insert(tab.to_owned(), n.clone());

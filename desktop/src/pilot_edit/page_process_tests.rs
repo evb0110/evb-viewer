@@ -2490,7 +2490,11 @@ fn recovered_label_with_file_rounded_font_size_makes_no_spurious_edit_or_undo() 
         .import_with_pages(saved_on_disk.clone(), &rev, &pages)
         .unwrap();
     recovered.reconcile_recovered_notes(&mut restored_notes, &pages);
-    let restored = restored_notes.remove("tab").unwrap();
+    let restored = restored_notes
+        .for_tab("tab")
+        .find(|n| n.id() == placed.identity.id)
+        .unwrap()
+        .clone();
     assert!(!restored.has_local_changes());
     recovered
         .accept_note(recovered.prepare_note(restored, pages[0])().unwrap())
@@ -2529,7 +2533,11 @@ fn recovered_label_with_file_rounded_font_size_makes_no_spurious_edit_or_undo() 
         .import_with_pages(saved_on_disk, &rev, &pages)
         .unwrap();
     recovered.reconcile_recovered_notes(&mut restored_notes, &pages);
-    let restored = restored_notes.remove("tab").unwrap();
+    let restored = restored_notes
+        .for_tab("tab")
+        .find(|n| n.id() == placed.identity.id)
+        .unwrap()
+        .clone();
     recovered
         .accept_note(recovered.prepare_note(restored, pages[0])().unwrap())
         .unwrap();
@@ -2679,7 +2687,11 @@ fn crash_recovery_preserves_changed_fields_inside_page_rounding_for_entity_and_d
         )
         .unwrap();
     recovered.reconcile_recovered_notes(&mut restored_notes, &pages);
-    let restored = restored_notes.remove("tab").unwrap();
+    let restored = restored_notes
+        .for_tab("tab")
+        .find(|n| n.id() == label_id)
+        .unwrap()
+        .clone();
     assert!(
         restored.has_local_changes(),
         "recovered open draft resize inside page rounding must stay pending"
@@ -2894,7 +2906,11 @@ fn case_b_narrow_crop_large_origin_recovered_resize_saves_and_real_move_refuses(
         .import_with_pages(saved_on_disk.clone(), &rev, &pages)
         .unwrap();
     recovered.reconcile_recovered_notes(&mut restored_notes, &pages);
-    let restored = restored_notes.remove("tab").unwrap();
+    let restored = restored_notes
+        .for_tab("tab")
+        .find(|n| n.id() == placed.identity.id)
+        .unwrap()
+        .clone();
     let moved_check = restored.clone();
     recovered
         .accept_note(recovered.prepare_note(restored, pages[0])().unwrap())
@@ -3340,7 +3356,7 @@ fn label_write_recovers_a_second_edit_before_the_first_save() {
     let store =
         Store::open(&PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join(name)).unwrap();
     let directory = DocumentDirectory::open(&store, &id).unwrap();
-    let (mut edits, mut notes) =
+    let (mut edits, notes) =
         PilotEdit::recover(doc.source.clone(), &store, directory, "left", |_| {
             Some(pages[0])
         })
@@ -3356,7 +3372,11 @@ fn label_write_recovers_a_second_edit_before_the_first_save() {
     assert_eq!(edits.get(&first.identity.id).unwrap().fields, first.fields);
     assert!(edits.preview(&first).is_some());
     assert_eq!(fs::read(&doc.source).unwrap(), doc.original);
-    let note = notes.remove("right").unwrap();
+    let note = notes
+        .for_tab("right")
+        .find(|n| n.id() == first.identity.id)
+        .unwrap()
+        .clone();
     assert_eq!(note.text, "Second");
     assert!(!edits.can_undo());
     edits
@@ -5308,7 +5328,7 @@ fn later_words_on_the_disk_outlive_a_cut_right_after_the_new_revision() {
             }
         }
     });
-    notes.get_mut("tab").unwrap().text = "Later words".into();
+    notes.0[0].1.text = "Later words".into();
     let (edits, counted) = (check.edits.clone(), writes.clone());
     testing::on("s2-revision-written", move || {
         counted.set(Some(0));
@@ -5337,7 +5357,7 @@ fn later_words_on_the_disk_outlive_a_cut_right_after_the_new_revision() {
         pages.get(page as usize).copied()
     })
     .unwrap();
-    assert_eq!(open["tab"].text, "Later words");
+    assert_eq!(open.for_tab("tab").next().unwrap().text, "Later words");
 }
 
 /// A note is open in an editor while a Save runs, begun in that view or in another one, and the reader types
@@ -5411,7 +5431,7 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                     let during = ticket.during();
                     carry_notes(&during, &check.edits, &notes);
                     if let Some(at) = typed {
-                        notes.get_mut("tab").unwrap().text = "A sentence, typed on".into();
+                        notes.0[0].1.text = "A sentence, typed on".into();
                         check.edits.highlight(1, pages[1], &[INK_QUAD]).unwrap();
                         let (edits, notes) = (check.edits.clone(), notes.clone());
                         testing::on(points[at], move || {
@@ -5429,12 +5449,12 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                         let done = ticket.run();
                         let _ = check.edits.finish_save(done);
                         // The reader types once more, and the drafts are written as always.
-                        notes.get_mut("tab").unwrap().text = "The end".into();
+                        notes.0[0].1.text = "The end".into();
                         store(&check.edits, &notes);
                     }
                     testing::clear();
 
-                    let wanted = notes["tab"].text.clone();
+                    let wanted = notes.0[0].1.text.clone();
                     let directory = {
                         let slot = check.edits.document.directory.lock();
                         let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5465,7 +5485,10 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                         .filter(|name| name.starts_with("drafts-"))
                         .collect();
                     runs += 1;
-                    let found = open.get("tab").map(|note| note.text.clone());
+                    let found = open
+                        .for_tab("tab")
+                        .find(|n| n.id() == notes.0[0].1.id())
+                        .map(|note| note.text.clone());
                     if found.as_deref() != Some(&wanted) || left.len() != 1 {
                         lost.push(format!("{case}: {found:?}, wanted {wanted:?}, {left:?}"));
                         continue;
@@ -5525,7 +5548,7 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
             let note = super::NoteDraft::sticky(1, pages[1], [80., 600.], "#ffd400").unwrap();
             let mut notes = super::NoteDrafts::from([("tab".to_owned(), note)]);
             let mut type_text = |text: &str| {
-                notes.get_mut("tab").unwrap().text = text.to_owned();
+                notes.0[0].1.text = text.to_owned();
                 notes.clone()
             };
             let permit = Arc::new(());

@@ -354,16 +354,7 @@ impl DocumentDirectory {
 
     /// The drafts a start would take now, those written during a Save included, and the file they are in.
     pub fn next_drafts(&self) -> io::Result<Option<(String, serde_json::Value)>> {
-        let found = meanwhile::adopted(&self.dir, &fsio::list(&self.dir)?, &self.manifest)?;
-        let (name, drafts) = found.map_or((self.manifest.drafts.clone(), None), |found| {
-            (found.manifest.drafts, found.drafts)
-        });
-        let Some(name) = name else { return Ok(None) };
-        let drafts = match drafts {
-            Some(drafts) => drafts,
-            None => crate::bounded_json::from_slice(&fs::read(self.dir.join(&name))?)?,
-        };
-        Ok(Some((name, drafts)))
+        meanwhile::next_drafts(&self.dir, &self.manifest)
     }
 
     /// Takes what was written during a Save the last session did not finish as the drafts, if it is of the
