@@ -4048,3 +4048,44 @@ fn disappearing_compact_popovers_close_transfer_focus_and_view_menu_supports_arr
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn scan_neighbours_follow_filtered_strip_and_withdraw_on_choice(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-neighbours", PAGES, cx);
+    checked(&view, &dir, cx, &[1, 3, 6]);
+    click(cx, "scan-page-filter-1");
+    preview(&view, cx);
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan.preview_ui.stage_bounds = Some(gpui::Bounds::new(
+                gpui::point(px(0.), px(0.)),
+                size(px(160.), px(240.)),
+            ));
+            v.scan.preview_ui.stage_scale_factor = 1.;
+            v.scan.rail.wanted_overscan.clear();
+            let plan = |v: &Viewer| {
+                v.document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .base_plan()
+                    .iter()
+                    .map(|k| k.page)
+                    .collect::<Vec<_>>()
+            };
+            v.plan_scan_thumbnails(cx);
+            assert!(plan(v).is_empty(), "visible thumbnails first");
+            v.scan.rail.wanted_visible.clear();
+            let constrained = crate::ledger::Ledger::new(crate::ledger::Policy::CONSTRAINED);
+            let original = std::mem::replace(&mut v.ledger, constrained);
+            assert!(v.scan_neighbours(cx).is_empty());
+            v.ledger = original;
+            v.plan_scan_thumbnails(cx);
+            assert_eq!(plan(v), [3, 6]);
+            v.scan_page_to(6, cx);
+            v.plan_scan_thumbnails(cx);
+            assert!(plan(v).is_empty(), "no speculation before page 6 is ready");
+        })
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}

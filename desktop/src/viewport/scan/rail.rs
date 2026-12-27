@@ -65,6 +65,7 @@ pub(super) fn scan_rail_caption_color(theme: &Theme) -> gpui::Hsla {
 pub(in crate::viewport) struct ScanRail {
     pub(super) scroll: f32,
     pub(super) followed_page: u32,
+    pub(super) backwards: bool,
     pub(super) needs_review_only: bool,
     pub(super) hovered: Option<u32>,
     pub(super) origin: Point<Pixels>,
@@ -480,6 +481,7 @@ impl Viewer {
             {
                 self.scan.rail.scroll = next_scroll as f32;
             }
+            self.scan.rail.backwards = self.scan.page < self.scan.rail.followed_page;
             self.scan.rail.followed_page = self.scan.page;
         }
 
@@ -565,29 +567,103 @@ impl Viewer {
         changed
     }
 
+    // Use the shared reader's optional whole-page lane. Ordinary requests from any
+    // pane can withdraw it, including while the reader is decoding a neighbour.
+    pub(super) fn scan_neighbours(&self, cx: &App) -> Vec<TileKey> {
+        let rail = &self.scan.rail;
+        let ui = &self.scan.preview_ui;
+        let policy = self.ledger.policy();
+        if !policy.read_ahead
+            || policy.read_ahead_views() == 0
+            || self.converting()
+            || self.scan_run_in_progress(cx)
+            || self.scan.preview.is_waiting()
+            || self.scan.detail.is_waiting()
+        {
+            return Vec::new();
+        }
+        let (Some(stage), Some(shared), Some(document), Some(shown)) = (
+            ui.stage_bounds,
+            self.shared(),
+            self.document.as_ref(),
+            self.scan_current_preview(cx),
+        ) else {
+            return Vec::new();
+        };
+        if !self.scan_fits_sharp(&shown.original)
+            || !rail
+                .wanted_visible
+                .iter()
+                .all(|key| document.tiles.has_exact_or_larger_thumbnail(key))
+        {
+            return Vec::new();
+        }
+        let pages = &rail.displayed_pages;
+        let Ok(index) = pages.binary_search(&self.scan.page) else {
+            return Vec::new();
+        };
+        let doc = shared.read(cx);
+        let records = self.scan_preview_records(cx);
+        let step = if rail.backwards { -1 } else { 1 };
+        [step, -step, 2 * step]
+            .into_iter()
+            .filter_map(|offset| {
+                let &page = pages.get(index.checked_add_signed(offset)?)?;
+                if records.as_ref()?.page(page)?.alternate_view {
+                    return None;
+                }
+                let sheet = self.pages().get(page as usize - 1)?;
+                let turn = doc.scan.options.page_ref(page).rotation_degrees;
+                let (w, h) = sheet.turned_size(turn);
+                let scale = (f64::from(f32::from(stage.size.width)) / w)
+                    .min(f64::from(f32::from(stage.size.height)) / h)
+                    * f64::from(ui.stage_scale_factor);
+                if !scale.is_finite() || scale <= 0. || w <= 0. || h <= 0. {
+                    return None;
+                }
+                let raster = ((w * scale).ceil() as u32, (h * scale).ceil() as u32);
+                let placed = Placed {
+                    page: page as usize,
+                    origin: (0, 0),
+                    raster,
+                    scale,
+                    rotation: (sheet.rotation + turn) % 360,
+                };
+                self.key(&placed, [0, 0, raster.0, raster.1])
+            })
+            .collect()
+    }
+
     pub(super) fn plan_scan_thumbnails(&mut self, cx: &mut Context<Self>) {
         let visible = self.scan.rail.wanted_visible.clone();
         let overscan = self.scan.rail.wanted_overscan.clone();
+        let bases = self.scan_neighbours(cx);
         let changed = visible != self.planned;
         if changed {
             self.generation += 1;
             self.planned = visible.clone();
         }
         let retry = self.document.as_ref().is_some_and(|document| {
-            document.tiles.needs_plan() || document.tiles.missing() > 0 || self.ledger.over_share()
+            document.tiles.needs_plan()
+                || document.tiles.missing() > 0
+                || self.ledger.over_share()
+                || document.tiles.base_plan() != bases
+                || document.tiles.base_missing(&self.ledger)
         });
         if changed || retry || overscan != self.rail_overscan {
             self.rail_overscan = overscan.clone();
             if let Some(document) = self.document.as_mut() {
-                let mut keep = Vec::with_capacity(visible.len() + overscan.len());
+                let mut keep = Vec::with_capacity(visible.len() + overscan.len() + bases.len());
                 keep.extend(visible.iter().cloned());
                 keep.extend(overscan.iter().cloned());
+                keep.extend(bases.iter().cloned());
                 document.session.plan(&keep);
-                document.tiles.plan_with_rail(
+                document.tiles.plan_with_bases(
                     Vec::new(),
                     visible,
                     overscan,
                     Vec::new(),
+                    bases,
                     &mut self.ledger,
                 );
             }

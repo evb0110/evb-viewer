@@ -894,7 +894,7 @@ impl Viewer {
         })
     }
 
-    fn scan_fits_sharp(&self, image: &RenderImage) -> bool {
+    pub(super) fn scan_fits_sharp(&self, image: &RenderImage) -> bool {
         let scale = self.scan.preview_ui.stage_scale_factor;
         self.scan.preview_ui.stage_bounds.is_none_or(|stage| {
             scale <= 0.0 || {

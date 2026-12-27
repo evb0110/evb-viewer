@@ -2585,6 +2585,18 @@ mod tests {
     }
 
     #[test]
+    fn scan_neighbour_in_progress_yields_to_other_panes_visible_page() {
+        let mut queue = Queue::default();
+        let mut neighbour = demand_for(6, false);
+        neighbour.optional_base = true;
+        assert!(queue.try_submit_base(neighbour, interest(1).0));
+        assert!(queue.next().unwrap().optional_base);
+        queue.submit(demand_for(20, false), interest(2).0);
+        assert!(!queue.active[0].wanted());
+        assert_eq!(queue.next().unwrap().key.as_ref().unwrap().page, 20);
+    }
+
+    #[test]
     fn active_optional_base_is_withdrawn_for_another_panes_visible_or_text_work() {
         let mut queue = Queue::default();
         let mut base = demand_for(1, false);
