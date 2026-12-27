@@ -688,6 +688,7 @@ impl Viewer {
         }
         if page != self.scan.page {
             self.scan.page = page;
+            let _ = self.scan_clear_loading_original();
             self.scan.drag = None;
             self.scan.cutter_drag = None;
             self.scan.zone_drag = None;
