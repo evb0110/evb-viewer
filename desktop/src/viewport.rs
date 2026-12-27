@@ -1631,6 +1631,7 @@ impl Viewer {
             .name("evb-view-pump".into())
             .spawn(move || {
                 for reader::Message {
+                    kind,
                     mut reply,
                     rejected,
                 } in replies
@@ -1649,7 +1650,10 @@ impl Viewer {
                         Ok(Reply::Data { data, .. }) => data.take().and_then(PageData::decode),
                         _ => None,
                     };
-                    if sender.unbounded_send((rejected, reply, text)).is_err() {
+                    if sender
+                        .unbounded_send((kind, rejected, reply, text))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -1658,9 +1662,11 @@ impl Viewer {
             return Task::ready(());
         }
         cx.spawn(async move |this, cx| {
-            while let Some((rejected, reply, text)) = receiver.next().await {
+            while let Some((kind, rejected, reply, text)) = receiver.next().await {
                 if this
-                    .update(cx, |viewer, cx| viewer.reply(id, rejected, reply, text, cx))
+                    .update(cx, |viewer, cx| {
+                        viewer.reply(id, kind, rejected, reply, text, cx)
+                    })
                     .is_err()
                 {
                     break;
@@ -1672,6 +1678,7 @@ impl Viewer {
     fn reply(
         &mut self,
         id: u64,
+        kind: reader::RequestKind,
         rejected: Option<String>,
         reply: Result<Reply, Error>,
         text: Option<PageData>,
@@ -1762,10 +1769,11 @@ impl Viewer {
             Ok(Reply::Failed {
                 generation: Some(gen_id),
                 error,
-            }) if document
-                .idle_preview_in_flight
-                .as_ref()
-                .is_some_and(|(idle_gen, _)| idle_gen == gen_id) =>
+            }) if kind == reader::RequestKind::Tile
+                && document
+                    .idle_preview_in_flight
+                    .as_ref()
+                    .is_some_and(|(idle_gen, _)| idle_gen == gen_id) =>
             {
                 let (_, key) = document.idle_preview_in_flight.take().expect("matched");
                 if health::permanent_refusal(&error.code) {
@@ -1843,10 +1851,11 @@ impl Viewer {
             Ok(Reply::Failed {
                 generation: Some(generation),
                 error,
-            }) if document
-                .tiles
-                .pending(generation)
-                .is_some_and(|key| document.tiles.is_base(key)) =>
+            }) if kind == reader::RequestKind::Tile
+                && document
+                    .tiles
+                    .pending(generation)
+                    .is_some_and(|key| document.tiles.is_base(key)) =>
             {
                 document
                     .tiles
@@ -1862,41 +1871,40 @@ impl Viewer {
             Ok(Reply::Failed { generation, error }) => {
                 let mut replan = false;
                 let mut delay = false;
-                // P0: a tile the reader cancelled after a jump can fail while a
-                // page-text read is owed (read-ahead tiles run beside it).
-                // Handing the tile's failure to the text layer kept its
-                // in-flight slot forever: no further tile was ever requested.
-                // The reader serves in order and a view sends its tile before
-                // its read, so a tile still owed for this generation is the
-                // one that failed; text reads are never cancelled by a plan.
-                if let Some(generation) = generation
-                    && text_owns_failure(&document.tiles, &document.text, generation, &error.code)
-                {
-                    document.text.receive(generation, None);
-                } else if let Some(generation) = generation {
-                    if let Some(key) = document.tiles.pending(generation) {
-                        match &mut document.source {
-                            Source::Djvu(view) if error.code != "cancelled" => {
-                                view.refuse(key.page);
-                                replan = true;
-                            }
-                            Source::Pdf(_) if health::permanent_refusal(&error.code) => {
-                                document.tiles.refuse(key.clone(), error.clone());
-                                replan = true;
-                            }
-                            // A withdrawal is not a failure: no retry waits for it.
-                            Source::Pdf(_) if error.code != "cancelled" => {
-                                delay = document.tiles.still_wanted(key)
-                            }
-                            _ => {}
+                if let Some(generation) = generation {
+                    match kind {
+                        reader::RequestKind::Text => {
+                            document.text.receive(generation, None);
                         }
-                    }
-                    if replan || matches!(error.code.as_str(), "cancelled" | "out-of-budget") {
-                        document.tiles.cancelled(generation, &mut self.ledger);
-                    } else {
-                        document
-                            .tiles
-                            .delivered(generation, false, &mut self.ledger);
+                        reader::RequestKind::Tile => {
+                            if let Some(key) = document.tiles.pending(generation) {
+                                match &mut document.source {
+                                    Source::Djvu(view) if error.code != "cancelled" => {
+                                        view.refuse(key.page);
+                                        replan = true;
+                                    }
+                                    Source::Pdf(_) if health::permanent_refusal(&error.code) => {
+                                        document.tiles.refuse(key.clone(), error.clone());
+                                        replan = true;
+                                    }
+                                    // A withdrawal is not a failure: no retry waits for it.
+                                    Source::Pdf(_) if error.code != "cancelled" => {
+                                        delay = document.tiles.still_wanted(key)
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if replan
+                                || matches!(error.code.as_str(), "cancelled" | "out-of-budget")
+                            {
+                                document.tiles.cancelled(generation, &mut self.ledger);
+                            } else {
+                                document
+                                    .tiles
+                                    .delivered(generation, false, &mut self.ledger);
+                            }
+                        }
+                        reader::RequestKind::Other => {}
                     }
                 }
                 if error.code != "cancelled" {
@@ -4027,7 +4035,11 @@ impl Viewer {
                     return if optional {
                         document.session.try_render_djvu_base(key, next_id)
                     } else {
-                        document.session.render_djvu(key, next_id).map(|_| true)
+                        let preview = document.tiles.is_thumbnail(&key);
+                        document
+                            .session
+                            .render_djvu(key, next_id, preview)
+                            .map(|_| true)
                     }
                     .map_err(|error| error.to_string());
                 };
@@ -5215,12 +5227,6 @@ impl Viewer {
 }
 
 /// Swaps red and blue in place: straight RGBA in, BGRA out.
-/// Whether a failure with `generation` answers the owed page-text read
-/// rather than a tile (see `Viewer::reply`).
-fn text_owns_failure<I>(tiles: &Tiles<I>, text: &Layer, generation: u64, code: &str) -> bool {
-    code != "cancelled" && tiles.pending(generation).is_none() && text.awaits(generation)
-}
-
 pub fn rgba_to_bgra(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
@@ -6140,7 +6146,14 @@ impl Viewer {
                 pixels: vec![0xff; 4 * 4 * 4],
                 reused: false,
             };
-            self.reply(doc_id, None, Ok(Reply::Tile(tile)), None, cx);
+            self.reply(
+                doc_id,
+                reader::RequestKind::Tile,
+                None,
+                Ok(Reply::Tile(tile)),
+                None,
+                cx,
+            );
             delivered += 1;
         }
         delivered
@@ -6235,56 +6248,125 @@ mod tests {
         );
     }
 
-    /// P0: a read-ahead tile the reader cancels after a jump, beside an owed
-    /// page-text read, frees its tile slot and leaves the read owed.
-    #[test]
-    fn a_cancelled_tile_beside_an_owed_text_read_frees_its_slot() {
-        use crate::{
-            ledger::{Ledger, Policy},
-            tiles::TileKey,
-        };
-        let mut ledger = Ledger::new(Policy {
-            cpu_bytes: 8 << 20,
-            gpu_bytes: 8 << 20,
-            in_flight: 1,
-            read_ahead: true,
-            read_ahead_pages: 1,
-            ..Policy::CONSTRAINED
+    /// A failed text read whose generation collides with a pending thumbnail
+    /// releases only the text read and never retires or refuses the thumbnail;
+    /// conversely a cancelled tile frees only the tile slot and leaves the text
+    /// read owed.
+    #[gpui::test]
+    fn failed_text_with_same_generation_as_pending_thumbnail_never_retires_thumbnail(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("colliding-text-and-thumb", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                let doc_id = doc.id;
+                let thumb = TileKey {
+                    document: doc_id,
+                    revision: doc.revision.clone(),
+                    appearance: 0,
+                    page: 2,
+                    rotation: 0,
+                    scale: 0.25f64.to_bits(),
+                    raster: (64, 64),
+                    rect: [0, 0, 64, 64],
+                };
+                doc.tiles.close(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.tiles.plan_with_rail(
+                    vec![],
+                    vec![thumb.clone()],
+                    vec![],
+                    vec![],
+                    &mut viewer.ledger,
+                );
+                assert_eq!(
+                    doc.tiles.next_rail_request(5, &viewer.ledger),
+                    Some(thumb.clone())
+                );
+                doc.text.place(std::iter::once(Placement {
+                    number: 1,
+                    matrix: [1., 0., 0., -1., 0., 792.],
+                    bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
+                    view: [0., 0., 612., 792.],
+                }));
+                assert!(doc.text.request(5, 1).is_some(), "text read is owed");
+
+                // The text read overtakes the queued thumbnail and fails with the
+                // same generation number 5.
+                viewer.reply(
+                    doc_id,
+                    reader::RequestKind::Text,
+                    None,
+                    Ok(Reply::Failed {
+                        generation: Some(5),
+                        error: Error::new("unsupported", "no text"),
+                    }),
+                    None,
+                    cx,
+                );
+                let doc = viewer.document.as_mut().unwrap();
+                assert!(
+                    !doc.text.reading(),
+                    "failed text read must release its owed slot"
+                );
+                assert_eq!(
+                    doc.tiles.pending(5),
+                    Some(&thumb),
+                    "pending thumbnail with colliding generation must stay tracked"
+                );
+                assert!(
+                    !doc.tiles.refused(&thumb),
+                    "text failure must never refuse the colliding thumbnail"
+                );
+
+                // Conversely, a cancelled tile with the same generation as an owed
+                // text read frees only the tile slot and leaves the text read owed.
+                let visible = TileKey {
+                    page: 1,
+                    scale: 1.0f64.to_bits(),
+                    ..thumb.clone()
+                };
+                doc.tiles.plan_with_rail(
+                    vec![visible.clone()],
+                    vec![],
+                    vec![],
+                    vec![],
+                    &mut viewer.ledger,
+                );
+                assert_eq!(
+                    doc.tiles.next_visible_request(7, &viewer.ledger),
+                    Some(visible.clone())
+                );
+                doc.text = Layer::default();
+                doc.text.place(std::iter::once(Placement {
+                    number: 1,
+                    matrix: [1., 0., 0., -1., 0., 792.],
+                    bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
+                    view: [0., 0., 612., 792.],
+                }));
+                assert!(doc.text.request(7, 1).is_some());
+                viewer.reply(
+                    doc_id,
+                    reader::RequestKind::Tile,
+                    None,
+                    Ok(Reply::Failed {
+                        generation: Some(7),
+                        error: Error::new("cancelled", "moved"),
+                    }),
+                    None,
+                    cx,
+                );
+                let doc = viewer.document.as_ref().unwrap();
+                assert_eq!(doc.tiles.in_flight_len(), 0, "cancelled tile slot freed");
+                assert!(
+                    doc.text.reading() && doc.text.awaits(7),
+                    "tile cancellation must leave the colliding text read owed"
+                );
+            });
         });
-        let key = TileKey {
-            document: 1,
-            revision: "r".into(),
-            appearance: 0,
-            page: 2,
-            rotation: 0,
-            scale: 1.0f64.to_bits(),
-            raster: (512, 512),
-            rect: [0, 0, 512, 512],
-        };
-        let mut tiles = Tiles::<u32>::default();
-        tiles.plan(vec![key.clone()], &mut ledger);
-        assert_eq!(tiles.next_request(5, &ledger), Some(key));
-        let mut text = Layer::default();
-        text.place(std::iter::once(Placement {
-            number: 1,
-            matrix: [1., 0., 0., -1., 0., 792.],
-            bounds: Bounds::new(point(px(0.), px(0.)), size(px(612.), px(792.))),
-            view: [0., 0., 612., 792.],
-        }));
-        assert!(text.request(5, 1).is_some(), "the page-text read is owed");
-        // The jump cancels the tile: its failure is the tile's, not the read's.
-        assert!(!text_owns_failure(&tiles, &text, 5, "cancelled"));
-        // Any failure of an owed tile is the tile's too.
-        assert!(!text_owns_failure(&tiles, &text, 5, "render"));
-        tiles.delivered(5, false, &mut ledger);
-        assert_eq!(
-            tiles.in_flight_len(),
-            0,
-            "the slot is free for the next tile"
-        );
-        assert!(text.reading() && text.awaits(5), "the read is still owed");
-        // With no tile owed, a failure of the read's generation is the read's.
-        assert!(text_owns_failure(&tiles, &text, 5, "unsupported"));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -7101,6 +7183,7 @@ mod tests {
                     .unwrap();
                 viewer.reply(
                     key.document,
+                    reader::RequestKind::Tile,
                     None,
                     Ok(Reply::Failed {
                         generation: Some(101),
@@ -7138,7 +7221,7 @@ mod tests {
                 reader::Reader::stopped(document.grant.clone(), document.pages.clone(), wake);
             document.session = document.reader.subscribe().0;
             let refused = Error::new("io", "Cannot allocate memory");
-            viewer.reply(id, None, Err(refused), None, cx);
+            viewer.reply(id, reader::RequestKind::Tile, None, Err(refused), None, cx);
         });
         let asked = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
@@ -7176,7 +7259,14 @@ mod tests {
                     reused: false,
                     pixels: vec![200; (width * height * 4) as usize],
                 };
-                viewer.reply(key.document, None, Ok(Reply::PartialTile(tile)), None, cx);
+                viewer.reply(
+                    key.document,
+                    reader::RequestKind::Tile,
+                    None,
+                    Ok(Reply::PartialTile(tile)),
+                    None,
+                    cx,
+                );
                 generation += 1;
             }
             assert!(generation > 1000);
@@ -7215,6 +7305,7 @@ mod tests {
             assert_eq!(key.page, 1);
             viewer.reply(
                 key.document,
+                reader::RequestKind::Tile,
                 None,
                 Ok(Reply::Failed {
                     generation: Some(101),
@@ -7476,7 +7567,7 @@ mod tests {
                 payload: Vec::new(),
             });
             let read = Some(PageData::Text(inventory_partial()));
-            viewer.reply(id, None, reply, read, cx);
+            viewer.reply(id, reader::RequestKind::Text, None, reply, read, cx);
             let text = &viewer.document.as_ref().unwrap().text;
             assert_eq!(text.status(1), TextStatus::Partial);
         });
@@ -9199,6 +9290,7 @@ mod tests {
             let doc_id = viewer.document.as_ref().unwrap().id;
             viewer.reply(
                 doc_id,
+                reader::RequestKind::Tile,
                 None,
                 Ok(Reply::Tile(crate::engine::Tile {
                     generation: in_flight_gen,
@@ -9301,6 +9393,7 @@ mod tests {
                 viewer.backdate_last_input_for_test(Duration::from_secs(3));
                 viewer.reply(
                     id,
+                    reader::RequestKind::Tile,
                     None,
                     Ok(Reply::Tile(crate::engine::Tile {
                         generation: 501,
@@ -9373,7 +9466,14 @@ mod tests {
                     reused: false,
                     pixels: bgra.clone(),
                 };
-                viewer.reply(doc_id, None, Ok(Reply::PartialTile(tile)), None, cx);
+                viewer.reply(
+                    doc_id,
+                    reader::RequestKind::Tile,
+                    None,
+                    Ok(Reply::PartialTile(tile)),
+                    None,
+                    cx,
+                );
                 let doc = viewer.document.as_mut().unwrap();
                 assert!(!doc.preview_writing_pages.contains(&3));
                 assert!(doc.preview_skip_warm(3));
@@ -9408,6 +9508,7 @@ mod tests {
                 let id = doc.id;
                 viewer.reply(
                     id,
+                    reader::RequestKind::Tile,
                     None,
                     Ok(Reply::Tile(crate::engine::Tile {
                         generation: 502,
@@ -9447,6 +9548,7 @@ mod tests {
                 let stale_id = doc.id;
                 viewer.reply(
                     stale_id,
+                    reader::RequestKind::Tile,
                     None,
                     Ok(Reply::Tile(crate::engine::Tile {
                         generation: 503,

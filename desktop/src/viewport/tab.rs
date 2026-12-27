@@ -3318,7 +3318,14 @@ pub(super) mod tests {
                 reused: false,
                 pixels: vec![200; (width * height * 4) as usize],
             };
-            viewer.reply(id, None, Ok(crate::engine::Reply::Tile(tile)), None, cx);
+            viewer.reply(
+                id,
+                crate::viewport::reader::RequestKind::Tile,
+                None,
+                Ok(crate::engine::Reply::Tile(tile)),
+                None,
+                cx,
+            );
         });
         cx.run_until_parked();
         view.update_in(cx, |viewer, _, cx| {
