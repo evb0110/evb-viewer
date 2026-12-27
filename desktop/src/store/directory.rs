@@ -283,6 +283,8 @@ fn file_len(path: &Path) -> io::Result<u64> {
 }
 
 fn open_rw(path: &Path) -> io::Result<File> {
+    #[cfg(test)]
+    drill::point("open-rw")?;
     fsio::retry_windows(|| OpenOptions::new().read(true).write(true).open(path))
 }
 
@@ -2676,8 +2678,8 @@ impl DocumentDirectory {
             .max()
             .unwrap_or(0);
         let target = self.dir.join(&name);
+        fsio::copy_new_working(&self.dir.join(&moved[0].file), &target)?;
         let copied = (|| {
-            fsio::copy_new_working(&self.dir.join(&moved[0].file), &target)?;
             drill::point("copy-before-cut")?;
             // The next start removes this unnamed copy and can give its name to a file of its own.
             let _write = gate::write()?;
@@ -2868,6 +2870,7 @@ impl DocumentDirectory {
     ) -> Result<Created, StoreError> {
         self.may_replace_taken_copy(name)?;
         let path = self.dir.join(name);
+        let mut made = false;
         let created = (|| -> io::Result<Created> {
             fsio::ensure_dir(&self.dir)?;
             if self.manifest.has_taking_note() && !self.manifest.named_files().contains(name) {
@@ -2876,13 +2879,18 @@ impl DocumentDirectory {
             }
             let mut hashed = None;
             match source {
-                Source::Move(file) => move_into_store(file, &path)?,
+                Source::Move(file) => {
+                    move_into_store(file, &path)?;
+                    made = true;
+                }
                 Source::Path(file) => {
                     fsio::copy_new_working(file, &path)?;
+                    made = true;
                     fsio::sync_file(&open_rw(&path)?)?;
                 }
                 Source::Clone(file) => {
                     fsio::clone_new_working(file, &path)?;
+                    made = true;
                     fsio::sync_file(&open_rw(&path)?)?;
                 }
                 Source::Bytes(bytes) => {
@@ -2891,6 +2899,7 @@ impl DocumentDirectory {
                         .write(true)
                         .create_new(true)
                         .open(&path)?;
+                    made = true;
                     file.write_all(bytes)?;
                     fsio::sync_file(&file)?;
                     if with_witness {
@@ -2907,6 +2916,7 @@ impl DocumentDirectory {
                         .write(true)
                         .create_new(true)
                         .open(&path)?;
+                    made = true;
                     drop(entered);
                     write(&mut file)?;
                     fsio::sync_file(&file)?;
@@ -2923,7 +2933,7 @@ impl DocumentDirectory {
             };
             Ok(Created { length, witness })
         })();
-        if created.is_err() {
+        if created.is_err() && made {
             self.discard_copy(name);
         }
         Ok(created.map_err(|error| fsio::name_full_disk(&self.root, error))?)
@@ -2957,9 +2967,17 @@ fn move_into_store(file: &Path, target: &Path) -> io::Result<()> {
     if !is_linked {
         fsio::copy_new_working(file, target)?;
     }
-    fsio::remove(file)?;
-    fsio::sync_file(&open_rw(target)?)?;
+    if let Err(error) = open_rw(target).and_then(|file| fsio::sync_file(&file)) {
+        let _ = fsio::remove(target);
+        return Err(error);
+    }
     fsio::sync_parent(target);
+    if let Err(error) = fsio::remove(file) {
+        if file.is_file() {
+            let _ = fsio::remove(target);
+        }
+        return Err(error);
+    }
     Ok(())
 }
 
