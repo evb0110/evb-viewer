@@ -1347,3 +1347,54 @@ fn divider_bar_rejects_form_junctions_and_displaced_rules() {
         assert!(!mask.get(648, 345), "form={form}");
     }
 }
+
+#[test]
+fn divider_bar_keeps_form_ticks_and_footnotes() {
+    for h in [2, 4] {
+        let mut sheet = Sheet::new().text_blocks();
+        sheet.fill(594, 0, 12, HEIGHT, 0);
+        for y in [644, 664, 684, 704] {
+            sheet.fill(606, y, 14, h, 0);
+        }
+        let (owner, mask) = sheet.ownership(&[600.0]);
+        assert!(owner.divider_x.is_none());
+        assert!(!covers_any(&mask, 606, 644, 14, 65));
+    }
+}
+
+#[test]
+fn divider_bar_keeps_a_one_pixel_joined_stem() {
+    let mut sheet = Sheet::new().text_blocks();
+    sheet.fill(594, 0, 12, HEIGHT, 0);
+    for y in (0..HEIGHT).step_by(5) {
+        sheet.image.set(594, y, 255);
+    }
+    sheet.fill(606, 350, 1, 8, 0);
+    let (_, mask) = sheet.ownership(&[600.0]);
+    assert!(!covers_any(&mask, 606, 350, 1, 8));
+    assert!(mask.get(600, 350));
+}
+
+#[test]
+fn divider_bar_leaves_an_independent_gutter_and_its_marginal_mark() {
+    let mut sheet = Sheet::new().text_blocks();
+    for y in 0..HEIGHT {
+        sheet.fill(600 + y / 100, y, 16, 1, 0);
+    }
+    sheet.fill(601, 380, 2, 11, 0);
+    let (owner, mask) = sheet.ownership(&[600.0]);
+    assert!(!owner.same_fold);
+    assert!(!covers_any(&mask, 601, 380, 2, 11));
+}
+
+#[test]
+fn divider_bar_printed_stripe_is_not_acquisition_evidence() {
+    let mut sheet = Sheet::new().text_blocks();
+    sheet.fill(594, 0, 12, HEIGHT, 0);
+    let ink = local_ink(&sheet.image, DPI);
+    let mut search = sheet.search(&ink, &[600.0]);
+    search.seam_supported = false;
+    let owner = detect_vertical_tracks(&search);
+    assert_eq!(owner.divider_x, None);
+    assert!(!owner.mask(WIDTH, HEIGHT).get(600, 400));
+}

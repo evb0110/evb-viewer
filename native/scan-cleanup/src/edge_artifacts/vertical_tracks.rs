@@ -588,23 +588,46 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
     let mut ribbons: Vec<(f64, Vec<Knot>)> = Vec::new();
     let mut track_support = Vec::new();
     let mut candidate = false;
-    let divider = divider_core(search, &components, x_height, &scale, &mut candidate);
-    let divider_x = divider.as_ref().map(|(x, _)| *x);
-    // An inclined rail may put a projected fold just beyond the core.
-    // Preserve an independent gutter, including a clean vertical cut.
-    let same_fold = divider.as_ref().is_some_and(|(x, knots)| {
-        let Some((l, r)) = ribbon_columns_at(knots, height / 2, width, height) else {
-            return false;
-        };
-        let drift = knots[0].left.abs_diff(knots.last().unwrap().left) as usize * width / 65535;
-        drift >= scale.px(0.5)
-            && (search.binding_hints[0] - x).abs() <= (r - l + scale.px(0.5)) as f64
-    });
-    if let Some((x, knots)) = divider {
+    let divider = divider_core(
+        search,
+        &components,
+        x_height,
+        &scale,
+        &mut candidate,
+        &mut track_support,
+    );
+    if !search.seam_supported {
         accepted.retain(|t| {
             t.track.kind != TrackKind::Binding
-                || (t.track.runs[t.track.runs.len() / 2].center() - x).abs()
-                    > binding_reach(width, search.dpi)
+                || t.track.runs.len() != height
+                || t.track
+                    .runs
+                    .iter()
+                    .any(|r| r.width() != t.track.runs[0].width())
+        });
+    }
+    let divider_x = divider.as_ref().map(|(x, _)| *x);
+    let mut same_fold = false;
+    if let Some((_, knots)) = divider {
+        // A nearby clean gutter is independent. Compare real runs over the
+        // height, including the middle row where the cutter is displayed.
+        let overlap = |y: usize, a: usize, b: usize| {
+            ribbon_columns_at(&knots, y, width, height).is_some_and(|(l, r)| {
+                a < r && l < b && (a.max(l)..b.min(r)).any(|x| search.ink.ink.get(x, y))
+            })
+        };
+        let cut = search.binding_hints[0].floor() as usize;
+        same_fold = overlap(height / 2, cut, cut + 1)
+            && (0..height).filter(|&y| overlap(y, cut, cut + 1)).count() * 2 > height;
+        accepted.retain(|t| {
+            t.track.kind != TrackKind::Binding
+                || t.track
+                    .runs
+                    .iter()
+                    .filter(|r| overlap(r.y, r.left, r.right + 1))
+                    .count()
+                    * 2
+                    <= t.track.runs.len()
         });
         ribbons.push((f64::INFINITY, knots));
     }
@@ -755,6 +778,7 @@ fn divider_core(
     x_height: f64,
     scale: &Scale,
     candidate: &mut bool,
+    support: &mut Vec<(usize, usize, usize)>,
 ) -> Option<(f64, Vec<Knot>)> {
     use crate::calibration::DIVIDER_MAX_WIDTH;
     let (width, height) = (search.raw.width(), search.raw.height());
@@ -785,6 +809,9 @@ fn divider_core(
         || typical > scale.px(MAX_TRUNK_RUN_MM)
         || typical as f64 > w * DIVIDER_MAX_WIDTH
     {
+        return None;
+    }
+    if !search.seam_supported && widths.iter().all(|&n| n == typical) && runs.len() == height {
         return None;
     }
     *candidate = true;
@@ -837,7 +864,23 @@ fn divider_core(
             joined.push(r.y);
         }
     }
-    let uniform = track.runs.iter().all(|r| r.width() >= typical);
+    // A recurring isolated scanner shoulder is distinct from a continuous
+    // protrusion. The latter may be a numeral stem joined to the core.
+    let isolated = |left: bool| {
+        let excess = |i: usize| {
+            let r = track.runs[i];
+            if left {
+                (r.left as f64) < envelope[i].0
+            } else {
+                r.right as f64 > envelope[i].1
+            }
+        };
+        (1..track.runs.len() - 1)
+            .filter(|&i| excess(i) && !excess(i - 1) && !excess(i + 1))
+            .count()
+            > height / 12
+    };
+    let shoulders = [isolated(true), isolated(false)];
     let inner = trunk_quantile_envelope(&track, pixels(20.0), 1, 4);
     let mut groups = row_groups(&joined, 3);
     while groups.len() > 7 {
@@ -852,28 +895,122 @@ fn divider_core(
     ys.extend((1..=extra).map(|i| first + (last - first) * i / (extra + 1)));
     ys.sort_unstable();
     ys.dedup();
-    let knots = ys
+    let knots: Vec<_> = ys
         .into_iter()
         .map(|y| {
             let i = track.runs.partition_point(|r| r.y < y);
             let touching = groups.iter().any(|&(a, b)| (a..=b).contains(&y));
             let (l, u) = if touching { inner[i] } else { envelope[i] };
-            let inset = if touching {
-                1.35
-            } else if uniform {
-                0.1
-            } else {
-                -0.7
-            };
-            let left = (l + inset).min(u + 0.1);
+            let inset = if touching { 1.35 } else { 0.1 };
+            let left = (l + inset - f64::from(!touching && shoulders[0])).min(u + 0.1);
+            let right = u + 1.0 - inset + f64::from(!touching && shoulders[1]);
             Knot {
                 y: quantize_row(y, height),
                 left: (left / w * 65535.0).round() as u16,
-                right: ((u + 1.0 - inset).max(left + 0.1) / w * 65535.0).round() as u16,
+                right: (right.max(left + 0.1) / w * 65535.0).round() as u16,
             }
         })
         .collect();
-    Some((x, knots))
+    let owned = OwnedTrack {
+        track,
+        flare: vec![],
+        cap_gaps: vec![],
+        priority: f64::INFINITY,
+    };
+    let color = search
+        .color
+        .map(|im| PaperColorModel::estimate(search.raw, im));
+    let labels = vec![false; map.components().len() + 1];
+    let protection = protect_rows(
+        search,
+        color.as_ref(),
+        scale,
+        map,
+        &labels,
+        &owned,
+        x_height,
+    );
+    let mut knots = knots;
+    for _ in 0..MAX_RIBBON_KNOTS {
+        let Err((row, col)) =
+            check_envelope(search, color.as_ref(), map, &protection.authored, &knots)
+        else {
+            grain_support(search, &center, pixels(14.0), support);
+            return Some((x, knots));
+        };
+        // Pull the offending segment inside the protected pixel, then
+        // validate the actual decoded envelope again.
+        let i = knots
+            .partition_point(|k| k.y < quantize_row(row, height))
+            .clamp(1, knots.len() - 1);
+        for knot in &mut knots[i - 1..=i] {
+            if col < center(row) {
+                knot.left = knot.left.saturating_add((16384 / width).max(1) as u16);
+            } else {
+                knot.right = knot.right.saturating_sub((16384 / width).max(1) as u16);
+            }
+            if knot.left >= knot.right {
+                return None;
+            }
+        }
+    }
+    None
+}
+
+fn grain_support(
+    search: &TrackSearch<'_>,
+    center: &impl Fn(usize) -> usize,
+    reach: usize,
+    support: &mut Vec<(usize, usize, usize)>,
+) {
+    let h = search.raw.height();
+    let dark = |y: usize, dx: isize| search.raw.get(center(y).saturating_add_signed(dx), y) < 128;
+    let mut extents = [0, 0];
+    let mut texture = 0;
+    for (i, sign) in [-1, 1].into_iter().enumerate() {
+        for d in 1..=reach {
+            let dx = sign * d as isize;
+            if (0..h).any(|y| {
+                center(y)
+                    .checked_add_signed(dx)
+                    .is_none_or(|x| x >= search.raw.width())
+            }) {
+                break;
+            }
+            // A strip of alternating black and white must persist across
+            // the sheet, not merely across a block of printed lines.
+            let mut occupied = 0;
+            let mut flips = 0;
+            for band in 0..8 {
+                let rows = band * h / 8..(band + 1) * h / 8;
+                let hits = rows.clone().filter(|&y| dark(y, dx)).count();
+                if hits * 20 >= rows.len() {
+                    occupied += 1;
+                }
+                flips += rows
+                    .filter(|&y| y > 0 && dark(y, dx) != dark(y - 1, dx))
+                    .count();
+            }
+            if occupied < 7 {
+                break;
+            }
+            texture += usize::from(flips * 5 > h);
+            extents[i] = d;
+        }
+    }
+    if texture < 3 {
+        return;
+    }
+    for y in 0..h {
+        let l = center(y) - extents[0];
+        let r = center(y) + extents[1] + 1;
+        if !search
+            .manual_protected
+            .is_some_and(|m| (l..r).any(|x| m.get(x, y)))
+        {
+            support.push((y, l, r));
+        }
+    }
 }
 
 /// The outer acquisition zone of each side as one ribbon: the outer sides of
@@ -1688,21 +1825,7 @@ fn has_junction_rule(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> 
             );
         }
     }
-    // A dense train of short shoulders in the binding flare is a ragged
-    // edge only while the entire run stays within the normal trunk limit.
-    let groups = row_groups(&wide, 1);
-    let tail = ink.height() - (ink.height() as f64 * BINDING_FLARE_ZONE_FRACTION) as usize;
-    let ragged = track.kind == TrackKind::Binding
-        && track.combined_span() == ink.height()
-        && track
-            .runs
-            .iter()
-            .all(|r| r.width() <= scale.px(MAX_TRUNK_RUN_MM))
-        && groups.iter().filter(|(a, _)| *a >= tail).count() >= 4;
-    groups.into_iter().any(|(top, bottom)| {
-        if ragged && top >= tail {
-            return false;
-        }
+    row_groups(&wide, 1).into_iter().any(|(top, bottom)| {
         ((bottom + 1 - top) as f64) <= thin
             && wide
                 .iter()
@@ -3109,21 +3232,36 @@ fn fit_knots(
     if knots.len() < 2 {
         return Err(first);
     }
+    check_envelope(search, color_model, components, authored, &knots).map_err(|(y, _)| y)?;
+    Ok(knots)
+}
+
+fn check_envelope(
+    search: &TrackSearch<'_>,
+    color_model: Option<&PaperColorModel>,
+    components: &ComponentMap,
+    authored: &[bool],
+    knots: &[Knot],
+) -> Result<(), (usize, usize)> {
+    let (width, height) = (search.raw.width(), search.raw.height());
     let ink = &search.ink.ink;
     for y in 0..height {
-        if let Some((start, end)) = ribbon_columns_at(&knots, y, width, height) {
+        if let Some((start, end)) = ribbon_columns_at(knots, y, width, height) {
             for x in start..end {
                 let chromatic = search
                     .color
                     .zip(color_model)
                     .is_some_and(|(color, model)| model.is_chromatic(color.get(x, y)));
-                if chromatic || ink.get(x, y) && authored[components.label_at(x, y) as usize] {
-                    return Err(y);
+                if chromatic
+                    || search.manual_protected.is_some_and(|m| m.get(x, y))
+                    || ink.get(x, y) && authored[components.label_at(x, y) as usize]
+                {
+                    return Err((y, x));
                 }
             }
         }
     }
-    Ok(knots)
+    Ok(())
 }
 
 #[path = "outer_zone.rs"]

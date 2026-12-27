@@ -1569,3 +1569,88 @@ fn divider_bar_prefers_the_core_to_its_own_shadow() {
         assert!((cut - mid as f64).abs() <= 2.0, "{w} cut {cut}");
     }
 }
+
+#[test]
+fn divider_bar_grain_is_cut_support_only() {
+    for (w, h, mid, slope, profile) in [
+        (
+            1290,
+            1102,
+            647,
+            0.009,
+            &[
+                9, 42, 74, 100, 100, 100, 95, 96, 75, 71, 72, 69, 65, 51, 45, 31,
+            ][..],
+        ),
+        (
+            1317,
+            1078,
+            648,
+            -0.007,
+            &[
+                23, 36, 38, 53, 56, 80, 95, 98, 97, 94, 98, 98, 100, 100, 100, 99, 96, 86, 60, 51,
+                37, 25,
+            ][..],
+        ),
+        (
+            1290,
+            1102,
+            647,
+            -0.009,
+            &[
+                25, 71, 99, 100, 100, 100, 99, 94, 78, 66, 60, 66, 82, 91, 92, 82, 67, 46, 18,
+            ][..],
+        ),
+    ] {
+        let mut sheet = GrayImage::new(w, h, 255);
+        let mut seed = 72u32;
+        let axis = |y: usize| (mid as f64 + slope * (y as f64 - h as f64 / 2.0)).round() as usize;
+        let offset = profile.iter().position(|&v| v == 100).unwrap() + 1;
+        for y in 0..h {
+            let row = sheet.row_mut(y);
+            for (i, &density) in profile.iter().enumerate() {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                if seed % 100 < density && !(w == 1317 && y < 125 && (8..11).contains(&i)) {
+                    row[axis(y) + i - offset] = 0;
+                }
+            }
+            if (70..h - 70).contains(&y) && y % 27 < 11 {
+                for i in 0..43 {
+                    for start in [
+                        axis(y) - offset - 9 - i * 12,
+                        axis(y) - offset + profile.len() + 3 + i * 12,
+                    ] {
+                        row[start..start + 6].fill(0);
+                    }
+                }
+            }
+        }
+        let ink = super::local_ink(&sheet, 150.0);
+        let owner = super::detect_vertical_tracks(&super::TrackSearch {
+            raw: &sheet,
+            ink: &ink,
+            dpi: 150.,
+            binding_hints: &[mid as f64],
+            seam_supported: false,
+            color: None,
+            outer_sides: [true, true],
+            manual_protected: None,
+            x_height_px: Some(11.),
+        });
+        let support = owner.cutter_support_mask(w, h);
+        let blocked = (0..h)
+            .filter(|&y| sheet.get(mid, y) == 0 && !support.get(mid, y))
+            .count();
+        assert_eq!(blocked, 0, "{w} {slope} core {:?}", owner.divider_x);
+        let result = analyze_page(&sheet, &options(None, None)).unwrap();
+        assert_eq!(
+            result.classification,
+            LayoutClassification::TwoPageSpread,
+            "{w} {slope} {:?}",
+            result.split_diagnostics
+        );
+        let geometry = result.source_cleanup_geometry.unwrap();
+        let mask = crate::domain::source_geometry::rasterize_ribbons(&geometry.ribbons(), w, h);
+        assert!((0..h).any(|y| sheet.get(axis(y) + 7, y) == 0 && !mask.get(axis(y) + 7, y)));
+    }
+}
