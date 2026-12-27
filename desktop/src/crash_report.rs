@@ -142,7 +142,7 @@ const JOBS: [&str; 10] = [
     "scan-detect",
 ];
 /// What a `pdf-operation` or a `pdf-structure` does.
-const OPERATIONS: [&str; 30] = [
+const OPERATIONS: [&str; 32] = [
     "annotationNameIndex",
     "check",
     "conformance",
@@ -172,7 +172,9 @@ const OPERATIONS: [&str; 30] = [
     "rewrite",
     "saveMutations",
     "saveMutationsReported",
+    "strict-lossless-rewrite",
     "textBoxAppearance",
+    "verify-lossless-equivalence",
 ];
 
 fn known_work(work: &str) -> bool {

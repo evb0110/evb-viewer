@@ -11,7 +11,10 @@ use crate::{
 };
 use futures::channel::mpsc;
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Clone)]
 pub struct DuringSave(Arc<Shared>);
@@ -20,11 +23,17 @@ struct Shared {
     latest: Mutex<Latest>,
     /// One writer at a time, so that an older state never replaces a newer one.
     writing: Mutex<()>,
-    receipts: Mutex<Option<mpsc::UnboundedSender<SideWrite>>>,
+    receipts: Mutex<Option<mpsc::UnboundedSender<SaveEvent>>>,
+    shrinking: AtomicBool,
 }
 
 /// The state a write was of, and whether the disk has it.
 pub type SideWrite = (u64, Result<(), Error>);
+
+pub enum SaveEvent {
+    Written(SideWrite),
+    ShrinkingChanged,
+}
 
 struct Latest {
     edits: PilotEdit,
@@ -66,20 +75,52 @@ impl DuringSave {
             }),
             writing: Mutex::default(),
             receipts: Mutex::default(),
+            shrinking: AtomicBool::new(false),
         }))
     }
 
     /// How each write from now on ended, until the Save is over. A later state holds all of an earlier one.
-    pub fn receipts(&self) -> mpsc::UnboundedReceiver<SideWrite> {
+    pub fn receipts(&self) -> mpsc::UnboundedReceiver<SaveEvent> {
         let (sender, receiver) = mpsc::unbounded();
         *self.0.receipts.lock().unwrap() = Some(sender);
         receiver
     }
 
     fn report(&self, state: u64, result: Result<(), Error>) {
+        self.notify(SaveEvent::Written((state, result)));
+    }
+
+    fn notify(&self, event: SaveEvent) {
         if let Some(receipts) = &*self.0.receipts.lock().unwrap() {
             // A document that closed asks no more.
-            let _ = receipts.unbounded_send((state, result));
+            let _ = receipts.unbounded_send(event);
+        }
+    }
+
+    pub fn shrinking(&self) -> bool {
+        self.0.shrinking.load(Ordering::Acquire)
+    }
+
+    /// Only one of Skip and adoption can take the result of this Save.
+    pub fn finish_shrinking(&self) -> bool {
+        let active = self.0.shrinking.swap(false, Ordering::AcqRel);
+        if active {
+            self.notify(SaveEvent::ShrinkingChanged);
+        }
+        active
+    }
+
+    pub(crate) fn smaller_copy<T>(
+        &self,
+        work: impl FnOnce(&dyn Fn() -> bool) -> Option<T>,
+    ) -> Option<T> {
+        self.0.shrinking.store(true, Ordering::Release);
+        self.notify(SaveEvent::ShrinkingChanged);
+        let result = work(&|| !self.shrinking());
+        if self.finish_shrinking() {
+            result
+        } else {
+            None
         }
     }
 

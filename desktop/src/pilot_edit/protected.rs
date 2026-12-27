@@ -160,7 +160,7 @@ impl PilotEdit {
     }
 
     /// A document whose working revision is the open's own copy at `prepared` of `version` of `source`.
-    fn from_prepared(
+    pub(super) fn from_prepared(
         source: &Path,
         version: Option<String>,
         store: &Store,

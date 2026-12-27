@@ -441,6 +441,10 @@ impl SharedDocument {
         self.saving_since = self.saving_since.checked_sub(long_ago).unwrap();
     }
 
+    pub fn shrinking(&self) -> Option<&DuringSave> {
+        self.during_save.as_ref().filter(|save| save.shrinking())
+    }
+
     pub fn save_failed(&self) -> bool {
         self.failed_save.is_some()
     }
@@ -1754,8 +1758,12 @@ impl SharedDocument {
                 let mut receipts = during.receipts();
                 self.drafts.receipts = Some(cx.spawn(async move |this, cx| {
                     while let Some(receipt) = receipts.next().await {
-                        let settled = this
-                            .update(cx, |document, cx| document.settle_side_receipt(receipt, cx));
+                        let settled = this.update(cx, |document, cx| match receipt {
+                            crate::pilot_edit::SaveEvent::Written(side) => {
+                                document.settle_side_receipt(side, cx)
+                            }
+                            crate::pilot_edit::SaveEvent::ShrinkingChanged => cx.notify(),
+                        });
                         if settled.is_err() {
                             break;
                         }

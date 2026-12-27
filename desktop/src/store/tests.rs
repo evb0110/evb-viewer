@@ -283,7 +283,7 @@ fn save_as_candidate_releases_quota_and_preserves_edits_on_staging_refusal() {
             commit: Some(Mutation {
                 drafts: DraftsAfter::Replace(json!({"unsaved": true})),
                 ..Mutation::new(Change::Rewrite {
-                    source: Source::Move(&private),
+                    source: Source::SaveAsCandidate(&private),
                     imported: false,
                     open_only: false,
                     destination: None,
@@ -321,7 +321,7 @@ fn save_as_candidate_never_retries_or_releases_an_uncertain_commit() {
             save_as: Some(&target),
             save_as_expected: Expected::Missing,
             commit: Some(Mutation::new(Change::Rewrite {
-                source: Source::Move(&private),
+                source: Source::SaveAsCandidate(&private),
                 imported: false,
                 open_only: false,
                 destination: None,

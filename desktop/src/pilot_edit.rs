@@ -52,7 +52,7 @@ mod late_edits;
 mod ocr;
 pub mod optimize;
 mod original_labels;
-pub use during_save::{DuringSave, SideWrite};
+pub use during_save::{DuringSave, SaveEvent, SideWrite};
 pub use kinds::{AnnotationInventory, InventoryOmission, MAX_ANNOTATION_RECORDS};
 pub use ocr::{Adopted, OcrBasis};
 mod metadata;
@@ -1088,7 +1088,7 @@ pub struct SaveTicket {
     pages: Arc<[PageBox]>,
     /// Repair PDF and Save (M18): the bytes are rebuilt and validated before they publish.
     repair: bool,
-    /// W25 `optimizePdfOnSaveAs`: force lossless Save As rewrite when true.
+    /// Attempt a verified smaller copy only for an explicit Save As.
     optimize_lossless: bool,
     #[cfg(test)]
     fake_publish: Option<fn() -> Saved>,
@@ -3893,8 +3893,7 @@ fn stored_raster(bytes: &[u8]) -> Result<Value, Error> {
     Ok(raster_record(bytes, format.to_mime_type(), width, height))
 }
 
-/// Default minimum PDF byte size for automatic Save As lossless optimization
-/// when `optimizePdfOnSaveAs` is off (64 MiB, matching Stable `PDF_LOSSLESS_OPTIMIZE_MIN_BYTES`).
+/// Large scans stay on the ordinary path on low-resource hosts.
 const LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES: u64 = 64 * 1024 * 1024;
 
 fn large_pdf_save_optimize_min_bytes() -> u64 {
@@ -3905,86 +3904,77 @@ fn large_pdf_save_optimize_min_bytes() -> u64 {
         .unwrap_or(LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES)
 }
 
-/// Decides whether Save As runs the lossless-rewrite policy (W25, §7, matching
-/// Stable `optimizePdfForSaveAs`):
-/// - When `optimize_lossless` is `true`, always run (`force: true`).
-/// - When `optimize_lossless` is `false`, still run on non-Low hosts when the
-///   candidate is at least `min_bytes` (64 MiB by default).
-pub(crate) fn should_optimize_save_as(
-    optimize_lossless: bool,
-    tier: crate::jobs::HostTier,
-    source_bytes: u64,
-    min_bytes: u64,
-) -> bool {
-    if optimize_lossless {
-        return true;
-    }
-    tier != crate::jobs::HostTier::Low && source_bytes >= min_bytes
+fn small_enough_to_optimize(tier: crate::jobs::HostTier, bytes: u64, large: u64) -> bool {
+    bytes != 0 && (tier != crate::jobs::HostTier::Low || bytes < large)
 }
 
-/// Whether conformance facts allow lossless Save As optimization
-/// (matching Stable `getPdfLosslessOptimizationSkipReason`).
-pub(crate) fn conformance_allows_lossless_save_as(facts: &Value) -> bool {
-    facts["isSigned"] != true
-        && facts["isEncrypted"] != true
-        && facts["hasXfa"] != true
-        && facts["pdfaLevel"].as_str().is_none_or(str::is_empty)
-}
-
-/// Best-effort lossless rewrite for Save As (W25): skips signed, encrypted, XFA,
-/// and PDF/A files, keeps the candidate only if strictly smaller and valid, and
-/// never fails Save As if optimization cannot shrink or validate the file.
 fn try_optimize_save_as(
     input: &Path,
     expected_pages: usize,
-    optimize_lossless: bool,
+    document: &DocumentDirectory,
+    destination: &Path,
+    during: &DuringSave,
 ) -> Option<(Scratch, PathBuf)> {
+    let snapshot = document.snapshot();
+    if snapshot.opened_decrypted()
+        || snapshot.is_unedited_prepared_open()
+        || snapshot.pages_missing()
+        || !snapshot.is_settled()
+    {
+        return None;
+    }
     let original_bytes = std::fs::metadata(input).ok()?.len();
-    if !should_optimize_save_as(
-        optimize_lossless,
+    if !small_enough_to_optimize(
         crate::jobs::host_tier(),
         original_bytes,
         large_pdf_save_optimize_min_bytes(),
     ) {
         return None;
     }
-    let preflight_scratch = Scratch::create().ok()?;
-    let facts = engine::run(
-        &[input],
-        &preflight_scratch,
-        json!({"kind": "pdf-operation", "options": {"operation": "conformance", "afterPage": 0}}),
-    )
-    .ok()?
-    .report["data"]
-        .clone();
-    if !conformance_allows_lossless_save_as(&facts) {
-        return None;
-    }
     let scratch = Scratch::create().ok()?;
-    let candidate = engine::run(
-        &[input],
-        &scratch,
-        json!({"kind": "pdf-structure", "options": {"kind": "lossless-rewrite"}}),
-    )
-    .ok()?
-    .output?;
-    let candidate_bytes = std::fs::metadata(&candidate).ok()?.len();
-    if candidate_bytes == 0 || candidate_bytes >= original_bytes {
-        return None;
+    // Budget for the original working copy if not materialized yet, scratch,
+    // the store revision and a staged destination. Even distinct paths can share a disk.
+    let copies = 3 + u64::from(snapshot.current.is_none());
+    let needed = original_bytes
+        .saturating_mul(copies)
+        .saturating_add(256 << 20);
+    for folder in [scratch.path(), &document.path(""), destination.parent()?] {
+        if store::installed::available_space(folder).ok()? < needed {
+            return None;
+        }
     }
-    let check_scratch = Scratch::create().ok()?;
-    engine::run(
-        &[&candidate],
-        &check_scratch,
-        json!({"kind": "pdf-structure", "options": {"kind": "check"}}),
-    )
-    .ok()?;
-    let sizes = engine::read_page_sizes(&candidate).ok()?;
-    if sizes.page_count == 0 || (expected_pages > 0 && sizes.page_count as usize != expected_pages)
-    {
-        return None;
-    }
-    Some((scratch, candidate))
+    during.smaller_copy(|stopped| {
+        let structure = |inputs: &[&Path], dir: &Scratch, kind: &str| {
+            let result = engine::run_cancellable(
+                inputs,
+                dir,
+                json!({"kind": "pdf-structure", "options":{"kind":kind}}),
+                stopped,
+                |_, _| (),
+            )
+            .ok()?;
+            let report = &result.report;
+            let pages = usize::try_from(report["pageCount"].as_u64()?).ok()?;
+            (report["warnings"].as_array()?.is_empty()
+                && report
+                    .get("pagesMissing")
+                    .is_none_or(|missing| missing == false)
+                && pages > 0
+                && (expected_pages == 0 || pages == expected_pages))
+                .then_some(result)
+        };
+        let candidate = structure(&[input], &scratch, "strict-lossless-rewrite")?.output?;
+        let bytes = std::fs::metadata(&candidate).ok()?.len();
+        if bytes == 0 || bytes >= original_bytes {
+            return None;
+        }
+        structure(
+            &[input, &candidate],
+            &Scratch::create().ok()?,
+            "verify-lossless-equivalence",
+        )?;
+        Some((scratch, candidate))
+    })
 }
 
 /// The repaired bytes of a Save may lack pages the destination still holds: from now on it stays as it
@@ -4143,16 +4133,25 @@ fn publish(
     } else {
         (None, output)
     };
-    // W25 / §7: Save As runs the lossless-rewrite policy (forced when
-    // `optimizePdfOnSaveAs` is enabled, or for large PDFs on non-Low hosts when off).
-    let (optimized, output) = if save_as.is_some() && !repair {
-        let candidate_source = output.as_deref().unwrap_or(&input);
-        match try_optimize_save_as(candidate_source, pages.len(), optimize_lossless) {
-            Some((opt_scratch, opt_path)) => (Some(opt_scratch), Some(opt_path)),
-            None => (None, output),
-        }
+    // A fresh, automatically named recovery copy must not acquire a second
+    // destination on fallback. Only a reader's explicit Save As is eligible.
+    let mut optimized = if optimize_lossless
+        && !repair
+        && rebuilt.is_none()
+        && !state.damaged
+        && state.protected_original.is_none()
+        && !matches!(save_as_expected, Expected::Fresh(_))
+        && let Some(dest) = save_as
+    {
+        try_optimize_save_as(
+            output.as_deref().unwrap_or(&input),
+            pages.len(),
+            document,
+            dest,
+            during,
+        )
     } else {
-        (None, output)
+        None
     };
     if let Err(error) = base.check() {
         return (Outcome::Unwritten, Err(error), Vec::new());
@@ -4164,38 +4163,79 @@ fn publish(
     let target_destination = save_as
         .map(Path::to_path_buf)
         .or_else(|| state.destination.as_ref().map(PathBuf::from));
-    let drafts = match &output {
-        Some(_) => {
+    // Retry only an allocation failure with unchanged working bytes and no outstanding
+    // publication. Materializing an unchanged baseline can give it an id without
+    // changing byte_revision. Never retry a staged, uncertain or committed write.
+    let mut save_as_expected = save_as_expected;
+    let attempted = optimized.is_some();
+    let saved = loop {
+        let source = optimized
+            .as_ref()
+            .map(|(_, path)| path.as_path())
+            .or(output.as_deref());
+        let commit = if let Some(path) = source {
             let next = document.snapshot().next;
-            match during.settle(pending.clone(), bindings.clone(), next) {
-                Ok((drafts, outgrown)) => {
-                    keep_outgrown(slot, document, &outgrown);
-                    DraftsAfter::Replace(drafts)
-                }
+            let (drafts, outgrown) = match during.settle(pending.clone(), bindings.clone(), next) {
+                Ok(settled) => settled,
                 Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
-            }
-        }
-        None => DraftsAfter::Keep,
-    };
-    let saved = document.save(SaveOptions {
-        expected,
-        byte_revision: Some(state.byte_revision),
-        commit: output.as_deref().map(|output| Mutation {
-            drafts,
-            ..Mutation::new(Change::Rewrite {
-                source: Source::Path(output),
-                imported: false,
-                open_only: false,
-                destination: None,
+            };
+            keep_outgrown(slot, document, &outgrown);
+            Some(Mutation {
+                drafts: DraftsAfter::Replace(drafts),
+                ..Mutation::new(Change::Rewrite {
+                    source: if optimized.is_some() {
+                        Source::SaveAsCandidate(path)
+                    } else {
+                        Source::Path(path)
+                    },
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                })
             })
-        }),
-        save_as,
-        save_as_expected,
-    });
+        } else {
+            None
+        };
+        let approval = match (&save_as_expected, optimized.is_some()) {
+            (Expected::Version(version), true) => Expected::Version(version.clone()),
+            (Expected::Missing, true) => Expected::Missing,
+            (Expected::New, true) => Expected::New,
+            _ => std::mem::take(&mut save_as_expected),
+        };
+        let saved = document.save(SaveOptions {
+            expected,
+            byte_revision: Some(state.byte_revision),
+            commit,
+            save_as,
+            save_as_expected: approval,
+        });
+        let allocation_failed = match &saved {
+            Err(StoreError::Io(_)) => true,
+            Err(StoreError::Publication(failure)) => {
+                failure.external_write_committed == Some(false)
+                    && failure.pending_publish.is_none()
+                    && matches!(failure.cause, StoreError::Io(_))
+            }
+            _ => false,
+        };
+        if optimized.is_none()
+            || !allocation_failed
+            || document.uncertain()
+            || !document.snapshot().is_settled()
+            || document.state().byte_revision != state.byte_revision
+        {
+            break saved;
+        }
+        optimized = None;
+    };
     drop((opened, scratch, repaired, rebuilt, optimized));
     let mut kept_originals = document.take_kept_originals();
     // S2a: once the working revision holds the edits, a failed publication leaves them there.
-    let committed = document.state().current.map(|current| current.id) != expected;
+    let committed = if attempted {
+        document.state().byte_revision != state.byte_revision
+    } else {
+        document.state().current.map(|current| current.id) != expected
+    };
     let unsaved = |bindings: Vec<Binding>| {
         if committed {
             Outcome::Working(bindings)
@@ -5158,37 +5198,203 @@ mod save_as_optimize_tests {
     use crate::jobs::HostTier;
 
     #[test]
-    fn smaller_copy_is_opt_in_and_skips_large_files_on_slow_hosts() {
+    fn smaller_copy_skips_large_files_on_slow_hosts() {
         let min = LARGE_PDF_SAVE_OPTIMIZE_MIN_BYTES;
         for tier in [HostTier::Low, HostTier::Medium, HostTier::High] {
-            assert!(!should_optimize_save_as(false, tier, min * 2, min));
-            assert!(should_optimize_save_as(true, tier, min - 1, min));
+            assert!(small_enough_to_optimize(tier, min - 1, min));
             assert_eq!(
-                should_optimize_save_as(true, tier, min, min),
+                small_enough_to_optimize(tier, min, min),
                 tier != HostTier::Low
             );
         }
     }
 
     #[test]
-    fn smaller_copy_needs_positive_evidence_that_the_pdf_is_plain() {
-        let facts = json!({
-            "isSigned": false, "isEncrypted": false, "hasXfa": false,
-            "hasAcroForm": false, "hasAcroFormFields": false,
-            "pdfaLevel": null, "pdfaMetadataReason": "absent"
-        });
-        assert!(conformance_allows_lossless_save_as(&facts));
-        for (key, value) in facts.as_object().unwrap() {
-            let mut incomplete = facts.clone();
-            incomplete.as_object_mut().unwrap().remove(key);
-            assert!(!conformance_allows_lossless_save_as(&incomplete), "{key}");
-            let mut excluded = facts.clone();
-            excluded[key] = if value.is_boolean() {
-                json!(true)
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn smaller_copy_preserves_the_source_and_falls_back_only_before_commit() {
+        fn build_pdf(objects: &[&[u8]], root: usize, extra_trailer: &str) -> Vec<u8> {
+            let mut out = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
+            let mut offsets = vec![0usize];
+            for (idx, body) in objects.iter().enumerate() {
+                offsets.push(out.len());
+                out.extend_from_slice(format!("{} 0 obj\n", idx + 1).as_bytes());
+                out.extend_from_slice(body);
+                out.extend_from_slice(b"\nendobj\n");
+            }
+            let xref = out.len();
+            out.extend_from_slice(
+                format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+            );
+            for off in &offsets[1..] {
+                out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+            }
+            out.extend_from_slice(
+                format!(
+                    "trailer\n<< /Size {} /Root {root} 0 R {extra_trailer}>>\nstartxref\n{xref}\n%%EOF\n",
+                    objects.len() + 1
+                )
+                .as_bytes(),
+            );
+            out
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let dead_padding = format!(
+            "<< /Type /Annot /Subtype /Text /Contents ({}) >>",
+            "orphan-data-".repeat(200)
+        );
+
+        let plain_path = dir.path().join("plain.pdf");
+        let plain_bytes = build_pdf(
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R >>",
+                b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+                b"<< /Length 0 >>\nstream\n\nendstream",
+                b"<< /VendorKey (keep-me) /Ratio 0.1234567890123 >>",
+                dead_padding.as_bytes(),
+            ],
+            1,
+            "/VendorTag (direct-keep) /VendorObj 5 0 R ",
+        );
+        std::fs::write(&plain_path, &plain_bytes).unwrap();
+        let store = Store::open(&dir.path().join("store")).unwrap();
+        let one_page: Arc<[PageBox]> = Arc::from([PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+            user_unit: 1.0,
+        }]);
+        for (name, kind) in [
+            ("locked", crate::store::manifest::PreparedOpen::Decrypted),
+            ("repaired", crate::store::manifest::PreparedOpen::Repaired),
+            (
+                "incomplete",
+                crate::store::manifest::PreparedOpen::Incomplete,
+            ),
+        ] {
+            let orig = dir.path().join(format!("{name}.pdf"));
+            std::fs::write(&orig, &plain_bytes).unwrap();
+            let version = crate::store::witness::path_fact(&orig).unwrap();
+            let mut prepared =
+                PilotEdit::from_prepared(&orig, version, &store, &plain_path, kind).unwrap();
+            let copy = dir.path().join(format!("{name}-copy.pdf"));
+            let ticket = prepared
+                .begin_save_with_options(
+                    Some(&copy),
+                    Expected::Missing,
+                    "",
+                    one_page.clone(),
+                    false,
+                    true,
+                )
+                .unwrap();
+            prepared.finish_save(ticket.run()).unwrap();
+            assert_eq!(
+                std::fs::read(&copy).unwrap(),
+                plain_bytes,
+                "Save As on a {name} prepared PDF must write the bytes as they are"
+            );
+        }
+
+        let save = |name: &str, bytes: &[u8], enabled: bool| {
+            let source = dir.path().join(format!("source-{name}.pdf"));
+            std::fs::write(&source, bytes).unwrap();
+            let rev = engine::file_revision(&source).unwrap();
+            let mut edit = PilotEdit::new(source.clone(), Some(store.clone()));
+            edit.import(vec![], &rev).unwrap();
+            let copy = dir.path().join(format!("copy-{name}.pdf"));
+            let ticket = edit
+                .begin_save_with_options(
+                    Some(&copy),
+                    Expected::Missing,
+                    &rev,
+                    one_page.clone(),
+                    false,
+                    enabled,
+                )
+                .unwrap();
+            if name == "skip" {
+                let during = ticket.during();
+                engine::watch::set(Some(Box::new(move |seen| {
+                    if matches!(seen,engine::watch::Seen::Started(ref job) if job.ends_with("verify-lossless-equivalence"))
+                    {
+                        assert!(during.finish_shrinking());
+                    }
+                })));
+            }
+            let result = edit.finish_save(ticket.run());
+            engine::watch::set(None);
+            assert_eq!(std::fs::read(&source).unwrap(), bytes, "{name}");
+            (result, std::fs::read(copy).ok())
+        };
+        let saved = |name, bytes: &[u8], enabled| {
+            let (result, copy) = save(name, bytes, enabled);
+            result.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            copy.unwrap()
+        };
+        let packed = saved("on", &plain_bytes, true);
+        assert!(packed.len() < plain_bytes.len());
+        assert_eq!(saved("off", &plain_bytes, false), plain_bytes);
+        assert_eq!(saved("skip", &plain_bytes, true), plain_bytes);
+        assert_eq!(saved("packed", &packed, true), packed);
+        let tailored = |catalog: &str| {
+            build_pdf(
+                &[
+                    format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").as_bytes(),
+                    b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+                    b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+                    dead_padding.as_bytes(),
+                ],
+                1,
+                "",
+            )
+        };
+        for (name, entry) in [
+            ("form", "/AcroForm << /Fields [] >>"),
+            ("profile", "/OutputIntents []"),
+            (
+                "signature",
+                "/Perms << /DocMDP << /Type /Sig /ByteRange [0 10 20 10] /Contents <00> >> >>",
+            ),
+            ("unresolved", "/Vendor 42 0 R"),
+        ] {
+            let pdf = tailored(entry);
+            assert_eq!(saved(name, &pdf, true), pdf, "{name}");
+        }
+
+        // Even after checking free space, an actual write can still exceed a quota.
+        for (point, before_commit) in [
+            ("s2-revision-written", true),
+            ("s3-reserved", true),
+            ("s3-copied", true),
+            ("s2a-committed", false),
+            ("s3-staged", false),
+            ("s4-replaced", false),
+        ] {
+            let hit = Arc::new(AtomicBool::new(false));
+            let flag = hit.clone();
+            store::drill::testing::on(point, move || {
+                if flag.swap(true, Ordering::SeqCst) {
+                    return Ok(());
+                }
+                Err(std::io::ErrorKind::StorageFull.into())
+            });
+            store::fsio::NO_CLONE.set(point == "s3-copied");
+            let (result, copy) = save(point, &plain_bytes, true);
+            store::fsio::NO_CLONE.set(false);
+            store::drill::testing::clear();
+            assert!(hit.load(Ordering::SeqCst), "{point}");
+            if before_commit {
+                result.unwrap_or_else(|error| panic!("{point}: {error:?}"));
+                assert_eq!(copy.unwrap(), plain_bytes, "{point}");
             } else {
-                json!("PDF/A-2b")
-            };
-            assert!(!conformance_allows_lossless_save_as(&excluded), "{key}");
+                assert!(result.is_err(), "{point}");
+                if point == "s4-replaced" {
+                    assert_eq!(copy.unwrap(), packed);
+                } else {
+                    assert!(copy.is_none());
+                }
+            }
         }
     }
 

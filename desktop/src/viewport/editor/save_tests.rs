@@ -5168,3 +5168,68 @@ fn refused_note_commit_keeps_draft_and_settles_close_and_callers_stay_clean(
 
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn smaller_copy_skip_in_another_pane_belongs_to_that_save(cx: &mut gpui::TestAppContext) {
+    use std::time::Duration;
+    let (views, cx) = linked(cx, "skip-smaller-copy");
+    let (view, shared, dir) = cx.read(|cx| {
+        let panes = views.read(cx);
+        (panes.b.clone(), panes.shared.clone(), panes.dir.clone())
+    });
+    let revision = crate::engine::file_revision(&dir.join("pages.pdf")).unwrap();
+    let mut stale = None;
+    for run in 0..2 {
+        let ticket = cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.edits.as_mut().unwrap().set_fake_publish_for_test();
+                doc.begin_save(
+                    FailedSave::SaveAs {
+                        path: dir.join(format!("copy-{run}.pdf")),
+                        fact: None,
+                    },
+                    &revision,
+                    [PAGE; 4].into(),
+                    cx,
+                )
+                .unwrap()
+                .unwrap()
+            })
+        });
+        let during = ticket.during();
+        let chosen = during.smaller_copy(|stopped| {
+            let mut skip = |elapsed| {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.sync_loading_delays(cx);
+                        viewer.force_busy_elapsed_for_test(elapsed);
+                    });
+                    let items = view.read(cx).notice_toasts("copy", &view, cx);
+                    items
+                        .iter()
+                        .flat_map(|item| &item.actions)
+                        .find(|a| a.id.as_ref() == "skip-save-optimize")
+                        .map(|a| a.on_click.clone())
+                })
+            };
+            assert!(skip(Duration::from_millis(100)).is_none());
+            let click = skip(Duration::from_secs(1)).expect("slow copy offers Skip");
+            if run == 0 {
+                cx.update(|window, cx| click(window, cx));
+                stale = Some(click);
+                assert!(stopped());
+            } else {
+                cx.update(|window, cx| stale.as_ref().unwrap()(window, cx));
+                assert!(!stopped());
+            }
+            Some("smaller")
+        });
+        assert_eq!(chosen.is_some(), run == 1);
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.finish_save(ticket.run(), cx).unwrap();
+            })
+        });
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

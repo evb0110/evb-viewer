@@ -7,7 +7,8 @@
 //!
 //! - S0 reserve: the expected revision, the signed-original policy and the destination lock, before anything.
 //! - S1 freeze and S2 stage: pending edits become a revision file nobody names until the manifest does.
-//! - S2a working commit: the manifest names the new revision before publication starts.
+//! - S2a working commit: the manifest names edits before publication starts. An optional Save As
+//!   rewrite waits for the S3 staging copy and commits together with its witness.
 //! - S3 prepare: the pending publish names the staging file, then the witness the destination will have.
 //! - S4 commit: the checked atomic replacement (`replace.rs`), keeping displaced bytes.
 //! - S5 acknowledge: the destination's witness becomes the baseline and the record goes.
@@ -51,6 +52,8 @@ pub enum Source<'a> {
     Writer(&'a mut dyn FnMut(&mut File) -> io::Result<()>),
     /// A file the caller wrote on the store's volume and gives up.
     Move(&'a Path),
+    /// Private Save As candidate. Move it into the store, but defer adoption until staging succeeds.
+    SaveAsCandidate(&'a Path),
 }
 
 pub enum DraftsAfter {
@@ -934,26 +937,38 @@ impl DocumentDirectory {
         mutation: Mutation<'_>,
         removed_by_assistant: Option<u32>,
     ) -> Result<MutationResult, StoreError> {
-        self.write_mutation(expected, mutation, removed_by_assistant)
-            .map_err(|error| match error {
-                StoreError::Io(error) => fsio::name_full_disk(&self.root, error).into(),
-                error => error,
-            })
-    }
-
-    fn write_mutation(
-        &mut self,
-        expected: Option<u64>,
-        mutation: Mutation<'_>,
-        removed_by_assistant: Option<u32>,
-    ) -> Result<MutationResult, StoreError> {
         if let Some(current) = self.stale(expected) {
             return Ok(MutationResult::Stale { current });
         }
+        let Some(next) = self
+            .prepare_mutation(mutation, removed_by_assistant)
+            .map_err(|error| self.name_full_disk(error))?
+        else {
+            return Ok(MutationResult::Conflict);
+        };
+        let revision = next.current.clone().expect("a mutation writes a revision");
+        self.commit_change(next)
+            .map_err(|error| self.name_full_disk(error))?;
+        Ok(MutationResult::Committed(revision))
+    }
+
+    fn name_full_disk(&self, error: StoreError) -> StoreError {
+        match error {
+            StoreError::Io(error) => fsio::name_full_disk(&self.root, error).into(),
+            error => error,
+        }
+    }
+
+    /// Only committing the returned manifest makes the private files current.
+    fn prepare_mutation(
+        &mut self,
+        mutation: Mutation<'_>,
+        removed_by_assistant: Option<u32>,
+    ) -> Result<Option<Manifest>, StoreError> {
         let base = if matches!(mutation.change, Change::Append(_)) {
             match self.ensure_current(false)? {
                 Some(base) => Some(base),
-                None => return Ok(MutationResult::Conflict),
+                None => return Ok(None),
             }
         } else {
             self.manifest.current.clone()
@@ -1048,7 +1063,12 @@ impl DocumentDirectory {
                 }
             }
         };
-        drill::point("s2-revision-written")?;
+        if let Err(error) = drill::point("s2-revision-written") {
+            if !manifest.named_files().contains(&revision.file) {
+                self.discard_copy(&revision.file);
+            }
+            return Err(error.into());
+        }
         let history = if revision.witness.is_none() {
             self.history_after(&manifest.history)
         } else {
@@ -1074,8 +1094,7 @@ impl DocumentDirectory {
         if let Some(pages) = removed_by_assistant {
             next.note_removed_by_assistant(pages);
         }
-        self.commit_change(next)?;
-        Ok(MutationResult::Committed(revision))
+        Ok(Some(next))
     }
 
     /// Makes revision `revision_id` that history keeps current again, with `drafts` over it in the same
@@ -1707,6 +1726,17 @@ impl DocumentDirectory {
         } else {
             expected
         };
+        let mut commit = commit;
+        let candidate = commit.take_if(|mutation| {
+            save_as.is_some()
+                && matches!(
+                    mutation.change,
+                    Change::Rewrite {
+                        source: Source::SaveAsCandidate(_),
+                        ..
+                    }
+                )
+        });
         if let Some(commit) = commit {
             match self.apply_mutation(base, commit, None)? {
                 MutationResult::Committed(_) => {}
@@ -1722,7 +1752,9 @@ impl DocumentDirectory {
         } else if let Some(current) = self.stale(base) {
             return Ok(SaveResult::Stale { current });
         }
-        drill::point("s2a-committed")?;
+        if candidate.is_none() {
+            drill::point("s2a-committed")?;
+        }
         // A pending publish for another destination comes from a Save As whose adoption failed: settle it
         // later without switching this document's destination or baseline.
         if let Some(pre) = self.manifest.pending_publish.clone()
@@ -1768,7 +1800,7 @@ impl DocumentDirectory {
         if save_as.is_none() && self.manifest.current.is_none() {
             return Ok(saved_result(None, None));
         }
-        let Some(current) = self.ensure_current(save_as.is_some())? else {
+        let Some(current) = self.ensure_current(save_as.is_some() && candidate.is_none())? else {
             return Ok(SaveResult::Conflict {
                 kept_original: None,
                 acknowledgment_error: None,
@@ -1817,8 +1849,44 @@ impl DocumentDirectory {
             .flatten();
         self.keep_destination_revision()?;
         let created = destination.clone();
-        let result =
-            self.publish_revision(current, destination, expected, original, save_as.is_some());
+        let result = if let Some(mutation) = candidate {
+            let drafts_before = self.drafts_seen.clone();
+            let before = self.byte_revision;
+            let result = self
+                .prepare_mutation(mutation, None)
+                .map_err(|error| self.name_full_disk(error))
+                .and_then(|prepared| {
+                    let prepared = prepared.expect("a rewrite needs no append base");
+                    let revision = prepared.current.clone().expect("a rewrite has a revision");
+                    self.publish_revision(
+                        revision,
+                        destination,
+                        expected,
+                        original,
+                        true,
+                        Some(&prepared),
+                    )
+                });
+            if self.lost.is_none()
+                && self.byte_revision == before
+                && self.drafts_seen != drafts_before
+            {
+                if let Some((name, _)) = &self.drafts_seen {
+                    self.discard_copy(name);
+                }
+                self.drafts_seen = drafts_before;
+            }
+            result
+        } else {
+            self.publish_revision(
+                current,
+                destination,
+                expected,
+                original,
+                save_as.is_some(),
+                None,
+            )
+        };
         if save_as.is_some() && matches!(result, Ok(SaveResult::Saved { .. })) {
             signed::clear(&self.root, &self.id);
             self.protected = None;
@@ -1932,6 +2000,7 @@ impl DocumentDirectory {
         expected: publication::Expected,
         original: Option<publication::Original>,
         save_as: bool,
+        prepared: Option<&Manifest>,
     ) -> Result<SaveResult, StoreError> {
         struct Progress {
             own: Option<PendingPublish>,
@@ -1948,10 +2017,29 @@ impl DocumentDirectory {
         let mut kept_originals = Vec::new();
         let published = {
             let this = RefCell::new(&mut *self);
-            let record = |next: PendingPublish, revision: Revision| -> Result<(), StoreError> {
+            let record = |next: PendingPublish| -> Result<(), StoreError> {
                 let mut this = this.borrow_mut();
                 let mut progress = progress.borrow_mut();
-                let manifest = this.manifest.clone();
+                // A reservation names only the temporary file. Keep the old working
+                // revision and drafts until the real destination copy is durable.
+                let mut manifest = this.manifest.clone();
+                if let Some(witness) = &next.witness {
+                    if let Some(prepared) = prepared {
+                        let temp = next
+                            .temp
+                            .as_deref()
+                            .ok_or_else(|| fsio::invalid("missing staging path"))?;
+                        fsio::sync_file(&open_rw(Path::new(temp))?)?;
+                        manifest = Manifest {
+                            unsettled: manifest.unsettled,
+                            ..prepared.clone()
+                        };
+                    }
+                    manifest.current = Some(Revision {
+                        witness: Some(witness.clone()),
+                        ..current.clone()
+                    });
+                }
                 let earlier = (manifest.pending_publish != progress.own)
                     .then(|| manifest.pending_publish.clone())
                     .flatten();
@@ -1963,12 +2051,19 @@ impl DocumentDirectory {
                         ..earlier
                     });
                 }
-                this.commit(Manifest {
-                    current: Some(revision),
-                    pending_publish: Some(next.clone()),
-                    unsettled,
-                    ..manifest
-                })?;
+                // On a refused manifest write the publisher still needs the source
+                // to prove it may remove its staging file. Release it on return.
+                let adopted =
+                    (prepared.is_some() && next.witness.is_some()).then_some(current.file.as_str());
+                this.commit_with(
+                    Manifest {
+                        pending_publish: Some(next.clone()),
+                        unsettled,
+                        ..manifest
+                    },
+                    false,
+                    adopted,
+                )?;
                 progress.own = Some(next);
                 Ok(())
             };
@@ -1982,30 +2077,24 @@ impl DocumentDirectory {
                 original.as_ref(),
                 publication::Journal {
                     reserve: &mut |temp| {
-                        record(
-                            PendingPublish {
-                                destination: destination_text.clone(),
-                                temp: Some(temp.to_string_lossy().into_owned()),
-                                baseline: expected.version().map(str::to_owned),
-                                ..PendingPublish::default()
-                            },
-                            current.clone(),
-                        )
+                        record(PendingPublish {
+                            destination: destination_text.clone(),
+                            temp: Some(temp.to_string_lossy().into_owned()),
+                            baseline: expected.version().map(str::to_owned),
+                            ..PendingPublish::default()
+                        })
                     },
                     stage: &mut |staged| {
                         let own = progress.borrow().own.clone().unwrap_or_default();
-                        record(
-                            PendingPublish {
-                                destination: destination_text.clone(),
-                                witness: Some(staged.into()),
-                                ..own
-                            },
-                            Revision {
-                                witness: Some(staged.into()),
-                                ..current.clone()
-                            },
-                        )?;
+                        record(PendingPublish {
+                            destination: destination_text.clone(),
+                            witness: Some(staged.into()),
+                            ..own
+                        })?;
                         progress.borrow_mut().staged = true;
+                        if prepared.is_some() {
+                            drill::point("s2a-committed")?;
+                        }
                         Ok(())
                     },
                     owe: &mut |kept, from, cause, is_owed| {
@@ -2065,6 +2154,15 @@ impl DocumentDirectory {
             attempted,
             staged,
         } = progress.into_inner();
+        // Release quota before clearing the reservation or saving the ordinary bytes.
+        // A manifest write may have landed despite a sync error.
+        if prepared.is_some()
+            && !staged
+            && self.lost.is_none()
+            && !self.manifest.named_files().contains(&current.file)
+        {
+            self.discard_copy(&current.file);
+        }
         // The staging name is hidden, and only this record can find what is left there.
         let left_staged = own.clone().filter(|own| {
             own.temp.as_deref().is_some_and(|temp| {
@@ -2076,7 +2174,8 @@ impl DocumentDirectory {
             Err(error) => {
                 if !staged {
                     // A publish that failed before staging its bytes left the destination as it was.
-                    if left_staged.is_none()
+                    if self.lost.is_none()
+                        && left_staged.is_none()
                         && own.as_ref().is_some_and(|own| own.witness.is_none())
                         && self.manifest.pending_publish == own
                     {
@@ -2937,7 +3036,7 @@ impl DocumentDirectory {
             }
             let mut hashed = None;
             match source {
-                Source::Move(file) => {
+                Source::Move(file) | Source::SaveAsCandidate(file) => {
                     move_into_store(file, &path)?;
                     made = true;
                 }

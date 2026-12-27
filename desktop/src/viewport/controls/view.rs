@@ -2475,7 +2475,29 @@ impl Viewer {
             items.push(item);
         }
 
-        if self.save_hangs(cx) {
+        if self.visual_busy_shown(cx)
+            && let Some(save) = self
+                .shared()
+                .and_then(|shared| shared.read(cx).shrinking())
+                .cloned()
+        {
+            let mut item = ToastItem::new(
+                format!("viewer-save-optimize-{tab_id}"),
+                ToastTone::Info,
+                text(cx, "optimizePdf.makingSmaller"),
+            )
+            .lifetime(ToastLifetime::Persistent)
+            .dismissible(false)
+            .action(ToastAction::new(
+                "skip-save-optimize",
+                text(cx, "common.skip"),
+                move |_, _| {
+                    save.finish_shrinking();
+                },
+            ));
+            item.spinning = true;
+            items.push(item);
+        } else if self.save_hangs(cx) {
             let kept = self
                 .shared()
                 .is_some_and(|shared| shared.read(cx).is_kept_beside_save());
