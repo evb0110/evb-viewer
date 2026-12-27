@@ -317,13 +317,121 @@ pub(crate) fn scanner_bed_labels(
     beds
 }
 
+/// Conservative photograph veto for edge-attached dark regions: a true
+/// scanner bed is uniformly dark or smoothly shaded, whereas a dark full-bleed
+/// photograph touching the raster edge carries wide interior tonal range,
+/// populated midtones, and macro-scale brightness structure across 8x8 blocks.
+pub(crate) fn component_is_photographic_bleed_interior(
+    raw: &GrayImage,
+    components: &ComponentMap,
+    component: &Component,
+) -> bool {
+    let width = raw.width();
+    let height = raw.height();
+    let comp_w = component.right.saturating_sub(component.left) + 1;
+    let comp_h = component.bottom.saturating_sub(component.top) + 1;
+    if comp_w < 24 || comp_h < 24 || component.area < 512 {
+        return false;
+    }
+
+    let mut hist = [0usize; 256];
+    let mut interior_count = 0usize;
+    let mut block_medians = Vec::new();
+    let label = component.label;
+    let y_lo = component.top + 2;
+    let y_hi = component.bottom.saturating_sub(2);
+    let x_lo = component.left + 2;
+    let x_hi = component.right.saturating_sub(2);
+    if y_lo > y_hi || x_lo > x_hi {
+        return false;
+    }
+
+    for y in y_lo..=y_hi {
+        for x in x_lo..=x_hi {
+            if components.label_at(x, y) != label {
+                continue;
+            }
+            if components.label_at(x - 2, y) != label
+                || components.label_at(x + 2, y) != label
+                || components.label_at(x, y - 2) != label
+                || components.label_at(x, y + 2) != label
+            {
+                continue;
+            }
+            hist[usize::from(raw.get(x, y))] += 1;
+            interior_count += 1;
+        }
+    }
+    if interior_count < 256 {
+        return false;
+    }
+
+    let pct = |num: usize, den: usize| -> u8 {
+        let target = interior_count.saturating_mul(num) / den.max(1);
+        let mut acc = 0usize;
+        for (value, &freq) in hist.iter().enumerate() {
+            acc += freq;
+            if acc > target {
+                return value as u8;
+            }
+        }
+        255
+    };
+    let p10 = pct(10, 100);
+    let p90 = pct(90, 100);
+    let range = p90.saturating_sub(p10);
+    if range < 32 || p90 < 85 {
+        return false;
+    }
+    let mid_lo = usize::from(p10.saturating_add(range / 3));
+    let mid_hi = usize::from(p90.saturating_sub(range / 3));
+    let middle: usize = hist[mid_lo..=mid_hi].iter().sum();
+    if middle.saturating_mul(100) < interior_count.saturating_mul(14) {
+        return false;
+    }
+
+    // Measure macro-scale brightness variation across 8x8 interior blocks so
+    // uniformly mottled dark cloth or textured scanner foam does not look like
+    // a photograph.
+    let mut vals = Vec::with_capacity(64);
+    for by in (y_lo..=y_hi).step_by(8) {
+        let by_end = (by + 8).min(y_hi + 1).min(height);
+        for bx in (x_lo..=x_hi).step_by(8) {
+            let bx_end = (bx + 8).min(x_hi + 1).min(width);
+            vals.clear();
+            for y in by..by_end {
+                for x in bx..bx_end {
+                    if components.label_at(x, y) == label {
+                        vals.push(raw.get(x, y));
+                    }
+                }
+            }
+            if vals.len() >= 32 {
+                let mid = vals.len() / 2;
+                let (_, med, _) = vals.select_nth_unstable(mid);
+                block_medians.push(*med);
+            }
+        }
+    }
+    if block_medians.len() < 6 {
+        return false;
+    }
+    block_medians.sort_unstable();
+    let bp10 = block_medians[block_medians.len() / 10];
+    let bp90 = block_medians[block_medians.len().saturating_mul(9) / 10];
+    bp90.saturating_sub(bp10) >= 24
+}
+
 /// The solid scanner beds of the raw scan. Normalization can hollow a bed to a
 /// rim, which reads as line art, so every plane asks this one mask.
 pub(crate) fn scanner_bed_mask(raw: &GrayImage, nominal_height: f64) -> BinaryImage {
     let binary = threshold_global(raw, otsu_threshold(raw));
     let components = ComponentMap::from_binary(&binary);
     let beds = scanner_bed_labels(&components, &binary, nominal_height);
-    components.retain(|component| beds[component.label as usize])
+    components.retain(|component| {
+        beds[component.label as usize]
+            && !component_is_photographic_bleed_interior(raw, &components, component)
+    })
 }
 
 /// Reconstructs the long, edge-attached objects used by content detection as

@@ -1349,7 +1349,7 @@ fn l7_ocr_clean_parity_scenarios() {
         ExpectedScenario {
             label: "pale-collapse-ocr",
             page: 0x22b7_8240_0942_10e0,
-            meta: 0x751e_d507_7045_34c0,
+            meta: 0xdf22_13f3_6be2_d563,
             mode: "grayscale",
             skew: false,
             planes: &[(1, 1, 0, 280, 360, 2_605_860_363_239_043_843)],
@@ -1357,20 +1357,20 @@ fn l7_ocr_clean_parity_scenarios() {
         ExpectedScenario {
             label: "pale-collapse-matched-preview",
             page: 0x6024_ddd2_a2e9_6dac,
-            meta: 0x2253_df6a_9dcb_82d5,
+            meta: 0xaf52_caed_12d5_a5da,
             mode: "grayscale",
             skew: false,
-            planes: &[(1, 1, 0, 212, 284, 7_533_698_959_384_125_619)],
+            planes: &[(1, 1, 0, 208, 280, 4_727_666_389_860_169_155)],
         },
         ExpectedScenario {
             label: "pale-collapse-final",
             page: 0xd8e8_8b9c_f9b8_0a7e,
-            meta: 0xe655_b8bc_d35b_39e0,
+            meta: 0x5a34_6f31_4958_d78b,
             mode: "grayscale",
             skew: false,
             planes: &[
-                (7, 1, 0, 332, 404, 15_000_025_362_420_461_524),
-                (1, 1, 0, 332, 404, 7_866_027_043_118_663_539),
+                (7, 1, 0, 328, 400, 2_007_141_748_837_058_541),
+                (1, 1, 0, 328, 400, 2_916_636_317_387_709_059),
             ],
         },
     ];
@@ -1427,6 +1427,20 @@ fn l7_ocr_clean_parity_scenarios() {
         assert_eq!(meta_json["outputMode"], exp.mode, "{label}: outputMode");
         assert_eq!(meta_json["skewApplied"], exp.skew, "{label}: skewApplied");
         assert_eq!(page_hash, exp.page, "{label}: page metadata diverged");
+        if label.starts_with("pale-collapse") {
+            // Exact painted extent in make_pale_collapse_page, without tile padding.
+            let bounds = &meta_json["contentBox"];
+            assert_eq!(
+                [
+                    &bounds["xPx"],
+                    &bounds["yPx"],
+                    &bounds["widthPx"],
+                    &bounds["heightPx"]
+                ]
+                .map(|v| v.as_f64().unwrap()),
+                [36., 40., 208., 280.]
+            );
+        }
         assert_eq!(meta_hash, exp.meta, "{label}: output metadata diverged");
         assert_eq!(
             sink.planes.as_slice(),

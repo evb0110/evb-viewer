@@ -2,6 +2,9 @@ use crate::{
     calibration::PageCalibration, domain::geometry::PageHalf, CleanupOptions,
     NormalizedZonePolygon, PictureZoneLayer,
 };
+
+mod frame;
+pub(crate) use frame::refine_corroborated_photo_frames;
 use scan_primitives::parallel::prelude::*;
 use scan_primitives::{
     morphology::{
@@ -31,8 +34,6 @@ const SCREENED_TONE_MINIMUM_COMPONENT_TILES: usize = 4;
 const TONE_PRESERVATION_MINIMUM_COMPONENT_PAGE_FRACTION: f64 = 0.0005;
 const TONE_PRESERVATION_MINIMUM_COMPONENT_SPAN_FRACTION: f64 = 0.01;
 const TONE_PRESERVATION_FEATHER_RADIUS: usize = 4;
-const PHOTO_RECTANGLE_MINIMUM_TONE_MATCH_FRACTION: f64 = 0.85;
-const PHOTO_RECTANGLE_MINIMUM_BOUNDARY_MATCH_FRACTION: f64 = 0.70;
 const PICTURE_OWNER_MIN_COMPONENT_PIXELS: usize = 1_024;
 const BORDER_INK_LUMINANCE_CUTOFF: u8 = 160;
 // The raw darkness and texture fields are already normalized against the
@@ -1659,15 +1660,9 @@ fn gutter_shadow(source: &GrayImage) -> Option<GutterShadow> {
     }))
 }
 
-/// Expands an already-corroborated, irregular photo owner to the rectangular
-/// crop that authored book photographs conventionally occupy.
-///
-/// This is deliberately downstream of picture corroboration: it must never
-/// create a photo from tone alone. Expansion is all-or-nothing per connected
-/// component so composition cannot expose a new patchwork boundary inside the
-/// photograph. A component keeps its original geometry when the missing part
-/// of its bounds looks unlike the owned source tone or contains a convincing
-/// line of real text.
+/// Refines corroborated automatic photo ownership against raw source gradients
+/// (grayscale-only entry point used by tests and callers without RGB).
+#[cfg(test)]
 pub(crate) fn rectangularize_corroborated_photos(
     source: &GrayImage,
     automatic: &BinaryImage,
@@ -1675,151 +1670,8 @@ pub(crate) fn rectangularize_corroborated_photos(
     text_vicinity: &BinaryImage,
     effective_dpi: f64,
 ) -> BinaryImage {
-    debug_assert_eq!(
-        (source.width(), source.height()),
-        (automatic.width(), automatic.height())
-    );
-    debug_assert_eq!(
-        (source.width(), source.height()),
-        (text.width(), text.height())
-    );
-    debug_assert_eq!(
-        (source.width(), source.height()),
-        (text_vicinity.width(), text_vicinity.height())
-    );
-    if automatic.count_black() == 0 {
-        return automatic.clone();
-    }
-
-    let components = ComponentMap::from_binary(automatic);
-    let mut rectangular = automatic.clone();
-    for component in components.components() {
-        let bounds_area = (component.right - component.left + 1)
-            .saturating_mul(component.bottom - component.top + 1);
-        if component.area == bounds_area {
-            continue;
-        }
-        if rectangle_addition_contains_text_line(
-            automatic,
-            text,
-            text_vicinity,
-            component.left,
-            component.top,
-            component.right,
-            component.bottom,
-            effective_dpi,
-        ) || !rectangle_addition_matches_tone(
-            source,
-            &components,
-            component.label,
-            component.left,
-            component.top,
-            component.right,
-            component.bottom,
-        ) {
-            continue;
-        }
-        for y in component.top..=component.bottom {
-            for x in component.left..=component.right {
-                rectangular.set(x, y, true);
-            }
-        }
-    }
-    rectangular
-}
-
-#[allow(clippy::too_many_arguments)]
-fn rectangle_addition_matches_tone(
-    source: &GrayImage,
-    components: &ComponentMap,
-    label: u32,
-    left: usize,
-    top: usize,
-    right: usize,
-    bottom: usize,
-) -> bool {
-    let mut owned_histogram = [0usize; 256];
-    let mut added_histogram = [0usize; 256];
-    let mut owned_count = 0usize;
-    let mut added_count = 0usize;
-    for y in top..=bottom {
-        for x in left..=right {
-            let value = usize::from(source.get(x, y));
-            if components.label_at(x, y) == label {
-                owned_histogram[value] += 1;
-                owned_count += 1;
-            } else {
-                added_histogram[value] += 1;
-                added_count += 1;
-            }
-        }
-    }
-    if owned_count == 0 || added_count == 0 {
-        return false;
-    }
-
-    let owned_p05 = percentile_from_histogram(&owned_histogram, owned_count / 20);
-    let owned_p25 = percentile_from_histogram(&owned_histogram, owned_count / 4);
-    let owned_p75 = percentile_from_histogram(
-        &owned_histogram,
-        owned_count.saturating_mul(3).saturating_sub(1) / 4,
-    );
-    let owned_p95 = percentile_from_histogram(
-        &owned_histogram,
-        owned_count.saturating_mul(19).saturating_sub(1) / 20,
-    );
-    let owned_iqr = owned_p75.saturating_sub(owned_p25);
-    let tone_tolerance = (owned_iqr / 2).clamp(10, 36);
-    let compatible_low = owned_p05.saturating_sub(tone_tolerance);
-    let compatible_high = owned_p95.saturating_add(tone_tolerance);
-    let compatible_added = added_histogram
-        [usize::from(compatible_low)..=usize::from(compatible_high)]
-        .iter()
-        .sum::<usize>();
-    if compatible_added as f64 / (added_count as f64) < PHOTO_RECTANGLE_MINIMUM_TONE_MATCH_FRACTION
-    {
-        return false;
-    }
-
-    // The ownership edge should disappear into the same source field. This
-    // catches a detector component whose bounding box reaches across a sharp
-    // photo-to-paper boundary even when a few photo highlights happen to make
-    // the two global histograms overlap.
-    let boundary_tolerance = tone_tolerance.saturating_add(12);
-    let mut boundary_edges = 0usize;
-    let mut matching_boundary_edges = 0usize;
-    for y in top..=bottom {
-        for x in left..=right {
-            if components.label_at(x, y) != label {
-                continue;
-            }
-            for (neighbor_x, neighbor_y) in [
-                (x.saturating_sub(1), y),
-                ((x + 1).min(source.width() - 1), y),
-                (x, y.saturating_sub(1)),
-                (x, (y + 1).min(source.height() - 1)),
-            ] {
-                if neighbor_x < left
-                    || neighbor_x > right
-                    || neighbor_y < top
-                    || neighbor_y > bottom
-                    || components.label_at(neighbor_x, neighbor_y) == label
-                {
-                    continue;
-                }
-                boundary_edges += 1;
-                matching_boundary_edges += usize::from(
-                    source
-                        .get(x, y)
-                        .abs_diff(source.get(neighbor_x, neighbor_y))
-                        <= boundary_tolerance,
-                );
-            }
-        }
-    }
-    boundary_edges > 0
-        && matching_boundary_edges as f64 / boundary_edges as f64
-            >= PHOTO_RECTANGLE_MINIMUM_BOUNDARY_MATCH_FRACTION
+    refine_corroborated_photo_frames(source, None, automatic, text, text_vicinity, effective_dpi)
+        .owner
 }
 
 #[allow(clippy::too_many_arguments)]

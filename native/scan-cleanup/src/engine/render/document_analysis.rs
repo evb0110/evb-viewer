@@ -879,10 +879,12 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     let FinalPictureOwnershipOutput {
         picture_mask,
         content_picture_mask,
+        trimmed_photo_paper,
     } = finalize_picture_ownership(FinalPictureOwnershipInput {
         half,
         physical_fold_x,
         rotated,
+        analysis_rgb,
         rotated_wolf: &rotated_wolf,
         automatic_picture_mask: automatic_picture_mask.as_deref(),
         trusted_mrc_owned_tone_mask: trusted_mrc_owned_tone_mask.as_deref(),
@@ -927,6 +929,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         acquisition_edge_mask,
         permissive_tone_mask,
         picture_mask,
+        trimmed_photo_paper,
         automatic_picture_mask: automatic_picture_mask.as_deref(),
         trusted_mrc_owned_tone_mask,
         continuous_tone_mask,
@@ -1108,6 +1111,7 @@ struct FinalPictureOwnershipInput<'a> {
     half: PageHalf,
     physical_fold_x: Option<usize>,
     rotated: &'a GrayImage,
+    analysis_rgb: Option<&'a RgbImage>,
     rotated_wolf: &'a OnceCell<BinaryImage>,
     /// The detector's owner, already through the artifact qualifier.
     automatic_picture_mask: Option<&'a BinaryImage>,
@@ -1127,6 +1131,7 @@ struct FinalPictureOwnershipInput<'a> {
 struct FinalPictureOwnershipOutput {
     picture_mask: Option<Arc<BinaryImage>>,
     content_picture_mask: Option<Arc<BinaryImage>>,
+    trimmed_photo_paper: Option<Arc<BinaryImage>>,
 }
 
 fn finalize_picture_ownership(
@@ -1136,6 +1141,7 @@ fn finalize_picture_ownership(
         half,
         physical_fold_x,
         rotated,
+        analysis_rgb,
         rotated_wolf,
         automatic_picture_mask,
         trusted_mrc_owned_tone_mask,
@@ -1150,10 +1156,10 @@ fn finalize_picture_ownership(
         calibration,
         content_evidence_complete,
     } = input;
-    // Rectangular photo ownership is inferred only from automatic,
-    // corroborated evidence. Explicit painter/eraser zones stay outside
-    // the inference and are applied once, last, so an operator override
-    // cannot be enlarged and a final eraser cannot be silently undone.
+    // Photo frame refinement is inferred only from automatic, corroborated
+    // evidence. Explicit painter/eraser zones stay outside the inference and
+    // are applied once, last, so an operator override cannot be enlarged and a
+    // final eraser cannot be silently undone.
     let automatic_picture_owner = {
         // Text geometry is now complete. Reconsider only flattened ownership;
         // producer-authored MRC tone keeps its independent qualification.
@@ -1182,11 +1188,13 @@ fn finalize_picture_ownership(
         // An empty verdict must replace the earlier candidate, not leave it alive.
         (automatic_picture_mask.is_some() || owner.count_black() > 0).then(|| Arc::new(owner))
     };
+    let mut trimmed_photo_paper = None;
     if let Some(automatic) = automatic_picture_owner.as_deref() {
         let empty_text = (text_mask.is_none() || text_vicinity_mask.is_none())
             .then(|| BinaryImage::new(rotated.width(), rotated.height()));
-        let rectangular = rectangularize_corroborated_photos(
+        let refinement = refine_corroborated_photo_frames(
             rotated,
+            analysis_rgb,
             automatic,
             text_mask.unwrap_or_else(|| {
                 empty_text
@@ -1200,13 +1208,17 @@ fn finalize_picture_ownership(
             }),
             effective_dpi,
         );
-        let mut final_owner = rectangular;
+        let mut final_owner = refinement.owner;
         if !options.manual_zones.picture.is_empty() || !options.manual_zones.fill.is_empty() {
             apply_manual_zones(&mut final_owner, options);
         }
+        let trimmed = refinement.trimmed_paper.subtract(&final_owner);
+        if trimmed.count_black() > 0 {
+            trimmed_photo_paper = Some(Arc::new(trimmed));
+        }
         // This final manual-zone result is the one semantic owner. Every
         // mode, label, normalization, and composition view below derives
-        // from it; rectangularization declining to grow the component
+        // from it; frame refinement declining to shrink an uncertain side
         // cannot revoke source preservation inside the vetted pixels.
         picture_mask = Some(Arc::new(final_owner));
     }
@@ -1229,6 +1241,7 @@ fn finalize_picture_ownership(
     FinalPictureOwnershipOutput {
         picture_mask,
         content_picture_mask,
+        trimmed_photo_paper,
     }
 }
 
@@ -1244,6 +1257,7 @@ struct TonalEvidenceInput<'a> {
     acquisition_edge_mask: Option<&'a BinaryImage>,
     permissive_tone_mask: Option<BinaryImage>,
     picture_mask: Option<Arc<BinaryImage>>,
+    trimmed_photo_paper: Option<Arc<BinaryImage>>,
     automatic_picture_mask: Option<&'a BinaryImage>,
     trusted_mrc_owned_tone_mask: Option<Arc<BinaryImage>>,
     continuous_tone_mask: Option<Arc<BinaryImage>>,
@@ -1451,6 +1465,7 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
         acquisition_edge_mask,
         permissive_tone_mask,
         picture_mask,
+        trimmed_photo_paper,
         automatic_picture_mask,
         trusted_mrc_owned_tone_mask,
         continuous_tone_mask,
@@ -1485,8 +1500,23 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
         content_picture_mask,
         compute_picture_mask,
     });
-    let continuous_tone_mask =
-        continuous_tone_mask.and_then(|mask| (mask.count_black() > 0).then_some(mask));
+    let subtract_trimmed = |mask: Option<Arc<BinaryImage>>| -> Option<Arc<BinaryImage>> {
+        match (mask, trimmed_photo_paper.as_deref()) {
+            (Some(mask), Some(trimmed)) => {
+                let subtracted = mask.subtract(trimmed);
+                (subtracted.count_black() > 0).then(|| Arc::new(subtracted))
+            }
+            (mask, _) => mask,
+        }
+    };
+    let continuous_tone_mask = subtract_trimmed(continuous_tone_mask)
+        .and_then(|mask| (mask.count_black() > 0).then_some(mask));
+    let trusted_mrc_owned_tone_mask = subtract_trimmed(trusted_mrc_owned_tone_mask);
+    let destructive_tone_mask = subtract_trimmed(destructive_tone_mask);
+    let content_picture_mask = match (content_picture_mask, trimmed_photo_paper.as_deref()) {
+        (Some(mask), Some(trimmed)) => Some(Arc::new(mask.subtract(trimmed))),
+        (mask, _) => mask,
+    };
     let picture_tone_evidence = automatic_picture_mask.is_some_and(|mask| mask.count_black() > 0)
         || trusted_mrc_owned_tone_mask
             .as_deref()
@@ -2336,13 +2366,22 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     // planes alike, excludes the same support.
     let acquisition_edge_mask =
         union_optional_masks(acquisition_edge_mask.as_ref(), ownership_mask.as_ref());
-    let perception_outside_unprotected =
-        perception_outside_mask
-            .as_ref()
-            .map(|outside| match page_manual_protected.as_ref() {
-                Some(manual) => Arc::new(outside.subtract(manual)),
-                None => Arc::clone(outside),
+    let perception_outside_unprotected = perception_outside_mask.as_ref().and_then(|outside| {
+        let mut mask = match page_manual_protected.as_ref() {
+            Some(manual) => outside.subtract(manual),
+            None => (**outside).clone(),
+        };
+        // Conservative photograph veto: never let an edge-attached dark
+        // full-bleed photograph be erased as exterior backing before final
+        // picture ownership runs.
+        if mask.count_black() > 0 {
+            let map = ComponentMap::from_binary(&mask);
+            mask = map.retain(|component| {
+                !component_is_photographic_bleed_interior(&rotated, &map, component)
             });
+        }
+        (mask.count_black() > 0).then(|| Arc::new(mask))
+    });
     let acquisition_edge_mask = union_optional_masks(
         acquisition_edge_mask.as_ref(),
         perception_outside_unprotected.as_ref(),

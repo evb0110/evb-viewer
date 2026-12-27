@@ -72,6 +72,7 @@ fn final_picture_ownership_applies_manual_zones_before_crop_extension() {
         half: PageHalf::Full,
         physical_fold_x: None,
         rotated: &rotated,
+        analysis_rgb: None,
         rotated_wolf: &rotated_wolf,
         automatic_picture_mask: Some(&automatic),
         trusted_mrc_owned_tone_mask: None,
