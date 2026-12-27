@@ -497,6 +497,16 @@ impl<I> Tiles<I> {
         self.held_deferred
     }
 
+    pub fn has_live_leases(&self, keys: &[TileKey]) -> bool {
+        keys.iter().all(|k| {
+            self.image(k).is_some()
+                && self
+                    .entries
+                    .get(k)
+                    .is_some_and(|e| e.lease.cpu() >= k.bytes())
+        })
+    }
+
     pub fn set_held(&mut self, keys: impl IntoIterator<Item = TileKey>, ledger: &mut Ledger) {
         let idle =
             |e: &Entry<I>| !e.wanted && !matches!(e.state, State::Decoding | State::CpuReady);
@@ -3422,8 +3432,8 @@ impl<I> Tiles<I> {
         let keys: Vec<TileKey> = self
             .entries
             .iter()
-            .filter(|(_, entry)| !matches!(entry.state, State::Decoding))
-            .map(|(key, _)| key.clone())
+            .filter(|(k, e)| !self.held.contains(*k) && !matches!(e.state, State::Decoding))
+            .map(|(k, _)| k.clone())
             .collect();
         let mut immediate = Vec::new();
         for key in keys {

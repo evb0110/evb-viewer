@@ -2668,9 +2668,6 @@ impl Viewer {
     /// A turn never promotes to zoom; a page/row turn during a zoom demotes it to a bounded turn hold.
     fn hold_picture(&mut self, kind: HoldKind) {
         let is_zoom = matches!(kind, HoldKind::Zoom(_));
-        if !is_zoom && self.quiet.on {
-            return;
-        }
         if let Some(hold) = self.page_turn_hold.as_mut() {
             hold.pressed = false;
             let (was_zoom, mut need_marks) = (hold.zoom_before().is_some(), None);
@@ -2696,14 +2693,19 @@ impl Viewer {
             }
             return;
         }
+        if !is_zoom && self.quiet.on {
+            self.zoom_waiting_sharp = false;
+            return;
+        }
         let Some(doc) = self.document.as_ref() else {
             return;
         };
         let Some(frame) = self
             .last_complete_frame
             .clone()
-            .filter(|f| f.document_id == doc.id)
+            .filter(|f| f.document_id == doc.id && doc.tiles.has_live_leases(&f.keys))
         else {
+            self.last_complete_frame = None;
             self.zoom_waiting_sharp = is_zoom;
             return;
         };
@@ -2830,7 +2832,9 @@ impl Viewer {
     }
 
     fn clear_memory_limited_notice(&mut self) {
-        self.failed_zoom = None;
+        if self.failed_zoom.take().is_some() {
+            self.health.problem = None;
+        }
         if self.editor.feedback_state().map(|n| n.key()) == Some("zoom.memoryLimited") {
             self.editor.feedback_key("");
         }
@@ -13302,5 +13306,64 @@ mod tests {
             });
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[gpui::test]
+    fn quiet_mode_does_not_suppress_demotion_of_existing_zoom_hold(cx: &mut gpui::TestAppContext) {
+        let mut generation = 1;
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.zoom = Zoom::Manual(1.0);
+            viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let frame1 = viewer.prepare(bounds, 2.0, false, cx);
+            let keys1: Vec<_> = frame1
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            let _ = viewer.retire_painted_tiles(&keys1, cx);
+            assert!(viewer.last_complete_frame.is_some());
+
+            // Start an interactive zoom hold, then enter quiet mode.
+            viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
+            assert!(viewer.zoom_hold_before().is_some());
+            viewer.quiet.on = true;
+
+            // A page turn while quiet is active must still demote the existing zoom hold.
+            viewer.hold_for_jump(2);
+            assert!(
+                viewer.zoom_hold_before().is_none(),
+                "quiet mode must not suppress demotion of an existing zoom hold"
+            );
+            assert!(
+                viewer
+                    .page_turn_hold
+                    .as_ref()
+                    .is_some_and(|h| !h.interactive()),
+                "demoted hold must be a non-interactive bounded turn hold"
+            );
+
+            // With no existing hold, quiet mode still prevents creating a new turn hold.
+            viewer.clear_page_turn_hold();
+            viewer.zoom = Zoom::Manual(1.0);
+            viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let frame2 = viewer.prepare(bounds, 2.0, false, cx);
+            let keys2: Vec<_> = frame2
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            let _ = viewer.retire_painted_tiles(&keys2, cx);
+            assert!(viewer.last_complete_frame.is_some());
+
+            viewer.quiet.on = true;
+            viewer.hold_for_jump(2);
+            assert!(
+                viewer.page_turn_hold.is_none(),
+                "quiet mode must still prevent creating a brand-new turn hold"
+            );
+        });
     }
 }
