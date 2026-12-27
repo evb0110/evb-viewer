@@ -131,13 +131,16 @@ fn append(doc: &mut DocumentDirectory, bytes: &[u8]) -> manifest::Revision {
 }
 
 fn save(doc: &mut DocumentDirectory) -> SaveResult {
+    try_save(doc).unwrap()
+}
+
+fn try_save(doc: &mut DocumentDirectory) -> Result<SaveResult, StoreError> {
     let state = doc.state();
     doc.save(SaveOptions {
         expected: state.current.map(|current| current.id),
         byte_revision: Some(state.byte_revision),
         ..SaveOptions::default()
     })
-    .unwrap()
 }
 
 fn save_as(doc: &mut DocumentDirectory, target: &Path) -> Result<SaveResult, StoreError> {
@@ -167,6 +170,126 @@ fn assert_saved(result: &SaveResult) {
         ),
         "{result:?}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn publication_flush_failure_keeps_edits_and_original_until_confirmed() {
+    for code in [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::EROFS] {
+        let fixture = Fixture::new("failed-install");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        hooks::on("parent-dir-sync", move || {
+            Err(io::Error::from_raw_os_error(code))
+        });
+        for retry in [false, true] {
+            let failure = try_save(&mut doc).unwrap_err();
+            assert_eq!(
+                crate::pilot_edit::store_error(failure).user_reason,
+                Some(crate::engine::UserReason::PublicationUncertain)
+            );
+            assert!(doc.state().dirty && doc.snapshot().pending_publish.is_some());
+            assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+            if !retry {
+                assert_eq!(
+                    fs::read(&doc.take_kept_originals()[0].kept).unwrap(),
+                    ORIGINAL
+                );
+            }
+        }
+        drop(doc);
+        let mut doc = fixture.reopen();
+        assert!(doc.state().dirty && doc.snapshot().pending_publish.is_some());
+        append(&mut doc, EDIT_B);
+        hooks::clear();
+        assert_saved(&save(&mut doc));
+        assert_eq!(fs::read(book).unwrap(), concat(&[ORIGINAL, EDIT_A, EDIT_B]));
+        assert!(!doc.state().dirty && doc.snapshot().pending_publish.is_none());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn publication_flush_precedes_the_last_proof_and_skips_empty_reservations() {
+    for point in ["s3-reserved", "s4-replaced"] {
+        let (fixture, book) = drill("retry", "save", point);
+        let path = book.clone();
+        hooks::on("parent-dir-sync", move || fs::write(&path, EXTERNAL));
+        let doc = fixture.reopen();
+        hooks::clear();
+        assert!(doc.state().dirty);
+        assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
+        assert_eq!(
+            fs::read(book).unwrap(),
+            if point == "s3-reserved" {
+                ORIGINAL
+            } else {
+                EXTERNAL
+            }
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn publication_flush_of_cleanup_or_on_an_unsupported_folder_does_not_fail_save() {
+    for code in [libc::EINVAL, libc::ENOTSUP, libc::EACCES] {
+        let fixture = Fixture::new("cleanup");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        let mut first = true;
+        hooks::on("parent-dir-sync", move || {
+            Err(io::Error::from_raw_os_error(
+                if std::mem::take(&mut first) {
+                    code
+                } else {
+                    libc::EIO
+                },
+            ))
+        });
+        assert_saved(&save(&mut doc));
+        hooks::clear();
+        assert_eq!(fs::read(book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn publication_flush_failure_allows_save_as_elsewhere() {
+    let fixture = Fixture::new("another-drive");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("parent-dir-sync", || {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    });
+    assert!(try_save(&mut doc).is_err());
+    assert!(doc.state().dirty);
+    let mut first = true;
+    hooks::on("parent-dir-sync", move || {
+        if std::mem::take(&mut first) {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        Ok(())
+    });
+    let copy = fixture.base.join("Elsewhere.pdf");
+    assert_saved(&save_as(&mut doc, &copy).unwrap());
+    hooks::clear();
+    assert!(
+        !doc.state().dirty,
+        "the other drive still waits, the new file is saved"
+    );
+    assert!(!doc.snapshot().is_settled());
+    drop(doc);
+    let doc = fixture.reopen();
+    assert!(!doc.state().dirty);
+    assert_eq!(
+        doc.snapshot().destination.as_deref(),
+        Some(resolved(&copy).as_str())
+    );
+    assert_eq!(fs::read(copy).unwrap(), concat(&[ORIGINAL, EDIT_A]));
 }
 
 /// Files of a document directory other than the manifest, sorted.

@@ -2076,3 +2076,117 @@ fn an_export_needs_the_common_lock_and_not_those_of_the_names() {
     assert_eq!(fs::read(&outputs[1]).unwrap(), b"second");
     assert_eq!(fs::read(state.join(FOLDER)).unwrap(), b"in the way");
 }
+
+#[cfg(unix)]
+#[test]
+fn publication_flush_failure_aborts_export_before_commit() {
+    for replace in [false, true] {
+        let b = Batch::new();
+        let target = b.path("out.png");
+        if replace {
+            fs::write(&target, b"old").unwrap();
+        }
+        testing::on("parent-dir-sync", || {
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        });
+        assert!(
+            b.select("out.png")
+                .write(&b.store, &|| Ok(()), |file| file.write_all(b"new"))
+                .is_err()
+        );
+        testing::clear();
+        if replace {
+            assert_eq!(fs::read(&target).unwrap(), b"old");
+        } else {
+            assert!(!target.exists());
+        }
+    }
+}
+
+#[test]
+fn publication_flush_recovery_locks_every_destination() {
+    let (batch, files, _) = abandoned();
+    let paths = files
+        .iter()
+        .map(|file| file.target.clone())
+        .collect::<Vec<_>>();
+    let store = batch.store.clone();
+    testing::on("export-settle", move || {
+        assert!(
+            paths
+                .iter()
+                .all(|path| Destination::select(path, &[], &store).is_err())
+        );
+        Ok(())
+    });
+    settled(&batch.store);
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
+}
+
+#[cfg(unix)]
+#[test]
+fn publication_flush_of_the_removed_plan_protects_the_commit_on_restart() {
+    for cut in ["full-sync", "export-plan-flushed", "export-mark-removed"] {
+        let (batch, files, folder) = abandoned();
+        files[1].install().unwrap();
+        fs::write(folder.join(COMMIT), b"1").unwrap();
+        let plan = folder.join(PLAN);
+        let before = fs::read(&plan).unwrap();
+        testing::on(cut, move || {
+            if plan.exists() {
+                Ok(())
+            } else {
+                Err(io::Error::from_raw_os_error(libc::EIO))
+            }
+        });
+        let recovered = recover([batch.store.as_path()]);
+        testing::clear();
+        assert_eq!(recovered.problems.len(), 1, "{cut}");
+        assert_eq!(folder.join(COMMIT).exists(), cut != "export-mark-removed");
+        // Only a deletion whose flush failed can be undone by a power cut.
+        if cut == "full-sync" {
+            fs::write(folder.join(PLAN), before).unwrap();
+        }
+        settled(&batch.store);
+        assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
+        assert_eq!(fs::read(&files[1].target).unwrap(), b"second");
+    }
+}
+
+#[test]
+fn publication_flush_stalled_second_file_cannot_race_a_new_export() {
+    use crate::store::reach::drills;
+    use std::{sync::mpsc, thread, time::Duration};
+    let (batch, files, folder) = abandoned();
+    let later = files[1].target.clone();
+    let store = batch.store.clone();
+    let (answer, waiting) = mpsc::channel();
+    let (block, blocked_read) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        block.send(drills::Dead::in_reads(&later)).unwrap();
+        let result = recover([store.as_path()]);
+        let _ = answer.send(result);
+        drills::next_start(&later);
+    });
+    let drive = blocked_read.recv_timeout(Duration::from_secs(10)).unwrap();
+    let result = waiting.recv_timeout(Duration::from_secs(8));
+    let refused = Destination::select(&files[0].target, &[], &batch.store).is_err();
+    let blocked = lease::is_free(&files[1].target).is_err();
+    let independent = batch
+        .select("elsewhere.png")
+        .write(&batch.store, &|| Ok(()), |out| out.write_all(b"other"));
+    drive.answer();
+    worker.join().unwrap();
+    assert_eq!(result.unwrap().problems.len(), 1);
+    assert!(refused && blocked && independent.is_ok());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while scratch::lock_owner(&folder).unwrap().is_none() {
+        assert!(Instant::now() < deadline);
+        thread::yield_now();
+    }
+    assert!(folder.join(PLAN).exists());
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"first");
+    assert!(files[1].temp.exists());
+    settled(&batch.store);
+    assert_eq!(fs::read(&files[0].target).unwrap(), b"old one.png");
+}

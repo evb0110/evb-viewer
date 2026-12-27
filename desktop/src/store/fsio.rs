@@ -112,10 +112,27 @@ pub fn where_able(flushed: io::Result<()>) -> io::Result<()> {
     }
 }
 
-pub fn sync_parent(path: &Path) {
-    if let Some(parent) = path.parent() {
-        let _ = sync_dir_for(parent, path);
+/// A directory flush is not available everywhere (including write-only folders). Only a
+/// storage failure makes an installation uncertain. Cleanup after confirmation is best effort.
+pub fn sync_install(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    let _ = path;
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && let Err(error) =
+            super::drill::point("parent-dir-sync").and_then(|()| sync_dir_for(parent, path))
+        && matches!(
+            error.raw_os_error(),
+            Some(libc::EIO | libc::ENOSPC | libc::EDQUOT | libc::EROFS)
+        )
+    {
+        return Err(error);
     }
+    Ok(())
+}
+
+pub fn sync_parent(path: &Path) {
+    let _ = sync_install(path);
 }
 
 /// Creates `dir` and its missing parents, each durably entered in its own parent.

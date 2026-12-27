@@ -722,8 +722,9 @@ pub(super) fn owed_files(record: &PendingPublish) -> [Option<&Path>; 2] {
 }
 
 /// Result of settling an interrupted publish (`settleInterruptedPublish`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Settled {
+    pub sync_error: Option<io::Error>,
     pub witness: Option<String>,
     pub kept_originals: Vec<KeptOriginal>,
 }
@@ -923,6 +924,16 @@ pub fn settle(
         }
     }
     let after = witness::path_fact(destination)?;
+    // Only a possible installation needs confirmation. A flush can take long enough for
+    // another writer to replace the file, so take the content proof after it.
+    let sync_error = if !record.is_installed()
+        && (witness::same(after.as_deref(), published)
+            || (expected.is_some() && witness::same_length(after.as_deref(), published)))
+    {
+        fsio::sync_install(destination).err()
+    } else {
+        None
+    };
     let mut installed_content = None;
     if let (Some(found), Some(expected)) = (&after, expected)
         && witness::same_length(Some(found), published)
@@ -946,6 +957,7 @@ pub fn settle(
         _ => last,
     };
     Ok(Settled {
+        sync_error,
         witness,
         kept_originals,
     })

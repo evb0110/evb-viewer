@@ -651,7 +651,7 @@ impl DocumentDirectory {
             self.drafts_seen = self.check_drafts(&self.manifest)?;
         }
         // 3. Settle a publish that was under way.
-        self.resolve_pending()
+        self.resolve_pending().map(drop)
     }
 
     fn retire_unused(&mut self, names: &[String]) -> Result<(), StoreError> {
@@ -1753,7 +1753,12 @@ impl DocumentDirectory {
                 ..manifest
             })?;
         }
-        self.resolve_pending()?;
+        if let Some(error) = self.resolve_pending()?
+            && save_as.is_none()
+            && let Some(pending) = self.manifest.pending_publish.clone()
+        {
+            return Err(StoreError::publication(error.into(), None, Some(pending)));
+        }
         let saved = self.manifest.destination.clone();
         let baseline = self.manifest.baseline.clone();
         let destination = save_as
@@ -2492,12 +2497,13 @@ impl DocumentDirectory {
     /// Recovery step 3, also run before every Save: settles each publish whose outcome is unknown, adopting
     /// the latest when its destination holds what it published. A record whose destination cannot be read
     /// now stays for the next open or Save.
-    fn resolve_pending(&mut self) -> Result<(), StoreError> {
+    /// A failed installation flush is reported on Save, but must not prevent opening the edits.
+    fn resolve_pending(&mut self) -> Result<Option<io::Error>, StoreError> {
         let manifest = self.manifest.clone();
         let pending = manifest.pending_publish.clone();
         let unsettled = manifest.unsettled.clone().unwrap_or_default();
         if pending.is_none() && unsettled.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let pending_witness = pending.as_ref().and_then(|pending| pending.witness.clone());
         let current_matches_pending = pending.is_some()
@@ -2539,6 +2545,7 @@ impl DocumentDirectory {
         };
         // `None`: the destination could not be read, so the record stays.
         let mut kept_originals = Vec::new();
+        let mut pending_sync_error = None;
         let mut settle = |record: &PendingPublish, is_pending: bool| {
             if reach::is_known_silent(Path::new(&record.destination))
                 || publication::owed_files(record)
@@ -2564,6 +2571,12 @@ impl DocumentDirectory {
                 }
             };
             kept_originals.extend(settled.kept_originals);
+            if let Some(error) = settled.sync_error {
+                if is_pending {
+                    pending_sync_error = Some(error);
+                }
+                return None;
+            }
             Some(settled.witness)
         };
         let mut left = Vec::new();
@@ -2652,7 +2665,7 @@ impl DocumentDirectory {
             signed::clear(&self.root, &self.id);
             self.protected = None;
         }
-        Ok(())
+        Ok(pending_sync_error)
     }
 
     fn longer_than_current(&self) -> Vec<Revision> {
