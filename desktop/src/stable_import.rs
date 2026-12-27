@@ -1471,11 +1471,16 @@ fn import_scan_documents(from: &Path, profile: &Path) -> StepResult {
     let Some(ours) = target[DOCUMENTS].as_object_mut() else {
         return StepResult::Refused;
     };
-    let strip_legacy = |fields: &mut Map<String, Value>| {
-        !(fields.remove(scan::preferences::LEGACY_DETECTION).is_some()
-            && !fields.keys().any(|key| key != "lastUsedAtMs"))
-    };
-    ours.retain(|_, entry| entry.as_object_mut().is_none_or(&strip_legacy));
+    let mut cleaned = false;
+    ours.retain(|_, entry| {
+        if let Some(fields) = entry.as_object_mut()
+            && fields.remove(scan::preferences::LEGACY_DETECTION).is_some()
+        {
+            cleaned = true;
+            return fields.keys().any(|key| key != "lastUsedAtMs");
+        }
+        true
+    });
     let mut new: Vec<(String, Value)> = theirs
         .iter()
         .filter_map(|(hash, entry)| {
@@ -1486,13 +1491,16 @@ fn import_scan_documents(from: &Path, profile: &Path) -> StepResult {
                 return None;
             }
             let mut fields = entry.as_object()?.clone();
-            strip_legacy(&mut fields).then(|| (hash.to_ascii_lowercase(), Value::Object(fields)))
+            let dropped = fields.remove(scan::preferences::LEGACY_DETECTION).is_some()
+                && !fields.keys().any(|key| key != "lastUsedAtMs");
+            (!dropped).then(|| (hash.to_ascii_lowercase(), Value::Object(fields)))
         })
         .collect();
     let used = |entry: &Value| entry["lastUsedAtMs"].as_f64().unwrap_or_default();
     new.sort_by(|(_, a), (_, b)| used(b).total_cmp(&used(a)));
     new.truncate(MAX_DOCUMENTS.saturating_sub(ours.len()));
-    if new.is_empty() {
+    let copied = !new.is_empty();
+    if !copied && !cleaned {
         return StepResult::Done { copied: false };
     }
     for (hash, entry) in new {
@@ -1503,7 +1511,7 @@ fn import_scan_documents(from: &Path, profile: &Path) -> StepResult {
     };
     bytes.push(b'\n');
     match fsio::write_atomic(&path, &bytes) {
-        Ok(()) => StepResult::Done { copied: true },
+        Ok(()) => StepResult::Done { copied },
         Err(_) => StepResult::Retry { copied: false },
     }
 }
@@ -3258,7 +3266,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_profile_ignores_nightly_and_separate_detections_in_scan_settings() {
+    fn merge_profile_ignores_nightly_detections_and_does_not_copy_detection_file() {
         let dir = tempfile::tempdir().unwrap();
         let from = dir.path().join("from");
         let target = dir.path().join("target");
@@ -3267,7 +3275,7 @@ mod tests {
         let hash = |n: u32| format!("{n:064x}");
 
         // Source has a Nightly detection-only entry, a mixed choice+detection entry, a real choice
-        // for hash(1), and a top-level pageDetections cache.
+        // for hash(1), and its own separate scan-detections.json cache file.
         write_json(
             &scan::preferences::path(&from),
             &json!({
@@ -3282,13 +3290,14 @@ mod tests {
                         "pageDetection": "from-mixed",
                         "futureField": 7
                     }
-                },
-                "pageDetections": {
-                    hash(4): {"data": "from-det", "lastUsedAtMs": 80.0}
                 }
             }),
         );
-        // Target already has a Nightly detection-only entry for hash(1) and a separate detection.
+        write_json(
+            &scan::preferences::detections_path(&from),
+            &json!({hash(4): {"data": "from-det", "lastUsedAtMs": 80.0}}),
+        );
+        // Target has a Nightly detection-only entry for hash(1) and its own separate detection file.
         write_json(
             &scan::preferences::path(&target),
             &json!({
@@ -3296,12 +3305,11 @@ mod tests {
                 "settings": {},
                 "documentOverrides": {
                     hash(1): {"lastUsedAtMs": 90.0, "pageDetection": "target-cache-only"}
-                },
-                "pageDetections": {
-                    hash(5): {"data": "target-det", "lastUsedAtMs": 95.0}
                 }
             }),
         );
+        let target_det = json!({hash(5): {"data": "target-det", "lastUsedAtMs": 95.0}});
+        write_json(&scan::preferences::detections_path(&target), &target_det);
 
         let merged = merge_profile(&from, &target).unwrap();
         assert!(merged.any && merged.refused.is_empty());
@@ -3315,8 +3323,65 @@ mod tests {
         assert_eq!(overrides[&hash(3)]["futureField"], 7);
         assert!(overrides[&hash(3)].get("pageDetection").is_none());
         assert_eq!(
-            result["pageDetections"],
-            json!({hash(5): {"data": "target-det", "lastUsedAtMs": 95.0}})
+            read_json(&scan::preferences::detections_path(&target)),
+            target_det
         );
+    }
+
+    #[test]
+    fn merge_profile_saves_cleaned_target_even_when_no_new_choices_arrive() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        let target = dir.path().join("target");
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let hash = |n: u32| format!("{n:064x}");
+
+        // Source has no new document choices (only an empty map, and hash(2) which target owns).
+        write_json(
+            &scan::preferences::path(&from),
+            &json!({
+                "schemaVersion": 2,
+                "settings": {},
+                "documentOverrides": {
+                    hash(2): {"lastUsedAtMs": 10.0, "layoutMode": "force-two-page"}
+                }
+            }),
+        );
+        write_json(
+            &scan::preferences::path(&target),
+            &json!({
+                "schemaVersion": 2,
+                "settings": {},
+                "documentOverrides": {
+                    hash(1): {"lastUsedAtMs": 20.0, "pageDetection": "drop-me"},
+                    hash(2): {
+                        "lastUsedAtMs": 30.0,
+                        "layoutMode": "force-single",
+                        "pageDetection": "strip-me",
+                        "futureField": "keep"
+                    }
+                }
+            }),
+        );
+
+        let first = merge_profile(&from, &target).unwrap();
+        assert!(!first.any && first.refused.is_empty());
+
+        let cleaned = read_json(&scan::preferences::path(&target));
+        let overrides = cleaned["documentOverrides"].as_object().unwrap();
+        assert!(
+            !overrides.contains_key(&hash(1)),
+            "cache-only Nightly entry must be stripped and saved"
+        );
+        assert!(overrides[&hash(2)].get("pageDetection").is_none());
+        assert_eq!(overrides[&hash(2)]["layoutMode"], "force-single");
+        assert_eq!(overrides[&hash(2)]["futureField"], "keep");
+
+        // Repeating the merge changes nothing.
+        let bytes = fs::read(scan::preferences::path(&target)).unwrap();
+        let second = merge_profile(&from, &target).unwrap();
+        assert!(!second.any && second.refused.is_empty());
+        assert_eq!(fs::read(scan::preferences::path(&target)).unwrap(), bytes);
     }
 }

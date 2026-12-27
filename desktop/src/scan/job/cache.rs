@@ -268,7 +268,7 @@ mod tests {
         miss(&basis, &options, 1);
         fs::write(&basis.input, b"first").unwrap();
         basis.file_revision = Some(engine::file_revision(&basis.input).unwrap());
-        fs::remove_file(preferences::path(profile)).unwrap();
+        fs::remove_file(preferences::detections_path(profile)).unwrap();
         miss(&basis, &options, 1);
     }
 
@@ -296,16 +296,13 @@ mod tests {
                 )
             })
             .collect();
-        fs::write(
-            preferences::path(profile),
-            serde_json::to_vec_pretty(&json!({
-                "schemaVersion": 2,
-                "settings": {},
-                "documentOverrides": overrides,
-            }))
-            .unwrap(),
-        )
+        let choices_before = serde_json::to_vec_pretty(&json!({
+            "schemaVersion": 2,
+            "settings": {},
+            "documentOverrides": overrides,
+        }))
         .unwrap();
+        fs::write(preferences::path(profile), &choices_before).unwrap();
 
         let input = profile.join("input.pdf");
         fs::write(&input, b"fifty-plus-one").unwrap();
@@ -361,7 +358,11 @@ mod tests {
         assert_eq!(restored.pages[0].layout, job::Layout::Spread);
         assert_eq!(fs::read(restored.path()).unwrap(), bytes);
 
-        // Every one of the 50 saved choices must remain intact.
+        // Every one of the 50 saved choices must remain byte-for-byte untouched.
+        assert_eq!(
+            fs::read(preferences::path(profile)).unwrap(),
+            choices_before
+        );
         let saved = preferences::load(profile, preferences::now_ms()).unwrap();
         for i in 1..=50u32 {
             assert_eq!(
