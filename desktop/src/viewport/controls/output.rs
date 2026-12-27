@@ -3019,8 +3019,11 @@ mod tests {
         let body = cx.debug_bounds("dialog-body").unwrap();
         assert!(body.contains(&full_quality.bottom_right()));
         assert!(body.contains(&adv_trigger.bottom_right()));
-        assert!(cx.debug_bounds("scope-range").is_none());
-        cx.simulate_resize(size(px(1024.), px(1200.)));
+        assert!(
+            cx.debug_bounds("scope-range").is_some(),
+            "Export keeps the range field visible before selection"
+        );
+        cx.simulate_resize(size(px(1100.), px(1500.)));
         cx.run_until_parked();
         let adv_trigger = cx.debug_bounds("djvu-advanced-toggle-trigger").unwrap();
         cx.simulate_click(adv_trigger.center(), Modifiers::none());
