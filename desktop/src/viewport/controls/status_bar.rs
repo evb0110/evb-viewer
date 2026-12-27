@@ -311,7 +311,8 @@ impl Viewer {
                     .child(size_text),
             );
             has_metric = true;
-
+        }
+        if has_metric && !self.scan_open() {
             let zoom_text = strings
                 .text("status.zoomValue")
                 .replace("{zoom}", &self.zoom_percent().to_string());

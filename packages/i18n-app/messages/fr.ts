@@ -132,6 +132,9 @@ export default {
         zones: {
             toggle: 'Modifier les zones d’image et de remplissage',
             toggleHint: 'Dessinez et modifiez des zones d’image ou de remplissage d’arrière-plan propres à chaque page.',
+            areas: 'Zones d’image',
+            drawArea: 'Tracez un rectangle autour de l’image ou de la zone à remplir.',
+            switchPage: 'Passer cette page en texte noir et blanc avec images en couleur',
             controlsLabel: 'Outils des zones manuelles',
             editorLabel:
                 'Éditeur de zones manuelles. Faites glisser sur la page pour dessiner une zone, ou appuyez sur Entrée pour en ajouter une au centre.',

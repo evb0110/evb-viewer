@@ -132,6 +132,9 @@ export default {
         zones: {
             toggle: 'Editar zonas de imagen y relleno',
             toggleHint: 'Dibuja y edita zonas de imagen o de relleno de fondo para cada página.',
+            areas: 'Áreas de imagen',
+            drawArea: 'Dibuja un rectángulo alrededor de la imagen o del área que quieras rellenar.',
+            switchPage: 'Cambiar esta página a texto en blanco y negro con imágenes en color',
             controlsLabel: 'Herramientas de zonas manuales',
             editorLabel:
                 'Editor de zonas manuales. Arrastra sobre la página para dibujar una zona o pulsa Intro para añadir una en el centro.',

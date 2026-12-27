@@ -2128,7 +2128,6 @@ impl Viewer {
             Some((ZoneKind::Picture, idx)) => own.manual_zones.picture.get(idx).map(|z| z.layer),
             _ => None,
         };
-        let zone_count = own.manual_zones.picture.len() + own.manual_zones.fill.len();
         let preview_output = self.scan_preview_output_mode(options, own, cx);
         let needs_mixed_note = preview_output.is_some_and(|mode| mode != OutputMode::Mixed);
 
@@ -2302,24 +2301,18 @@ impl Viewer {
                     .text_color(theme.muted)
                     .child(
                         div()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .child(strings.text("scanCleanup.zones.mixedNote").to_owned()),
-                    )
-                    .child(
-                        div()
                             .id("scan-zone-use-mixed")
                             .role(Role::Button)
                             .aria_label(SharedString::from(
-                                strings.text("scanCleanup.zones.useMixedOutput").to_owned(),
+                                strings.text("scanCleanup.zones.switchPage").to_owned(),
                             ))
-                            .flex_none()
+                            .min_w_0()
                             .px(px(tokens::SPACE_SM * scale))
                             .py(px(tokens::SPACE_3XS * scale))
                             .rounded(px(tokens::RADIUS_XS))
                             .text_color(theme.primary)
                             .font_weight(FontWeight::MEDIUM)
-                            .whitespace_nowrap()
+                            .whitespace_normal()
                             .cursor_default()
                             .when(!running, |el| {
                                 el.keyboard_control(theme_copy)
@@ -2335,21 +2328,8 @@ impl Viewer {
                                     }))
                             })
                             .when(running, |el| el.opacity(tokens::OPACITY_DISABLED))
-                            .child(strings.text("scanCleanup.zones.useMixedOutput").to_owned()),
+                            .child(strings.text("scanCleanup.zones.switchPage").to_owned()),
                     )
-                    .into_any_element(),
-            )
-        } else if zone_count == 0 {
-            Some(
-                div()
-                    .id("scan-zone-message")
-                    .w_full()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                    .line_height(relative(tokens::LINE_HEIGHT_BODY))
-                    .text_color(theme.muted)
-                    .child(strings.text("scanCleanup.zones.emptyHint").to_owned())
                     .into_any_element(),
             )
         } else {
@@ -2358,6 +2338,11 @@ impl Viewer {
 
         div()
             .id("scan-zone-controls")
+            .debug_selector(|| "scan-zone-controls".into())
+            .absolute()
+            .top_0()
+            .left_0()
+            .occlude()
             .role(Role::Group)
             .aria_label(SharedString::from(
                 strings.text("scanCleanup.zones.controlsLabel").to_owned(),
@@ -2373,6 +2358,23 @@ impl Viewer {
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.chrome)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(tokens::SPACE_SM * scale))
+                    .child(
+                        crate::ui::panel::title(theme, scale)
+                            .child(strings.text("scanCleanup.zones.areas").to_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(tokens::TEXT_SIZE_CAPTION * scale))
+                            .text_color(theme.text)
+                            .child(strings.text("scanCleanup.zones.drawArea").to_owned()),
+                    ),
+            )
             .child(top_row)
             .children(message_row)
             .into_any_element()
@@ -3716,8 +3718,9 @@ impl Viewer {
                     s.min_h_0()
                 }
             })
-            .children(zone_bar)
+            .relative()
             .child(stage)
+            .children(zone_bar)
             .into_any_element()
     }
 }

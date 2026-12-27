@@ -358,6 +358,47 @@ fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn scan_filter_starts_at_first_finding_and_omits_clean_pages(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-filter", PAGES, cx);
+    checked(&view, &dir, cx, &[3, 5]);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.scan_page_to(5, cx)));
+    draw(cx);
+    click(cx, "scan-page-filter-1");
+    cx.read(|cx| assert_eq!(view.read(cx).scan.page, 3));
+    click(cx, "scan-last");
+    cx.read(|cx| {
+        let scan = &view.read(cx).scan;
+        assert_eq!(scan.page, PAGES as u32);
+        assert_eq!(scan.rail.displayed_pages, [3, 5]);
+    });
+    click(cx, "scan-page-filter-0");
+    click(cx, "scan-first");
+    cx.read(|cx| {
+        let scan = &view.read(cx).scan;
+        assert_eq!(scan.page, 1);
+        assert_eq!(scan.rail.displayed_pages.len(), PAGES);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn scan_picture_areas_leave_the_stage_in_place(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-picture-areas", PAGES, cx);
+    checked(&view, &dir, cx, &[]);
+    let stage = cx.debug_bounds("scan-preview-stage").unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan.zone_editing = true;
+            cx.notify();
+        })
+    });
+    draw(cx);
+    assert!(shown(cx, "scan-zone-controls"));
+    assert_eq!(cx.debug_bounds("scan-preview-stage"), Some(stage));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn findings_and_failures_lead_somewhere(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("foot-findings", PAGES, cx);
     checked(&view, &dir, cx, &[3, 5]);

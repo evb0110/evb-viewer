@@ -132,6 +132,9 @@ export default {
         zones: {
             toggle: 'Editar zonas de imagem e preenchimento',
             toggleHint: 'Desenhe e edite zonas de imagem ou de preenchimento do fundo para cada página.',
+            areas: 'Áreas de imagem',
+            drawArea: 'Desenhe um retângulo ao redor da imagem ou da área a preencher.',
+            switchPage: 'Mudar esta página para texto em preto e branco com imagens coloridas',
             controlsLabel: 'Ferramentas de zonas manuais',
             editorLabel:
                 'Editor de zonas manuais. Arraste sobre a página para desenhar uma zona ou pressione Enter para adicionar uma no centro.',

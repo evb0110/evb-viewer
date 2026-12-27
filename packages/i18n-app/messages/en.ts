@@ -1009,6 +1009,9 @@ export default {
         zones: {
             toggle: 'Edit picture and fill zones',
             toggleHint: 'Draw and edit per-page picture or background-fill zones.',
+            areas: 'Picture areas',
+            drawArea: 'Draw a rectangle around a picture or an area to fill.',
+            switchPage: 'Switch this page to black-and-white text with color pictures',
             controlsLabel: 'Manual zone tools',
             editorLabel: 'Manual zone editor. Drag on the page to draw a zone, or press Enter to add one in the middle.',
             kindLabel: 'New zone type',

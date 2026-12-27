@@ -132,6 +132,9 @@ export default {
         zones: {
             toggle: 'Modifica zone immagine e riempimento',
             toggleHint: 'Disegna e modifica zone immagine o di riempimento dello sfondo per ogni pagina.',
+            areas: 'Aree delle immagini',
+            drawArea: 'Disegna un rettangolo intorno all’immagine o all’area da riempire.',
+            switchPage: 'Passa questa pagina al testo in bianco e nero con immagini a colori',
             controlsLabel: 'Strumenti per le zone manuali',
             editorLabel:
                 'Editor delle zone manuali. Trascina sulla pagina per disegnare una zona o premi Invio per aggiungerne una al centro.',

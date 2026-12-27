@@ -121,6 +121,7 @@ impl DocOutputChoice {
 
 /// Settings-panel-private GPUI control entities owned by `controls.rs`.
 pub(super) struct ScanControlsUi {
+    pub(super) page_number: Entity<NumberField>,
     scroll: ScrollHandle,
     // Document controls
     pub(super) doc_output: Entity<Select<DocOutputChoice>>,
@@ -2058,7 +2059,22 @@ impl Viewer {
             ] {
                 subs.push(cx.subscribe(field, |_, _, _: &NumberChanged, cx| cx.notify()));
             }
+            let page_number = NumberField::new(
+                NumberFieldConfig::range(1., self.scan_page_count().into(), 1.),
+                Some(self.scan.page.into()),
+                strings.text("scanCleanup.pages.title"),
+                cx,
+            );
+            subs.push(cx.subscribe(
+                &page_number,
+                |viewer, _, NumberCommitted(value): &NumberCommitted, cx| {
+                    if let Some(page) = value {
+                        viewer.scan_page_to(*page as u32, cx);
+                    }
+                },
+            ));
             let ui = ScanControlsUi {
+                page_number,
                 scroll: ScrollHandle::new(),
                 doc_output,
                 doc_layout,
@@ -2133,10 +2149,21 @@ impl Viewer {
             }
         }
 
+        let total = self.scan_page_count();
         let Some(ui) = self.scan.controls_ui.as_mut() else {
             unreachable!("controls_ui initialized above");
         };
 
+        if ui.page_number.read(cx).config().max != Some(total.into()) {
+            ui.page_number.update(cx, |field, cx| {
+                field.set_config(NumberFieldConfig::range(1., total.into(), 1.), None, cx)
+            });
+        }
+        if ui.synced_page_key.0 != self.scan.page {
+            ui.page_number.update(cx, |field, cx| {
+                field.set_value(Some(self.scan.page.into()), None, cx)
+            });
+        }
         let lang_changed = ui.synced_language != lang;
         let next_doc_output = DocOutputChoice::from_options(&options);
         let doc_output_changed = ui.synced_doc_output != next_doc_output;
@@ -2702,8 +2729,9 @@ impl Viewer {
         let viewer_tab = cx.entity();
         let column = self.settings_column(scale);
         let tab_bar = column
-            .element()
+            .toolbar(theme)
             .id("scan-settings-tab-bar")
+            .min_h(s(tokens::SCAN_HEADER_HEIGHT))
             .debug_selector(|| "scan-settings-tab-bar".into())
             .flex()
             .flex_none()
