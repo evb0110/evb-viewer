@@ -1165,7 +1165,10 @@ fn intact(p: &Page, record: &V) -> bool {
 fn paper_extent(p: &Page, record: &V, size: Size) -> Size {
     let (mut w, mut h) = size;
     if !automatic_border(p) {
-        let (cw, ch) = crop_size(p, record, size);
+        // Detached ink stays in the rendered crop. Only the sizing box, including
+        // protected annotations or a manual crop, can enlarge the shared paper.
+        let (cw, ch) = content_box_for_half(p, CanvasHalf::Full, Some(&record["pagePlanEvidence"]))
+            .map_or_else(|| crop_size(p, record, size), |((x, y), _)| (x * w, y * h));
         let m = p.options.margins_mm.unwrap_or_default();
         w = w.max(cw + (m.left_mm + m.right_mm) * 72. / 25.4);
         h = h.max(ch + (m.top_mm + m.bottom_mm) * 72. / 25.4);

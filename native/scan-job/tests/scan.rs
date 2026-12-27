@@ -5209,3 +5209,89 @@ fn automatic_paper_bounds_a4_preview_grids() -> Result<(), Box<dyn std::error::E
     fs::remove_dir_all(host.dir)?;
     Ok(())
 }
+
+#[test]
+fn automatic_paper_keeps_detached_ink_local_to_its_leaf() -> Result<(), Box<dyn std::error::Error>>
+{
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("scan-detached-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    let src = dir.join("source.pdf");
+    let mut pages = vec![(600., 720., "20 300 480 6 re f".to_owned()); 4];
+    // The only ink on the final sheet is outside the size vote.
+    pages.push((600., 720., "576 300 10 10 re f".to_owned()));
+    fs::write(&src, build_vector_pages_pdf(&pages))?;
+    let area = |width: f64| {
+        json!({"rotationDegrees":0,"xNormalized":10./600.,
+        "yNormalized":0.1,"widthNormalized":width/600.,"heightNormalized":0.8})
+    };
+    let mut evidence = json!({"layoutDetectionComplete":true});
+    for n in 1..=5 {
+        evidence["layoutByPage"][n.to_string()] = json!("single-uncut-page");
+        evidence["pagePlanEvidenceByPage"][n.to_string()] = json!({
+            "pageNumber":n,"rotationDegrees":0,"layoutClassification":"single-uncut-page",
+            "outputs":{"full":{"straightConfirmed":n<5,"printLandmarks":{"bodyRows":if n<5 {20} else {0}},
+                "contentBox":area(if n==5 {580.} else {500.}),"sizeVotingContentBox":area(500.)}}});
+    }
+    for (margin, manual) in [(5, false), (10, true), (10, false)] {
+        let host = Files {
+            dir: dir.join(format!("{margin}-{manual}")),
+            src: src.clone(),
+        };
+        fs::create_dir_all(&host.dir)?;
+        let mut settings = json!({"layoutMode":"auto","outputMode":"grayscale","crop":true,
+            "matchPageSize":true,"pageAlignment":"ink","pageOverrides":{},
+            "marginsMm":{"leftMm":margin,"topMm":margin,"rightMm":margin,"bottomMm":margin}});
+        if manual {
+            settings["pageOverrides"]["5"]["manualContentBoxes"]["full"] = area(580.);
+        }
+        let expected = if manual {
+            580. + 20. * 72. / 25.4
+        } else {
+            600.
+        };
+        let mut review = evidence.clone();
+        let preview = |review| {
+            convert(
+                &host,
+                &ConvertOptions {
+                    settings: settings.clone(),
+                    preview: Some(5),
+                    preview_stage: Some(PreviewStage::Cleaned),
+                    review: Some(review),
+                    ..Default::default()
+                },
+            )
+        };
+        let measured = preview(review.clone())?;
+        let size = measured.matched_size_review.unwrap();
+        assert_eq!(size["targetWidthPoints"].as_f64(), Some(expected));
+        let image = host.scratch("output")?.unwrap();
+        host.remove("output")?;
+        review["matchedPageSize"] = json!({"widthPoints":expected,"heightPoints":720,"originalPapers":size["originalPapers"]});
+        let supplied = preview(review.clone())?;
+        assert!(supplied.matched_size_review.is_none());
+        assert_eq!(supplied.preview, measured.preview);
+        assert_eq!(host.scratch("output")?.unwrap(), image);
+        assert!(count_dark_pixels_in_png(&image)?.2 > 0);
+        host.remove("output")?;
+        convert(
+            &host,
+            &ConvertOptions {
+                settings,
+                review: Some(review),
+                pages: Some(vec![1, 5]),
+                ..Default::default()
+            },
+        )?;
+        let bytes = fs::read(host.dir.join("output"))?;
+        let mut pdf = evb_pdf_page_ops::ScanSource::open(&bytes)?;
+        let info: serde_json::Value = serde_json::from_slice(&pdf.inspect(1, 2)?)?;
+        for page in info["pages"].as_array().unwrap() {
+            assert!((page["widthPoints"].as_f64().unwrap() - expected).abs() < 0.001);
+        }
+        assert!(render_pdf_page_dark_pixels(&bytes, 2, 144)?.dark > 300);
+    }
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
