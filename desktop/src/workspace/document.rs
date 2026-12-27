@@ -29,6 +29,7 @@ use crate::{
 use futures::StreamExt as _;
 use gpui::{App, AppContext, Context, Entity};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "document_ocr.rs"]
 mod ocr;
@@ -191,8 +192,10 @@ pub struct SharedDocument {
     pub review: crate::ocr::review::Drafts,
     /// A review's corrections are being written.
     pub correcting: bool,
+    pub(super) correction: QueuedTask,
     /// The scan cleanup review and its detection (M21).
     pub scan: Review,
+    pub(super) scan_run: QueuedTask,
     /// Throttles scan progress notifications so rapid per-page updates do not force full-window repaints.
     scan_progress: scan::ProgressThrottle,
     /// A page operation runs (M18): editing, Save and OCR wait.
@@ -210,6 +213,12 @@ pub struct SharedDocument {
     pub protected: bool,
     unprotected_ok: bool,
     unprotected_copy_ok: bool,
+}
+
+pub(super) type QueuedTask = Option<(std::sync::Arc<AtomicBool>, gpui::Task<()>)>;
+
+pub(super) fn cancel_queued(slot: &mut QueuedTask) -> bool {
+    matches!(slot, Some((s, _)) if !s.swap(true, Ordering::AcqRel)) && slot.take().is_some()
 }
 
 /// A picture a view is placing. The view owns the lease; the document keeps the picture as it is
@@ -379,7 +388,9 @@ impl SharedDocument {
             ocr: Default::default(),
             search: Default::default(),
             correcting: false,
+            correction: None,
             scan: Review::of_file(on_disk),
+            scan_run: None,
             scan_progress: Default::default(),
             paging: false,
             moves: Vec::new(),
@@ -393,6 +404,14 @@ impl SharedDocument {
     /// The place of work on this document's own store: what hangs in the folder of its file does not hold it.
     fn lane(&self) -> PathBuf {
         PathBuf::from(format!("document-{}/store", self.key))
+    }
+
+    pub(super) fn work_lane(&self, local: bool) -> PathBuf {
+        if local {
+            self.lane()
+        } else {
+            self.destination()
+        }
     }
 
     /// Whether a Save has run for so long that its drive may never answer. A Quit can leave it behind once
@@ -881,6 +900,8 @@ impl SharedDocument {
         if self.views == 0 {
             self.cancel_import(cx);
             self.ocr.cancel();
+            self.cancel_correction(cx);
+            self.stop_scan_run(cx);
             self.scan.stop_all();
             self.search.clear();
             self.flush_scan_preferences_sync(cx);
@@ -1539,7 +1560,7 @@ impl SharedDocument {
                 self.drafts.failure = None;
                 self.drafts.retry = None;
                 if let Some(edits) = self.edits.clone() {
-                    files::run_detached(self.lane(), cx.background_executor(), move || {
+                    files::run_detached(self.destination(), cx.background_executor(), move || {
                         edits.keep_copy()
                     });
                 }

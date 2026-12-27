@@ -1145,6 +1145,13 @@ impl Viewer {
         {
             return Decision::Prompted;
         }
+        if scope != Scope::UpdateRestart
+            && (!survives || self.review_applying())
+            && let Some(shared) = self.shared().cloned()
+            && (shared.update(cx, |d, cx| d.cancel_correction(cx)) || !shared.read(cx).correcting)
+        {
+            self.review.applying = false;
+        }
         let blocked = if scope == Scope::UpdateRestart {
             !self.can_restart(cx) || cx.global::<Settings>().saving
         } else {

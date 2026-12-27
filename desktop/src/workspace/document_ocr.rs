@@ -16,6 +16,7 @@ use futures::StreamExt;
 use gpui::Context;
 use serde_json::json;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 impl SharedDocument {
     /// Starts OCR of `pages` with the document's chosen settings. Returns the run, or the error
@@ -135,7 +136,8 @@ impl SharedDocument {
                     document.ocr.status = Status::Applying;
                     session::log(json!({"event": "ocr-applying"}), cx);
                     cx.notify();
-                    let place = document.destination();
+                    let place = document
+                        .work_lane(basis.file_revision.is_none() && document.directory.is_some());
                     Some((
                         edits,
                         document.revision.clone(),
@@ -192,7 +194,7 @@ impl SharedDocument {
         page: crate::ocr::review::Page,
         correction: serde_json::Value,
         cx: &mut Context<Self>,
-    ) -> Option<gpui::Task<Result<(), String>>> {
+    ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
         if self.saving || self.correcting || self.paging || self.ocr.active() {
             return None;
         }
@@ -201,15 +203,21 @@ impl SharedDocument {
         let basis = edits.ocr_basis().ok()?;
         self.correcting = true;
         cx.notify();
-        let revision = self.revision.clone();
-        let notes = self.notes.clone();
-        let place = self.destination();
+        let (revision, notes) = (self.revision.clone(), self.notes.clone());
+        let place = self.work_lane(basis.file_revision.is_none() && self.directory.is_some());
+        let claimed = Arc::new(AtomicBool::new(false));
+        let worker = claimed.clone();
+        let (reply_tx, reply_rx) = futures::channel::oneshot::channel();
         let committed = files::run(place, cx.background_executor(), move || {
+            if worker.swap(true, Ordering::AcqRel) {
+                return Err(crate::engine::Error::new("cancelled", ""));
+            }
             edits.correct_ocr(&basis, &revision, &page, &correction, &notes)
         });
-        Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let committed = committed.await;
-            this.update(cx, |document, cx| {
+            if let Ok(result) = this.update(cx, |document, cx| {
+                document.correction = None;
                 document.correcting = false;
                 session::log(
                     json!({"event": "review-applied", "ok": committed.is_ok()}),
@@ -226,9 +234,12 @@ impl SharedDocument {
                         Err(error.code)
                     }
                 }
-            })
-            .unwrap_or_else(|_| Err("closed".into()))
-        }))
+            }) {
+                let _ = reply_tx.send(result);
+            }
+        });
+        self.correction = Some((claimed, task));
+        Some(reply_rx)
     }
 
     /// The working bytes are a new revision a file entry undoes: every view reads them again.
@@ -255,6 +266,15 @@ impl SharedDocument {
             session::log(json!({"event": "ocr-cancel-requested"}), cx);
             cx.notify();
         }
+    }
+
+    pub fn cancel_correction(&mut self, cx: &mut Context<Self>) -> bool {
+        let cancelled = super::cancel_queued(&mut self.correction);
+        if cancelled {
+            self.correcting = false;
+            cx.notify();
+        }
+        cancelled
     }
 
     pub(crate) fn ocr_committed(
