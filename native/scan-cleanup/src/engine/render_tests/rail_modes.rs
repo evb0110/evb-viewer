@@ -152,3 +152,90 @@ fn mixed_keeps_parallel_rule_joined_by_a_bridge() {
     assert_authored_pixels(&rule, |x, y| clean.get(x, y) && !removed.get(x, y));
     assert!(removed.get(5, 300));
 }
+
+#[test]
+fn drifting_rail_ends_before_the_joined_digit() {
+    let ink = BinaryImage::from_fn_parallel(800, 600, |x, y| {
+        (11..19).contains(&x)
+            && (578..590).contains(&y)
+            && !((13..17).contains(&x) && (580..588).contains(&y))
+    });
+    let mut gray = GrayImage::new(800, 600, 255);
+    let mut source = ink.clone();
+    for y in 0..600 {
+        for x in 0..19 {
+            if y < 580 && (y / 150..y / 150 + 8).contains(&x) {
+                source.set(x, y, true);
+                gray.set(x, y, 120);
+            } else if ink.get(x, y) {
+                gray.set(x, y, 20);
+            }
+        }
+    }
+    let (clean, removed) =
+        suppress_scanner_edge_bands(&source, &gray, &BinaryImage::new(800, 600), None, 150.);
+    assert_authored_pixels(&ink, |x, y| clean.get(x, y) && !removed.get(x, y));
+    let calibration = PageCalibration {
+        effective_dpi: 150.,
+        stroke_width_px: 3.,
+        x_height_px: 12.,
+        valid: true,
+        config: CalibrationConfig::default(),
+    };
+    paper_cleanup::whiten_unmarked_paper(&mut gray, None, calibration, 150.);
+    assert_authored_pixels(&ink, |x, y| gray.get(x, y) == 20);
+    for y in 0..580 {
+        for x in y / 150..y / 150 + 8 {
+            assert!(removed.get(x, y) && !clean.get(x, y));
+            assert_eq!(gray.get(x, y), 255);
+        }
+    }
+}
+
+#[test]
+fn noisy_strip_keeps_dark_ink_and_leaves_an_unproven_row_alone() {
+    let ink = BinaryImage::from_fn_parallel(800, 600, |x, y| {
+        (9..18).contains(&x) && (300..302).contains(&y)
+    });
+    let mut source = ink.clone();
+    let mut gray = GrayImage::new(800, 600, 255);
+    for y in 0..600 {
+        let width = if y == 250 { 3 } else { 9 + y % 5 };
+        for x in 0..width {
+            source.set(x, y, true);
+            gray.set(x, y, [90, 100, 110, 120, 130][(x + y) % 5]);
+        }
+        for x in 9..18 {
+            if ink.get(x, y) {
+                gray.set(x, y, 20);
+            }
+        }
+    }
+    let (clean, removed) =
+        suppress_scanner_edge_bands(&source, &gray, &BinaryImage::new(800, 600), None, 150.);
+    assert_authored_pixels(&ink, |x, y| clean.get(x, y) && !removed.get(x, y));
+    assert!((0..3).all(|x| clean.get(x, 250)));
+    assert!((0..600).filter(|&y| y != 250).all(|y| removed.get(0, y)));
+}
+
+#[test]
+fn full_height_shadow_does_not_take_a_joined_line_with_it() {
+    let line = BinaryImage::from_fn_parallel(800, 600, |x, y| {
+        (10..650).contains(&x) && (300..302).contains(&y)
+    });
+    let mut source = line.clone();
+    let mut gray = GrayImage::new(800, 600, 255);
+    for y in 20..580 {
+        for x in 0..10 {
+            source.set(x, y, true);
+            gray.set(x, y, 120);
+        }
+    }
+    for y in 300..302 {
+        gray.row_mut(y)[10..650].fill(20);
+    }
+    let (clean, removed) =
+        suppress_scanner_edge_bands(&source, &gray, &BinaryImage::new(800, 600), None, 150.);
+    assert_authored_pixels(&line, |x, y| clean.get(x, y) && !removed.get(x, y));
+    assert!((20..580).all(|y| removed.get(5, y)));
+}

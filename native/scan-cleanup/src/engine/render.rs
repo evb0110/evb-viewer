@@ -4103,10 +4103,12 @@ fn suppress_scanner_edge_bands(
             } else {
                 (width, height, y_gap, w)
             };
+            let wide = length < depth * 2;
+            let side = vertical && gap <= boundary_contact && length * 10 >= span * 9;
             if gap > edge_distance
                 || length < edge_distance
                 || depth < minimum_thickness
-                || (!corner && length < depth * 2)
+                || (wide && !corner && !side)
             {
                 continue;
             }
@@ -4115,7 +4117,7 @@ fn suppress_scanner_edge_bands(
                 continue;
             }
             let allow_dark =
-                !corner && (dense || (length >= depth * 8 && c.area * 2 < length * depth));
+                !corner && !wide && (dense || (length >= depth * 8 && c.area * 2 < length * depth));
             let max_width = if corner {
                 (if vertical { w } else { h }) * 2 / 5
             } else {
@@ -4136,10 +4138,16 @@ fn suppress_scanner_edge_bands(
     // for text, but dark text must never be whitened with that rail.
     removed = removed.into_subtract(picture_mask);
     if let Some(text) = text_vicinity_mask {
-        for y in 0..h {
-            for x in 0..w {
-                if text.get(x, y) && (gray.get(x, y) <= 96 || x.min(w - 1 - x) > edge_distance) {
-                    removed.set(x, y, false);
+        let stride = removed.words_per_line();
+        for (i, word) in removed.words_mut().iter_mut().enumerate() {
+            let mut overlap = *word & text.words()[i];
+            while overlap != 0 {
+                let bit = overlap.leading_zeros() as usize;
+                let mask = 1u32 << (31 - bit);
+                overlap &= !mask;
+                let x = i % stride * 32 + bit;
+                if gray.get(x, i / stride) <= 96 || x.min(w - 1 - x) > edge_distance {
+                    *word &= !mask;
                 }
             }
         }
