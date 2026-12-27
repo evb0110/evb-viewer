@@ -2140,22 +2140,11 @@ impl Viewer {
         self.shared().map(|shared| shared.read(cx).key)
     }
 
-    pub(super) fn history_anchor(&self) -> Anchor {
-        let mut anchor = self.live_anchor();
-        // The reading edge may belong to the other leaf of a spread.
-        if anchor.page != self.page
-            && self.navigation_rows().same(anchor.page, self.page)
-            && let Some(g) = &self.geometry
-        {
-            let index = self.geometry_page(self.page).saturating_sub(1);
-            let Some(sheet) = g.page_rects.get(index) else {
-                return anchor;
-            };
-            anchor.page = self.page;
-            anchor.page_x_fraction =
-                (self.scroll.left + self.viewport.0 / 2. - sheet.left) / sheet.width.max(1.);
+    pub(super) fn history_anchor(&self) -> navigation::Target {
+        navigation::Target {
+            page: self.page,
+            ..self.live_anchor().into()
         }
-        anchor
     }
 
     /// After each frame: the first resting place of an open, and a settle one second after the reader
@@ -2246,7 +2235,7 @@ impl Viewer {
         self.position_anchor(target, None);
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
-            "pageY": target.page_y_fraction}),
+            "pageY": target.anchor.page_y_fraction}),
         );
         cx.notify();
     }

@@ -1927,24 +1927,28 @@ impl Viewer {
     }
 
     /// PDF XYZ names the left and top edges of the window, even after a view turn.
-    fn reading_point(&self) -> Option<[f64; 2]> {
+    fn reading_point(&self, clip: bool) -> Option<[f64; 2]> {
         let g = self.geometry.as_ref()?;
         let page = *self.pages().get(self.page.checked_sub(1)?)?;
         let local = self.geometry_page(self.page).checked_sub(1)?;
         let rect = g.page_rects.get(local)?;
-        let x = ((self.scroll.left - rect.left) / rect.width).clamp(0., 1.);
-        let y =
-            ((self.scroll.top + g.physical_scroll_origin - rect.top) / rect.height).clamp(0., 1.);
+        let x = (self.scroll.left - rect.left) / rect.width;
+        let y = (self.scroll.top + g.physical_scroll_origin - rect.top) / rect.height;
         let turned = crate::layout::PageBox {
             rotation: (page.rotation + self.rotation) % 360,
             ..page
         };
-        Some(crate::pilot_edit::geometry::pdf_point(turned, [x, y]))
+        let point = if clip {
+            [x, y].map(|v| v.clamp(0., 1.))
+        } else {
+            [x, y]
+        };
+        Some(crate::pilot_edit::geometry::pdf_point(turned, point))
     }
 
     fn current_bookmark(&self, title: &str) -> Value {
         let index = self.page.saturating_sub(1);
-        let Some([x, y]) = self.reading_point() else {
+        let Some([x, y]) = self.reading_point(true) else {
             return new_entry_at(title, index as u32, 0.);
         };
         let [_, ratio] = crate::pilot_edit::geometry::marker_point(self.pages()[index], [x, y]);
@@ -1960,11 +1964,19 @@ impl Viewer {
         number: usize,
         dest: Destination,
         ratio: Option<f64>,
-    ) -> Option<crate::layout::Anchor> {
+    ) -> Option<super::NavigationTarget> {
         let page = *self.pages().get(number.checked_sub(1)?)?;
-        let point = dest.retaining(|| self.reading_point());
-        let [mut x, mut y] = point.fractions(page, self.rotation);
-        if x.is_none()
+        let axes = dest.fractions(page, self.rotation);
+        let keep = axes.map(|v| dest.xyz && v.is_none());
+        let same = number == self.page;
+        let [mut x, mut y] = if !same && keep.contains(&true) {
+            dest.retaining(|| self.reading_point(false))
+                .fractions(page, self.rotation)
+        } else {
+            axes
+        };
+        if !dest.xyz
+            && x.is_none()
             && y.is_none()
             && let Some(v) = ratio.filter(|v| *v > 0.)
         {
@@ -1983,7 +1995,17 @@ impl Viewer {
             anchor.page_x_fraction = x;
             anchor.viewport_x_fraction = if dest.centred() { 0.5 } else { 0. };
         }
-        Some(anchor)
+        if keep[1]
+            && let Some(y) = y
+        {
+            anchor.page_y_fraction = y;
+            anchor.affinity = crate::layout::Affinity::Center;
+        }
+        Some(super::NavigationTarget {
+            page: number,
+            anchor,
+            keep: keep.map(|axis| same && axis),
+        })
     }
 
     fn default_bookmark_title(&self, page_one_based: usize, cx: &gpui::App) -> String {

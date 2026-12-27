@@ -95,7 +95,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn link_place(&self, target: LinkTarget) -> Option<Anchor> {
+    fn link_place(&self, target: LinkTarget) -> Option<NavigationTarget> {
         use LinkTarget::*;
         let number = match target {
             External(_) => return None,
@@ -107,7 +107,7 @@ impl Viewer {
         };
         (1..=self.pages().len())
             .contains(&number)
-            .then(|| Anchor::page_start(number))
+            .then(|| Anchor::page_start(number).into())
     }
 
     /// The release of a middle or Cmd/Ctrl click on a link inside the document: another tab
@@ -130,7 +130,21 @@ impl Viewer {
         let path = self.document.as_ref().map(|doc| doc.grant.path.clone());
         let mut view = self.capture_view(false);
         let number = anchor.page;
-        view.go_to(anchor);
+        let mut point = anchor.anchor;
+        if let Some(g) = &self.geometry
+            && anchor.keep.contains(&true)
+        {
+            let rect = g.page_rects[self.geometry_page(number) - 1];
+            if anchor.keep[0] {
+                point.page_x_fraction = (self.scroll.left - rect.left) / rect.width;
+                point.viewport_x_fraction = 0.;
+            }
+            if anchor.keep[1] {
+                point.affinity = layout::Affinity::Center;
+                point.pointer_y = Some(rect.top - g.physical_scroll_origin - self.scroll.top);
+            }
+        }
+        view.go_to(point);
         self.input("link", json!({"page": number, "newTab": true}));
         cx.emit(super::TabEvent::OpenView {
             document: self.shared().cloned(),
@@ -1498,6 +1512,26 @@ mod link_tests {
                 viewer.navigate(Step::Forward, cx);
                 check(viewer, 2, 230., 520.);
             }
+            // The left leaf owns the top edge, but the right leaf is selected.
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages[1].view_box = [0., 0., 390., 480.];
+            doc.pages_generation += 1;
+            viewer.continuous = true;
+            viewer.zoom = Zoom::Manual(1.);
+            viewer.jump(2);
+            viewer.scroll_by(-220., 260.);
+            let before = viewer.scroll;
+            go(viewer, 2, json!([null, 220, null]), cx);
+            assert_eq!(viewer.scroll.left, before.left);
+            viewer.navigate(Step::Back, cx);
+            assert_eq!(viewer.page, 2);
+            assert!((viewer.scroll.top - before.top).abs() < 0.01);
+            assert!((viewer.scroll.left - before.left).abs() < 0.01);
+            viewer.zoom_to(Zoom::FitHeight, viewer.centre());
+            viewer.scroll_by(0., 75.);
+            let top = viewer.scroll.top;
+            go(viewer, 2, json!([50, null, null]), cx);
+            assert_eq!(viewer.scroll.top, top);
         });
     }
 

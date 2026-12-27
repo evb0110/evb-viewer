@@ -78,7 +78,7 @@ pub(crate) fn address(url: &url::Url) -> String {
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(crate) struct Destination {
-    xyz: bool,
+    pub(crate) xyz: bool,
     left: Option<f64>,
     top: Option<f64>,
     /// FitR's opposite corner: right, bottom.

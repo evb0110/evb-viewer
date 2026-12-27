@@ -60,6 +60,7 @@ mod thumbnails;
 mod unit;
 mod wheel;
 use crate::shell::status::{Message as _, Voice};
+use crate::workspace::navigation::Target as NavigationTarget;
 use crate::{
     application::{self, grant::Grant},
     djvu,
@@ -2503,10 +2504,11 @@ impl Viewer {
         if count == 0 {
             return;
         }
-        self.position_anchor(Anchor::page_start(page.clamp(1, count)), None);
+        self.position_anchor(Anchor::page_start(page.clamp(1, count)).into(), None);
     }
 
-    fn position_anchor(&mut self, anchor: Anchor, across: Option<[f64; 2]>) {
+    fn position_anchor(&mut self, target: NavigationTarget, across: Option<[f64; 2]>) {
+        let anchor = target.anchor;
         let page = anchor.page;
         let geometry = self.layout_for(page, self.viewport, self.scale_factor);
         let number = if self.continuous {
@@ -2522,7 +2524,20 @@ impl Viewer {
             scroll =
                 geometry.reveal_across(scroll, number, span.map(|x| sheet.left + sheet.width * x));
         }
-        self.commit_landing(page, geometry, scroll);
+        if target.keep[0] {
+            scroll.left = self.scroll.left;
+            scroll.slack.x = self.scroll.slack.x;
+        }
+        if target.keep[1] {
+            scroll.top = self.scroll.top;
+            scroll.slack.y = self.scroll.slack.y;
+        }
+        let leaf = if self.continuous || self.navigation_rows().same(page, target.page) {
+            target.page
+        } else {
+            page
+        };
+        self.commit_landing(leaf, geometry, scroll);
     }
 
     fn commit_landing(&mut self, page: usize, geometry: Arc<Geometry>, scroll: Scroll) {
@@ -2557,7 +2572,12 @@ impl Viewer {
                 .is_some_and(|r| r.height <= self.viewport.1)
     }
 
-    fn explicit_anchor(&mut self, anchor: Anchor, across: Option<[f64; 2]>, cx: &gpui::App) {
+    fn explicit_anchor(
+        &mut self,
+        anchor: impl Into<NavigationTarget>,
+        across: Option<[f64; 2]>,
+        cx: &gpui::App,
+    ) {
         self.wheel.fence();
         if let Some(key) = self.history_key(cx) {
             let live = self.history_anchor();
@@ -2565,7 +2585,7 @@ impl Viewer {
                 .history
                 .explicit_jump(key, live, self.navigation_rows());
         }
-        self.position_anchor(anchor, across);
+        self.position_anchor(anchor.into(), across);
     }
 
     fn destination_anchor(&self, page: usize, fraction: f64, offset: f64) -> Anchor {

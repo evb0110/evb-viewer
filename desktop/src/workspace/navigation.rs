@@ -19,13 +19,31 @@ pub enum Distance {
     Any,
 }
 
+/// A jump can mark one leaf while its reading edge lies on the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Target {
+    pub page: usize,
+    pub anchor: Anchor,
+    pub keep: [bool; 2],
+}
+
+impl From<Anchor> for Target {
+    fn from(anchor: Anchor) -> Self {
+        Self {
+            page: anchor.page,
+            anchor,
+            keep: [false; 2],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct History {
     /// The document this history belongs to (`sessionKey`).
     key: Option<u64>,
-    back: Vec<(Anchor, Distance)>,
-    forward: Vec<(Anchor, Distance)>,
-    rest: Option<Anchor>,
+    back: Vec<(Target, Distance)>,
+    forward: Vec<(Target, Distance)>,
+    rest: Option<Target>,
     min_distance: Distance,
 }
 
@@ -61,21 +79,22 @@ impl Rows {
         self.index(a) == self.index(b)
     }
 
-    fn records(self, from: Anchor, to: Anchor, distance: Distance) -> bool {
+    fn records(self, from: Target, to: Target, distance: Distance) -> bool {
         match distance {
             Distance::Far => self.index(from.page).abs_diff(self.index(to.page)) >= FAR_ROWS,
             Distance::Any => {
                 self.clamp(from.page) != self.clamp(to.page)
-                    || (from.page_x_fraction - to.page_x_fraction).abs() > 1e-9
-                    || (from.page_y_fraction - to.page_y_fraction).abs() > 1e-9
-                    || from.pointer_y != to.pointer_y
-                    || from.affinity != to.affinity
+                    || from.anchor.page != to.anchor.page
+                    || (from.anchor.page_x_fraction - to.anchor.page_x_fraction).abs() > 1e-9
+                    || (from.anchor.page_y_fraction - to.anchor.page_y_fraction).abs() > 1e-9
+                    || from.anchor.pointer_y != to.anchor.pointer_y
+                    || from.anchor.affinity != to.anchor.affinity
             }
         }
     }
 }
 
-fn push(stack: &mut Vec<(Anchor, Distance)>, anchor: Anchor, distance: Distance, rows: Rows) {
+fn push(stack: &mut Vec<(Target, Distance)>, anchor: Target, distance: Distance, rows: Rows) {
     if distance == Distance::Far
         && let Some((last, Distance::Far)) = stack.last_mut()
         && rows.same(last.page, anchor.page)
@@ -89,7 +108,7 @@ fn push(stack: &mut Vec<(Anchor, Distance)>, anchor: Anchor, distance: Distance,
     }
 }
 
-fn prior(stack: &[(Anchor, Distance)], here: Anchor, rows: Rows) -> Option<usize> {
+fn prior(stack: &[(Target, Distance)], here: Target, rows: Rows) -> Option<usize> {
     stack.iter().rposition(|&(entry, distance)| match distance {
         Distance::Far => !rows.same(entry.page, here.page),
         Distance::Any => rows.records(entry, here, distance),
@@ -123,6 +142,7 @@ impl History {
             .chain(self.rest.iter_mut())
         {
             anchor.page = place(anchor.page);
+            anchor.anchor.page = place(anchor.anchor.page);
         }
     }
 
@@ -134,7 +154,7 @@ impl History {
     }
 
     /// The live position settled (`settleViewNavigationHistoryState`).
-    pub fn settle(&mut self, key: u64, live: Anchor, rows: Rows, next: Distance) {
+    pub fn settle(&mut self, key: u64, live: Target, rows: Rows, next: Distance) {
         self.resolve(key);
         if let Some(rest) = self.rest.take()
             && rows.records(rest, live, self.min_distance)
@@ -153,7 +173,7 @@ impl History {
     }
 
     /// The first resting place after an open, restore or step.
-    pub fn initial(&mut self, key: u64, live: Anchor) {
+    pub fn initial(&mut self, key: u64, live: Target) {
         self.resolve(key);
         if self.rest.is_none() {
             self.rest = Some(live);
@@ -162,18 +182,18 @@ impl History {
 
     /// An explicit jump (bookmark, thumbnail, annotation) records the exact position: the place
     /// left settles now.
-    pub fn explicit_jump(&mut self, key: u64, live: Anchor, rows: Rows) {
+    pub fn explicit_jump(&mut self, key: u64, live: Target, rows: Rows) {
         self.settle(key, live, rows, Distance::Any);
     }
 
     /// Keep the place before the first hit until the reader settles again.
-    pub fn search_jump(&mut self, key: u64, live: Anchor, rows: Rows) {
+    pub fn search_jump(&mut self, key: u64, live: Target, rows: Rows) {
         if self.key != Some(key) || self.min_distance == Distance::Far {
             self.explicit_jump(key, live, rows);
         }
     }
 
-    fn peek(&self, step: Step, here: Anchor, rows: Rows) -> Option<(bool, usize)> {
+    fn peek(&self, step: Step, here: Target, rows: Rows) -> Option<(bool, usize)> {
         if rows.total < 1 {
             return None;
         }
@@ -189,12 +209,12 @@ impl History {
         }
     }
 
-    pub fn can(&self, key: Option<u64>, step: Step, here: Anchor, rows: Rows) -> bool {
+    pub fn can(&self, key: Option<u64>, step: Step, here: Target, rows: Rows) -> bool {
         self.target(key, step, here, rows).is_some()
     }
 
     /// The page a step from `here` leads to.
-    pub fn target(&self, key: Option<u64>, step: Step, here: Anchor, rows: Rows) -> Option<usize> {
+    pub fn target(&self, key: Option<u64>, step: Step, here: Target, rows: Rows) -> Option<usize> {
         if key.is_none() || self.key != key {
             return None;
         }
@@ -208,7 +228,7 @@ impl History {
     }
 
     /// Moves one entry back or forward from `live`; returns where to go, clamped into the document.
-    pub fn step(&mut self, key: u64, step: Step, live: Anchor, rows: Rows) -> Option<Anchor> {
+    pub fn step(&mut self, key: u64, step: Step, live: Target, rows: Rows) -> Option<Target> {
         self.resolve(key);
         let (rest, index) = self.peek(step, live, rows)?;
         let target = match (step, rest) {
@@ -231,10 +251,10 @@ impl History {
         };
         self.rest = None;
         self.min_distance = Distance::Far;
-        Some(Anchor {
-            page: rows.clamp(target.page),
-            ..target
-        })
+        let mut target = target;
+        target.anchor.page = rows.clamp(target.anchor.page);
+        target.page = rows.clamp(target.page);
+        Some(target)
     }
 }
 
@@ -274,11 +294,12 @@ mod tests {
         }
     }
 
-    fn at(page: usize) -> Anchor {
+    fn at(page: usize) -> Target {
         Anchor {
             page_y_fraction: 0.25,
             ..Anchor::page_start(page)
         }
+        .into()
     }
 
     #[test]
