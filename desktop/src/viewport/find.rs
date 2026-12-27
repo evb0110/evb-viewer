@@ -2230,6 +2230,8 @@ pub(super) struct Found {
     pub(super) coverage: Option<search::Coverage>,
     /// Measured line counts in the current result window. Zero means not yet drawn.
     pub(super) excerpt_lines: Vec<u8>,
+    /// First visible row, its content position and the scroll offset at layout.
+    pub(super) top_row: Cell<Option<(Row, f32, f32)>>,
     /// The texts that are painted cut short: hovering one shows it whole.
     pub(super) cut: std::collections::HashSet<String>,
     /// Known once a non-provisional window reaches the end. Keep the count
@@ -2698,6 +2700,7 @@ impl Viewer {
             truncated: false,
             coverage: None,
             excerpt_lines: Vec::new(),
+            top_row: Cell::default(),
             cut: Default::default(),
             total: None,
             current: None,
@@ -2813,6 +2816,7 @@ impl Viewer {
                 found.truncated = window.truncated;
                 found.coverage = window.coverage;
                 found.excerpt_lines.clear();
+                found.top_row.set(None);
                 found.results = window.results;
                 found.visuals = visuals.unwrap_or_default();
                 if !provisional && !found.truncated {
@@ -3046,6 +3050,7 @@ impl Viewer {
             truncated: false,
             coverage: None,
             excerpt_lines: Vec::new(),
+            top_row: Cell::default(),
             cut: Default::default(),
             total: None,
             current: None,

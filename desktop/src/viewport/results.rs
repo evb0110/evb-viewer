@@ -735,7 +735,28 @@ impl Viewer {
             h if h > 0. => h,
             _ => 1200.,
         };
-        let scrolled = (-f32::from(handle.offset().y)).clamp(0., (total * scale - height).max(0.));
+        // Keep the first visible row at its screen position when overscan
+        // measurements or folding change the space above it. An offset changed
+        // by a wheel, thumb or explicit navigation belongs to that input.
+        let offset = -f32::from(handle.offset().y);
+        let mut scrolled = offset;
+        if let Some((anchor, previous, last_offset)) = found.top_row.get()
+            && last_offset == offset
+            && let Some((_, top)) = rows.iter().find(|(row, _)| *row == anchor)
+        {
+            scrolled += top * scale - previous;
+        }
+        scrolled = scrolled.clamp(0., (total * scale - height).max(0.));
+        if scrolled != offset {
+            handle.set_offset(gpui::point(px(0.), px(-scrolled)));
+        }
+        let first = rows
+            .partition_point(|(_, top)| top * scale <= scrolled)
+            .saturating_sub(1);
+        found.top_row.set(
+            rows.get(first)
+                .map(|&(row, top)| (row, top * scale, scrolled)),
+        );
         let from = rows.partition_point(|(row, top)| {
             (top + row.height(&found.excerpt_lines)) * scale < scrolled - OVERSCAN
         });
@@ -1179,6 +1200,64 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("search-hit-9999").is_some());
         assert!(cx.debug_bounds("search-hit-0").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn measuring_overscan_keeps_the_visible_match_still(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-anchor", cx);
+        cx.simulate_resize(gpui::size(px(1600.), px(850.)));
+        panel(&view, cx);
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        view.update(cx, |viewer, cx| {
+            let found = viewer.found_mut().unwrap();
+            found.results = (0..200)
+                .map(|i| {
+                    let mut item = hit(i as u32 / 2 + 1, i);
+                    item.excerpt.before = "word ".repeat((i % 3) * 7);
+                    item.excerpt.after.clear();
+                    item
+                })
+                .collect();
+            viewer.select_match(120, cx);
+        });
+        draw(cx);
+        draw(cx);
+        let list = cx.debug_bounds("search-results-rows").unwrap();
+        let y = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("search-hit-120").unwrap().top()
+                - cx.debug_bounds("search-results-rows").unwrap().top()
+        };
+        let wheel = |dy, cx: &mut VisualTestContext| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: list.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), dy)),
+                ..Default::default()
+            });
+            draw(cx);
+            draw(cx);
+        };
+        wheel(-y(cx) - px(4.), cx);
+        let start = y(cx);
+        assert!((start + px(4.)).abs() <= px(1.));
+        view.update(cx, |v, cx| v.fold_page(1, true, cx));
+        draw(cx);
+        assert!((y(cx) - start).abs() <= px(1.));
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.sidebar_width = 900.;
+            window.refresh();
+        });
+        draw(cx);
+        draw(cx);
+        assert!((y(cx) - start).abs() <= px(1.));
+        for _ in 0..12 {
+            let before = y(cx);
+            wheel(px(25.), cx);
+            assert!((y(cx) - before - px(25.)).abs() <= px(1.));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
