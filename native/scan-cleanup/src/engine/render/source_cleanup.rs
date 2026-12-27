@@ -11,11 +11,13 @@
 
 use super::*;
 use crate::domain::source_geometry::{
-    ribbon_columns_at, CertifiedLeafBoundaries, CutterCertification, SourceCleanupGeometry,
+    CertifiedLeafBoundaries, CutterCertification, SourceCleanupGeometry,
     SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
 };
+#[cfg(test)]
+use crate::edge_artifacts::vertical_tracks::detect_vertical_tracks;
 use crate::edge_artifacts::vertical_tracks::{
-    detect_vertical_tracks, local_ink, PaperColorModel, TrackSearch, VerticalOwnership,
+    local_ink, measure_tracks, PaperColorModel, TrackSearch, VerticalOwnership,
 };
 use crate::split::cutter_safety::{
     own_tonal_fold, scanner_frame_support, ProtectedSupport, SupportInput, LOCAL_REPAIR_DOMAIN,
@@ -165,17 +167,20 @@ pub(super) fn resolve(
         .as_ref()
         .or(manual_protected)
         .or(fold_print.as_deref());
-    let mut ownership = match options
+    let (mut ownership, trial) = match options
         .source_cleanup_geometry
         .as_ref()
         .filter(|geometry| geometry.rotation_degrees == options.rotation)
     {
         // The page plan already measured this page: every render removes
         // exactly what it owned.
-        Some(geometry) => VerticalOwnership::from_ribbons(geometry.ribbons()),
+        Some(geometry) => (
+            VerticalOwnership::from_ribbons(geometry.ribbons()),
+            Default::default(),
+        ),
         None => {
             let hints = binding_hints(split, scale_x, width, height, options);
-            detect_vertical_tracks(&TrackSearch {
+            measure_tracks(&TrackSearch {
                 raw: rotated,
                 color,
                 ink: &ink,
@@ -198,20 +203,26 @@ pub(super) fn resolve(
             })
         }
     };
-    if ownership.divider_detected
+    if trial.divider_detected
         && matches!(options.layout, LayoutMode::Auto)
         && !options.has_split_evidence()
         && split.classification == LayoutClassification::SingleUncutPage
     {
         split.withdraw_uncertified_cut(full_width, full_height, document_prior);
     }
-    let proposal = ownership.divider_x.filter(|_| {
+    let corridor = document_prior
+        .filter(|p| p.applies_to_dimensions(full_width, full_height))
+        .and_then(|p| p.cutter_corridor)
+        .filter(|c| c.anchor_count >= crate::engine::batch_reconciliation::CORRIDOR_MIN_ANCHORS);
+    let permitted = |&x: &f64| {
         !options.has_split_evidence()
-            && matches!(options.layout, LayoutMode::Auto | LayoutMode::TwoPage)
-            && (ownership.same_fold
-                || split.classification != LayoutClassification::TwoPageSpread
-                || split.decision_basis == LayoutDecisionBasis::AbstentionFallback)
-    });
+            && (matches!(options.layout, LayoutMode::TwoPage)
+                || matches!(options.layout, LayoutMode::Auto)
+                    && corridor.is_some_and(|c| {
+                        (c.low_ratio..=c.high_ratio).contains(&(x / width as f64))
+                    }))
+    };
+    let proposal = trial.divider_x.filter(permitted);
     let manual_physical_fold = split.physical_fold.filter(|fold| {
         options.manual_split_x.is_some() && fold.fold_band.has_suppression(fold.cutter_x)
     });
@@ -229,8 +240,7 @@ pub(super) fn resolve(
             (options.layout, options.automatic_split.is_some()),
             (LayoutMode::Auto, _) | (LayoutMode::PageWithOffcut, true)
         );
-    let mask = |o: &VerticalOwnership| (!o.is_empty()).then(|| Arc::new(o.mask(width, height)));
-    let mut ownership_mask = mask(&ownership);
+
     let leaf_boundaries = if sealed.is_some() {
         sealed
     } else if proposal.is_some()
@@ -268,23 +278,13 @@ pub(super) fn resolve(
         if let Some(keep) = manual_protected {
             cutter_owned = cutter_owned.subtract(keep);
         }
-        // Cut-only acquisition evidence cannot justify dropping a fold.
-        if let Some((l, r)) = automatic {
+        if let (Some((l, r)), Some(keep)) = (automatic, manual_protected) {
             let band = cut_columns(l * scale_x)..cut_columns((r * scale_x).ceil()).min(width);
-            if (0..height).any(|y| {
-                band.clone().any(|x| {
-                    manual_protected.is_some_and(|m| m.get(x, y))
-                        || ownership.divider_x.is_some()
-                            && (binary.get(x, y) || ink.ink.get(x, y))
-                            && !cutter_owned.get(x, y)
-                })
-            }) {
+            if (0..height).any(|y| band.clone().any(|x| keep.get(x, y))) {
                 split.collapse_fold_band(full_width, full_height);
             }
         }
-        if !automatic_offcut {
-            ownership.add_cut_support(&mut cutter_owned);
-        }
+        ownership.add_cut_support(&mut cutter_owned);
         let support = measure_support(&cutter_owned);
         let scanner_support = || {
             let mut frame = scanner_frame_support(
@@ -354,22 +354,37 @@ pub(super) fn resolve(
         } else {
             None
         };
-        certified.or_else(|| {
+        let same_fold = (certified.is_some() || options.manual_split_x.is_some())
+            && trial.same_fold
+            && split
+                .cutter_x
+                .is_some_and(|x| trial.core.contains(&cut_columns(x * scale_x)));
+        let mut use_trial = same_fold;
+        let result = certified.or_else(|| {
             let mid = proposal
                 .filter(|_| split.classification != LayoutClassification::PageWithOffcut)?;
-            let physical = measure_support(ownership_mask.as_ref()?);
-            let candidates = ownership
+            let mut trial_mask = trial.mask(width, height);
+            let physical = measure_support(&trial_mask);
+            trial.add_cut_support(&mut trial_mask);
+            let candidates = trial
                 .core
                 .clone()
-                .map(|x| (x as f64 / scale_x).round() * scale_x);
+                .map(|x| (x as f64 / scale_x).round() * scale_x)
+                .filter(permitted);
             let nearest = |proof: &ProtectedSupport| {
                 candidates
                     .clone()
                     .filter(|&x| proof.cut_clear(x))
                     .min_by(|a, b| (a - mid).abs().total_cmp(&(b - mid).abs()))
             };
-            let x = nearest(&physical).or_else(|| nearest(&support))?;
+            let x = nearest(&physical).or_else(|| nearest(&measure_support(&trial_mask)))?;
+            use_trial = true;
             *split = crate::split::observed_spread_at(full_width, full_height, x / scale_x, 0.95);
+            split.decision_basis = if matches!(options.layout, LayoutMode::Auto) {
+                LayoutDecisionBasis::CohortReconciled
+            } else {
+                LayoutDecisionBasis::ExplicitOverride
+            };
             split.diagnostics.decision_x = x;
             split.diagnostics.whitespace_x = 0.;
             let ratio = x / scale_x / full_width as f64;
@@ -378,19 +393,15 @@ pub(super) fn resolve(
                 right_start_x_normalized: ratio,
                 certification: CutterCertification::Kept,
             })
-        })
+        });
+        if use_trial {
+            ownership.adopt_divider(trial);
+        }
+        result
     } else {
         None
     };
-    // A failed split gives no permission to erase a printed column rule.
-    if ownership.divider_x.is_some() && split.classification != LayoutClassification::TwoPageSpread
-    {
-        let bounds = Some((ownership.core.start, ownership.core.end));
-        ownership
-            .ribbons
-            .retain(|r| ribbon_columns_at(r, height / 2, width, height) != bounds);
-        ownership_mask = mask(&ownership);
-    }
+    let ownership_mask = (!ownership.is_empty()).then(|| Arc::new(ownership.mask(width, height)));
     Output {
         fold_print,
         ownership_mask,

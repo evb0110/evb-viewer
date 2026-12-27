@@ -434,6 +434,7 @@ pub(crate) struct VerticalOwnership {
     pub(crate) divider_x: Option<f64>,
     pub(crate) core: std::ops::Range<usize>,
     pub(crate) divider_detected: bool,
+    divider_span: std::ops::Range<u16>,
     pub(crate) same_fold: bool,
     /// Rows `(y, left, right_exclusive)` of every qualified track, including
     /// rows where removal abstains beside a disjoint glyph, but never a row a
@@ -447,6 +448,17 @@ impl VerticalOwnership {
             ribbons,
             ..Self::default()
         }
+    }
+
+    /// A winning divider replaces the ordinary track, including any
+    /// pieces that end before the middle row or start below it.
+    pub(crate) fn adopt_divider(&mut self, trial: Self) {
+        self.ribbons.retain(|r| {
+            !r.iter()
+                .any(|k| k.left < trial.divider_span.end && k.right > trial.divider_span.start)
+        });
+        self.ribbons.extend(trial.ribbons);
+        self.ribbons.truncate(MAX_OWNERSHIP_RIBBONS);
     }
 
     /// Add cut-only support after the discard interval has been checked.
@@ -558,17 +570,17 @@ impl Scale {
 }
 
 /// Runs a full ownership analysis. Empty is a measured verdict.
-pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwnership {
+pub(crate) fn measure_tracks(search: &TrackSearch<'_>) -> (VerticalOwnership, VerticalOwnership) {
     let (width, height) = (search.raw.width(), search.raw.height());
     if width < 32 || height < 32 {
-        return VerticalOwnership::default();
+        return Default::default();
     }
     let scale = Scale {
         px_per_mm: search.dpi.max(1.0) / 25.4,
     };
     let corridors = corridors(search, &scale);
     if corridors.is_empty() {
-        return VerticalOwnership::default();
+        return Default::default();
     }
     let components = ComponentMap::from_binary(&search.ink.ink);
     let mut tracks = Vec::new();
@@ -591,33 +603,27 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
         .map(|color| PaperColorModel::estimate(search.raw, color));
     let mut ribbons: Vec<(f64, Vec<Knot>)> = Vec::new();
     let mut owner = VerticalOwnership::default();
-    let color = color_model.as_ref();
-    let divider = divider_core(search, &components, x_height, &scale, color, &mut owner);
-    if !search.seam_supported {
-        accepted.retain(|t| {
-            let runs = &t.track.runs;
-            t.track.kind != TrackKind::Binding
-                || runs.len() != height
-                || runs.iter().any(|r| r.width() != runs[0].width())
-        });
-    }
-    if let Some((x, knots)) = divider {
-        if let Some((a, b)) = ribbon_columns_at(&knots, height / 2, width, height) {
-            owner.core = a..b;
-        }
-        owner.divider_x = Some(x);
-        let overlap = |r: &&RowRun| {
-            ribbon_columns_at(&knots, r.y, width, height).is_some_and(|(l, u)| {
-                (l.max(r.left)..u.min(r.right + 1)).any(|x| search.ink.ink.get(x, r.y))
-            })
-        };
-        accepted.retain(|t| {
-            let runs = &t.track.runs;
-            t.track.kind != TrackKind::Binding
-                || runs.iter().filter(overlap).count() * 2 <= runs.len()
-        });
-        ribbons.push((f64::INFINITY, knots));
-    }
+    let mut trial = VerticalOwnership::default();
+    divider_core(
+        search,
+        &components,
+        x_height,
+        &scale,
+        color_model.as_ref(),
+        &mut trial,
+    );
+    // A uniform full-height rule needs a nearby independent seam.
+    // The sheet midpoint alone cannot corroborate a displaced line.
+    accepted.retain(|t| {
+        let runs = &t.track.runs;
+        t.track.kind != TrackKind::Binding
+            || runs.len() != height
+            || runs.iter().any(|r| r.width() != runs[0].width())
+            || search.seam_supported
+                && search.binding_hints.first().is_some_and(|x| {
+                    (runs[height / 2].center() - x).abs() <= binding_reach(width, search.dpi)
+                })
+    });
     // Ink an accepted track stands on is acquisition ink, never authored ink
     // beside another track: a scan's bottom bar joined to its side rail is one
     // component whose box spans the sheet.
@@ -704,7 +710,7 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
         .collect();
     ribbons.sort_by_key(|knots| (knots[0].y, knots[0].left));
     owner.ribbons = ribbons;
-    owner
+    (owner, trial)
 }
 
 /// Vote with packed starts of consecutive black pixels. A connected letter
@@ -761,7 +767,7 @@ fn divider_core(
     scale: &Scale,
     color: Option<&PaperColorModel>,
     owner: &mut VerticalOwnership,
-) -> Option<(f64, Vec<Knot>)> {
+) -> Option<()> {
     use crate::calibration::DIVIDER_MAX_WIDTH;
     let (width, height) = (search.raw.width(), search.raw.height());
     let (w, h) = (width as f64, height as f64);
@@ -796,7 +802,6 @@ fn divider_core(
     if !search.seam_supported && widths.iter().all(|&n| n == typical) && runs.len() == height {
         return None;
     }
-    owner.divider_detected = true;
     if first != 0
         || last + 1 != height
         || search.raw.get(center(0), 0) >= 128
@@ -811,7 +816,7 @@ fn divider_core(
     };
     if paired_border(search, map, &track, scale)
         || has_endpoint_branch(search, scale, &track)
-        || has_junction_rule(search, scale, &track)
+        || has_junction_rule(search, scale, &track, true)
     {
         return None;
     }
@@ -828,6 +833,7 @@ fn divider_core(
     if !((glyphs[0] >= 8 && (glyphs[1] >= 8 || plate[1])) || (glyphs[1] >= 8 && plate[0])) {
         return None;
     }
+    owner.divider_detected = true;
     let owned = OwnedTrack {
         track,
         flare: vec![],
@@ -874,88 +880,103 @@ fn divider_core(
     }
     let core = |y| (l + shift(y).round()) as usize..(r + shift(y).round()) as usize;
     let envelope = trunk_quantile_envelope(track, pixels(20.), 1, 2);
-    let mut knots: Vec<_> = (0..MAX_RIBBON_KNOTS)
-        .map(|i| {
-            let y = last * i / (MAX_RIBBON_KNOTS - 1);
-            let quantize = |x: f64| ((x + shift(y)) / w * 65535.).round() as u16;
-            Knot {
-                y: quantize_row(y, height),
-                left: quantize(l + 0.53),
-                right: quantize(r - 0.53),
-            }
-        })
-        .collect();
-    let joined = |i: usize| runs[i].width() as f64 > envelope[i].1 - envelope[i].0 + 3.;
-    let protected = |x: usize, y| {
-        let i = runs.partition_point(|run| run.y < y);
-        let (a, b) = envelope[i];
-        let contact = usize::from(joined(i));
-        !core(y).contains(&x)
-            || protection.authored[map.label_at(x, y) as usize]
-            || (contact > 0 || protection.rows[i] == (y, None))
-                && (x < a as usize + contact
-                    || x > (b as usize - contact).max(a as usize + contact))
-    };
-    for _ in 0..2 * MAX_RIBBON_KNOTS {
-        let Err((row, col)) = check_envelope(search, color, protected, &knots) else {
-            // Texture suggests a position only. Certify individual dark
-            // runs on unprotected rows, never the space between them.
-            let [left, right] = grain_hint(search, &center, pixels(14.0));
-            let cut = search.binding_hints[0].round() as usize;
-            let mut overlap = 0;
-            for (i, run) in track.runs.iter().enumerate() {
-                let y = run.y;
-                let l = center(y) - left;
-                let r = center(y) + right + 1;
-                overlap += usize::from((l..r).contains(&cut) && search.raw.get(cut, y) < 128);
-                if protection.rows[i].1.is_none() {
-                    continue;
-                }
-                for x in l..r {
-                    let id = map.label_at(x, y) as usize;
-                    if id == 0
-                        || protection.authored[id]
-                        || search.raw.get(x, y) >= 128
-                        || search.manual_protected.is_some_and(|m| m.get(x, y))
-                        || search
-                            .color
-                            .is_some_and(|im| is_raw_chromatic(im.get(x, y)))
-                    {
-                        continue;
-                    }
-                    let c = &map.components()[id - 1];
-                    if core(y).contains(&x) && (run.left..=run.right).contains(&x)
-                        || c.area <= pixels(2.0) && !crate::content::is_glyph_sized(c, x_height)
-                    {
-                        owner.track_support.push((y, x, x + 1));
-                    }
-                }
-            }
-            owner.same_fold = overlap * 20 >= height;
-            return Some(((l + r) * 0.5 + shift(height / 2), knots));
+    // Only exact, unprotected intervals may authorize either operation.
+    // Include the absent rows explicitly so split_ribbons never bridges one.
+    let mut rows: Vec<RowInterval> = (0..height).map(|y| (y, None)).collect();
+    // Texture suggests a position only. Certify individual dark
+    // runs on unprotected rows, never the space between them.
+    let [left, right] = grain_hint(search, &center, pixels(14.0));
+    let cut = search.binding_hints[0].round() as usize;
+    let mut overlap = 0;
+    for (i, run) in track.runs.iter().enumerate() {
+        let y = run.y;
+        let l = center(y) - left;
+        let r = center(y) + right + 1;
+        overlap += usize::from((l..r).contains(&cut) && search.raw.get(cut, y) < 128);
+        let Some((start, end)) = protection.rows[i].1 else {
+            continue;
         };
-        // Pull the offending segment inside the protected pixel, then
-        // validate the actual decoded envelope again.
-        let i = knots
-            .partition_point(|k| k.y < quantize_row(row, height))
-            .clamp(1, knots.len() - 1);
-        let contact = joined(runs.partition_point(|r| r.y < row));
-        for knot in &mut knots[i - 1..=i] {
-            let y = f64::from(knot.y) * h / 65535. - 0.5;
-            let delta = tilt * (y - row as f64) / 1000.;
-            let boundary = col as f64 + if contact { 0. } else { delta };
-            let unit = 65535. / w;
-            if col < center(row) {
-                knot.left = knot.left.max(((boundary + 1.01) * unit).ceil() as u16);
-            } else {
-                knot.right = knot.right.min(((boundary - 0.01) * unit).floor() as u16);
+        let (a, b) = envelope[i];
+        let contact = usize::from(run.width() as f64 > b - a + 3.);
+        let start = start
+            .max(run.left)
+            .max(core(y).start)
+            .max(a as usize + contact);
+        let end = end
+            .min(run.right + 1)
+            .min(core(y).end)
+            .min(b as usize + 1 - contact);
+        if start < end {
+            rows[y].1 = Some((start, end));
+        }
+        for x in l..r {
+            let id = map.label_at(x, y) as usize;
+            if id == 0
+                || protection.authored[id]
+                || search.raw.get(x, y) >= 128
+                || search.manual_protected.is_some_and(|m| m.get(x, y))
+                || search
+                    .color
+                    .is_some_and(|im| is_raw_chromatic(im.get(x, y)))
+            {
+                continue;
             }
-            if knot.left >= knot.right {
-                return None;
+            let c = &map.components()[id - 1];
+            if (start..end).contains(&x)
+                || c.area <= pixels(2.0) && !crate::content::is_glyph_sized(c, x_height)
+            {
+                owner.track_support.push((y, x, x + 1));
             }
         }
     }
-    None
+    owner.same_fold = overlap * 20 >= height;
+    owner.divider_x = Some((l + r) * 0.5 + shift(height / 2));
+    owner.core = core(height / 2);
+    let top = core(0);
+    let bottom = core(height - 1);
+    owner.divider_span = quantize_left(top.start.min(bottom.start), width)
+        ..quantize_right(top.end.max(bottom.end), width);
+    let mut pieces = split_ribbons(&rows, &[], scale);
+    pieces.sort_by_key(|piece| std::cmp::Reverse(piece.len()));
+    for piece in pieces {
+        let (mut a, mut b) = (l, r);
+        for &(y, left, right) in &piece {
+            a = a.max(left as f64 - shift(y));
+            b = b.min(right as f64 - shift(y));
+        }
+        if b - a < 1. {
+            continue;
+        }
+        // Decode rounds outward. Fit both edges inward and recheck the
+        // serialized line against every certified source row.
+        let knot = |y| Knot {
+            y: quantize_row(y, height),
+            left: ((a + shift(y)) * 65535. / w).ceil() as u16,
+            right: ((b + shift(y)) * 65535. / w).floor() as u16,
+        };
+        let knots = vec![knot(piece[0].0), knot(piece.last()?.0)];
+        let safe = piece.iter().all(|&(y, left, right)| {
+            ribbon_columns_at(&knots, y, width, height).is_some_and(|(start, end)| {
+                left <= start
+                    && end <= right
+                    && (start..end).all(|x| {
+                        !protection.authored[map.label_at(x, y) as usize]
+                            && !search.manual_protected.is_some_and(|m| m.get(x, y))
+                            && !search
+                                .color
+                                .zip(color)
+                                .is_some_and(|(im, model)| model.is_chromatic(im.get(x, y)))
+                    })
+            })
+        });
+        if safe {
+            owner.ribbons.push(knots);
+        }
+        if owner.ribbons.len() == MAX_OWNERSHIP_RIBBONS {
+            break;
+        }
+    }
+    Some(())
 }
 
 fn grain_hint(
@@ -1055,9 +1076,6 @@ fn corridors(search: &TrackSearch<'_>, scale: &Scale) -> Vec<(usize, usize, Trac
     let mut binding: Vec<(usize, usize)> = search
         .binding_hints
         .iter()
-        .filter(|&&hint| {
-            !search.seam_supported || hint != width as f64 * 0.5 || search.binding_hints[0] == hint
-        })
         .filter(|hint| hint.is_finite() && **hint > 0.0 && **hint < width as f64)
         .map(|&hint| {
             (
@@ -1485,7 +1503,8 @@ fn qualify(
     if tone_rows.len() as f64 >= hits * TONED_TRACK_SHARE {
         return None;
     }
-    if has_endpoint_branch(search, scale, &track) || has_junction_rule(search, scale, &track) {
+    if has_endpoint_branch(search, scale, &track) || has_junction_rule(search, scale, &track, false)
+    {
         return None;
     }
     let sheet = sheet_vertical_bounds(search.raw);
@@ -1737,7 +1756,7 @@ fn has_endpoint_branch(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -
 
 /// A thin crossing rule inside the trunk, including one whose row fits
 /// within the track linker's maximum run width.
-fn has_junction_rule(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> bool {
+fn has_junction_rule(search: &TrackSearch<'_>, scale: &Scale, track: &Track, trial: bool) -> bool {
     let ink = &search.ink.ink;
     let branch = scale.mm(BRANCH_MM);
     let thin = scale.mm(1.0);
@@ -1785,17 +1804,15 @@ fn has_junction_rule(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> 
     // the trunk's local envelope on the original ink.
     let envelope = trunk_envelope(track, scale);
     let mut wide = Vec::new();
-    // Measure the full height of a tapered contact, but require the
-    // original branch length and seed ink to count it as a cross-rule.
     let mut wide_ink = Vec::new();
     for (run, (left, right)) in track.runs.iter().zip(envelope) {
         if run.y <= sheet_top + zone || run.y + zone >= sheet_bottom + 1 {
             continue;
         }
         let centre = ((left + right) * 0.5).round() as usize;
-        if let Some(original) = run_at(ink, run.y, centre)
-            .filter(|&original| branch_span(original, left, right) >= branch * 0.5)
-        {
+        if let Some(original) = run_at(ink, run.y, centre).filter(|&original| {
+            branch_span(original, left, right) >= branch * if trial { 0.5 } else { 1.0 }
+        }) {
             wide.push(run.y);
             wide_ink.push(
                 branch_span(original, left, right) >= branch
@@ -3268,26 +3285,9 @@ fn fit_knots(
     if knots.len() < 2 {
         return Err(first);
     }
-    check_envelope(
-        search,
-        color_model,
-        |x, y| authored[components.label_at(x, y) as usize],
-        &knots,
-    )
-    .map_err(|(y, _)| y)?;
-    Ok(knots)
-}
-
-fn check_envelope(
-    search: &TrackSearch<'_>,
-    color_model: Option<&PaperColorModel>,
-    protected: impl Fn(usize, usize) -> bool,
-    knots: &[Knot],
-) -> Result<(), (usize, usize)> {
-    let (width, height) = (search.raw.width(), search.raw.height());
     let ink = &search.ink.ink;
     for y in 0..height {
-        if let Some((start, end)) = ribbon_columns_at(knots, y, width, height) {
+        if let Some((start, end)) = ribbon_columns_at(&knots, y, width, height) {
             for x in start..end {
                 let chromatic = search
                     .color
@@ -3295,14 +3295,24 @@ fn check_envelope(
                     .is_some_and(|(color, model)| model.is_chromatic(color.get(x, y)));
                 if chromatic
                     || search.manual_protected.is_some_and(|m| m.get(x, y))
-                    || ink.get(x, y) && protected(x, y)
+                    || ink.get(x, y) && authored[components.label_at(x, y) as usize]
                 {
-                    return Err((y, x));
+                    return Err(y);
                 }
             }
         }
     }
-    Ok(())
+    Ok(knots)
+}
+
+#[cfg(test)]
+pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwnership {
+    let (plain, trial) = measure_tracks(search);
+    if trial.divider_x.is_some() {
+        trial
+    } else {
+        plain
+    }
 }
 
 #[path = "outer_zone.rs"]
