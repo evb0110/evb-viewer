@@ -5,6 +5,7 @@ use crate::engine::edge_band::rail_removal_optional;
 
 pub(crate) struct Input<'a> {
     pub binary: Cow<'a, BinaryImage>,
+    pub spread_source: Option<&'a GrayImage>,
     pub picture_mask: Option<&'a BinaryImage>,
     pub text_mask: Option<&'a BinaryImage>,
     pub text_vicinity_mask: Option<&'a BinaryImage>,
@@ -64,10 +65,14 @@ impl FoldGeometry {
 
 struct FilterContextInput<'a> {
     binary: &'a BinaryImage,
+    spread_source: Option<&'a GrayImage>,
     picture_mask: Option<&'a BinaryImage>,
     text_mask: Option<&'a BinaryImage>,
     text_vicinity_mask: Option<&'a BinaryImage>,
+    manual_protected_mask: Option<&'a BinaryImage>,
     half: PageHalf,
+    region: Rect,
+    render_plan: &'a ComposedRenderPlan,
     fold_geometry: &'a FoldGeometry,
     blank_leaf: bool,
     dpi: f64,
@@ -76,12 +81,17 @@ struct FilterContextInput<'a> {
 
 struct FilterContext<'a> {
     binary: &'a BinaryImage,
+    spread_source: Option<&'a GrayImage>,
     picture_mask: Option<&'a BinaryImage>,
     text_mask: Option<&'a BinaryImage>,
     text_vicinity_mask: Option<&'a BinaryImage>,
+    manual_protected_mask: Option<&'a BinaryImage>,
     half: PageHalf,
+    region: Rect,
+    render_plan: &'a ComposedRenderPlan,
     fold_geometry: &'a FoldGeometry,
     blank_leaf: bool,
+    dpi: f64,
     margin: f64,
     contact: f64,
     minimum_rule_major: usize,
@@ -105,10 +115,14 @@ struct FilterContext<'a> {
 fn prepare_filter_context(input: FilterContextInput<'_>) -> FilterContext<'_> {
     let FilterContextInput {
         binary,
+        spread_source,
         picture_mask,
         text_mask,
         text_vicinity_mask,
+        manual_protected_mask,
         half,
+        region,
+        render_plan,
         fold_geometry,
         blank_leaf,
         dpi,
@@ -157,12 +171,17 @@ fn prepare_filter_context(input: FilterContextInput<'_>) -> FilterContext<'_> {
         .max(8.0) as usize;
     FilterContext {
         binary,
+        spread_source,
         picture_mask,
         text_mask,
         text_vicinity_mask,
+        manual_protected_mask,
         half,
+        region,
+        render_plan,
         fold_geometry,
         blank_leaf,
+        dpi,
         margin,
         contact,
         minimum_rule_major,
@@ -310,6 +329,83 @@ impl FilterContext<'_> {
             PageHalf::Full => true,
         }
     }
+
+    /// Proves that a near-binding small component actually crosses the fold cut
+    /// from the facing leaf on `spread_source`. A genuine small character beside
+    /// the binding has plain paper (or only a vertically uniform gutter shadow)
+    /// across the cut, so it stays.
+    fn proved_from_facing_page(&self, component: &scan_primitives::Component) -> bool {
+        let Some(spread) = self.spread_source else {
+            return true;
+        };
+        let (spread_w, spread_h) = (spread.width(), spread.height());
+        if spread_w == 0 || spread_h == 0 {
+            return false;
+        }
+        let fold_source_x = match self.half {
+            PageHalf::Left => self.region.right(),
+            PageHalf::Right => self.region.x,
+            PageHalf::Full => return false,
+        };
+        let mut src_y0 = usize::MAX;
+        let mut src_y1 = 0usize;
+        let mut min_cut_dist = f64::INFINITY;
+        let mut comp_min = u8::MAX;
+        for y in component.top..=component.bottom {
+            for x in component.left..=component.right {
+                if self.components.label_at(x, y) != component.label {
+                    continue;
+                }
+                let Some(point) = self
+                    .render_plan
+                    .output_to_source(Point::new(x as f64 + 0.5, y as f64 + 0.5))
+                else {
+                    continue;
+                };
+                let sx = point.x.floor().clamp(0.0, (spread_w - 1) as f64) as usize;
+                let sy = point.y.floor().clamp(0.0, (spread_h - 1) as f64) as usize;
+                src_y0 = src_y0.min(sy);
+                src_y1 = src_y1.max(sy);
+                let cut_dist = match self.half {
+                    PageHalf::Left => (fold_source_x - point.x).max(0.0),
+                    PageHalf::Right => (point.x - fold_source_x).max(0.0),
+                    PageHalf::Full => f64::INFINITY,
+                };
+                min_cut_dist = min_cut_dist.min(cut_dist);
+                comp_min = comp_min.min(spread.get(sx, sy));
+            }
+        }
+        // A foreign glyph cut by the fold must actually reach the cut boundary.
+        if src_y0 > src_y1 || min_cut_dist > 1.5 {
+            return false;
+        }
+        let cut_col = fold_source_x.round().clamp(0.0, spread_w as f64) as usize;
+        let facing_cols: [Option<usize>; 2] = match self.half {
+            PageHalf::Right => [cut_col.checked_sub(1), cut_col.checked_sub(2)],
+            PageHalf::Left => [
+                (cut_col < spread_w).then_some(cut_col),
+                (cut_col + 1 < spread_w).then_some(cut_col + 1),
+            ],
+            PageHalf::Full => return false,
+        };
+        let Some(first_col) = facing_cols[0] else {
+            return false;
+        };
+        let pad = ((self.dpi.max(1.0) * 0.6 / 25.4).round() as usize).clamp(3, 8);
+        let above_y = src_y0.saturating_sub(pad);
+        let below_y = (src_y1 + pad).min(spread_h - 1);
+        let is_facing_ink = |col: usize, y: usize| {
+            let col_bg = spread.get(col, above_y).max(spread.get(col, below_y));
+            let value = spread.get(col, y);
+            let max_allowed =
+                u16::from(comp_min) + (u16::from(col_bg.saturating_sub(comp_min)) * 3) / 4;
+            col_bg.saturating_sub(value) >= 24 && u16::from(value) <= max_allowed
+        };
+        (src_y0..=src_y1).any(|y| {
+            is_facing_ink(first_col, y)
+                && facing_cols[1].is_none_or(|second_col| is_facing_ink(second_col, y))
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -390,6 +486,7 @@ fn prepare_fold_geometry(input: FoldGeometryInput<'_>) -> Option<FoldGeometry> {
 pub(crate) fn run(input: Input<'_>) -> Output {
     let Input {
         binary,
+        spread_source,
         picture_mask,
         text_mask,
         text_vicinity_mask,
@@ -411,11 +508,17 @@ pub(crate) fn run(input: Input<'_>) -> Output {
         || height == 0
     {
         let removed = if half == PageHalf::Full && width > 0 && height > 0 {
+            let protected = match (picture_mask, manual_protected_mask) {
+                (Some(picture), Some(manual)) => Some(Cow::Owned(picture.or(manual))),
+                (Some(picture), None) => Some(Cow::Borrowed(picture)),
+                (None, Some(manual)) => Some(Cow::Borrowed(manual)),
+                (None, None) => None,
+            };
             map_rect_bounds(region, |point| render_plan.source_to_output(point)).and_then(|page| {
                 rail_removal_optional(
                     &binary,
                     Some(page),
-                    [picture_mask, text_mask, text_vicinity_mask],
+                    [protected.as_deref(), text_mask, text_vicinity_mask],
                 )
             })
         } else {
@@ -442,10 +545,14 @@ pub(crate) fn run(input: Input<'_>) -> Output {
         }) {
             let filter_context = prepare_filter_context(FilterContextInput {
                 binary: &binary,
+                spread_source,
                 picture_mask,
                 text_mask,
                 text_vicinity_mask,
+                manual_protected_mask,
                 half,
+                region,
+                render_plan,
                 fold_geometry: &fold_geometry,
                 blank_leaf,
                 dpi,
@@ -504,6 +611,9 @@ fn classify_rail_candidates(context: &FilterContext<'_>) -> Vec<bool> {
                 || inward_depth > context.margin
                 || width > context.rail_max_width
                 || height < width.saturating_mul(2)
+                || context
+                    .manual_protected_mask
+                    .is_some_and(|mask| context.overlaps_mask(component, mask))
                 || context
                     .picture_mask
                     .is_some_and(|mask| context.overlaps_mask(component, mask))
@@ -616,6 +726,12 @@ fn retain_fragments(context: &FilterContext<'_>, rail_labels: &[bool]) -> Binary
         // A corner rail is removable only after the stricter measured-gutter,
         // blank-leaf, ownership, size, alignment, and raggedness gates above
         // claimed it. Every other top/bottom/outer-edge component stays pinned.
+        if context
+            .manual_protected_mask
+            .is_some_and(|mask| context.overlaps_mask(component, mask))
+        {
+            return true;
+        }
         if rail_labels[component.label as usize] {
             return false;
         }
@@ -647,7 +763,7 @@ fn retain_fragments(context: &FilterContext<'_>, rail_labels: &[bool]) -> Binary
         if !small_fragment && !blank_speck {
             return true;
         }
-        if near_boundary && small_fragment {
+        if near_boundary && small_fragment && context.proved_from_facing_page(component) {
             return false;
         }
         if blank_speck {

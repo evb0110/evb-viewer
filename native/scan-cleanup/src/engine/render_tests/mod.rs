@@ -118,6 +118,7 @@ fn filter_fold_edge_fragments(
 ) -> BinaryImage {
     super::fold_edge_filtering::run(super::fold_edge_filtering::Input {
         binary: Cow::Borrowed(binary),
+        spread_source: None,
         picture_mask,
         text_mask,
         text_vicinity_mask,
@@ -151,6 +152,7 @@ fn filter_fold_edge_fragments_with_removed(
 ) -> (BinaryImage, BinaryImage) {
     let output = super::fold_edge_filtering::run(super::fold_edge_filtering::Input {
         binary: Cow::Borrowed(binary),
+        spread_source: None,
         picture_mask,
         text_mask,
         text_vicinity_mask,

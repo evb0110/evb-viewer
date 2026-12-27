@@ -1120,6 +1120,7 @@ struct OutputProcessingInput<'a> {
     rendered_faint_writing: Option<BinaryImage>,
     rendered_gray: GrayImage,
     rendered_source_gray: Option<GrayImage>,
+    spread_source: &'a GrayImage,
     rendered_color: Option<RgbImage>,
     rendered_picture_mask: Option<BinaryImage>,
     rendered_chroma_picture_mask: Option<BinaryImage>,
@@ -1176,6 +1177,7 @@ struct OutputProcessingInput<'a> {
 struct OutputModeProcessingInput<'a> {
     rendered_gray: GrayImage,
     rendered_source_gray: Option<GrayImage>,
+    spread_source: &'a GrayImage,
     rendered_color: Option<RgbImage>,
     rendered_picture_mask: Option<BinaryImage>,
     rendered_chroma_picture_mask: Option<BinaryImage>,
@@ -1235,6 +1237,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
     let OutputModeProcessingInput {
         rendered_gray,
         rendered_source_gray,
+        spread_source,
         rendered_color,
         rendered_picture_mask,
         rendered_chroma_picture_mask,
@@ -1328,6 +1331,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     rendered_gray,
                     rendered_source_gray: rendered_source_gray
                         .expect(SOURCE_GRAY_FOR_BILEVEL_MODES),
+                    spread_source,
                     canonical_routing_sample,
                     options,
                     spread_plan,
@@ -1381,6 +1385,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     rendered_gray,
                     rendered_source_gray: rendered_source_gray
                         .expect(SOURCE_GRAY_FOR_BILEVEL_MODES),
+                    spread_source,
                     rendered_color: &rendered_color,
                     rendered_picture_mask: &rendered_picture_mask,
                     rendered_chroma_picture_mask: &rendered_chroma_picture_mask,
@@ -1479,6 +1484,7 @@ fn process_region_output(
         rendered_faint_writing,
         rendered_gray,
         rendered_source_gray,
+        spread_source,
         rendered_color,
         rendered_picture_mask,
         rendered_chroma_picture_mask,
@@ -1581,6 +1587,7 @@ fn process_region_output(
         rendered_source_ownership,
         rendered_gray,
         rendered_source_gray,
+        spread_source,
         rendered_color,
         rendered_picture_mask,
         rendered_chroma_picture_mask,
@@ -4329,6 +4336,7 @@ fn render_binary_mask_from_source_rect(
 struct BilevelProcessingInput<'a> {
     rendered_gray: GrayImage,
     rendered_source_gray: GrayImage,
+    spread_source: &'a GrayImage,
     canonical_routing_sample: &'a GrayImage,
     options: &'a CleanupOptions,
     spread_plan: Option<&'a SpreadBinarizationPlan>,
@@ -4417,6 +4425,7 @@ fn collapsed_grayscale_output(input: CollapsedGrayscaleInput<'_>) -> GrayImage {
 struct TrustedBilevelInput<'a> {
     trusted_foreground: &'a BinaryImage,
     rendered_source_gray: GrayImage,
+    spread_source: &'a GrayImage,
     rendered_picture_mask: Option<&'a BinaryImage>,
     rendered_text_mask: Option<&'a BinaryImage>,
     rendered_text_vicinity_mask: Option<&'a BinaryImage>,
@@ -4444,6 +4453,7 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
     let TrustedBilevelInput {
         trusted_foreground,
         rendered_source_gray,
+        spread_source,
         rendered_picture_mask,
         rendered_text_mask,
         rendered_text_vicinity_mask,
@@ -4479,6 +4489,7 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
             text_vicinity_mask: rendered_text_vicinity_mask,
             acquisition_edge_mask: rendered_acquisition_edge_mask,
             manual_protected_mask: rendered_manual_protected_mask,
+            spread_source: Some(spread_source),
             half,
             split,
             region,
@@ -4530,6 +4541,7 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
             text_vicinity_mask: rendered_text_vicinity_mask,
             acquisition_edge_mask: rendered_acquisition_edge_mask,
             manual_protected_mask: rendered_manual_protected_mask,
+            spread_source: Some(spread_source),
             half,
             split,
             region,
@@ -4560,6 +4572,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     let BilevelProcessingInput {
         rendered_gray,
         mut rendered_source_gray,
+        spread_source,
         canonical_routing_sample,
         options,
         spread_plan,
@@ -4747,6 +4760,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         text_vicinity_mask: rendered_text_vicinity_mask,
         acquisition_edge_mask: rendered_acquisition_edge_mask,
         manual_protected_mask: rendered_manual_protected_mask,
+        spread_source: Some(spread_source),
         half,
         split,
         region,
@@ -4859,6 +4873,7 @@ fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessin
     }) {
         let BilevelProcessingInput {
             rendered_source_gray,
+            spread_source,
             canonical_routing_sample,
             options,
             spread_plan,
@@ -4889,6 +4904,7 @@ fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessin
         process_trusted_bilevel_output(TrustedBilevelInput {
             trusted_foreground,
             rendered_source_gray,
+            spread_source,
             rendered_picture_mask,
             rendered_text_mask,
             rendered_text_vicinity_mask,
@@ -4919,6 +4935,7 @@ fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessin
 struct MixedProcessingInput<'a> {
     rendered_gray: GrayImage,
     rendered_source_gray: GrayImage,
+    spread_source: &'a GrayImage,
     rendered_color: &'a Option<RgbImage>,
     rendered_picture_mask: &'a Option<BinaryImage>,
     rendered_chroma_picture_mask: &'a Option<BinaryImage>,
@@ -4967,6 +4984,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
     let MixedProcessingInput {
         rendered_gray,
         rendered_source_gray,
+        spread_source,
         rendered_picture_mask,
         rendered_text_vicinity_mask,
         rendered_text_mask,
@@ -5077,6 +5095,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         text_vicinity_mask: rendered_text_vicinity_mask.as_ref(),
         acquisition_edge_mask: rendered_acquisition_edge_mask,
         manual_protected_mask: rendered_manual_protected_mask,
+        spread_source: Some(spread_source),
         half,
         split,
         region,
@@ -5141,6 +5160,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
     let MixedProcessingInput {
         rendered_gray,
         rendered_source_gray,
+        spread_source,
         rendered_color,
         rendered_picture_mask,
         rendered_chroma_picture_mask,
@@ -5315,6 +5335,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             text_vicinity_mask: rendered_text_vicinity_mask.as_ref(),
             acquisition_edge_mask: rendered_acquisition_edge_mask,
             manual_protected_mask: rendered_manual_protected_mask,
+            spread_source: Some(spread_source),
             half,
             split,
             region,
@@ -5991,6 +6012,7 @@ fn render_leaf_output(
         rendered_faint_writing,
         rendered_gray,
         rendered_source_gray,
+        spread_source: routing_source,
         rendered_color,
         rendered_picture_mask,
         rendered_chroma_picture_mask,

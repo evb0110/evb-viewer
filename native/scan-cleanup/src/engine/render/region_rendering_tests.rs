@@ -631,6 +631,7 @@ fn bilevel_stage_keeps_owned_pixels_through_fold_filtering() {
     let output = process_bilevel_output(BilevelProcessingInput {
         rendered_gray: source.clone(),
         rendered_source_gray: source.clone(),
+        spread_source: &source,
         canonical_routing_sample: &source,
         options: &options,
         spread_plan: None,
@@ -693,6 +694,7 @@ fn mixed_stage_preserves_picture_partition_and_builds_layers() {
         rendered_source_ownership: None,
         rendered_gray: source.clone(),
         rendered_source_gray: source.clone(),
+        spread_source: &source,
         rendered_color: &None,
         rendered_picture_mask: &Some(picture),
         rendered_chroma_picture_mask: &None,
@@ -765,6 +767,7 @@ fn mixed_stage_accepts_absent_picture_mask_as_picture_free_output() {
         rendered_source_ownership: None,
         rendered_gray: source.clone(),
         rendered_source_gray: source.clone(),
+        spread_source: &source,
         rendered_color: &None,
         rendered_picture_mask: &None,
         rendered_chroma_picture_mask: &None,
@@ -1038,6 +1041,7 @@ fn fail_closed_blank_in_auto_mode_emits_bilevel_white_bw() {
     let calibration = PageCalibration::estimate(&white, options.dpi, CalibrationConfig::default());
     let mut timings = PageStageTimings::default();
     let out = process_output_mode(OutputModeProcessingInput {
+        spread_source: &white,
         rendered_gray: white.clone(),
         rendered_source_gray: Some(white.clone()),
         rendered_color: None,
@@ -1458,5 +1462,97 @@ fn grayscale_cleanup_keeps_faint_pencil_note_and_manual_protection() {
         (120..180).all(|x| rendered2.get(x, 624) <= 235),
         "manual-protected faint mark was whitened (center={})",
         rendered2.get(150, 624)
+    );
+}
+
+#[test]
+fn small_character_beside_binding_without_facing_continuation_survives() {
+    let mut spread = GrayImage::new(1_600, 1_000, 245);
+    // Left leaf body text well away from the fold (pure paper near x=800).
+    for row in 0..12 {
+        let top = 120 + row * 60;
+        for glyph in 0..24 {
+            let left = 120 + glyph * 22;
+            for y in top..top + 16 {
+                for x in left..left + 10 {
+                    spread.set(x, y, 25);
+                }
+            }
+        }
+    }
+    // Right leaf body text well away from the fold.
+    for row in 0..12 {
+        let top = 120 + row * 60;
+        for glyph in 0..24 {
+            let left = 920 + glyph * 22;
+            for y in top..top + 16 {
+                for x in left..left + 10 {
+                    spread.set(x, y, 25);
+                }
+            }
+        }
+    }
+    // Small genuine character (e.g. a narrow digit or footnote marker, 5x12 px
+    // at 300 DPI -> 10x24 px = 240 px^2 at 2x bilevel enlargement, well inside
+    // the fold-fragment size envelope) right beside the binding on the right
+    // leaf (x=801..806, y=400..412), with pure white paper immediately across
+    // the cut on the left leaf.
+    for y in 400..412 {
+        for x in 801..806 {
+            spread.set(x, y, 25);
+        }
+    }
+    // Control: clipped foreign-page glyph crossing from the left leaf across x=800 onto x=800..804.
+    for y in 600..612 {
+        for x in 788..804 {
+            spread.set(x, y, 25);
+        }
+    }
+    let options = CleanupOptions {
+        dpi: 300.0,
+        source_dpi: Some(300.0),
+        output_mode: OutputMode::Bw,
+        layout: crate::LayoutMode::TwoPage,
+        manual_split_x: Some(crate::NormalizedSplit {
+            x: 0.5,
+            rotation: OrthogonalRotation::None,
+        }),
+        crop_content: false,
+        match_page_size: false,
+        normalize_illumination: false,
+        manual_skew_degrees: Some(0.0),
+        despeckle: false,
+        ..CleanupOptions::default()
+    };
+    let result = clean_page(&spread, &options, 0).unwrap();
+    assert_eq!(result.outputs.len(), 2);
+    let right = result.outputs[1].image.to_gray();
+    let sx = right.width() as f64 / 800.0;
+    let sy = right.height() as f64 / 1_000.0;
+    let gx0 = (1.0 * sx).floor() as usize;
+    let gx1 = (6.0 * sx).ceil() as usize;
+    let gy0 = (400.0 * sy).floor() as usize;
+    let gy1 = (412.0 * sy).ceil() as usize;
+    let genuine_ink = (gy0..gy1)
+        .flat_map(|y| (gx0..gx1).map(move |x| (x, y)))
+        .filter(|&(x, y)| right.get(x, y) < 128)
+        .count();
+    let min_expected = (35.0 * sx * sy).round() as usize;
+    assert!(
+        genuine_ink >= min_expected,
+        "genuine small character beside binding was erased (kept {genuine_ink} pixels, expected >= {min_expected} on {}x{})",
+        right.width(),
+        right.height(),
+    );
+    let fx1 = (5.0 * sx).ceil() as usize;
+    let fy0 = (600.0 * sy).floor() as usize;
+    let fy1 = (612.0 * sy).ceil() as usize;
+    let foreign_stub = (fy0..fy1)
+        .flat_map(|y| (0..fx1).map(move |x| (x, y)))
+        .filter(|&(x, y)| right.get(x, y) < 128)
+        .count();
+    assert_eq!(
+        foreign_stub, 0,
+        "clipped foreign-page fragment crossing the cut should still be removed"
     );
 }
