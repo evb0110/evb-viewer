@@ -1553,6 +1553,28 @@ mod link_tests {
             let top = viewer.scroll.top;
             go(viewer, 2, json!([50, null, null]), cx);
             assert_eq!(viewer.scroll.top, top);
+
+            // Start above the short leaf in a middle spread so neither end of
+            // the document constrains the inherited vertical offset.
+            viewer.zoom = Zoom::Manual(1.);
+            for (rotation, coords) in [(0, json!([50, null, null])), (90, json!([null, 50, null]))]
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages[3].rotation = rotation;
+                let spread = [doc.pages[2], doc.pages[3]];
+                doc.pages.truncate(4);
+                doc.pages.extend(spread);
+                doc.pages_generation += 1;
+                viewer.jump(4);
+                viewer.scroll_by(0., -35.);
+                let offset =
+                    viewer.scroll.top - viewer.geometry.as_ref().unwrap().page_rects[3].top;
+                assert!(offset < -30.);
+                go(viewer, 6, coords, cx);
+                assert_eq!(viewer.page, 6);
+                let top = viewer.geometry.as_ref().unwrap().page_rects[5].top;
+                assert!((viewer.scroll.top - top - offset).abs() < 0.01);
+            }
         });
     }
 
