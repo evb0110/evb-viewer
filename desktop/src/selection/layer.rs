@@ -87,12 +87,30 @@ pub(crate) enum PageData {
 }
 
 impl PageData {
-    pub fn decode(mut data: Value) -> Option<Self> {
+    #[cfg(test)]
+    pub fn decode(data: Value) -> Option<Self> {
+        Self::decode_for_page(data, None)
+    }
+
+    /// Decodes a view-session reply and, when `view` is given for a page-text
+    /// reply, builds the search projection (PDF) or places DjVu zones in the
+    /// worker before the inventory reaches the window thread.
+    pub fn decode_for_page(mut data: Value, view: Option<([f64; 4], u16)>) -> Option<Self> {
         if data.get("op").and_then(Value::as_str) == Some("page-text") {
-            return Inventory::from_data(data).ok().map(Self::Text);
+            return Inventory::from_data(data).ok().map(|mut text| {
+                if let Some((box_, turn)) = view {
+                    text.place_zones(box_, turn);
+                }
+                Self::Text(text)
+            });
         }
         match data.get("kind")?.as_str()? {
-            "text" => Inventory::from_data(data).ok().map(Self::Text),
+            "text" => Inventory::from_data(data).ok().map(|mut text| {
+                if let Some((box_, _)) = view {
+                    text.index_search(box_);
+                }
+                Self::Text(text)
+            }),
             "annotations" => serde_json::from_value(data).ok().map(Self::Annotations),
             "structure" => Some(Self::Structure(
                 serde_json::from_value(data.get("tree")?.clone()).ok(),
@@ -456,9 +474,9 @@ impl Layer {
         self.pending.is_some()
     }
 
-    /// Whether the read in flight was sent with `generation`.
-    pub fn awaits(&self, generation: u64) -> bool {
-        self.pending.is_some_and(|(sent, _, _)| sent == generation)
+    /// Whether the read in flight was sent with `request`.
+    pub fn awaits(&self, request: u64) -> bool {
+        self.pending.is_some_and(|(sent, _, _)| sent == request)
     }
 
     fn next_read(&self, page: &Page) -> Option<(Read, u8)> {
@@ -507,7 +525,7 @@ impl Layer {
             })
     }
 
-    pub fn request(&mut self, generation: u64, preferred: usize) -> Option<Value> {
+    pub fn request(&mut self, request: u64, preferred: usize) -> Option<Value> {
         if self.reading() {
             return None;
         }
@@ -531,8 +549,22 @@ impl Layer {
             }),
             Read::Resolve(link) => self.pages[&number].links[link].target.query()?,
         };
-        self.pending = Some((generation, number, read));
+        self.pending = Some((request, number, read));
         Some(query)
+    }
+
+    /// The view box and DjVu turn for the in-flight `Read::Text` request, so
+    /// the worker builds the search projection or places zones before delivery.
+    pub fn pending_text_box(&self, pages: &[crate::layout::PageBox]) -> Option<([f64; 4], u16)> {
+        let (_, number, Read::Text) = self.pending? else {
+            return None;
+        };
+        let view = self
+            .pages
+            .get(&number)
+            .map(|page| page.placement.view)
+            .or_else(|| pages.get(number.checked_sub(1)?).map(|page| page.view_box))?;
+        Some((view, turn_of(&self.djvu_turns, number)))
     }
 
     /// Reads a DjVu page's text anew and answers, as its view session would.
@@ -596,12 +628,14 @@ impl Layer {
     /// The session has already checked the process epoch. The view can have
     /// scrolled during this read: a page that still waits for it keeps the
     /// answer, as asking again would hold back the tiles that scrolled in.
+    /// Compares the pending request identity before consuming `self.pending` so
+    /// a late reply from an earlier read never clears a newer reservation.
     /// Returns the page whose text arrived.
-    pub fn receive(&mut self, generation: u64, data: Option<PageData>) -> Option<usize> {
-        let (sent, number, read) = self.pending.take()?;
-        if sent != generation {
+    pub fn receive(&mut self, request: u64, data: Option<PageData>) -> Option<usize> {
+        if !self.awaits(request) {
             return None;
         }
+        let (_, number, read) = self.pending.take()?;
         if matches!(read, Read::Text) && self.missing().any(|missing| missing == number) {
             match data {
                 Some(PageData::Text(text)) => {

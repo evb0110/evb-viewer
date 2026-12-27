@@ -2730,3 +2730,80 @@ fn a_match_inside_a_glyph_of_several_letters_marks_the_whole_glyph() {
     assert_eq!(marked("ice"), [51., 87.]);
     assert_eq!(marked("ce"), [67., 87.]);
 }
+
+#[test]
+fn decode_for_page_builds_search_projection_and_djvu_zones_before_receive() {
+    let view = [0., 0., 400., 300.];
+    let pdf_data = json!({"kind": "text", "content": {"items": [{
+        "str": "office", "dir": "ltr", "transform": [20., 0., 0., 20., 40., 200.],
+        "width": 47.12, "height": 20., "fontName": "f", "hasEOL": false}],
+        "styles": {"f": {"fontFamily": "sans-serif", "ascent": 0.718, "descent": -0.207,
+            "vertical": false, "charWidths": {"o": 556, "c": 500, "e": 500}}}}, "lang": null});
+
+    let decoded = layer::PageData::decode_for_page(pdf_data.clone(), Some((view, 0)));
+    let Some(layer::PageData::Text(inv)) = decoded else {
+        panic!("expected decoded PDF text");
+    };
+    assert!(
+        inv.search_indexed(),
+        "search projection must be built in the worker before Layer::receive"
+    );
+
+    // Layer::pending_text_box returns the page's view box for visible and offscreen pages,
+    // and Layer::receive still enforces the request generation check.
+    let pages = vec![
+        crate::layout::PageBox {
+            view_box: view,
+            rotation: 0,
+            user_unit: 1.0,
+        },
+        crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.0,
+        },
+    ];
+    let mut text = layer::Layer::default();
+    text.place(std::iter::once(layer::Placement {
+        number: 1,
+        matrix: [1., 0., 0., -1., 0., 300.],
+        bounds: gpui::Bounds::default(),
+        view,
+    }));
+    assert!(text.request(10, 1).is_some());
+    assert_eq!(text.pending_text_box(&pages), Some((view, 0)));
+    // Out-of-order stale generation is rejected.
+    assert_eq!(
+        text.receive(
+            9,
+            layer::PageData::decode_for_page(pdf_data.clone(), Some((view, 0)))
+        ),
+        None
+    );
+    assert_eq!(text.status(1), layer::TextStatus::Pending);
+    // Matching generation lands cleanly with the prebuilt search projection intact.
+    assert!(text.request(11, 1).is_some());
+    assert_eq!(text.receive(11, Some(layer::PageData::Text(inv))), Some(1));
+    assert!(text.resident(1).unwrap().search_indexed());
+
+    // DjVu zones are also placed in the worker when decode_for_page receives the view box + turn.
+    let djvu_data = json!({
+        "op": "page-text",
+        "value": {
+            "pageNumber": 1,
+            "width": 300,
+            "height": 400,
+            "text": "hello",
+            "zones": [{"text": "hello", "rect": [10, 20, 100, 50], "start": 0, "end": 5}]
+        }
+    });
+    let Some(layer::PageData::Text(djvu_inv)) =
+        layer::PageData::decode_for_page(djvu_data, Some(([0., 0., 400., 300.], 90)))
+    else {
+        panic!("expected decoded DjVu text");
+    };
+    assert!(
+        djvu_inv.zones_placed(),
+        "DjVu zones must be placed in the worker before Layer::receive"
+    );
+}

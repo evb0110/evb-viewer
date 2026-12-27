@@ -827,8 +827,12 @@ pub struct Viewer {
     /// Window origin of the page area, logical.
     origin: (f32, f32),
     /// Monotonic tile request counter (high bit set so tile IDs never collide
-    /// with plan `generation` used by `document.text` and DjVu zone reads).
+    /// with `text_request_id` used by `document.text` and DjVu zone reads).
     tile_request_id: u64,
+    /// Monotonic text/zone request counter (high bit always clear so IDs never
+    /// collide with `tile_request_id` and retries at the same scale/generation
+    /// never reuse an earlier page's request identity).
+    text_request_id: u64,
     generation: u64,
     planned: Vec<TileKey>,
     wheel: wheel::Stream,
@@ -1050,6 +1054,7 @@ impl Viewer {
             scale_factor: window.scale_factor(),
             origin: (0.0, TOOLBAR),
             tile_request_id: 1u64 << 63,
+            text_request_id: 0,
             generation: 0,
             planned: Vec::new(),
             wheel: wheel::Stream::default(),
@@ -1615,30 +1620,20 @@ impl Viewer {
         replies: std::sync::mpsc::Receiver<reader::Message>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        let (sender, mut receiver) = channel::unbounded();
+        let (sender, receiver) = channel::unbounded::<reader::Message>();
         let spawned = thread::Builder::new()
             .name("evb-view-pump".into())
             .spawn(move || {
-                for reader::Message {
-                    mut reply,
-                    rejected,
-                } in replies
-                {
+                for mut message in replies {
                     // GPUI images are BGRA; the engine sends straight RGBA.
-                    match &mut reply {
+                    match &mut message.reply {
                         Ok(Reply::Tile(tile) | Reply::PartialTile(tile)) => {
                             rgba_to_bgra(&mut tile.pixels)
                         }
                         Ok(Reply::DjvuTile(tile)) => rgba_to_bgra(&mut tile.pixels),
                         _ => {}
                     }
-                    // Build the inventory off the UI thread after the worker
-                    // admitted the envelope and checked its generation.
-                    let text = match &mut reply {
-                        Ok(Reply::Data { data, .. }) => data.take().and_then(PageData::decode),
-                        _ => None,
-                    };
-                    if sender.unbounded_send((rejected, reply, text)).is_err() {
+                    if sender.unbounded_send(message).is_err() {
                         break;
                     }
                 }
@@ -1646,15 +1641,91 @@ impl Viewer {
         if spawned.is_err() {
             return Task::ready(());
         }
+        self.pump_messages(id, receiver, cx)
+    }
+
+    fn pump_messages(
+        &self,
+        id: u64,
+        receiver: channel::UnboundedReceiver<reader::Message>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        self.pump_messages_with(
+            id,
+            receiver,
+            |data, text_box, bg| {
+                bg.spawn(async move {
+                    data.and_then(|value| PageData::decode_for_page(value, text_box))
+                })
+            },
+            cx,
+        )
+    }
+
+    fn pump_messages_with<F>(
+        &self,
+        id: u64,
+        mut receiver: channel::UnboundedReceiver<reader::Message>,
+        mut decode_text: F,
+        cx: &mut Context<Self>,
+    ) -> Task<()>
+    where
+        F: FnMut(
+                Option<Value>,
+                Option<([f64; 4], u16)>,
+                &gpui::BackgroundExecutor,
+            ) -> Task<Option<PageData>>
+            + 'static,
+    {
         cx.spawn(async move |this, cx| {
-            while let Some((rejected, reply, text)) = receiver.next().await {
-                if this
-                    .update(cx, |viewer, cx| viewer.reply(id, rejected, reply, text, cx))
-                    .is_err()
-                {
-                    break;
+            let mut text_task: Option<Task<()>> = None;
+            while let Some(reader::Message {
+                reply,
+                rejected,
+                text_box,
+            }) = receiver.next().await
+            {
+                match reply {
+                    Ok(Reply::Data {
+                        generation,
+                        data,
+                        payload,
+                    }) => {
+                        if this.upgrade().is_none() {
+                            break;
+                        }
+                        // Build the inventory and its search projection / DjVu zone placement on a
+                        // background worker so tile replies arriving behind it never wait.
+                        let decode = decode_text(data, text_box, cx.background_executor());
+                        let this = this.clone();
+                        text_task = Some(cx.spawn(async move |cx| {
+                            let text = decode.await;
+                            let _ = this.update(cx, |viewer, cx| {
+                                viewer.reply(
+                                    id,
+                                    rejected,
+                                    Ok(Reply::Data {
+                                        generation,
+                                        data: None,
+                                        payload,
+                                    }),
+                                    text,
+                                    cx,
+                                );
+                            });
+                        }));
+                    }
+                    reply => {
+                        if this
+                            .update(cx, |viewer, cx| viewer.reply(id, rejected, reply, None, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                 }
             }
+            drop(text_task);
         })
     }
 
@@ -4070,15 +4141,23 @@ impl Viewer {
         // so selection/links/search hits never wait behind background decodes in
         // the single FIFO evb-engine pipe.
         let mut started_text = false;
+        let next_text_id = {
+            let id = self.text_request_id.wrapping_add(1) & !(1u64 << 63);
+            if id == 0 { 1 } else { id }
+        };
         if failed.is_none()
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
             && self.zoom_settles.is_none()
-            && let Some(query) = document.text.request(generation, self.page)
+            && let Some(query) = document.text.request(next_text_id, self.page)
         {
+            self.text_request_id = next_text_id;
+            let text_box = document.text.pending_text_box(&document.pages);
             let sent = match &document.source {
-                Source::Pdf(_) => document.session.read_viewer_data(generation, query),
-                Source::Djvu(_) => document.session.read_djvu(generation, query),
+                Source::Pdf(_) => document
+                    .session
+                    .read_viewer_data(next_text_id, query, text_box),
+                Source::Djvu(_) => document.session.read_djvu(next_text_id, query, text_box),
             };
             if let Err(error) = sent {
                 failed = Some(error.to_string());
@@ -10452,5 +10531,387 @@ mod tests {
         assert!(std::hint::black_box(recent::LIMIT) >= 50);
         assert!(std::hint::black_box(navigation::MAX_ENTRIES) >= 200);
         assert_eq!(80.0_f64.clamp(0.0, MARGIN_MAX_MM), 80.0);
+    }
+
+    #[gpui::test]
+    fn pump_delivers_tile_without_waiting_for_text_decode_and_checks_document_id_and_closed_tab(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, vcx) = tab::tests::editable_tab("pump-text-worker", cx);
+        let view_box = [0., 0., 612., 792.];
+        let text_payload = json!({
+            "kind": "text",
+            "content": {
+                "items": [{
+                    "str": "hello",
+                    "dir": "ltr",
+                    "transform": [12., 0., 0., 12., 40., 700.],
+                    "width": 30.,
+                    "height": 12.,
+                    "fontName": "f",
+                    "hasEOL": false
+                }],
+                "styles": {
+                    "f": {"ascent": 0.8, "descent": -0.2, "charWidths": {"h": 500, "e": 500, "l": 300, "o": 500}}
+                }
+            }
+        });
+
+        // 1. Tile reply arriving right behind Reply::Data is delivered without waiting for text
+        //    decoding, and Reply::Data lands with its search projection already built in the worker.
+        let (tx, rx) = channel::unbounded();
+        let tile_key = TileKey {
+            document: 1,
+            revision: Arc::from("rev-1"),
+            appearance: 0,
+            page: 1,
+            scale: 1.0_f64.to_bits(),
+            rotation: 0,
+            raster: (2, 2),
+            rect: [0, 0, 2, 2],
+        };
+        vcx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.text
+                    .place(std::iter::once(crate::selection::layer::Placement {
+                        number: 1,
+                        matrix: [1., 0., 0., -1., 0., 792.],
+                        bounds: Bounds::default(),
+                        view: view_box,
+                    }));
+                assert!(doc.text.request(55, 1).is_some());
+                assert_eq!(doc.text.pending_text_box(&doc.pages), Some((view_box, 0)));
+                doc.tiles.plan(vec![tile_key.clone()], &mut viewer.ledger);
+                assert_eq!(
+                    doc.tiles.next_visible_request(77, &viewer.ledger),
+                    Some(tile_key.clone())
+                );
+                let pump = viewer.pump_messages(1, rx, cx);
+                viewer.document.as_mut().unwrap()._pump = pump;
+            });
+        });
+
+        tx.unbounded_send(reader::Message {
+            reply: Ok(Reply::Data {
+                generation: 55,
+                data: Some(text_payload.clone()),
+                payload: Vec::new(),
+            }),
+            rejected: None,
+            text_box: Some((view_box, 0)),
+        })
+        .unwrap();
+        tx.unbounded_send(reader::Message {
+            reply: Ok(Reply::Tile(crate::engine::Tile {
+                generation: 77,
+                width: 2,
+                height: 2,
+                reused: false,
+                pixels: vec![255; 16],
+            })),
+            rejected: None,
+            text_box: None,
+        })
+        .unwrap();
+
+        vcx.run_until_parked();
+        vcx.read(|cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            assert_eq!(
+                doc.tiles.counts.delivered, 1,
+                "tile reply must be delivered without waiting for text decode"
+            );
+            assert!(
+                doc.text
+                    .resident(1)
+                    .is_some_and(crate::selection::Inventory::search_indexed),
+                "page text must arrive with its search projection built in the worker"
+            );
+        });
+
+        // 2. Order of answers: an out-of-order stale generation is ignored while the matching
+        //    generation lands cleanly.
+        vcx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.text = Layer::default();
+                doc.text
+                    .place(std::iter::once(crate::selection::layer::Placement {
+                        number: 1,
+                        matrix: [1., 0., 0., -1., 0., 792.],
+                        bounds: Bounds::default(),
+                        view: view_box,
+                    }));
+                assert!(doc.text.request(66, 1).is_some());
+            });
+        });
+        tx.unbounded_send(reader::Message {
+            reply: Ok(Reply::Data {
+                generation: 65,
+                data: Some(text_payload.clone()),
+                payload: Vec::new(),
+            }),
+            rejected: None,
+            text_box: Some((view_box, 0)),
+        })
+        .unwrap();
+        vcx.run_until_parked();
+        vcx.read(|cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            assert_eq!(
+                doc.text.status(1),
+                crate::selection::layer::TextStatus::Pending,
+                "stale generation Reply::Data must be ignored"
+            );
+            assert!(
+                doc.text.awaits(66),
+                "stale Reply::Data must not consume the newer pending reservation"
+            );
+        });
+        tx.unbounded_send(reader::Message {
+            reply: Ok(Reply::Data {
+                generation: 66,
+                data: Some(text_payload.clone()),
+                payload: Vec::new(),
+            }),
+            rejected: None,
+            text_box: Some((view_box, 0)),
+        })
+        .unwrap();
+        vcx.run_until_parked();
+        vcx.read(|cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            assert!(
+                doc.text
+                    .resident(1)
+                    .is_some_and(crate::selection::Inventory::search_indexed),
+                "matching generation Reply::Data must land after stale generation is ignored"
+            );
+        });
+
+        // 3. Changed document in between: a Reply::Data for document id 1 is ignored after
+        //    document.id moves to 2.
+        vcx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.id = 2;
+                doc.text = Layer::default();
+                doc.text
+                    .place(std::iter::once(crate::selection::layer::Placement {
+                        number: 1,
+                        matrix: [1., 0., 0., -1., 0., 792.],
+                        bounds: Bounds::default(),
+                        view: view_box,
+                    }));
+                assert!(doc.text.request(88, 1).is_some());
+            });
+        });
+        tx.unbounded_send(reader::Message {
+            reply: Ok(Reply::Data {
+                generation: 88,
+                data: Some(text_payload.clone()),
+                payload: Vec::new(),
+            }),
+            rejected: None,
+            text_box: Some((view_box, 0)),
+        })
+        .unwrap();
+        vcx.run_until_parked();
+        vcx.read(|cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            assert_eq!(
+                doc.text.status(1),
+                crate::selection::layer::TextStatus::Pending,
+                "stale Reply::Data for document id 1 must not land on document id 2"
+            );
+        });
+
+        // 4. Closed tab while Reply::Data is in flight drops cleanly without panic.
+        tx.unbounded_send(reader::Message {
+            reply: Ok(Reply::Data {
+                generation: 99,
+                data: Some(text_payload),
+                payload: Vec::new(),
+            }),
+            rejected: None,
+            text_box: Some((view_box, 0)),
+        })
+        .unwrap();
+        vcx.update(|window, _| window.remove_window());
+        drop(view);
+        drop(tx);
+        cx.run_until_parked();
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn late_text_with_held_decoder_and_fault_preserves_newer_request_and_uses_monotonic_ids(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, vcx) = tab::tests::editable_tab("pump-held-decoder-fault", cx);
+        let view_box = [0.0, 0.0, 612.0, 792.0];
+        let payload_for = |text: &str| {
+            json!({
+                "op": "page-text",
+                "value": {
+                    "items": [{
+                        "str": text,
+                        "transform": [12.0, 0.0, 0.0, 12.0, 72.0, 700.0],
+                        "width": 48.0,
+                        "height": 12.0,
+                        "dir": "ltr",
+                        "hasEOL": true
+                    }]
+                }
+            })
+        };
+
+        let (tx, rx) = channel::unbounded();
+        let (wake_tx, _wake_rx) = std::sync::mpsc::sync_channel(8);
+        let (release_tx, release_rx) = futures::channel::oneshot::channel::<()>();
+        let mut held = Some(release_rx);
+        let req1 = vcx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                let opened = reader::Readers::default().unanswered_pdf_pages(
+                    dir.join("sample.pdf"),
+                    doc.pages.clone(),
+                    wake_tx,
+                );
+                let (client, _unused_rx) = opened.reader.subscribe();
+                doc.session = client;
+                doc.tiles.plan(Vec::new(), &mut viewer.ledger);
+                doc.text = Layer::default();
+                doc.text.place([
+                    crate::selection::layer::Placement {
+                        number: 1,
+                        matrix: [1., 0., 0., -1., 0., 792.],
+                        bounds: Bounds::default(),
+                        view: view_box,
+                    },
+                    crate::selection::layer::Placement {
+                        number: 2,
+                        matrix: [1., 0., 0., -1., 0., 792.],
+                        bounds: Bounds::default(),
+                        view: view_box,
+                    },
+                ]);
+                // Keep paint-plan `viewer.generation` fixed while issuing requests via
+                // `send_requests` / monotonic `text_request_id`.
+                viewer.generation = 7;
+                viewer.send_requests(cx);
+                let first_id = viewer.text_request_id;
+                assert!(first_id > 0 && first_id < (1u64 << 63));
+                assert!(viewer.document.as_ref().unwrap().text.awaits(first_id));
+
+                let pump = viewer.pump_messages_with(
+                    1,
+                    rx,
+                    move |data, text_box, bg| {
+                        let gate = held.take();
+                        bg.spawn(async move {
+                            if let Some(gate) = gate {
+                                let _ = gate.await;
+                            }
+                            data.and_then(|value| PageData::decode_for_page(value, text_box))
+                        })
+                    },
+                    cx,
+                );
+                viewer.document.as_mut().unwrap()._pump = pump;
+                first_id
+            })
+        });
+
+        // Deliver old Reply::Data for req1; its decoder blocks on `release_tx`.
+        tx.unbounded_send(reader::Message {
+            reply: Ok(Reply::Data {
+                generation: req1,
+                data: Some(payload_for("OLD_PAGE_ONE")),
+                payload: Vec::new(),
+            }),
+            rejected: None,
+            text_box: Some((view_box, 0)),
+        })
+        .unwrap();
+        vcx.run_until_parked();
+
+        // While req1's decoder is still held, fault/restart happens and (once retry cooldown
+        // clears) a replacement request for page 2 is issued at the SAME paint-plan generation (7).
+        vcx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.fault("stream interrupted", cx);
+                assert_eq!(viewer.generation, 7);
+            })
+        });
+        vcx.executor().advance_clock(Duration::from_millis(300));
+        vcx.run_until_parked();
+        let req2 = vcx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page = 2;
+                viewer.send_requests(cx);
+                let second_id = viewer.text_request_id;
+                assert!(
+                    second_id > req1,
+                    "replacement text request must get a strictly higher request ID even at the same paint generation"
+                );
+                let doc = viewer.document.as_ref().unwrap();
+                assert!(doc.text.awaits(second_id));
+                second_id
+            })
+        });
+
+        // Release the held decoder for req1. Its late reply must be rejected WITHOUT clearing
+        // req2's pending reservation or writing OLD_PAGE_ONE into page 2.
+        release_tx.send(()).unwrap();
+        vcx.run_until_parked();
+        vcx.read(|cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            assert!(
+                doc.text.awaits(req2),
+                "late req1 reply must leave req2's pending reservation intact"
+            );
+            assert!(
+                doc.text.resident(2).is_none(),
+                "page 2 must not receive stale req1 text"
+            );
+        });
+
+        // Now deliver req2's reply and confirm page 2 lands with its own text and search index.
+        tx.unbounded_send(reader::Message {
+            reply: Ok(Reply::Data {
+                generation: req2,
+                data: Some(payload_for("NEW_PAGE_TWO")),
+                payload: Vec::new(),
+            }),
+            rejected: None,
+            text_box: Some((view_box, 0)),
+        })
+        .unwrap();
+        vcx.run_until_parked();
+        vcx.read(|cx| {
+            let doc = view.read(cx).document.as_ref().unwrap();
+            let page2 = doc
+                .text
+                .resident(2)
+                .expect("req2 must land after stale req1 was rejected");
+            assert!(page2.search_indexed());
+            assert_eq!(
+                page2.words_under(
+                    doc.pages[1],
+                    &[crate::pilot_edit::geometry::Rect {
+                        left: 0.0,
+                        top: 0.0,
+                        width: 1.0,
+                        height: 1.0,
+                    }]
+                ),
+                "NEW_PAGE_TWO"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

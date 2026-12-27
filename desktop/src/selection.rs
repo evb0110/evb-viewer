@@ -367,6 +367,18 @@ impl Inventory {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn search_indexed(&self) -> bool {
+        self.content.is_none() && self.search.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn zones_placed(&self) -> bool {
+        self.zones
+            .as_ref()
+            .is_some_and(|zones| zones.unplaced.is_none())
+    }
+
     fn utf16_at_byte(&self, byte: usize) -> Option<usize> {
         self.stops
             .binary_search_by_key(&byte, |s| s.byte)
