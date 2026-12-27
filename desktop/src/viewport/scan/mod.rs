@@ -1172,6 +1172,11 @@ impl Viewer {
         self.scan_consume_auto_switch();
         self.scan_commit_active_numbers(cx);
         let page = page.clamp(1, self.scan_page_count());
+        if self.scan.rail.needs_review_only
+            && self.scan_flagged_pages(cx).binary_search(&page).is_err()
+        {
+            self.scan_filter_pages(false, cx);
+        }
         self.scan.selected.clear();
         self.scan.selected.insert(page);
         self.scan.anchor = Some(page);
