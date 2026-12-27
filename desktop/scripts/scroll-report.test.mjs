@@ -30,7 +30,10 @@ function log(phase, { stall = () => 0, work = 0.002, change = () => ({}) } = {})
                 waited: stall(i),
                 scroll: [0, sent * 6],
                 placing: work / 4,
+                layout_plan: work / 8,
                 missing: 0,
+                ready_rows: 2,
+                painted_rows: 2,
                 uploads: 0,
                 ...rest,
             },
@@ -72,7 +75,7 @@ test('a late picture names the part of its frame that grew', () => {
         20: { layout: 0.02 },
         40: { drawing: 0.02, uploads: 4 },
         60: { screen: 0.02 },
-        80: { missing: 3 },
+        80: { missing: 3, ready_rows: 2, painted_rows: 1 },
     };
     const result = report(parse(log(() => 0.5, { change: (i) => slow[i] ?? {} })));
     const found = Object.fromEntries(Object.entries(result.causes).map(([cause, late]) => [cause, late.frames]));
@@ -81,9 +84,13 @@ test('a late picture names the part of its frame that grew', () => {
     assert.ok(Math.abs(result.causes.layout.longest - 0.02) < 1e-6);
     // A tile that is not there costs no time: it is counted for itself.
     assert.deepEqual(result.missing, { frames: 1, most: 3 });
+    assert.equal(result.rows.suppressed, 1);
+    assert.equal(result.rows.suppressedFrames, 1);
+    assert.ok(result.layoutPlan && result.layoutPlan.p50 > 0);
     const said = text(result);
     assert.match(said, /late by drawing: 1, at most 20\.0 ms over the usual; 1 with new page pictures/u);
     assert.match(said, /frames with a missing tile: 1 of \d+, at most 3 tiles/u);
+    assert.match(said, /exact rows ready: \d+, painted: \d+, suppressed: 1 \(across 1 frames\)/u);
 });
 
 test('a stall in the drawable is a wait and not work', () => {

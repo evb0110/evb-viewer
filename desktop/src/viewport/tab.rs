@@ -336,10 +336,12 @@ pub(crate) fn opening_state(
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceContext {
     pub tabs: usize,
     pub can_split: bool,
+    pub is_split: bool,
+    pub split_menu_open: bool,
     pub moving: bool,
     pub can_maximize_pane: bool,
     pub pane_maximized: bool,
@@ -363,6 +365,10 @@ pub enum TabEvent {
     },
     FileOpened(PathBuf),
     Workspace(Action),
+    /// Toggle the workspace split-view menu anchored to the shared toolbar button.
+    ToggleSplitMenu,
+    /// Open the workspace split-view menu (used when switching directly from another open menu).
+    OpenSplitMenu,
     /// The row chosen from a list the window showed here (`Viewer::show_choices`).
     Chosen(usize),
     /// The protected PDF at this path needs the window for its password question (M18).
@@ -1027,8 +1033,12 @@ impl Viewer {
         self.tab.opened_ok
     }
 
-    pub fn set_context(&mut self, context: WorkspaceContext) {
+    pub fn set_context(&mut self, context: WorkspaceContext) -> bool {
+        if self.tab.context == context {
+            return false;
+        }
         self.tab.context = context;
+        true
     }
 
     /// The name the window shows. An open over Start has not happened for the
@@ -1357,9 +1367,17 @@ impl Viewer {
     }
 
     /// A second view of this document for a split (`linkDocumentView`).
+    /// The new side starts without a side panel and with the whole page width
+    /// in view, leaving the original side unchanged.
     pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
         let mut seed = self.document_seed(false, cx)?;
         seed.note = None;
+        if let Some(view) = seed.view.as_mut() {
+            view.zoom = Zoom::FitWidth;
+            if let Some(sidebar) = view.sidebar.as_mut() {
+                sidebar.0 = false;
+            }
+        }
         Some(seed)
     }
 
@@ -2037,6 +2055,7 @@ impl Viewer {
     pub fn release(&mut self, cx: &mut Context<Self>) {
         self.remember(cx);
         self.close(cx);
+        self.retire_tab_images(cx);
     }
 
     /// Release after confirming every discard in the close request. A
@@ -2053,6 +2072,7 @@ impl Viewer {
             self.discard_open_note(cx);
         }
         self.close_document(discard, cx);
+        self.retire_tab_images(cx);
     }
 
     /// Drops an open note composition whose discard the user already confirmed.
@@ -2489,7 +2509,12 @@ impl Viewer {
         }
     }
 
-    fn number_pages_footer(&self, open: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn number_pages_footer(
+        &self,
+        open: bool,
+        column: crate::ui::panel::Column,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let doc = self.document.as_ref()?;
         if !matches!(doc.source, super::Source::Pdf(_)) || doc.pages.is_empty() {
             return None;
@@ -2526,7 +2551,8 @@ impl Viewer {
             .unwrap_or_default();
 
         Some(
-            div()
+            column
+                .element()
                 .id("sidebar-number-pages")
                 .debug_selector(|| "sidebar-number-pages".into())
                 .flex()
@@ -2535,7 +2561,6 @@ impl Viewer {
                 .border_t_1()
                 .border_color(theme.border)
                 .bg(theme.chrome)
-                .px_2()
                 .py_1p5()
                 .gap_1p5()
                 .child(
@@ -2767,6 +2792,7 @@ impl Viewer {
         } else {
             live_px.unwrap_or_else(|| docked_sidebar_width(persisted_width, pane_width, scale))
         };
+        let column = ui::panel::Column::new(effective_width, scale);
         let compact_tabs = effective_width < 460.0;
         let text = sidebar.text.clone();
         let search_label = strings.text("sidebar.search").to_owned();
@@ -2780,8 +2806,8 @@ impl Viewer {
         let pages = (panel == Panel::Pages).then(|| {
             self.sync_sidebar_numbering(window, cx);
             (
-                self.rail_element(cx),
-                self.number_pages_footer(numbering_open, cx),
+                self.rail_element(column, cx),
+                self.number_pages_footer(numbering_open, column, cx),
             )
         });
         let search = (panel == Panel::Search).then(|| {
@@ -2794,7 +2820,7 @@ impl Viewer {
             (
                 query,
                 self.search_step_buttons(cx),
-                self.results_element(ring, window, cx),
+                self.results_element(ring, column, window, cx),
             )
         });
         let notes = (panel == Panel::Annotations).then(|| {
@@ -2803,7 +2829,7 @@ impl Viewer {
         });
         let outline = (panel == Panel::Bookmarks).then(|| {
             self.rail.hide();
-            self.bookmarks_element(cx)
+            self.bookmarks_element(column, cx)
         });
         if panel != Panel::Annotations {
             self.clear_note_bounds();
@@ -2883,9 +2909,10 @@ impl Viewer {
                         .min_h_0()
                         // The list runs the sidebar's width (`DocumentSearchPanel.vue`).
                         .child(
-                            div()
+                            column
+                                .element()
+                                .debug_selector(|| "search-query-column".into())
                                 .flex_none()
-                                .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                                 .py(px(tokens::SPACE_3XL * scale))
                                 .child(search_input),
                         )
@@ -2899,7 +2926,6 @@ impl Viewer {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .px_2()
                         .pb_2()
                         .child(notes),
                 )
@@ -2911,7 +2937,6 @@ impl Viewer {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .px_2()
                         .pb_2()
                         .child(outline),
                 )

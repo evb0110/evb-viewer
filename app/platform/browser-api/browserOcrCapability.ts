@@ -174,7 +174,10 @@ function nothingWrittenResult(
         omittedCount: number;
     },
 ): IOcrCompleteResult {
-    const warned = outcome.diagnostics.some((diagnostic) => diagnostic.severity === 'warning');
+    // The engine reports an empty page as information; it still explains why nothing was written.
+    const warned = outcome.diagnostics.some(
+        (diagnostic) => diagnostic.severity === 'warning' || diagnostic.code === 'OCR_NO_TEXT_RECOGNIZED',
+    );
     const omittedReport = outcome.omittedCount > 0 ? { omittedCount: outcome.omittedCount } : {};
     if (!outcome.targeted && outcome.errors.length === 0 && !warned) {
         return {

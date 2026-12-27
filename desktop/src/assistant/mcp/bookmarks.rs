@@ -80,7 +80,9 @@ fn page_index_input(
     let Some(index) = number(input, "pageIndex") else {
         return Ok(None);
     };
-    let index = index.trunc();
+    if index.fract() != 0.0 {
+        return Err(format!("{id} pageIndex must be a whole number."));
+    }
     if index < 0.0 || index >= require_pages(total, id)? as f64 {
         return Err(format!(
             "{id} pageIndex {} is outside the document.",
@@ -165,11 +167,15 @@ fn entry(input: &Map<String, Value>, outline: &Outline, id: &str) -> Result<Valu
 }
 
 /// `normalizeFlatBookmarkDepth`.
-fn flat_depth(input: &Map<String, Value>) -> usize {
-    if let Some(depth) = number(input, "depth") {
-        return depth.trunc().max(0.0) as usize;
+fn selected_depth(input: &Map<String, Value>) -> Result<Option<usize>, String> {
+    let depth = number(input, "depth").or_else(|| number(input, "level").map(|level| level - 1.0));
+    match depth {
+        None => Ok(None),
+        Some(n) if n.fract() == 0.0 && (0.0..usize::MAX as f64).contains(&n) => {
+            Ok(Some(n as usize))
+        }
+        _ => Err("Use a whole depth from 0 or a whole level from 1.".into()),
     }
-    number(input, "level").map_or(0, |level| (level.trunc() - 1.0).max(0.0) as usize)
 }
 
 /// `buildBookmarkTreeFromFlatEntries`.
@@ -183,7 +189,7 @@ fn from_flat(
     let mut stack: Vec<Path> = Vec::new();
     let mut issues = Vec::new();
     for (index, input) in entries.iter().enumerate() {
-        let depth = flat_depth(input);
+        let depth = selected_depth(input)?.unwrap_or(0);
         let bookmark = entry(input, outline, id)?;
         let parent = depth.checked_sub(1).and_then(|d| stack.get(d).cloned());
         match (depth, parent) {
@@ -633,6 +639,9 @@ fn check_revision(
 ) -> Result<(), String> {
     let current = revision(outline.items);
     match number(input, "revision") {
+        None if input.contains_key("revision") => Err(format!(
+            "{id} revision must be a number from bookmarks.read."
+        )),
         None if required => Err(format!(
             "{id} requires input.revision from bookmarks.read or the previous bookmark write (current revision {current})."
         )),
@@ -694,11 +703,7 @@ fn check_change(outline: &Outline, proposed: &[Value], id: &str) -> Result<(), S
 }
 
 fn path_input(input: &Map<String, Value>, key: &str) -> Option<Path> {
-    number_array(input, key).map(|path| {
-        path.into_iter()
-            .map(|i| i.trunc().max(0.0) as usize)
-            .collect()
-    })
+    path_value(input.get(key)?)
 }
 
 fn path_value(value: &Value) -> Option<Path> {
@@ -707,10 +712,20 @@ fn path_value(value: &Value) -> Option<Path> {
         .iter()
         .map(|v| {
             v.as_f64()
-                .filter(|n| n.is_finite())
-                .map(|n| n.trunc().max(0.0) as usize)
+                .filter(|n| n.fract() == 0.0 && (0.0..usize::MAX as f64).contains(n))
+                .map(|n| n as usize)
         })
         .collect()
+}
+
+fn insertion_index(index: Option<f64>, len: usize) -> Result<usize, String> {
+    match index {
+        None => Ok(len),
+        Some(n) if n.fract() == 0.0 && n >= 0.0 && n <= len as f64 => Ok(n as usize),
+        _ => Err(format!(
+            "Bookmark index must be a whole number from 0 to {len}."
+        )),
+    }
 }
 
 /// `getBookmarkLocationAtPath`: the list holding the entry, and its index there.
@@ -891,10 +906,7 @@ fn style_targets(
             path
         }));
     }
-    let depth = number(input, "depth")
-        .map(|d| d.trunc().max(0.0) as usize)
-        .or_else(|| number(input, "level").map(|l| (l.trunc() - 1.0).max(0.0) as usize));
-    if let Some(depth) = depth {
+    if let Some(depth) = selected_depth(input)? {
         let scope = path_input(input, "parentPath").unwrap_or_default();
         let scoped: Vec<Value> = if scope.is_empty() {
             items.clone()
@@ -949,9 +961,7 @@ pub fn write(outline: &Outline, id: &str, input: &Map<String, Value>) -> Result<
             let bookmark = entry(entry_input(input), outline, id)?;
             let list = list_at_mut(&mut items, &parent)
                 .ok_or_else(|| format!("{id} bookmark path was not found."))?;
-            let at = number(input, "index").map_or(list.len(), |i| {
-                (i.trunc().max(0.0) as usize).min(list.len())
-            });
+            let at = insertion_index(number(input, "index"), list.len())?;
             list.insert(at, bookmark);
             check_change(outline, &items, id)?;
             items
@@ -982,9 +992,7 @@ pub fn write(outline: &Outline, id: &str, input: &Map<String, Value>) -> Result<
                 let bookmark = std::mem::take(&mut planned[step].2);
                 let list = list_at_mut(&mut items, &parent)
                     .ok_or_else(|| format!("{id} bookmark path was not found."))?;
-                let at = index.map_or(list.len(), |i| {
-                    (i.trunc().max(0.0) as usize).min(list.len())
-                });
+                let at = insertion_index(index, list.len())?;
                 list.insert(at, bookmark);
                 for (later_parent, _, _) in &mut planned[step + 1..] {
                     if later_parent.len() > parent.len()
@@ -1336,6 +1344,19 @@ mod tests {
             .unwrap();
         assert!(error.starts_with("bookmarks.delete requires input.revision"));
         let input = object(json!({"paths": [[0, 0], [0], [1]], "revision": revision(&items)}));
+        for (id, bad) in [
+            (
+                "bookmarks.delete_batch",
+                json!({"paths":[[-1]],"revision":revision(&items)}),
+            ),
+            (
+                "bookmarks.set_style",
+                json!({"path":[0],"bold":true,"revision":"1"}),
+            ),
+            ("bookmarks.add", json!({"title":"New","page":1,"index":-1})),
+        ] {
+            assert!(write(&o, id, &object(bad)).is_err());
+        }
         let next = write(&o, "bookmarks.delete_batch", &input)
             .unwrap()
             .next
