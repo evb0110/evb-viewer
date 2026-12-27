@@ -289,6 +289,7 @@ fn next_flush_size(at_once: usize, elapsed: Duration) -> usize {
 }
 
 fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
+    let _reading = super::reach::reading(source);
     let mut from = File::open(source)?;
     let permissions = from.metadata()?.permissions();
     if clone(source, target).is_ok() {

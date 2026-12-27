@@ -87,6 +87,7 @@ pub fn content_of_file(file: &mut File, length: u64) -> io::Result<String> {
 
 /// The SHA-256 of exactly the first `length` bytes of `path`.
 pub fn sha256_of_path(path: &Path, length: u64) -> io::Result<String> {
+    let _reading = super::reach::reading(path);
     let mut hash = Sha256::new();
     read_first(&mut File::open(path)?, length, |bytes| hash.update(bytes))?;
     Ok(hex(&hash.finalize()))
@@ -127,6 +128,7 @@ fn fill(file: &mut File, into: &mut [u8]) -> io::Result<usize> {
 }
 
 pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
+    let _reading = super::reach::reading(path);
     content_of_file(&mut File::open(path)?, length)
 }
 
@@ -188,6 +190,7 @@ fn look<T>(
     path: &Path,
     read: &mut impl FnMut(&mut File, u64) -> io::Result<T>,
 ) -> io::Result<(Option<Look<T>>, bool)> {
+    let _reading = super::reach::reading(path);
     let mut file = File::open(path)?;
     let before = stat(&file)?;
     let at = Instant::now();
@@ -274,6 +277,7 @@ pub fn holds_after(first: Option<&Look<String>>, path: &Path, content: &str) -> 
 
 /// Whether the first `length` bytes of both files are the same; a file that ends sooner is an error.
 pub fn same_bytes(left: &Path, right: &Path, length: u64) -> io::Result<bool> {
+    let _reading = super::reach::reading(right);
     same_as_file(left, &mut File::open(right)?, length)
 }
 
@@ -284,6 +288,7 @@ pub fn same_as_file(left: &Path, right: &mut File, length: u64) -> io::Result<bo
 
 /// `same_bytes`, with the SHA-256 of those bytes; `None` when they differ.
 pub fn same_bytes_hash(left: &Path, right: &Path, length: u64) -> io::Result<Option<String>> {
+    let _reading = super::reach::reading(right);
     let mut hash = Sha256::new();
     let same = compare(left, &mut File::open(right)?, length, |bytes| {
         hash.update(bytes)
@@ -298,6 +303,7 @@ fn compare(
     length: u64,
     mut each: impl FnMut(&[u8]),
 ) -> io::Result<bool> {
+    let _reading = super::reach::reading(left);
     let mut left = File::open(left)?;
     let mut buffers = (vec![0; READ_BYTES], vec![0; READ_BYTES]);
     let mut rest = length;
@@ -615,6 +621,7 @@ pub fn came_since(path: &Path, closed: std::time::SystemTime) -> bool {
 /// The content of the file a reader approved by `approval`; `None` where it is another one by now, or changes
 /// while it is read. Reads the whole file.
 pub fn approved_content(path: &Path, approved: &str) -> io::Result<Option<String>> {
+    let _reading = super::reach::reading(path);
     let mut file = File::open(path)?;
     let found = approval_of_file(&file)?;
     if !proves_unchanged(&found, approved) {

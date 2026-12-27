@@ -25,7 +25,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
@@ -67,6 +67,8 @@ struct Work {
     is_wanted: AtomicBool,
     /// The change of a name that the drive makes now, and since when.
     step: Mutex<Option<(PathBuf, Instant)>>,
+    /// Files currently being read by this worker, watched by the pulse directly.
+    reading: Mutex<Vec<PathBuf>>,
 }
 
 impl Work {
@@ -74,11 +76,16 @@ impl Work {
         Arc::new(Self {
             is_wanted: AtomicBool::new(true),
             step: Mutex::new(None),
+            reading: Mutex::new(Vec::new()),
         })
     }
 
     fn step(&self) -> std::sync::MutexGuard<'_, Option<(PathBuf, Instant)>> {
         self.step.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn reading(&self) -> std::sync::MutexGuard<'_, Vec<PathBuf>> {
+        self.reading.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The file whose name the drive has been changing for longer than `limit`.
@@ -111,6 +118,26 @@ impl Drop for Step {
     fn drop(&mut self) {
         if let Some((work, outer)) = &mut self.0 {
             *work.step() = outer.take().map(|file| (file, Instant::now()));
+        }
+    }
+}
+
+/// Marks `file` as actively read on this worker so the pulse watches `file` itself.
+pub(crate) struct Reading(Option<Arc<Work>>);
+
+pub(crate) fn reading(file: &Path) -> Reading {
+    let guard = Reading(WANTED.with_borrow(Clone::clone).inspect(|work| {
+        work.reading().push(file.to_owned());
+    }));
+    #[cfg(test)]
+    drills::read(file);
+    guard
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        if let Some(work) = self.0.take() {
+            work.reading().pop();
         }
     }
 }
@@ -176,25 +203,33 @@ pub(crate) fn still_wanted() -> io::Result<()> {
     Ok(())
 }
 
-/// Those of `files` whose drive does not answer. A missing file and one that may not be read answer.
-pub(crate) fn silent(files: impl IntoIterator<Item = PathBuf>) -> BTreeSet<PathBuf> {
-    silent_with_reads(files, std::iter::empty())
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Probe {
+    Metadata,
+    ReadIfLinked,
+    Read,
 }
 
-/// Those of `files` (and `read_bytes`) whose drive does not answer. A missing file and one that may
-/// not be read answer. For files in `read_bytes`, also reads one small sample of bytes (skipping
-/// files marked online-only in the cloud) so a drive that opens files but never delivers bytes costs
-/// one wait across all recovery files on any mount path or drive alias.
-pub(crate) fn silent_with_reads(
-    files: impl IntoIterator<Item = PathBuf>,
-    read_bytes: impl IntoIterator<Item = PathBuf>,
+/// Those of `files` whose drive does not answer. A missing file and one that may not be read answer.
+pub(crate) fn silent(files: impl IntoIterator<Item = PathBuf>) -> BTreeSet<PathBuf> {
+    silent_with_probes(files.into_iter().map(|file| (file, Probe::Metadata)))
+}
+
+/// Probes each path in one parallel batch using its strongest requested `Probe` level.
+pub(crate) fn silent_with_probes(
+    files: impl IntoIterator<Item = (PathBuf, Probe)>,
 ) -> BTreeSet<PathBuf> {
-    let read_bytes: BTreeSet<_> = read_bytes.into_iter().collect();
-    let known = |file: &PathBuf| is_known_silent(file);
-    let (mut silent, ask): (BTreeSet<_>, BTreeSet<_>) = files
-        .into_iter()
-        .chain(read_bytes.iter().cloned())
-        .partition(known);
+    let mut modes = BTreeMap::<PathBuf, Probe>::new();
+    for (file, probe) in files {
+        modes
+            .entry(file)
+            .and_modify(|current| *current = (*current).max(probe))
+            .or_insert(probe);
+    }
+    let (mut silent, ask): (BTreeSet<_>, BTreeSet<_>) = modes
+        .keys()
+        .cloned()
+        .partition(|file| is_known_silent(file));
     if ask.is_empty() {
         return silent;
     }
@@ -202,7 +237,11 @@ pub(crate) fn silent_with_reads(
         ask,
         |left| limit_for_all(left),
         move |file, progress| {
-            look_file(file, read_bytes.contains(file), progress);
+            look_file(
+                file,
+                modes.get(file).copied().unwrap_or(Probe::Metadata),
+                progress,
+            )
         },
     );
     for file in &found {
@@ -410,7 +449,7 @@ fn watched<T: Send + 'static>(
         // Without a thread nothing could end the wait.
         return Err((files[0].clone(), still, false));
     };
-    let asking = Arc::new(AtomicUsize::new(0));
+    let asking = Arc::new(Mutex::new(files[0].clone()));
     let unclear = Arc::new(AtomicBool::new(false));
     let mut pulse = None;
     let mut heard = Instant::now();
@@ -472,24 +511,30 @@ fn watched<T: Send + 'static>(
         in_dir.or(same_dir).cloned()
     });
     let is_arriving = stuck.is_none() && unclear.load(Ordering::SeqCst);
-    let file = stuck.unwrap_or_else(|| files[asking.load(Ordering::SeqCst)].clone());
+    let file = stuck.unwrap_or_else(|| {
+        asking
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    });
     Err((file, still, is_arriving))
 }
 
-/// Calls `moved` each time every one of `files` has delivered a piece, until nobody waits any more.
-/// `asking` is the place of the one it waits for, and `unclear` says that its drive has refused a piece.
+/// Calls `moved` each time the actively read files (or `files` when idle) deliver a piece.
 fn feel(
     files: &[PathBuf],
     wanted: &Work,
-    (asking, unclear): (&AtomicUsize, &AtomicBool),
+    (asking, unclear): (&Mutex<PathBuf>, &AtomicBool),
     moved: &dyn Fn(),
 ) {
     #[cfg(target_os = "macos")]
     leave_in_the_cloud();
     let mut turn = 0_u64;
     while wanted.is_wanted.load(Ordering::SeqCst) {
-        let delivered = files.iter().enumerate().all(|(place, file)| {
-            asking.store(place, Ordering::SeqCst);
+        let active = wanted.reading().clone();
+        let list = if active.is_empty() { files } else { &active };
+        let delivered = list.iter().all(|file| {
+            *asking.lock().unwrap_or_else(PoisonError::into_inner) = file.clone();
             let delivered = delivers(file, turn);
             unclear.store(!delivered, Ordering::SeqCst);
             delivered
@@ -618,9 +663,9 @@ pub(crate) fn let_go(thread: &thread::JoinHandle<()>) {
 fn let_go(_: &thread::JoinHandle<()>) {}
 
 /// A network drive can answer the first question from memory, but it is asked again at an open.
-/// When `sample_bytes` is true, also reads one small piece unless the file is marked online-only in
-/// the cloud, so a drive that opens files but never delivers bytes is caught in the same wait.
-fn look_file(file: &Path, sample_bytes: bool, progress: &dyn Fn()) {
+/// For `Probe::Read`, or `Probe::ReadIfLinked` when `file` passes through a symlinked folder, also
+/// reads one small sample piece (skipping cloud-only placeholders).
+fn look_file(file: &Path, probe: Probe, progress: &dyn Fn()) {
     #[cfg(test)]
     drills::wait(file);
     #[cfg(target_os = "macos")]
@@ -631,16 +676,30 @@ fn look_file(file: &Path, sample_bytes: bool, progress: &dyn Fn()) {
     if !is_file {
         return;
     }
-    let is_cloud = sample_bytes && crate::application::online::is_online_only_direct(file);
-    let Ok(mut opened) = open(file) else {
+    let target = (probe == Probe::ReadIfLinked && fsio::assert_no_symlink(file).is_err())
+        .then(|| fsio::resolve_destination(file).ok())
+        .flatten()
+        .filter(|resolved| resolved != file);
+    let sample = probe == Probe::Read || target.is_some();
+    let target = target.as_deref().unwrap_or(file);
+    let is_cloud = sample
+        && [file, target]
+            .into_iter()
+            .any(crate::application::online::is_online_only_direct);
+    let Ok(mut opened) = open(target) else {
         return;
     };
-    if !sample_bytes || is_cloud {
+    if !sample || is_cloud {
         return;
     }
     progress();
     #[cfg(test)]
-    drills::read(file);
+    {
+        drills::read(target);
+        if target != file {
+            drills::read(file);
+        }
+    }
     let _ = opened.read(&mut [0; PIECE as usize]);
 }
 
@@ -1590,18 +1649,26 @@ mod tests {
         let _cloud_mark = crate::application::online::FakeOnline::mark(&cloud);
         drives.push(drills::Dead::in_reads(&cloud));
 
-        // Plain metadata-only file (not in read_bytes): open succeeds without a sample read.
+        // Plain metadata-only and unlinked ReadIfLinked files: open succeeds without a sample read.
         let metadata_only = folders[0].join("metadata-only.pdf");
         std::fs::write(&metadata_only, b"%PDF-1.4 meta\n").unwrap();
         drives.push(drills::Dead::in_reads(&metadata_only));
+        let unlinked = folders[0].join("unlinked.pdf");
+        std::fs::write(&unlinked, b"%PDF-1.4 plain\n").unwrap();
+        drives.push(drills::Dead::in_reads(&unlinked));
 
-        let read_bytes: Vec<_> = dead_files
+        let probes: Vec<_> = dead_files
             .iter()
             .cloned()
             .chain([slow.clone(), cloud.clone()])
+            .map(|p| (p, Probe::Read))
+            .chain([
+                (metadata_only.clone(), Probe::Metadata),
+                (unlinked.clone(), Probe::ReadIfLinked),
+            ])
             .collect();
         let since = Instant::now();
-        let found = silent_with_reads([metadata_only.clone()], read_bytes);
+        let found = silent_with_probes(probes);
         let elapsed = since.elapsed();
         wake_slow.join().unwrap();
 
@@ -1615,13 +1682,63 @@ mod tests {
         assert!(!is_known_silent(&slow));
         assert!(!is_known_silent(&cloud));
         assert!(!is_known_silent(&metadata_only));
+        assert!(!is_known_silent(&unlinked));
 
         for drive in drives {
             drive.answer();
         }
-        for file in dead_files.iter().chain([&slow, &cloud, &metadata_only]) {
+        for file in dead_files
+            .iter()
+            .chain([&slow, &cloud, &metadata_only, &unlinked])
+        {
             drills::next_start(file);
         }
+    }
+
+    #[test]
+    fn pulse_watches_the_actively_read_hidden_file_while_visible_destination_answers() {
+        use crate::store::drill::testing as hooks;
+        let dir = tempfile::tempdir().unwrap();
+        let visible = dir.path().join("book.pdf");
+        let hidden = crate::store::replace::sibling_temp(&visible);
+        std::fs::write(&visible, vec![b'A'; 64 << 10]).unwrap();
+        std::fs::hard_link(&visible, &hidden).unwrap();
+
+        let (release, blocked) = mpsc::channel::<()>();
+        let watchdog = thread::spawn(move || {
+            // chance-ok: safety cap so a broken pulse fails the assertion instead of hanging forever
+            thread::sleep(SHORT * 5);
+            drop(release);
+        });
+        let (left_path, right_path) = (hidden.clone(), visible.clone());
+        let stalled = hidden.clone();
+        let since = Instant::now();
+        let result = watched(std::slice::from_ref(&visible), SHORT, move || {
+            hooks::on("content-read", move || {
+                let _dead = drills::Dead::in_reads(&stalled);
+                let _ = blocked.recv();
+                Ok(())
+            });
+            let _ = fsio::is_proved_same_file(&left_path, &right_path);
+            hooks::clear();
+        });
+        let elapsed = since.elapsed();
+        watchdog.join().unwrap();
+
+        let err = result.expect_err(
+            "read stuck on hidden staging file must time out even while visible destination answers",
+        );
+        assert_eq!(
+            err.0, hidden,
+            "timeout must name the stuck hidden staging file, not the healthy visible destination"
+        );
+        // chance-ok: must time out around SHORT (1s), well before the 5s watchdog releases the hook
+        assert!(
+            elapsed < SHORT * 4,
+            "pulse must watch the hidden file being read instead of reporting visible destination health (took {elapsed:?})"
+        );
+        drills::next_start(&hidden);
+        drills::next_start(&visible);
     }
 
     #[test]

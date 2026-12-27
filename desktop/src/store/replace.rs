@@ -132,6 +132,7 @@ fn sample(file: &mut File, size: u64) -> io::Result<String> {
 
 /// `capturePathSnapshot`: a regular file's identity and sampled content, unchanged while it was read.
 pub fn capture(path: &Path) -> io::Result<Snapshot> {
+    let _reading = reach::reading(path);
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(changed());
     }
@@ -229,6 +230,7 @@ fn is_owned_backup(destination: &Path, backup: &str) -> bool {
 
 fn read_journal(destination: &Path) -> io::Result<Option<Journal>> {
     let path = journal_path(destination);
+    let _reading = reach::reading(&path);
     let bytes = match fsio::retry_windows(|| fs::read(&path)) {
         Ok(bytes) => bytes,
         Err(error) if fsio::is_missing(&error) => return Ok(None),
@@ -255,8 +257,12 @@ fn read_journal(destination: &Path) -> io::Result<Option<Journal>> {
     if !valid {
         return Err(invalid());
     }
+    let backup = PathBuf::from(backup);
+    if reach::is_known_silent(&backup) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
     Ok(Some(Journal {
-        backup: PathBuf::from(backup),
+        backup,
         destination: destination_snapshot,
         source,
     }))

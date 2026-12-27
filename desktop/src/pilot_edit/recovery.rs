@@ -53,7 +53,10 @@ const UNSUPPORTED: &str = "Unsupported or incomplete annotation recovery data";
 pub(crate) fn pages(path: &Path) -> impl Fn(u32) -> Option<PageBox> + '_ {
     let sizes = std::cell::OnceCell::new();
     move |index| {
-        let sizes = sizes.get_or_init(|| crate::engine::read_page_sizes(path).ok());
+        let sizes = sizes.get_or_init(|| {
+            let _reading = crate::store::reach::reading(path);
+            crate::engine::read_page_sizes(path).ok()
+        });
         let page = sizes.as_ref()?.pages.get(index as usize)?;
         Some(PageBox {
             view_box: [

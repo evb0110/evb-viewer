@@ -323,7 +323,7 @@ fn original(path: &Path) -> io::Result<()> {
 fn publication_files(record: &PendingPublish) -> io::Result<()> {
     let destination = Path::new(&record.destination);
     // The save stays unsettled until its drive answers.
-    if reach::is_known_silent(destination) {
+    if publication::is_record_silent(record) {
         return Ok(());
     }
     external(destination)?;
@@ -331,12 +331,7 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
     external(&replace::journal_path(destination))?;
     replace::inspect_journal(destination)?;
     if let Some(temp) = record.temp.as_deref().map(Path::new) {
-        if temp.parent() != destination.parent()
-            || !temp
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(replace::is_sibling_temp_name)
-        {
+        if publication::owned_temp(record, destination).is_none() {
             return Err(fsio::invalid(
                 "staging file does not belong to this publication",
             ));
@@ -346,58 +341,20 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
     Ok(())
 }
 
-/// The user's files that the document in `dir` belongs to, for a look at their drives before anything
-/// here reads them. A manifest that cannot be read names none.
-pub(super) fn destinations(dir: &Path) -> Vec<PathBuf> {
-    let Some(manifest) = read(&dir.join(MANIFEST_NAME))
-        .ok()
-        .and_then(|bytes| manifest::decode_bytes(&bytes).ok())
-    else {
-        return Vec::new();
-    };
-    let pending = manifest
-        .pending_publish
-        .iter()
-        .chain(manifest.unsettled.iter().flatten())
-        .map(|record| &record.destination);
-    manifest
-        .destination
-        .iter()
-        .chain(pending)
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .collect()
+pub(super) fn recovery_probes(dir: &Path) -> Vec<(PathBuf, reach::Probe)> {
+    let manifest = manifest_of(dir).map(|a| a.manifest).or_else(|_| {
+        read(&dir.join(MANIFEST_NAME))
+            .and_then(|b| manifest::decode_bytes(&b).map_err(fsio::invalid))
+    });
+    manifest.map_or_else(
+        |_| Vec::new(),
+        |m| crate::store::directory::recovery_probes(dir, &m),
+    )
 }
 
-/// The user's files whose bytes startup recovery actually needs to read for document `id`.
-/// Reads only local store records so no user drive is touched before `reach::silent_with_reads`.
-fn bytes_needed(root: &Path, id: &str) -> Vec<PathBuf> {
-    let dir = root.join(DOCUMENTS_DIR).join(id);
-    let manifest = manifest_of(&dir)
-        .map(|adopted| adopted.manifest)
-        .or_else(|_| {
-            read(&dir.join(MANIFEST_NAME))
-                .and_then(|bytes| manifest::decode_bytes(&bytes).map_err(fsio::invalid))
-        });
-    let Ok(manifest) = manifest else {
-        return Vec::new();
-    };
-    let mut needed: Vec<PathBuf> = manifest
-        .pending_publish
-        .iter()
-        .chain(manifest.unsettled.iter().flatten())
-        .map(|record| PathBuf::from(&record.destination))
-        .filter(|path| path.is_absolute())
-        .collect();
-    let has_local_copy = manifest.current.is_some() || taken_copy(&dir, &manifest).is_some();
-    let needs_protection = manifest.pages_missing() && signed::read(root, id).is_none();
-    if (!has_local_copy || needs_protection)
-        && let Some(destination) = manifest.destination.as_deref().map(PathBuf::from)
-        && destination.is_absolute()
-    {
-        needed.push(destination);
-    }
-    needed
+pub(super) fn destinations(dir: &Path) -> Vec<PathBuf> {
+    let set: BTreeSet<_> = recovery_probes(dir).into_iter().map(|(p, _)| p).collect();
+    set.into_iter().collect()
 }
 
 /// The whole copy of the opened bytes that a takeover left without its commit. The next one uses it, so the
@@ -543,18 +500,22 @@ pub(super) fn inspect(root: &Path) -> Checked {
     for name in strangers {
         checked.left_out.insert(name, Notice::Due);
     }
-    let files: BTreeMap<_, _> = candidates
-        .iter()
-        .map(|id| (id.clone(), destinations(&documents.join(id))))
-        .collect();
+    let mut files = BTreeMap::new();
+    let mut probes = Vec::new();
+    for id in &candidates {
+        let items = recovery_probes(&documents.join(id));
+        let set: BTreeSet<_> = items.iter().map(|(p, _)| p.clone()).collect();
+        files.insert(id.clone(), set.into_iter().collect::<Vec<_>>());
+        probes.extend(items);
+    }
     // All of them at once, with those that the tabs only show: they share the time that the start waits
     // for silent drives.
     let shown = windows
         .iter()
         .filter_map(|name| window(&root.join(WORKSPACES_DIR).join(name)).ok())
-        .flat_map(|(stored, _)| stored.sources());
-    let read_bytes = candidates.iter().flat_map(|id| bytes_needed(root, id));
-    reach::silent_with_reads(files.values().flatten().cloned().chain(shown), read_bytes);
+        .flat_map(|(stored, _)| stored.sources())
+        .map(|p| (p, reach::Probe::Metadata));
+    reach::silent_with_probes(probes.into_iter().chain(shown));
     let mut ids = BTreeSet::new();
     for id in candidates {
         let dir = documents.join(&id);

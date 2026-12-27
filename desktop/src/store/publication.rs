@@ -299,16 +299,66 @@ pub fn witness(destination: &Path, content: bool) -> io::Result<Option<String>> 
 /// Where a save moves the file it replaces until it knows whose bytes those were. The volume decides
 /// whether the usual name is too long, as limits differ: such a file gets a short name of its own.
 pub fn displaced_path(destination: &Path) -> PathBuf {
-    let name = destination
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
-    let displaced = destination.with_file_name(format!(".{name}.evb-replaced"));
-    if !fsio::entry(&displaced).is_err_and(|error| fsio::is_name_refused(&error)) {
-        return displaced;
+    let [usual, short] = displaced_names(destination);
+    if fsio::entry(&usual).is_err_and(|e| fsio::is_name_refused(&e)) {
+        short
+    } else {
+        usual
     }
+}
+
+pub(super) fn displaced_names(dest: &Path) -> [PathBuf; 2] {
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
     let digest = witness::hex(&Sha256::digest(name.as_bytes())[..8]);
-    destination.with_file_name(format!(".{digest}.evb-replaced"))
+    [
+        dest.with_file_name(format!(".{name}.evb-replaced")),
+        dest.with_file_name(format!(".{digest}.evb-replaced")),
+    ]
+}
+
+pub(super) fn owned_temp<'a>(record: &'a PendingPublish, dest: &Path) -> Option<&'a Path> {
+    let temp = record.temp.as_deref().map(Path::new)?;
+    let ours = temp.parent() == dest.parent()
+        && temp
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(replace::is_sibling_temp_name);
+    ours.then_some(temp)
+}
+
+pub(super) fn record_probes(
+    record: &PendingPublish,
+    checks_content: bool,
+) -> Vec<(PathBuf, reach::Probe)> {
+    let dest = Path::new(&record.destination);
+    if !dest.is_absolute() {
+        return Vec::new();
+    }
+    let temp = owned_temp(record, dest);
+    let (inst, wit) = (record.is_installed(), record.witness.is_some());
+    let sib = if inst || wit {
+        reach::Probe::Read
+    } else {
+        reach::Probe::Metadata
+    };
+    let mode = if (inst && temp.is_some()) || (!inst && checks_content && wit) {
+        reach::Probe::Read
+    } else {
+        reach::Probe::Metadata
+    };
+    let mut out = vec![
+        (dest.to_owned(), mode),
+        (replace::journal_path(dest), reach::Probe::Read),
+    ];
+    out.extend(temp.map(|t| (t.to_owned(), sib)));
+    out.extend(displaced_names(dest).into_iter().map(|f| (f, sib)));
+    out
+}
+
+pub(super) fn is_record_silent(record: &PendingPublish) -> bool {
+    record_probes(record, false)
+        .iter()
+        .any(|(f, _)| reach::is_known_silent(f))
 }
 
 /// Whether a publish to a place that cannot be told may have left a version of the file under a name that only

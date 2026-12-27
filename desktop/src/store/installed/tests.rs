@@ -1439,6 +1439,26 @@ fn twenty_files_that_block_on_read_cost_one_wait_and_a_slow_healthy_file_recover
         fs::create_dir_all(folder).unwrap();
     }
 
+    let minimal_drafts = |dir: &Path| {
+        json!({"annotationRecovery": {
+            "artifactId": "document-drafts",
+            "documentInstanceId": "session",
+            "workingCopyRef": dir.join("document.pdf"),
+            "workingByteRevision": "1",
+            "annotationMutationGeneration": 0,
+            "payload": {
+                "version": 3,
+                "annotationReadRevision": null,
+                "annotationMutationGeneration": 0,
+                "changedFields": {},
+                "entities": [],
+                "drafts": [],
+                "metadata": {"openingPage": {"revision": 1, "dirty": true, "page": 3}},
+            },
+        }})
+        .to_string()
+    };
+
     let mut ids = Vec::new();
     let mut files = Vec::new();
     let mut drives = Vec::new();
@@ -1459,10 +1479,14 @@ fn twenty_files_that_block_on_read_cost_one_wait_and_a_slow_healthy_file_recover
         manifest.destination = Some(path.to_string_lossy().into());
         if index < 16 {
             manifest.current = None;
+            manifest.baseline = witness::file_witness(&path, false).unwrap();
+            manifest.drafts = Some("drafts-abc.json".into());
+            fs::write(dir.join("drafts-abc.json"), minimal_drafts(&dir)).unwrap();
         } else {
+            let current_witness = manifest.current.as_ref().unwrap().witness.clone();
             manifest.pending_publish = Some(manifest::PendingPublish {
                 destination: path.to_string_lossy().into(),
-                witness: Some("size:9".into()),
+                witness: current_witness,
                 temp: None,
                 baseline: None,
                 extra: Default::default(),
@@ -1484,6 +1508,9 @@ fn twenty_files_that_block_on_read_cost_one_wait_and_a_slow_healthy_file_recover
         let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
         manifest.destination = Some(slow_file.to_string_lossy().into());
         manifest.current = None;
+        manifest.baseline = witness::file_witness(&slow_file, false).unwrap();
+        manifest.drafts = Some("drafts-abc.json".into());
+        fs::write(dir.join("drafts-abc.json"), minimal_drafts(&dir)).unwrap();
         fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
     }
     let slow_drive = Dead::in_reads(&slow_file);
@@ -1540,6 +1567,362 @@ fn twenty_files_that_block_on_read_cost_one_wait_and_a_slow_healthy_file_recover
     for file in files.iter().chain(std::iter::once(&slow_file)) {
         next_start(file);
     }
+    drop(prepared.lock);
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_destinations_with_known_content_block_reads_in_one_parallel_wait() {
+    use crate::store::reach::drills::{Dead, next_start};
+    let copy = Copy::new();
+    let real_dir = fs::canonicalize(&copy.base)
+        .unwrap()
+        .join("real-linked-books");
+    fs::create_dir_all(&real_dir).unwrap();
+    let link_dir = copy.base.join("linked-books");
+    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+    let mut ids = Vec::new();
+    let mut linked_paths = Vec::new();
+    let mut real_paths = Vec::new();
+    let mut drives = Vec::new();
+    for index in 0..6usize {
+        let id = format!("linked-{index:02}");
+        let name = format!("book-{index:02}.pdf");
+        let real = real_dir.join(&name);
+        let linked = link_dir.join(&name);
+        fs::write(&real, format!("%PDF-1.4 book {index}\n")).unwrap();
+        let dir = copy.document(&id);
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        manifest.destination = Some(linked.to_string_lossy().into());
+        manifest.baseline = witness::file_witness(&real, true).unwrap();
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+        // Stall reads on the resolved target behind the linked folder.
+        drives.push(Dead::in_reads(&real));
+        ids.push(id);
+        linked_paths.push(linked);
+        real_paths.push(real);
+    }
+
+    // One healthy slow linked document beside them still resolves cleanly.
+    let slow_id = "linked-slow".to_owned();
+    let slow_real = real_dir.join("slow.pdf");
+    let slow_linked = link_dir.join("slow.pdf");
+    fs::write(&slow_real, b"%PDF-1.4 slow linked\n").unwrap();
+    {
+        let dir = copy.document(&slow_id);
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        manifest.destination = Some(slow_linked.to_string_lossy().into());
+        manifest.baseline = witness::file_witness(&slow_real, true).unwrap();
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+    }
+    let slow_drive = Dead::in_reads(&slow_real);
+    let wake_slow = std::thread::spawn(move || {
+        // chance-ok: healthy slow linked target finishes well before the 1.5s probe limit
+        std::thread::sleep(Duration::from_millis(250));
+        slow_drive.answer();
+    });
+
+    let all_ids: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once(slow_id.as_str()))
+        .collect();
+    copy.window("one", &all_ids);
+
+    let since = Instant::now();
+    let prepared = copy.prepare(None).unwrap();
+    let elapsed = since.elapsed();
+    wake_slow.join().unwrap();
+
+    // chance-ok: six linked targets with blocking reads share one 1.5s parallel wait
+    assert!(
+        elapsed < Duration::from_secs(6),
+        "six stalled linked destinations should cost one wait, took {elapsed:?}"
+    );
+    assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+    for (id, linked) in ids.iter().zip(&linked_paths) {
+        assert!(
+            crate::store::reach::is_known_silent(linked),
+            "linked destination for {id} must be marked silent in the startup parallel probe"
+        );
+    }
+    assert!(!crate::store::reach::is_known_silent(&slow_linked));
+    let store = Store {
+        root: copy.root.clone(),
+        refused: prepared.refused.into(),
+        owner: None,
+    };
+    let slow_doc = DocumentDirectory::open(&store, &slow_id).unwrap();
+    assert_eq!(
+        slow_doc.snapshot().destination.as_deref(),
+        Some(slow_real.to_string_lossy().as_ref())
+    );
+    for id in &ids {
+        let doc = DocumentDirectory::open(&store, id).unwrap();
+        assert!(doc.is_away());
+    }
+
+    for drive in drives {
+        drive.answer();
+    }
+    for path in linked_paths
+        .iter()
+        .chain(&real_paths)
+        .chain([&slow_linked, &slow_real])
+    {
+        next_start(path);
+    }
+    drop(prepared.lock);
+}
+
+#[test]
+fn stalled_hidden_staging_and_displaced_files_are_probed_and_associated_with_their_publication() {
+    use crate::store::reach::drills::{Dead, next_start};
+    let copy = Copy::new();
+    let folder = copy.base.join("hidden-pubs");
+    fs::create_dir_all(&folder).unwrap();
+
+    // Doc A: installed publication whose visible destination answers while hidden staging temp stalls.
+    let dest_a = folder.join("book-a.pdf");
+    let temp_a = crate::store::replace::sibling_temp(&dest_a);
+    fs::write(&dest_a, b"first bytes").unwrap();
+    fs::hard_link(&dest_a, &temp_a).unwrap();
+    {
+        let dir = copy.document("installed-a");
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        manifest.destination = Some(dest_a.to_string_lossy().into());
+        manifest.pending_publish = Some(manifest::PendingPublish {
+            destination: dest_a.to_string_lossy().into(),
+            witness: Some("evbInstalled".into()),
+            temp: Some(temp_a.to_string_lossy().into()),
+            baseline: None,
+            extra: serde_json::Map::from_iter([("evbInstalled".into(), json!(true))]),
+        });
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+    }
+
+    // Doc B: staged publication whose visible destination answers while hidden displaced original stalls.
+    let dest_b = folder.join("book-b.pdf");
+    let displaced_b = crate::store::publication::displaced_path(&dest_b);
+    fs::write(&dest_b, b"first bytes").unwrap();
+    fs::write(&displaced_b, b"older original").unwrap();
+    {
+        let dir = copy.document("displaced-b");
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        let current_witness = manifest.current.as_ref().unwrap().witness.clone();
+        manifest.destination = Some(dest_b.to_string_lossy().into());
+        manifest.pending_publish = Some(manifest::PendingPublish {
+            destination: dest_b.to_string_lossy().into(),
+            witness: current_witness,
+            temp: None,
+            baseline: None,
+            extra: Default::default(),
+        });
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+    }
+
+    copy.window("one", &["installed-a", "displaced-b"]);
+    let drive_a = Dead::in_reads(&temp_a);
+    let drive_b = Dead::in_reads(&displaced_b);
+
+    let since = Instant::now();
+    let prepared = copy.prepare(None).unwrap();
+    // chance-ok: both stalled hidden files share one 1.5s parallel wait
+    assert!(since.elapsed() < Duration::from_secs(6));
+    assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+    assert!(
+        crate::store::reach::is_known_silent(&temp_a),
+        "hidden staging file of installed publication must be probed and marked silent"
+    );
+    assert!(
+        crate::store::reach::is_known_silent(&displaced_b),
+        "hidden displaced file of pending publication must be probed and marked silent"
+    );
+    assert!(!crate::store::reach::is_known_silent(&dest_a));
+    assert!(!crate::store::reach::is_known_silent(&dest_b));
+
+    let store = Store {
+        root: copy.root.clone(),
+        refused: prepared.refused.into(),
+        owner: None,
+    };
+    let doc_a = DocumentDirectory::open(&store, "installed-a").unwrap();
+    assert!(
+        doc_a.snapshot().pending_publish.is_some(),
+        "stalled hidden staging file must keep its publication unsettled"
+    );
+    assert!(temp_a.exists());
+    let doc_b = DocumentDirectory::open(&store, "displaced-b").unwrap();
+    assert!(
+        doc_b.snapshot().pending_publish.is_some(),
+        "stalled hidden displaced file must keep its publication unsettled"
+    );
+    assert!(displaced_b.exists());
+
+    drive_a.answer();
+    drive_b.answer();
+    for path in [&dest_a, &temp_a, &dest_b, &displaced_b] {
+        next_start(path);
+    }
+    drop(prepared.lock);
+}
+
+#[test]
+fn interrupted_reservation_is_not_sampled_and_settles_despite_slow_destination_read() {
+    use crate::store::reach::drills::{Dead, next_start};
+    let copy = Copy::new();
+    let folder = copy.base.join("reservation");
+    fs::create_dir_all(&folder).unwrap();
+
+    let dest = folder.join("book.pdf");
+    let staging = crate::store::replace::sibling_temp(&dest);
+    fs::write(&dest, b"%PDF-1.4 original\n").unwrap();
+    fs::write(&staging, b"partial staging").unwrap();
+    {
+        let dir = copy.document("reserved");
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        manifest.destination = Some(dest.to_string_lossy().into());
+        manifest.pending_publish = Some(manifest::PendingPublish {
+            destination: dest.to_string_lossy().into(),
+            witness: None,
+            temp: Some(staging.to_string_lossy().into()),
+            baseline: None,
+            extra: Default::default(),
+        });
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+    }
+
+    // Also a clean no-local-copy document (no drafts, no pending): recovery needs no bytes from it.
+    let clean_dest = folder.join("clean.pdf");
+    fs::write(&clean_dest, b"%PDF-1.4 clean\n").unwrap();
+    {
+        let dir = copy.document("clean");
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        manifest.current = None;
+        manifest.destination = Some(clean_dest.to_string_lossy().into());
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+    }
+
+    copy.window("one", &["reserved", "clean"]);
+    let drive_dest = Dead::in_reads(&dest);
+    let drive_clean = Dead::in_reads(&clean_dest);
+
+    // Run the startup parallel probe directly with blocking reads on both destinations.
+    let probes = inspection::recovery_probes(&copy.root.join("documents/reserved"))
+        .into_iter()
+        .chain(inspection::recovery_probes(
+            &copy.root.join("documents/clean"),
+        ));
+    let since = Instant::now();
+    let silent = crate::store::reach::silent_with_probes(probes);
+    assert!(silent.is_empty(), "{silent:?}");
+    // chance-ok: neither document needs a byte read, so the probe finishes without waiting
+    assert!(
+        since.elapsed() < Duration::from_secs(1),
+        "reservation/clean probe must not stall on slow reads, took {:?}",
+        since.elapsed()
+    );
+    assert!(
+        !crate::store::reach::is_known_silent(&dest),
+        "interrupted reservation must not sample destination bytes"
+    );
+    assert!(
+        !crate::store::reach::is_known_silent(&clean_dest),
+        "clean no-local-copy document without drafts must not sample destination bytes"
+    );
+
+    let store = Store {
+        root: copy.root.clone(),
+        refused: Default::default(),
+        owner: None,
+    };
+    hooks::take_read();
+    let doc = DocumentDirectory::open(&store, "reserved").unwrap();
+    assert!(
+        doc.snapshot().pending_publish.is_none(),
+        "interrupted reservation must settle without reading destination bytes"
+    );
+    assert!(!staging.exists());
+    assert_eq!(hooks::take_read(), 0);
+
+    drive_dest.answer();
+    drive_clean.answer();
+    next_start(&dest);
+    next_start(&clean_dest);
+    next_start(&staging);
+}
+
+#[test]
+fn interrupted_takeover_copy_is_not_hashed_to_choose_startup_probes() {
+    let copy = Copy::new();
+    let folder = copy.base.join("takeover");
+    fs::create_dir_all(&folder).unwrap();
+    let dest = folder.join("large.pdf");
+    let payload = vec![b'P'; 64 << 10];
+    fs::write(&dest, &payload).unwrap();
+
+    let dir = copy.root.join("documents/takeover");
+    fs::create_dir_all(&dir).unwrap();
+    let r1 = dir.join("r1.pdf");
+    fs::write(&r1, &payload).unwrap();
+    let content = witness::content_of_path(&r1, payload.len() as u64).unwrap();
+    let mut manifest = Manifest::new("pdf".into(), Some("large.pdf".into()));
+    manifest.destination = Some(dest.to_string_lossy().into());
+    manifest.baseline = witness::file_witness(&dest, false).unwrap();
+    manifest.extra.insert(
+        "evbTaking".into(),
+        json!({"from": dest, "content": content, "opened": true}),
+    );
+    fs::write(dir.join("manifest.json"), manifest::encode_bytes(&manifest)).unwrap();
+    copy.window("one", &["takeover"]);
+
+    // Case 1: without drafts, probe selection must not hash the private takeover copy at all.
+    hooks::take_read();
+    let prepared = copy.prepare(None).unwrap();
+    assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+    assert_eq!(
+        hooks::take_read(),
+        0,
+        "probe selection must not hash the private takeover copy"
+    );
+    drop(prepared.lock);
+
+    // Case 2: with drafts, document inspection hashes r1.pdf once, never twice.
+    manifest.drafts = Some("drafts-abc.json".into());
+    fs::write(dir.join("manifest.json"), manifest::encode_bytes(&manifest)).unwrap();
+    let drafts = json!({"annotationRecovery": {
+        "artifactId": "document-drafts",
+        "documentInstanceId": "session",
+        "workingCopyRef": dir.join("document.pdf"),
+        "workingByteRevision": "1",
+        "annotationMutationGeneration": 0,
+        "payload": {
+            "version": 3,
+            "annotationReadRevision": null,
+            "annotationMutationGeneration": 0,
+            "changedFields": {},
+            "entities": [],
+            "drafts": [],
+            "metadata": {"openingPage": {"revision": 1, "dirty": true, "page": 3}},
+        },
+    }});
+    fs::write(dir.join("drafts-abc.json"), drafts.to_string()).unwrap();
+
+    hooks::take_read();
+    let prepared = copy.prepare(None).unwrap();
+    assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+    assert_eq!(
+        hooks::take_read(),
+        payload.len() as u64,
+        "private takeover copy must be hashed once during document validation, not twice"
+    );
     drop(prepared.lock);
 }
 

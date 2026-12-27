@@ -597,6 +597,7 @@ impl DocumentDirectory {
         let resolved = fsio::resolve_destination(destination).ok().filter(|path| {
             let fact = || witness::file_witness(path, false).ok().flatten();
             path != destination
+                && !reach::is_known_silent(path)
                 && match (&known, fact()) {
                     // An equal time and size do not speak for bytes that are known.
                     (Some(known), Some(read)) => {
@@ -2487,7 +2488,7 @@ impl DocumentDirectory {
         // `None`: the destination could not be read, so the record stays.
         let mut kept_originals = Vec::new();
         let mut settle = |record: &PendingPublish, is_pending: bool| {
-            if reach::is_known_silent(Path::new(&record.destination)) {
+            if publication::is_record_silent(record) {
                 return None;
             }
             let mut expected = expected_content;
@@ -2975,4 +2976,53 @@ fn copy_then_append(from: &Path, length: u64, bytes: &[u8], target: &mut File) -
         target.write_all(&buffer[..read])?;
     }
     target.write_all(bytes)
+}
+
+/// Single recovery-owned selector of external files and probe strengths for startup recovery.
+pub(crate) fn recovery_probes(dir: &Path, manifest: &Manifest) -> Vec<(PathBuf, reach::Probe)> {
+    let revs = |w| {
+        manifest
+            .current
+            .iter()
+            .chain(manifest.history.iter().filter_map(HistoryRevision::as_file))
+            .any(|r| witness::same(r.witness.as_deref(), w))
+    };
+    let has_source = manifest
+        .pending_publish
+        .as_ref()
+        .is_some_and(|p| revs(p.witness.as_deref()));
+    let mut probes: Vec<_> = manifest
+        .pending_publish
+        .iter()
+        .map(|r| (r, has_source))
+        .chain(manifest.unsettled.iter().flatten().map(|r| (r, false)))
+        .flat_map(|(r, checks)| publication::record_probes(r, checks))
+        .collect();
+    if let Some(dest) = manifest
+        .destination
+        .as_deref()
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+    {
+        let has_taken = manifest
+            .being_taken()
+            .filter(|(_, opened)| *opened)
+            .and_then(|(c, _)| Some((c, dir.join(manifest.taken_file()?).symlink_metadata().ok()?)))
+            .is_some_and(|(c, m)| {
+                m.is_file() && c.starts_with(&format!("content-v2:{}:", m.len()))
+            });
+        let base = manifest.baseline.as_deref();
+        let known = base.and_then(witness::content_fact).is_some()
+            || manifest.opened_content().is_some()
+            || revs(base);
+        let mode = if manifest.current.is_none() && manifest.drafts.is_some() && !has_taken {
+            reach::Probe::Read
+        } else if manifest.pending_publish.is_none() && known {
+            reach::Probe::ReadIfLinked
+        } else {
+            reach::Probe::Metadata
+        };
+        probes.push((dest.to_owned(), mode));
+    }
+    probes
 }
