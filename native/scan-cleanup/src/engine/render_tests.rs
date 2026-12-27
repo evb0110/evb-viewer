@@ -11,6 +11,74 @@ mod tests {
     use std::{io::Cursor, sync::atomic::AtomicBool};
 
     #[test]
+    fn short_edge_rules_keep_both_attached_digits() {
+        check_short_edge_rules(false);
+    }
+
+    #[test]
+    fn short_edge_rules_prevent_blank_skipping() {
+        check_short_edge_rules(true);
+    }
+
+    fn check_short_edge_rules(skip_blank_pages: bool) {
+        let mut band = GrayImage::new(600, 600, 255);
+        for y in 597..600 {
+            for x in 0..600 {
+                band.set(x, y, 0);
+            }
+        }
+        let mut page = band.clone();
+        for a in [272, 302] {
+            for x in a..a + 24 {
+                page.set(x, 1, 0);
+            }
+            for y in 2..=10 {
+                page.set(a + 7, y, 0);
+                page.set(a + 16, y, 0);
+            }
+            for x in a + 7..=a + 16 {
+                page.set(x, 10, 0);
+            }
+        }
+        let options = CleanupOptions {
+            dpi: 150.,
+            source_dpi: Some(150.),
+            manual_skew_degrees: Some(0.),
+            layout: crate::LayoutMode::Single,
+            output_mode: OutputMode::Grayscale,
+            crop_content: false,
+            match_page_size: false,
+            skip_blank_pages,
+            ..CleanupOptions::default()
+        };
+        let blank = clean_page(&band, &options, 1).unwrap();
+        assert_eq!(blank.outputs.len() + blank.blank_outputs_skipped, 1);
+        assert!(skip_blank_pages || !blank.outputs.is_empty());
+        if let Some(output) = blank.outputs.first() {
+            let CleanupRaster::Gray(gray) = &output.image else {
+                panic!("expected grayscale")
+            };
+            assert!(gray.data().iter().all(|&v| v == 255));
+        }
+        let result = clean_page(&page, &options, 1).unwrap();
+        assert_eq!(result.outputs.len(), 1);
+        let CleanupRaster::Gray(gray) = &result.outputs[0].image else {
+            panic!("expected grayscale")
+        };
+        for a in [272, 302] {
+            for y in 2..=10 {
+                for x in a + 7..=a + 16 {
+                    assert_eq!(
+                        gray.get(x, y) < 128,
+                        page.get(x, y) == 0,
+                        "({x},{y}), skip={skip_blank_pages}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn canceled_render_policy_returns_a_typed_error_before_rendering() {
         let canceled = AtomicBool::new(true);
         let source = GrayImage::new(12, 10, 220);

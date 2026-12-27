@@ -187,6 +187,17 @@ fn start(path: PathBuf, cx: &mut App) -> Option<oneshot::Receiver<Opened>> {
     Some(opened)
 }
 
+/// The foreground task has received the reader and another row can start its worker.
+#[cfg(test)]
+pub(crate) fn held_for_test(path: &Path, cx: &App) -> bool {
+    let ahead = &cx.global::<Workspace>().ahead;
+    ahead.worker.strong_count() == 0
+        && ahead
+            .file
+            .as_ref()
+            .is_some_and(|file| file.path == path && file._opened.is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

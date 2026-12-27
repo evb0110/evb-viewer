@@ -215,6 +215,25 @@ pub(crate) fn horizontal_edge_rails_with_map(
     height: usize,
     components: &ComponentMap,
 ) -> (BinaryImage, [Option<usize>; 2]) {
+    horizontal_rails(width, height, components, true)
+}
+
+/// Grouping can locate a broken border for cropping, but a short piece
+/// cannot establish its own scanner strip for erasing an entire leaf.
+pub(crate) fn horizontal_rails_for_blankness(
+    width: usize,
+    height: usize,
+    components: &ComponentMap,
+) -> BinaryImage {
+    horizontal_rails(width, height, components, false).0
+}
+
+fn horizontal_rails(
+    width: usize,
+    height: usize,
+    components: &ComponentMap,
+    allow_grouping: bool,
+) -> (BinaryImage, [Option<usize>; 2]) {
     if width == 0 || height == 0 {
         return (BinaryImage::new(width, height), [None, None]);
     }
@@ -245,6 +264,7 @@ pub(crate) fn horizontal_edge_rails_with_map(
             .components()
             .iter()
             .filter(|component| piece(component))
+            .filter(|component| allow_grouping || single_rail(component))
             .filter(|c| !corner_connected_rule(components, c, height))
             .filter(|component| {
                 let columns = component.left.saturating_sub(clearance)
