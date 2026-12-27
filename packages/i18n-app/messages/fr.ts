@@ -2974,6 +2974,7 @@ export default {
             stillHidden:
                 'Un export interrompu a laissé des versions précédentes de vos fichiers sous des noms cachés dans {folder} : {files}. EVB Viewer réessaie à chaque démarrage. Vous pouvez aussi leur rendre leur nom vous-même.',
             settledOnStart: 'Un export interrompu a maintenant été traité. Vous n’avez rien à faire.',
+            partialBatch: 'Un export interrompu vers {folder} ne s’est pas terminé ({done} sur {total} terminés).',
         },
         browser: {
             documentTooLarge:

@@ -2949,6 +2949,7 @@ export default {
             stillHidden:
                 'Uma exportação interrompida deixou versões anteriores dos seus arquivos com nomes ocultos em {folder}: {files}. O EVB Viewer tenta de novo a cada inicialização. Você também pode devolver o nome a elas.',
             settledOnStart: 'Uma exportação interrompida foi resolvida. Você não precisa fazer nada.',
+            partialBatch: 'Uma exportação interrompida para {folder} não foi concluída ({done} de {total} concluídos).',
         },
         browser: {
             documentTooLarge:

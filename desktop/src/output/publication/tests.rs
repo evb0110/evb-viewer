@@ -1692,16 +1692,20 @@ fn an_interrupted_export_with_another_id_is_settled_at_the_next_start() {
             assert!(plan.contains("\"device\":77,") && plan.contains(":77:"));
             fs::write(abandoned.join(PLAN), plan).unwrap();
         }
-        assert!(settled(&b.store).is_empty(), "{stop}");
+        let kept = settled(&b.store);
         assert!(!abandoned.exists());
-        let expected: &[u8] = if stop == "export-committed" {
-            b"complete"
-        } else {
-            b"approved"
-        };
-        assert_eq!(fs::read(&path).unwrap(), expected, "{stop}");
-        // The file, the store and the spool.
-        assert_eq!(fs::read_dir(b.dir.path()).unwrap().count(), 3, "{stop}");
+        assert_eq!(fs::read(&path).unwrap(), b"complete", "{stop}");
+        let is_beside = stop == "export-installed";
+        assert_eq!(kept.len(), usize::from(is_beside), "{stop}");
+        for kept in &kept {
+            assert_eq!(fs::read(&kept.copy).unwrap(), b"approved");
+        }
+        // The file, the store and the spool, plus any kept original beside an unproven target.
+        assert_eq!(
+            fs::read_dir(b.dir.path()).unwrap().count(),
+            3 + kept.len(),
+            "{stop}"
+        );
     }
 }
 
@@ -2075,4 +2079,239 @@ fn an_export_needs_the_common_lock_and_not_those_of_the_names() {
     assert_eq!(fs::read(&outputs[0]).unwrap(), b"first");
     assert_eq!(fs::read(&outputs[1]).unwrap(), b"second");
     assert_eq!(fs::read(state.join(FOLDER)).unwrap(), b"in the way");
+}
+
+/// Another program or later profile writing identical bytes is never removed by recovery.
+#[test]
+fn another_programs_file_with_identical_bytes_is_never_removed_by_recovery() {
+    // Replacing export: another writer replaces target with identical bytes before recovery runs.
+    {
+        let b = Batch::new();
+        let cut = Cut::new(b.path("out"), &b.store, "export-installed");
+        let target = b.path("out").join("old.tif");
+        let other = b.path("out").join("replacement.tif");
+        fs::write(&other, b"first").unwrap();
+        fs::rename(&other, &target).unwrap();
+        let other_fact = witness::path_fact(&target).unwrap();
+        let recovered = recover([b.store.as_path()]);
+        assert!(recovered.problems.is_empty(), "{recovered:?}");
+        assert_eq!(witness::path_fact(&target).unwrap(), other_fact);
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+        assert_eq!(
+            fs::read(b.path("out").join("old (original).tif")).unwrap(),
+            b"old"
+        );
+        assert_eq!(recovered.kept.len(), 1);
+        assert_eq!(Cut::record(&b.store), None);
+        drop(cut);
+    }
+
+    // All-new batch: one.png installed, two.png still staged (proving the volume), and another
+    // writer replaces one.png with identical bytes before recovery runs.
+    {
+        let b = Batch::new();
+        let journal = OwnedScratch::create(&b.store.join("export-recovery")).unwrap();
+        let mut input = File::open(&b.output).unwrap();
+        let mut one = Entry::reserve(b.select("one.png")).unwrap();
+        let mut two = Entry::reserve(b.select("two.png")).unwrap();
+        one.stage(&mut input, 5, &mut [0; 3], &|| Ok(())).unwrap();
+        two.stage(&mut input, 6, &mut [0; 3], &|| Ok(())).unwrap();
+        one.install().unwrap();
+        let files = [one, two];
+        record(journal.path(), &files).unwrap();
+        let abandoned = journal.path().with_file_name("evb-job-abandoned");
+        fs::create_dir(&abandoned).unwrap();
+        File::create_new(abandoned.join(scratch::OWNER_FILE)).unwrap();
+        fs::copy(journal.path().join(PLAN), abandoned.join(PLAN)).unwrap();
+        drop(journal);
+
+        let target = b.path("one.png");
+        let other = b.path("replacement.png");
+        fs::write(&other, b"first").unwrap();
+        fs::rename(&other, &target).unwrap();
+        let other_fact = witness::path_fact(&target).unwrap();
+
+        let recovered = recover([b.store.as_path()]);
+        assert!(recovered.problems.is_empty(), "{recovered:?}");
+        assert_eq!(witness::path_fact(&target).unwrap(), other_fact);
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+        assert!(!files[1].temp.exists());
+        assert!(!abandoned.exists());
+    }
+}
+
+/// A volume with no reliable file id keeps the visible file and puts the earlier version beside it.
+#[test]
+fn volume_without_reliable_identity_keeps_file_and_puts_original_beside() {
+    let b = Batch::new();
+    let _cut = Cut::new(b.path("out"), &b.store, "export-installed");
+    let target = b.path("out").join("old.tif");
+    testing::no_file_ids();
+    let recovered = recover([b.store.as_path()]);
+    testing::clear();
+    assert!(recovered.problems.is_empty(), "{recovered:?}");
+    assert_eq!(fs::read(&target).unwrap(), b"first");
+    assert_eq!(
+        fs::read(b.path("out").join("old (original).tif")).unwrap(),
+        b"old"
+    );
+    assert_eq!(recovered.kept.len(), 1);
+}
+
+/// Live failure rollback keeps the displaced original when export bytes equal original bytes.
+#[cfg(unix)]
+#[test]
+fn live_failure_rollback_keeps_identical_byte_original_after_swap_and_external_edit() {
+    let b = Batch::new();
+    let target = b.path("doc.pdf");
+    fs::write(&target, b"same-bytes").unwrap();
+    let other = target.clone();
+    testing::on("s4-exchanged", move || {
+        fs::write(&other, b"external-edit")?;
+        Err(io::Error::other(drill::Forced))
+    });
+    let result = b
+        .select("doc.pdf")
+        .write(&b.store, &|| Ok(()), |out| out.write_all(b"same-bytes"));
+    testing::clear();
+    assert!(matches!(result, Err(Failure::Kept(_, _))), "{result:?}");
+    assert_eq!(fs::read(&target).unwrap(), b"external-edit");
+    assert_eq!(
+        fs::read(b.path("doc (original).pdf")).unwrap(),
+        b"same-bytes"
+    );
+}
+
+/// A stranger's file or directory at the staging name is left alone.
+#[test]
+fn stranger_file_or_directory_at_temp_is_left_alone() {
+    for is_dir in [false, true] {
+        let b = Batch::new();
+        let journal = OwnedScratch::create(&b.store.join("export-recovery")).unwrap();
+        let mut input = File::open(&b.output).unwrap();
+        let target = b.path("one.png");
+        fs::write(&target, b"old one.png").unwrap();
+        let mut entry = Entry::reserve(b.select("one.png")).unwrap();
+        entry.stage(&mut input, 5, &mut [0; 3], &|| Ok(())).unwrap();
+        entry.install().unwrap();
+        fs::remove_file(&entry.backup).unwrap();
+        assert!(!entry.temp.exists() && !entry.backup.exists());
+
+        if is_dir {
+            fs::create_dir(&entry.temp).unwrap();
+            fs::write(entry.temp.join("inside.txt"), b"keep-me").unwrap();
+        } else {
+            fs::write(&entry.temp, b"stranger").unwrap();
+        }
+        let temp = entry.temp.clone();
+        let files = [entry];
+        record(journal.path(), &files).unwrap();
+        let abandoned = journal.path().with_file_name("evb-job-abandoned");
+        fs::create_dir(&abandoned).unwrap();
+        File::create_new(abandoned.join(scratch::OWNER_FILE)).unwrap();
+        fs::copy(journal.path().join(PLAN), abandoned.join(PLAN)).unwrap();
+        drop(journal);
+
+        let recovered = recover([b.store.as_path()]);
+        assert_eq!(recovered.problems.len(), 1, "is_dir={is_dir}");
+        assert!(recovered.kept.is_empty(), "is_dir={is_dir}");
+        assert!(!b.path("one (original).png").exists(), "is_dir={is_dir}");
+        if is_dir {
+            assert!(temp.is_dir(), "stranger directory must stay in place");
+            assert_eq!(fs::read(temp.join("inside.txt")).unwrap(), b"keep-me");
+        } else {
+            assert_eq!(fs::read(&temp).unwrap(), b"stranger");
+        }
+    }
+}
+
+/// On a volume with no file ids (`ino == 0`) and `staged == None`, a stranger at `temp` stays.
+#[test]
+fn stranger_file_at_temp_on_zero_inode_volume_is_left_alone() {
+    let b = Batch::new();
+    let mut entry = Entry::reserve(b.select("new.png")).unwrap();
+    assert!(entry.staged.is_none());
+    fs::write(&entry.temp, b"stranger").unwrap();
+    testing::no_file_ids();
+    let settled = entry.settle(&Looks::default(), false, &mut Vec::new());
+    testing::clear();
+    assert!(settled.is_ok(), "{settled:?}");
+    assert_eq!(fs::read(&entry.temp).unwrap(), b"stranger");
+
+    entry.inode = 0;
+    assert!(!entry.owns(&witness::Stat {
+        size: 8,
+        mtime_ns: 0,
+        dev: entry.device,
+        ino: 0,
+        nlink: 1,
+        ctime_ns: 0,
+    }));
+}
+
+/// Export recovery on a silent drive bounds its wait, leaves the plan, and settles healthy drives.
+#[test]
+fn export_recovery_on_silent_drive_bounds_wait_and_settles_other_drives() {
+    use crate::store::reach;
+
+    let silent = Batch::new();
+    let good = Batch::new();
+    let silent_cut = Cut::new(silent.path("out"), &silent.store, "export-installed");
+    let good_cut = Cut::new(good.path("out"), &good.store, "export-installed");
+    let target = fsio::resolve_destination(&silent.path("out").join("old.tif")).unwrap();
+    let before = silent_cut.files();
+    let drive = reach::drills::Dead::new(&target);
+    let recovered = recover([silent.store.as_path(), good.store.as_path()]);
+    drive.answer();
+    assert_eq!(good_cut.files(), good_cut.settled());
+    assert_eq!(Cut::record(&good.store), None);
+    assert_eq!(recovered.problems.len(), 1, "{recovered:?}");
+    assert_eq!(recovered.problems[0].error.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(silent_cut.files(), before);
+    assert!(Cut::record(&silent.store).is_some());
+
+    reach::drills::next_start(&target);
+    let recovered = recover([silent.store.as_path()]);
+    assert!(recovered.problems.is_empty(), "{recovered:?}");
+    assert_eq!(silent_cut.files(), silent_cut.settled());
+    assert_eq!(Cut::record(&silent.store), None);
+}
+
+/// A crash inside a batch of new files reports the destination folder and finished count.
+#[test]
+fn partial_batch_of_new_files_reports_folder_and_finished_count() {
+    let strings = crate::shell::catalog::Strings::default();
+    for (no_ids, expected_done) in [(false, "0"), (true, "1")] {
+        let b = Batch::new();
+        let journal = OwnedScratch::create(&b.store.join("export-recovery")).unwrap();
+        let mut input = File::open(&b.output).unwrap();
+        let mut one = Entry::reserve(b.select("one.png")).unwrap();
+        let mut two = Entry::reserve(b.select("two.png")).unwrap();
+        one.stage(&mut input, 5, &mut [0; 3], &|| Ok(())).unwrap();
+        two.stage(&mut input, 6, &mut [0; 3], &|| Ok(())).unwrap();
+        let files = [one, two];
+        record(journal.path(), &files).unwrap();
+        files[0].install().unwrap();
+        // Crash before files[1].install() and before COMMIT.
+        let abandoned = journal.path().with_file_name("evb-job-abandoned");
+        fs::create_dir(&abandoned).unwrap();
+        File::create_new(abandoned.join(scratch::OWNER_FILE)).unwrap();
+        fs::copy(journal.path().join(PLAN), abandoned.join(PLAN)).unwrap();
+        drop(journal);
+
+        if no_ids {
+            testing::no_file_ids();
+        }
+        let recovered = recover([b.store.as_path()]);
+        testing::clear();
+        assert!(recovered.problems.is_empty(), "{recovered:?}");
+        let notices = recovered.notices(&strings);
+        let folder = files[0].target.parent().unwrap().display().to_string();
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.contains(&folder) && n.contains(expected_done) && n.contains("2")),
+            "no_ids={no_ids}: expected folder and {expected_done} of 2 in {notices:?}"
+        );
+    }
 }

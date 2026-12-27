@@ -2906,6 +2906,7 @@ export default {
             stillHidden:
                 'An interrupted export left earlier versions of your files under hidden names in {folder}: {files}. EVB Viewer tries again at each start. You can also rename them back yourself.',
             settledOnStart: 'An interrupted export has now been cleaned up. You do not need to do anything.',
+            partialBatch: 'An interrupted export to {folder} did not finish ({done} of {total} finished).',
         },
         browser: {
             documentTooLarge:
