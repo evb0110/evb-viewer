@@ -1325,13 +1325,12 @@ impl Shared {
                 // on a full disk after the work has already succeeded.
                 let output = if let Some(name) = result.output {
                     let path = dir.join(name);
-                    scratch::keep_result(&dir, &path);
-                    let holder = match scratch {
-                        Some(scratch) => Workspace::Scratch(scratch),
-                        None => Workspace::Checkpoint(
-                            self.checkpoints.clone(),
-                            slot.expect("claimed slot"),
-                        ),
+                    let holder = if let Some(slot) = slot {
+                        slot.prune(&path);
+                        Workspace::Checkpoint(self.checkpoints.clone(), slot)
+                    } else {
+                        scratch::keep_result(&dir, &path);
+                        Workspace::Scratch(scratch.expect("owned scratch"))
                     };
                     Some(Output {
                         path,

@@ -193,7 +193,14 @@ pub(super) fn keep_result(root: &Path, output: &Path) {
         };
         for entry in entries.flatten() {
             if entry.path() != child {
+                #[cfg(all(test, unix))]
+                let stop = entry.file_name() == "leaf-1-0.pdf"
+                    && std::env::var_os("EVB_TEST_EXIT_ON_LEAF").is_some();
                 let _ = remove_entry(entry);
+                #[cfg(all(test, unix))]
+                if stop {
+                    std::process::exit(73);
+                }
             }
         }
     }
