@@ -637,6 +637,48 @@ mod tests {
         assert_eq!(page.cut(&areas[1])[24..], [0, 0, 9, 0]);
     }
 
+    #[test]
+    fn a_dense_black_and_white_scan_fits_the_queue_at_600_dpi() {
+        let (width, height) = (4960, 7016);
+        let mut rows = vec![0; width * height];
+        // Both outer edges carry ink, so no blank margins can save this page.
+        for row in rows.chunks_exact_mut(width) {
+            for x in (1..width - 1).step_by(2) {
+                row[x] = 255;
+            }
+        }
+        let page = Bitmap {
+            width: width as u32,
+            height: height as u32,
+            grey: true,
+            rows,
+        };
+        let areas = page.areas(&unscaled(&page));
+        assert!(page.rows.len() > QUEUE);
+        assert_eq!(Bitmap::queued(&areas), 620 * height);
+        assert!(Bitmap::queued(&areas) < QUEUE);
+    }
+
+    #[test]
+    fn packed_strips_keep_partial_bytes_and_leave_grey_and_colour_intact() {
+        let mut image = image::RgbImage::from_pixel(13, 3 * STRIP as u32, image::Rgb([255; 3]));
+        for x in [1, 3, 10] {
+            image.put_pixel(x, 0, image::Rgb([0; 3]));
+        }
+        image.put_pixel(5, STRIP as u32, image::Rgb([1; 3]));
+        image.put_pixel(6, 2 * STRIP as u32, image::Rgb([255, 0, 0]));
+        let page = bitmap(&encoded(&image), false).unwrap();
+        let areas = page.areas(&unscaled(&page));
+        assert_eq!(areas.len(), 3);
+        assert_eq!(areas[0].columns, 1..11);
+        assert_eq!(
+            &page.cut(&areas[0])[..8],
+            &[0x5f, 0x80, 0, 0, 0xff, 0xc0, 0, 0]
+        );
+        assert_eq!(&page.cut(&areas[1])[..4], &[1, 0, 0, 0]);
+        assert_eq!(&page.cut(&areas[2])[..4], &[0, 0, 255, 0]);
+    }
+
     /// The same black mark, printed from a page of 600 and of 300 dpi, upright and turned: it stands
     /// where the whole page would put it, within a pixel of the page.
     #[test]
@@ -940,7 +982,7 @@ mod tests {
             ));
             sheet_at(None, scratch, job)
         };
-        draw(
+        let reduction = draw(
             3,
             600,
             budget(4, 4096),
@@ -952,12 +994,91 @@ mod tests {
                 seen.push((number, dpi));
                 Ok(number != 2 || dpi == LEAST_DPI)
             },
-        )
-        .unwrap();
+        );
+        assert_eq!(
+            json!(reduction.as_ref().unwrap()),
+            json!({"sheets":1,"lowestDpi":300})
+        );
         assert_eq!(seen, [(1, 600), (2, 600), (2, LEAST_DPI), (3, 600)]);
         // Sheets 1..=3 ran in one group; only sheet 2 re-rendered at LEAST_DPI.
         assert_eq!(started, [(vec![1, 2, 3], 600), (vec![2], LEAST_DPI)]);
         assert!(places.iter().all(|place| *place == places[0]));
+    }
+
+    #[test]
+    fn a_large_sheet_in_a_group_keeps_its_own_resolution_and_size() {
+        for requested in [300, 600] {
+            let mut drawn = Vec::new();
+            let reduction = draw(
+                3,
+                requested,
+                budget(4, 4096),
+                &Stop::default(),
+                |scratch, job, _| {
+                    let mut bytes = Vec::new();
+                    let mut files = Vec::new();
+                    let mut sizes = Vec::new();
+                    for n in numbers(&job) {
+                        let (w, h, dpi) = if n == 2 {
+                            (3840., 3200., 164)
+                        } else {
+                            (595., 842., requested)
+                        };
+                        let offset = bytes.len();
+                        let ppm = (f64::from(dpi) / 0.0254).round() as u32;
+                        let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+                        encoder.set_pixel_dims(Some(png::PixelDimensions {
+                            xppu: ppm,
+                            yppu: ppm,
+                            unit: png::Unit::Meter,
+                        }));
+                        encoder
+                            .write_header()
+                            .unwrap()
+                            .write_image_data(&[n as u8])
+                            .unwrap();
+                        files.push(json!({"offset":offset, "length":bytes.len()-offset}));
+                        sizes.push(json!({"widthPts":w, "heightPts":h}));
+                    }
+                    let path = scratch.path().join("output");
+                    fs::write(&path, bytes)?;
+                    Ok(Outcome {
+                        output: Some(path),
+                        report: json!({"files":files,"pageSizes":sizes,
+                            "dpiClamped":{"requestedDpi":requested,"usedDpi":164,"pageCount":1}}),
+                    })
+                },
+                |png, size, dpi| {
+                    let number = bitmap(png, false)?.rows[0];
+                    drawn.push((number, dpi));
+                    if number == 2 {
+                        assert_eq!((size.width_pts, size.height_pts), (3840., 3200.));
+                        return Ok(dpi <= LEAST_DPI);
+                    }
+                    Ok(true)
+                },
+            );
+            assert_eq!(drawn, [(1, requested), (2, 164), (3, requested)]);
+            assert_eq!(
+                json!(reduction.as_ref().unwrap()),
+                json!({"sheets":1,"lowestDpi":164})
+            );
+        }
+    }
+
+    #[test]
+    fn refusing_a_sheet_at_the_minimum_resolution_fails_the_job() {
+        for requested in [300, 600] {
+            let result = draw(
+                1,
+                requested,
+                budget(1, 4096),
+                &Stop::default(),
+                |scratch, job, _| sheet_at(None, scratch, job),
+                |_, _, _| Ok(false),
+            );
+            assert_eq!(result.unwrap_err().code, "printer");
+        }
     }
 
     #[test]
