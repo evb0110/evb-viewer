@@ -100,12 +100,6 @@ pub(crate) fn chosen(path: &Path, cx: &mut App) {
     }
 }
 
-/// Whether a speculative pre-opened file is currently held.
-pub(crate) fn has_entries(cx: &App) -> bool {
-    cx.try_global::<Workspace>()
-        .is_some_and(|ws| ws.ahead.file.is_some())
-}
-
 /// Drops any speculative hover/press pre-opened document to free its engine immediately.
 pub(crate) fn clear(cx: &mut App) {
     if cx.has_global::<Workspace>() {

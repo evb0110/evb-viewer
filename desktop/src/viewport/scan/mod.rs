@@ -661,18 +661,21 @@ impl Workspace {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn seed_loading_original_for_test(
+        &mut self,
+        generation: u64,
+        image: Arc<RenderImage>,
+    ) {
+        self.open = true;
+        self.page = 1;
+        self.preview_ui.loading_original = Some((1, generation, 0, image));
+    }
+
     /// Empties rebuildable scan preview, raw original, and zoomed detail tile caches while keeping
     /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed.
     pub(super) fn clear_caches(&mut self) -> u64 {
         self.clear_caches_for_scope(false)
-    }
-
-    /// Whether `clear_caches_for_scope` has any cached scan previews or detail tiles to release.
-    pub(super) fn has_releasable_caches(&self, keep_visible_detail: bool) -> bool {
-        let retain_detail = keep_visible_detail && self.open;
-        !self.raw_cache.entries.is_empty()
-            || !self.preview_cache.entries.is_empty()
-            || (!retain_detail && self.detail.shown().is_some_and(Option::is_some))
     }
 
     /// Like [`Self::clear_caches`], optionally retaining zoomed high-DPI detail

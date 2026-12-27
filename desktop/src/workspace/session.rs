@@ -18,7 +18,6 @@ pub use history::{
 };
 pub(crate) use memory::{
     maybe_release_on_low_available, release_memory_manual, start_memory_pressure_watcher,
-    window_became_hidden, window_became_visible,
 };
 
 use super::{
@@ -511,7 +510,6 @@ pub fn install(
         size,
     });
     cx.on_window_closed(|cx, closed| {
-        memory::window_closed(closed, cx);
         let session = cx.global_mut::<Session>();
         session
             .pending_scan_failures

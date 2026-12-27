@@ -569,7 +569,6 @@ pub struct WorkspaceWindow {
     maximized_pane: Option<String>,
     menu_snapshot: MenuSnapshot,
     frame_rendered: bool,
-    window_visible: bool,
     placement: Placement,
     /// Focus handle for the window-wide handover cover shown while `update::sealed(cx)`.
     seal_focus: FocusHandle,
@@ -578,7 +577,6 @@ pub struct WorkspaceWindow {
     /// Whether the user moved keyboard selection onto the cover's Cancel button with Tab.
     seal_cancel_focused: bool,
     _bounds: Subscription,
-    _visibility: Subscription,
     _activation: Option<Subscription>,
     _split_menu_chosen: Subscription,
     _split_menu_closed: Subscription,
@@ -891,30 +889,11 @@ impl WorkspaceWindow {
             maximized_pane: None,
             menu_snapshot: MenuSnapshot::default(),
             frame_rendered: false,
-            window_visible: window.is_visible(),
             placement,
             seal_focus: cx.focus_handle(),
             seal_return: None,
             seal_cancel_focused: false,
             _bounds: cx.observe_window_bounds(window, Self::record_placement),
-            _visibility: cx.observe_window_visibility(
-                window,
-                |workspace, visibility, window, cx| {
-                    let visible = matches!(visibility, gpui::WindowVisibility::Visible);
-                    if workspace.window_visible == visible {
-                        return;
-                    }
-                    workspace.window_visible = visible;
-                    let window_id = window.window_handle().window_id();
-                    cx.defer(move |cx| {
-                        if visible {
-                            session::window_became_visible(window_id, cx);
-                        } else {
-                            session::window_became_hidden(window_id, cx);
-                        }
-                    });
-                },
-            ),
             _activation: Some(activation),
             _split_menu_chosen,
             _split_menu_closed,
@@ -1153,15 +1132,10 @@ impl WorkspaceWindow {
         self.activation_order.insert(0, tab.to_owned());
     }
 
-    pub(crate) fn window_is_visible(&self) -> bool {
-        self.window_visible
-    }
-
     /// Applies the W22 inactive tab memory policy (`tabMemoryPolicy`): resumes
     /// visible (`Hot`) cold tabs and releases unprotected background (`Cold`)
     /// tabs beyond the tier's warm-viewer budget.
     fn reconcile_tab_lifecycle(&mut self, cx: &mut Context<Self>) {
-        let _ = crate::viewport::refresh_memory_budget(cx);
         cx.defer(|cx| {
             let _ = session::maybe_release_on_low_available(cx);
         });
@@ -1178,12 +1152,10 @@ impl WorkspaceWindow {
             .iter()
             .map(|(id, viewer)| (viewer.clone(), visible.contains(id.as_str())))
             .collect();
-        let window_visible = self.window_visible;
         for (viewer, shown) in visibility_updates {
             viewer.update(cx, |v, cx| {
                 v.reconcile_search_visibility(shown, cx);
                 v.set_pane_visible(shown);
-                v.set_window_visible(window_visible, cx);
                 v.sync_rest_watch(cx);
                 v.commit_open_if_ready(cx);
             });
@@ -1219,7 +1191,7 @@ impl WorkspaceWindow {
                         v.release_cold(cx);
                     });
                 }
-                TabTemperature::Warm if self.window_visible => {
+                TabTemperature::Warm => {
                     let area = (self.model.pane_of(&id))
                         .and_then(|pane| self.tabs.get(pane.active.as_ref()?))
                         .and_then(|shown| shown.read(cx).drawn_area());
@@ -1227,7 +1199,6 @@ impl WorkspaceWindow {
                         viewer.update(cx, |v, cx| v.draw_behind(bounds, scale, cx));
                     }
                 }
-                TabTemperature::Warm => {}
             }
         }
     }

@@ -149,22 +149,16 @@ impl Host for Context<'_> {
             0 => self.workers,
             limit => self.workers.min(limit),
         };
-        match (self.available_memory_mb)() {
-            Some(avail) => {
-                let safe = evb_native_support::batch::live_worker_count(self.workers, Some(avail));
-                self.last_safe_workers.store(safe, Ordering::Relaxed);
-                safe.min(ceiling)
-            }
-            None => evb_native_support::batch::live_worker_count_or_keep(
-                ceiling,
-                None,
-                self.last_safe_workers.load(Ordering::Relaxed),
-            ),
+        let avail = (self.available_memory_mb)();
+        let safe = evb_native_support::batch::live_worker_count_or_keep(
+            self.workers,
+            avail,
+            self.last_safe_workers.load(Ordering::Relaxed),
+        );
+        if avail.is_some() {
+            self.last_safe_workers.store(safe, Ordering::Relaxed);
         }
-    }
-
-    fn max_workers(&self) -> usize {
-        self.workers
+        safe.min(ceiling)
     }
 
     fn memory_mb(&self) -> Option<usize> {
@@ -176,13 +170,7 @@ fn worker_count(request: &Request) -> usize {
     let cores = request
         .cores
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
-    let live = evb_native_support::batch::worker_count(cores, request.memory_mb);
-    match request.max_workers {
-        Some(ceiling) => ceiling
-            .clamp(1, evb_native_support::MAX_WORKER_THREADS)
-            .min(cores.max(1)),
-        None => live,
-    }
+    evb_native_support::batch::worker_count(cores, request.memory_mb)
 }
 
 fn identity(host: &impl Host, request: &Request, control: &Control) -> Result<String> {
@@ -226,13 +214,12 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
     let workers = worker_count(request);
-    let initial_safe = evb_native_support::batch::worker_count(workers, request.memory_mb);
     let mut host = Context {
         files: Files::new(&request.inputs, &request.scratch),
         control,
         notify,
         workers,
-        last_safe_workers: AtomicUsize::new(initial_safe),
+        last_safe_workers: AtomicUsize::new(workers),
         memory_mb: request.memory_mb,
         available_memory_mb: evb_native_support::batch::host_available_memory_mb,
     };
@@ -477,10 +464,8 @@ fn context_workers_throttles_during_memory_dip_and_recovers_to_max_workers() {
         available_memory_mb: simulated_available,
     };
 
-    // During a short dip at start of job, live workers drop to 1 while
-    // max_workers retains the job's sustained ceiling so pools can grow back.
+    // During a short dip, live workers drop to 1 while the job's ceiling stays 4.
     SIMULATED_AVAIL_MB.store(512, Ordering::SeqCst);
-    assert_eq!(host.max_workers(), 4);
     assert_eq!(host.workers(), 1);
 
     // Once the dip ends, subsequent page admissions recover automatically.
@@ -531,30 +516,4 @@ fn context_workers_treats_zero_as_one_and_failed_query_keeps_last_safe_allowance
     // Recovery only happens after a fresh successful healthy reading.
     SIMULATED_AVAIL_MB.store(4096, Ordering::SeqCst);
     assert_eq!(host.workers(), 4);
-}
-
-#[cfg(all(test, not(target_family = "wasm")))]
-#[test]
-fn request_max_workers_separates_worker_ceiling_from_live_memory_mb() {
-    let make = |cores, memory_mb, max_workers| Request {
-        inputs: Vec::new(),
-        scratch: String::new(),
-        job: Job::Fingerprint,
-        cores,
-        memory_mb,
-        max_workers,
-    };
-    let request = make(Some(4), Some(200), Some(4));
-    // Worker ceiling follows max_workers (clamped to cores), while memory_mb
-    // stays at the live 200 MiB grant so input/cache limits are never enlarged.
-    assert_eq!(worker_count(&request), 4);
-    assert_eq!(request.memory_mb, Some(200));
-
-    // Omitting max_workers falls back to deriving workers from memory_mb.
-    let legacy = make(Some(4), Some(200), None);
-    assert_eq!(worker_count(&legacy), 1);
-
-    // max_workers can never exceed the request's core allocation.
-    let capped = make(Some(2), Some(200), Some(8));
-    assert_eq!(worker_count(&capped), 2);
 }

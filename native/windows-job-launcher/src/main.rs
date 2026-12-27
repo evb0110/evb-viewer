@@ -33,7 +33,6 @@ pub(crate) enum Mode {
         event_fd: i32,
         command_fd: i32,
         memory_limit_bytes: Option<u64>,
-        below_normal_priority: bool,
         command_args: Vec<OsString>,
     },
 }
@@ -139,7 +138,7 @@ fn parse_optional_flags(
             index += 2;
             continue;
         }
-        if arguments[index] == "--below-normal-priority" {
+        if !allow_posix_command_fd && arguments[index] == "--below-normal-priority" {
             below_normal_priority = true;
             index += 1;
             continue;
@@ -217,7 +216,7 @@ pub(crate) fn parse_mode(arguments: &[OsString]) -> io::Result<Mode> {
             )
         })?;
         let event_fd = parse_posix_fd(fd_arg, "--posix-fd")?;
-        let (memory_limit_bytes, command_fd, below_normal_priority, separator_index) =
+        let (memory_limit_bytes, command_fd, _, separator_index) =
             parse_optional_flags(arguments, 2, true)?;
         let command_args = arguments[separator_index + 1..].to_vec();
         if command_args.is_empty() {
@@ -230,7 +229,6 @@ pub(crate) fn parse_mode(arguments: &[OsString]) -> io::Result<Mode> {
             event_fd,
             command_fd: command_fd.unwrap_or(event_fd),
             memory_limit_bytes,
-            below_normal_priority,
             command_args,
         });
     }
@@ -533,28 +531,15 @@ fn run_main() -> io::Result<i32> {
             event_fd,
             command_fd,
             memory_limit_bytes,
-            below_normal_priority,
             command_args,
         } => {
             #[cfg(unix)]
             {
-                posix::run_job_mode(
-                    event_fd,
-                    command_fd,
-                    memory_limit_bytes,
-                    below_normal_priority,
-                    &command_args,
-                )
+                posix::run_job_mode(event_fd, command_fd, memory_limit_bytes, &command_args)
             }
             #[cfg(not(unix))]
             {
-                let _ = (
-                    event_fd,
-                    command_fd,
-                    memory_limit_bytes,
-                    below_normal_priority,
-                    command_args,
-                );
+                let _ = (event_fd, command_fd, memory_limit_bytes, command_args);
                 Err(io::Error::new(
                     io::ErrorKind::Unsupported,
                     "POSIX supervisor mode requires Unix",
@@ -693,7 +678,6 @@ mod tests {
                 event_fd: 3,
                 command_fd: 3,
                 memory_limit_bytes: Some(67_108_864),
-                below_normal_priority: false,
                 command_args: os(&["/usr/bin/pdftoppm", "in.pdf"]),
             }
         );
@@ -714,7 +698,6 @@ mod tests {
                 event_fd: 3,
                 command_fd: 4,
                 memory_limit_bytes: Some(67_108_864),
-                below_normal_priority: false,
                 command_args: os(&["/usr/bin/pdftoppm", "in.pdf"]),
             }
         );
@@ -762,7 +745,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_below_normal_priority_flag_in_windows_and_posix_modes() {
+    fn parses_below_normal_priority_flag_in_windows_mode() {
         assert_eq!(
             parse_mode(&os(&[
                 r"\\.\pipe\test",
@@ -781,24 +764,6 @@ mod tests {
                 memory_limit_bytes: Some(1_073_741_824),
                 below_normal_priority: true,
                 command_args: os(&["evb-engine.exe", "view"]),
-            }
-        );
-        assert_eq!(
-            parse_mode(&os(&[
-                "--posix-fd",
-                "3",
-                "--below-normal-priority",
-                "--",
-                "/usr/bin/evb-engine",
-                "run",
-            ]))
-            .unwrap(),
-            Mode::PosixJob {
-                event_fd: 3,
-                command_fd: 3,
-                memory_limit_bytes: None,
-                below_normal_priority: true,
-                command_args: os(&["/usr/bin/evb-engine", "run"]),
             }
         );
     }

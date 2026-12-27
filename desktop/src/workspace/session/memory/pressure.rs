@@ -1,35 +1,19 @@
-//! Event-driven OS low-memory pressure watchers with zero idle-waking timers.
-//!
-//! - Windows: `CreateMemoryResourceNotification(LowMemoryResourceNotification)`
-//!   waited alongside a stop event on one blocked thread.
-//! - macOS: GCD `DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` on a global utility queue.
-//! - Linux: `/proc/pressure/memory` (PSI) trigger waited via `poll(POLLPRI)`
-//!   alongside an `eventfd` stop handle. If PSI is unavailable, returns `None`
-//!   without starting any polling loop.
+//! Event-driven OS low-memory pressure watchers (Linux PSI, Windows notification, macOS GCD).
 use futures::channel::mpsc;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct LowMemory;
 
 pub(super) struct Watcher {
     #[cfg(all(not(test), any(target_os = "linux", target_os = "macos", windows)))]
     _inner: platform::Inner,
     #[cfg(test)]
-    _tx: mpsc::Sender<LowMemory>,
+    _tx: mpsc::Sender<()>,
 }
 
 impl Watcher {
-    pub(super) fn start(tx: mpsc::Sender<LowMemory>) -> Option<Self> {
+    pub(super) fn start(tx: mpsc::Sender<()>) -> Option<Self> {
         #[cfg(test)]
-        {
-            // Keep `TestAppContext` deterministic: never spawn real OS watcher
-            // threads whose teardown would wake GPUI's single-threaded TestScheduler.
-            Some(Self { _tx: tx })
-        }
+        return Some(Self { _tx: tx });
         #[cfg(all(not(test), any(target_os = "linux", target_os = "macos", windows)))]
-        {
-            platform::start(tx).map(|_inner| Self { _inner })
-        }
+        return platform::start(tx).map(|_inner| Self { _inner });
         #[cfg(all(not(test), not(any(target_os = "linux", target_os = "macos", windows))))]
         {
             let _ = tx;
@@ -41,11 +25,9 @@ impl Watcher {
 #[cfg(target_os = "linux")]
 #[cfg_attr(test, allow(dead_code))]
 mod platform {
-    use super::LowMemory;
     use futures::channel::mpsc;
     use std::{io, os::fd::RawFd, thread::JoinHandle};
 
-    /// Trigger when memory stall reaches >= 150 ms in a 1 s window.
     const PSI_TRIGGER: &[u8] = b"some 150000 1000000\0";
 
     pub(super) struct Inner {
@@ -57,114 +39,84 @@ mod platform {
         fn drop(&mut self) {
             let one: u64 = 1;
             // SAFETY: `stop_fd` is a valid eventfd owned by `Inner`.
-            unsafe {
-                libc::write(
-                    self.stop_fd,
-                    (&raw const one).cast(),
-                    std::mem::size_of::<u64>(),
-                );
+            unsafe { libc::write(self.stop_fd, (&raw const one).cast(), size_of::<u64>()) };
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
             }
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
-            // SAFETY: thread has joined, so `stop_fd` has no remaining users.
-            unsafe {
-                libc::close(self.stop_fd);
-            }
+            unsafe { libc::close(self.stop_fd) };
         }
     }
 
-    pub(super) fn start(mut tx: mpsc::Sender<LowMemory>) -> Option<Inner> {
-        // SAFETY: NUL-terminated static path; `O_CLOEXEC` prevents leaking into children.
-        let psi_fd = unsafe {
+    pub(super) fn start(mut tx: mpsc::Sender<()>) -> Option<Inner> {
+        // SAFETY: static NUL-terminated path and valid PSI trigger string.
+        let psi = unsafe {
             libc::open(
                 c"/proc/pressure/memory".as_ptr(),
                 libc::O_RDWR | libc::O_CLOEXEC,
             )
         };
-        if psi_fd < 0 {
+        if psi < 0 {
             return None;
         }
-        // SAFETY: `psi_fd` is an open PSI trigger fd and `PSI_TRIGGER` is NUL-terminated.
-        let written =
-            unsafe { libc::write(psi_fd, PSI_TRIGGER.as_ptr().cast(), PSI_TRIGGER.len()) };
-        if written < 0 {
-            // SAFETY: closing failed fd.
-            unsafe { libc::close(psi_fd) };
+        let stop =
+            if unsafe { libc::write(psi, PSI_TRIGGER.as_ptr().cast(), PSI_TRIGGER.len()) } >= 0 {
+                unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) }
+            } else {
+                -1
+            };
+        if stop < 0 {
+            unsafe { libc::close(psi) };
             return None;
         }
-        // SAFETY: standard Linux eventfd creation.
-        let stop_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-        if stop_fd < 0 {
-            // SAFETY: closing `psi_fd` on error path.
-            unsafe { libc::close(psi_fd) };
-            return None;
-        }
-
-        let spawned = crate::worker::builder("evb-memory-pressure").spawn(move || {
+        let Ok(thread) = crate::worker::builder("evb-memory-pressure").spawn(move || {
             let mut fds = [
                 libc::pollfd {
-                    fd: psi_fd,
+                    fd: psi,
                     events: libc::POLLPRI,
                     revents: 0,
                 },
                 libc::pollfd {
-                    fd: stop_fd,
+                    fd: stop,
                     events: libc::POLLIN,
                     revents: 0,
                 },
             ];
+            let err = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
             loop {
-                fds[0].revents = 0;
-                fds[1].revents = 0;
-                // SAFETY: valid two-element `pollfd` array; blocks with zero CPU until event or stop.
-                let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
-                if rc < 0 {
+                (fds[0].revents, fds[1].revents) = (0, 0);
+                // SAFETY: valid 2-element `pollfd` array.
+                if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
                     if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
                         continue;
                     }
                     break;
                 }
-                if (fds[1].revents
-                    & (libc::POLLIN | libc::POLLERR | libc::POLLHUP | libc::POLLNVAL))
-                    != 0
-                {
-                    break;
-                }
-                if (fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
-                    break;
-                }
-                if (fds[0].revents & libc::POLLPRI) != 0
-                    && matches!(tx.try_send(LowMemory), Err(ref err) if err.is_disconnected())
+                if (fds[1].revents & (libc::POLLIN | err)) != 0
+                    || (fds[0].revents & err) != 0
+                    || ((fds[0].revents & libc::POLLPRI) != 0
+                        && matches!(tx.try_send(()), Err(ref e) if e.is_disconnected()))
                 {
                     break;
                 }
             }
-            // SAFETY: `psi_fd` is owned solely by this thread.
-            unsafe { libc::close(psi_fd) };
-        });
-
-        match spawned {
-            Ok(thread) => Some(Inner {
-                stop_fd,
-                thread: Some(thread),
-            }),
-            Err(_) => {
-                // SAFETY: thread never started, so close both fds now.
-                unsafe {
-                    libc::close(psi_fd);
-                    libc::close(stop_fd);
-                }
-                None
+            unsafe { libc::close(psi) };
+        }) else {
+            unsafe {
+                libc::close(psi);
+                libc::close(stop);
             }
-        }
+            return None;
+        };
+        Some(Inner {
+            stop_fd: stop,
+            thread: Some(thread),
+        })
     }
 }
 
 #[cfg(windows)]
 #[cfg_attr(test, allow(dead_code))]
 mod platform {
-    use super::LowMemory;
     use futures::channel::mpsc;
     use std::{ptr::null, thread::JoinHandle};
     use windows_sys::Win32::{
@@ -174,17 +126,13 @@ mod platform {
         },
     };
 
-    const LOW_MEMORY_RESOURCE_NOTIFICATION: u32 = 0;
     const INITIAL_RECOVERY_WAIT_MS: u32 = 5_000;
     const MAX_RECOVERY_WAIT_MS: u32 = 120_000;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn CreateMemoryResourceNotification(notification_type: u32) -> HANDLE;
-        fn QueryMemoryResourceNotification(
-            resource_notification_handle: HANDLE,
-            resource_state: *mut i32,
-        ) -> i32;
+        fn QueryMemoryResourceNotification(handle: HANDLE, state: *mut i32) -> i32;
     }
 
     pub(super) fn next_recovery_wait_ms(current_ms: u32) -> u32 {
@@ -193,7 +141,7 @@ mod platform {
 
     #[derive(Clone, Copy)]
     struct SendHandle(HANDLE);
-    // SAFETY: Win32 kernel event/notification handles may be waited on or closed from any thread.
+    // SAFETY: Win32 event/notification handles may be waited on or closed from any thread.
     unsafe impl Send for SendHandle {}
 
     pub(super) struct Inner {
@@ -203,97 +151,67 @@ mod platform {
 
     impl Drop for Inner {
         fn drop(&mut self) {
-            // SAFETY: `stop_event` is a valid manual-reset event handle owned by `Inner`.
-            unsafe {
-                SetEvent(self.stop_event.0);
+            // SAFETY: valid manual-reset event owned by `Inner`.
+            unsafe { SetEvent(self.stop_event.0) };
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
             }
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
-            // SAFETY: worker thread has exited.
-            unsafe {
-                CloseHandle(self.stop_event.0);
-            }
+            unsafe { CloseHandle(self.stop_event.0) };
         }
     }
 
-    pub(super) fn start(mut tx: mpsc::Sender<LowMemory>) -> Option<Inner> {
-        // SAFETY: `LOW_MEMORY_RESOURCE_NOTIFICATION` (0) is a documented enum value.
-        let mem_handle =
-            unsafe { CreateMemoryResourceNotification(LOW_MEMORY_RESOURCE_NOTIFICATION) };
-        if mem_handle.is_null() || mem_handle == INVALID_HANDLE_VALUE {
+    pub(super) fn start(mut tx: mpsc::Sender<()>) -> Option<Inner> {
+        // SAFETY: `0` = LowMemoryResourceNotification; unnamed manual-reset event.
+        let mem_h = unsafe { CreateMemoryResourceNotification(0) };
+        if mem_h.is_null() || mem_h == INVALID_HANDLE_VALUE {
             return None;
         }
-        // SAFETY: unnamed manual-reset initially nonsignaled event.
-        let stop_event = unsafe { CreateEventW(null(), 1, 0, null()) };
-        if stop_event.is_null() || stop_event == INVALID_HANDLE_VALUE {
-            // SAFETY: closing `mem_handle` on error path.
-            unsafe { CloseHandle(mem_handle) };
+        let stop_h = unsafe { CreateEventW(null(), 1, 0, null()) };
+        if stop_h.is_null() || stop_h == INVALID_HANDLE_VALUE {
+            unsafe { CloseHandle(mem_h) };
             return None;
         }
-
-        let mem = SendHandle(mem_handle);
-        let stop = SendHandle(stop_event);
-        let spawned = crate::worker::builder("evb-memory-pressure").spawn(move || {
-            let stop = stop;
-            let mem = mem;
+        let (mem, stop) = (SendHandle(mem_h), SendHandle(stop_h));
+        let Ok(thread) = crate::worker::builder("evb-memory-pressure").spawn(move || {
+            let (stop, mem) = (stop, mem);
             let handles = [stop.0, mem.0];
             'outer: loop {
-                // SAFETY: both handles stay valid until after this thread joins.
-                let result = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
-                if result == WAIT_OBJECT_0 {
+                if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) }
+                    != WAIT_OBJECT_0 + 1
+                    || matches!(tx.try_send(()), Err(ref e) if e.is_disconnected())
+                {
                     break;
                 }
-                if result == WAIT_OBJECT_0 + 1 {
-                    if matches!(tx.try_send(LowMemory), Err(ref err) if err.is_disconnected()) {
+                let mut wait_ms = INITIAL_RECOVERY_WAIT_MS;
+                loop {
+                    if unsafe { WaitForSingleObject(stop.0, wait_ms) } == WAIT_OBJECT_0 {
+                        break 'outer;
+                    }
+                    let mut low: i32 = 0;
+                    if unsafe { QueryMemoryResourceNotification(mem.0, &mut low) } == 0 || low == 0
+                    {
                         break;
                     }
-                    // Windows `LowMemoryResourceNotification` is level-triggered:
-                    // it stays signaled for the entire duration of low memory.
-                    // Wait for memory to leave the low state before re-arming so
-                    // lasting pressure never causes a 5-second release/reload loop.
-                    let mut wait_ms = INITIAL_RECOVERY_WAIT_MS;
-                    loop {
-                        // SAFETY: `stop` stays valid until this thread exits.
-                        if unsafe { WaitForSingleObject(stop.0, wait_ms) } == WAIT_OBJECT_0 {
-                            break 'outer;
-                        }
-                        let mut low: i32 = 0;
-                        // SAFETY: `mem.0` is a valid memory resource notification handle.
-                        let ok = unsafe { QueryMemoryResourceNotification(mem.0, &mut low) };
-                        if ok == 0 || low == 0 {
-                            break;
-                        }
-                        wait_ms = next_recovery_wait_ms(wait_ms);
-                    }
-                    continue;
+                    wait_ms = next_recovery_wait_ms(wait_ms);
                 }
-                break;
             }
-            // SAFETY: `mem` is owned solely by this thread.
             unsafe { CloseHandle(mem.0) };
-        });
-
-        match spawned {
-            Ok(thread) => Some(Inner {
-                stop_event: stop,
-                thread: Some(thread),
-            }),
-            Err(_) => {
-                // SAFETY: thread never started, so close both handles now.
-                unsafe {
-                    CloseHandle(mem_handle);
-                    CloseHandle(stop_event);
-                }
-                None
+        }) else {
+            unsafe {
+                CloseHandle(mem_h);
+                CloseHandle(stop_h);
             }
-        }
+            return None;
+        };
+        Some(Inner {
+            stop_event: stop,
+            thread: Some(thread),
+        })
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
-
         #[test]
         fn windows_recovery_wait_backs_off_to_cap() {
             assert_eq!(next_recovery_wait_ms(INITIAL_RECOVERY_WAIT_MS), 15_000);
@@ -310,13 +228,8 @@ mod platform {
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 mod platform {
-    use super::LowMemory;
     use futures::channel::mpsc;
     use std::ffi::c_void;
-
-    const DISPATCH_MEMORYPRESSURE_WARN: usize = 0x2;
-    const DISPATCH_MEMORYPRESSURE_CRITICAL: usize = 0x4;
-    const QOS_CLASS_UTILITY: isize = 0x11;
 
     #[repr(C)]
     struct DispatchSourceType {
@@ -327,19 +240,19 @@ mod platform {
         static _dispatch_source_type_memorypressure: DispatchSourceType;
         fn dispatch_get_global_queue(identifier: isize, flags: usize) -> *mut c_void;
         fn dispatch_source_create(
-            source_type: *const c_void,
-            handle: usize,
-            mask: usize,
-            queue: *mut c_void,
+            t: *const c_void,
+            h: usize,
+            m: usize,
+            q: *mut c_void,
         ) -> *mut c_void;
         fn dispatch_set_context(object: *mut c_void, context: *mut c_void);
         fn dispatch_source_set_event_handler_f(
-            source: *mut c_void,
-            handler: unsafe extern "C" fn(*mut c_void),
+            s: *mut c_void,
+            h: unsafe extern "C" fn(*mut c_void),
         );
         fn dispatch_source_set_cancel_handler_f(
-            source: *mut c_void,
-            handler: unsafe extern "C" fn(*mut c_void),
+            s: *mut c_void,
+            h: unsafe extern "C" fn(*mut c_void),
         );
         fn dispatch_resume(object: *mut c_void);
         fn dispatch_source_cancel(source: *mut c_void);
@@ -347,46 +260,39 @@ mod platform {
     }
 
     unsafe extern "C" fn on_pressure(ctx: *mut c_void) {
-        if ctx.is_null() {
-            return;
+        if !ctx.is_null() {
+            // SAFETY: `ctx` is a live `Box<mpsc::Sender<()>>` until `on_cancel`.
+            let _ = unsafe { (*ctx.cast::<mpsc::Sender<()>>()).clone() }.try_send(());
         }
-        // SAFETY: `ctx` is a live `Box<mpsc::Sender<LowMemory>>` owned by the dispatch source until cancel.
-        let mut tx = unsafe { (*ctx.cast::<mpsc::Sender<LowMemory>>()).clone() };
-        let _ = tx.try_send(LowMemory);
     }
 
     unsafe extern "C" fn on_cancel(ctx: *mut c_void) {
         if !ctx.is_null() {
-            // SAFETY: GCD invokes the cancel handler once after all event callbacks finish.
-            let _ = unsafe { Box::from_raw(ctx.cast::<mpsc::Sender<LowMemory>>()) };
+            // SAFETY: GCD invokes `on_cancel` once after all event callbacks finish.
+            drop(unsafe { Box::from_raw(ctx.cast::<mpsc::Sender<()>>()) });
         }
     }
 
-    pub(super) struct Inner {
-        source: *mut c_void,
-    }
+    pub(super) struct Inner(*mut c_void);
 
     impl Drop for Inner {
         fn drop(&mut self) {
-            if !self.source.is_null() {
-                // SAFETY: cancels the source (triggering `on_cancel` to free context) and releases our ref.
-                unsafe {
-                    dispatch_source_cancel(self.source);
-                    dispatch_release(self.source);
-                }
+            // SAFETY: cancels the source (`on_cancel` frees `ctx`) and releases our ref.
+            unsafe {
+                dispatch_source_cancel(self.0);
+                dispatch_release(self.0);
             }
         }
     }
 
-    pub(super) fn start(tx: mpsc::Sender<LowMemory>) -> Option<Inner> {
-        // SAFETY: standard libdispatch global utility queue and memory-pressure source creation.
-        let queue = unsafe { dispatch_get_global_queue(QOS_CLASS_UTILITY, 0) };
+    pub(super) fn start(tx: mpsc::Sender<()>) -> Option<Inner> {
+        // SAFETY: `0x2 | 0x4` = WARN | CRITICAL; `0x11` = QOS_CLASS_UTILITY.
         let source = unsafe {
             dispatch_source_create(
                 (&raw const _dispatch_source_type_memorypressure).cast::<c_void>(),
                 0,
-                DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
-                queue,
+                0x2 | 0x4,
+                dispatch_get_global_queue(0x11, 0),
             )
         };
         if source.is_null() {
@@ -400,6 +306,6 @@ mod platform {
             dispatch_source_set_cancel_handler_f(source, on_cancel);
             dispatch_resume(source);
         }
-        Some(Inner { source })
+        Some(Inner(source))
     }
 }

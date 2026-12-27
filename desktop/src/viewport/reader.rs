@@ -459,9 +459,7 @@ enum Work {
     Text(Value),
     /// A `djvu-read` task on the open DjVu document (M16 search zones).
     DjvuText(Value),
-    /// Drops engine caches covering all non-release work up to this monotonic
-    /// queue watermark. Later work advances the watermark and stays dirty.
-    Release(u64),
+    Release,
 }
 
 struct Demand {
@@ -481,9 +479,6 @@ impl Demand {
     }
 
     fn shared_with(&self, other: &Self) -> bool {
-        if let (Work::Release(a), Work::Release(b)) = (&self.work, &other.work) {
-            return a == b;
-        }
         self.optional_base == other.optional_base
             && self.key.is_some()
             && self.key == other.key
@@ -521,56 +516,53 @@ impl Batch {
     }
 }
 
+#[derive(Default)]
 struct Queue {
     active: VecDeque<Batch>,
     pending: VecDeque<Batch>,
     /// The reader or its worker is gone, so nobody waits for a reply or none will come.
     closed: bool,
-    /// Monotonic sequence bumped whenever non-release engine work is queued or
-    /// started. Starts at 1 because opening a document loads engine state.
-    work_seq: u64,
-    /// Highest `work_seq` acknowledged as released by an actual `Reply::Released`
-    /// (or answered immediately when no engine process is running).
-    released_seq: u64,
-}
-
-impl Default for Queue {
-    fn default() -> Self {
-        Self {
-            active: VecDeque::new(),
-            pending: VecDeque::new(),
-            closed: false,
-            work_seq: 1,
-            released_seq: 0,
-        }
-    }
+    /// True once an idle release ran with no later engine work submitted.
+    clean: bool,
+    /// Deferred release run only once `active` and `pending` drain.
+    release_when_idle: bool,
 }
 
 impl Queue {
-    /// Highest `work_seq` already released or covered by a still-wanted
-    /// `Work::Release` currently queued or executing.
-    fn covered_release_seq(&self) -> u64 {
-        let in_queue = self
-            .active
-            .iter()
-            .chain(&self.pending)
-            .filter(|batch| batch.wanted())
-            .filter_map(|batch| match batch.demand.work {
-                Work::Release(watermark) => Some(watermark),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
-        self.released_seq.max(in_queue)
+    fn request_idle_release(&mut self, force: bool) -> bool {
+        if self.closed || (!force && self.clean) || self.release_when_idle {
+            return false;
+        }
+        self.release_when_idle = true;
+        true
     }
 
-    fn needs_release(&self) -> bool {
-        self.work_seq > self.covered_release_seq()
+    fn next_or_idle_release(&mut self) -> Option<Arc<Demand>> {
+        self.next().or_else(|| {
+            if self.release_when_idle && self.active.is_empty() && self.pending.is_empty() {
+                self.release_when_idle = false;
+                self.clean = true;
+                let demand = Arc::new(Demand {
+                    key: None,
+                    work: Work::Release,
+                    optional_base: false,
+                });
+                self.active.push_back(Batch {
+                    demand: demand.clone(),
+                    views: Vec::new(),
+                    failures: 0,
+                    rests_until: None,
+                });
+                Some(demand)
+            } else {
+                None
+            }
+        })
     }
 
     fn submit(&mut self, demand: Demand, view: Interest) {
-        if !matches!(demand.work, Work::Release(_)) {
-            self.work_seq = self.work_seq.saturating_add(1);
+        if !matches!(demand.work, Work::Release) {
+            self.clean = false;
         }
         // No ordinary demand joins or waits behind an optional base that has not
         // started. A running base gets the existing cumulative cancellation.
@@ -618,9 +610,7 @@ impl Queue {
         if !self.active.is_empty() || !self.pending.is_empty() {
             return false;
         }
-        if !matches!(demand.work, Work::Release(_)) {
-            self.work_seq = self.work_seq.saturating_add(1);
-        }
+        self.clean = false;
         self.pending.push_back(Batch::new(demand, view));
         true
     }
@@ -679,9 +669,6 @@ impl Queue {
     /// like a lost process, so it is never asked again in a tight loop. Not
     /// for a refused preview, which its view leaves out next time.
     fn answer(&mut self, batch: Batch, result: Result<Reply, Error>, rejected: Option<String>) {
-        if let (Work::Release(watermark), Ok(Reply::Released)) = (&batch.demand.work, &result) {
-            self.released_seq = self.released_seq.max(*watermark);
-        }
         match &result {
             Err(error) if (error.code != "cancelled" || batch.wanted()) && rejected.is_none() => {
                 self.lost_process(batch, error)
@@ -693,32 +680,8 @@ impl Queue {
     fn next(&mut self) -> Option<Arc<Demand>> {
         let batch = self.pending.remove(self.ready()?)?;
         let demand = batch.demand.clone();
-        if !matches!(demand.work, Work::Release(_)) && self.work_seq <= self.released_seq {
-            self.work_seq = self.released_seq.saturating_add(1);
-        }
         self.active.push_back(batch);
         Some(demand)
-    }
-
-    /// Extracts pending `Work::Release` batches when no engine process is running,
-    /// so releasing an already-stopped reader answers immediately without
-    /// spawning a fresh child process just to drop caches.
-    fn take_pending_releases(&mut self) -> Vec<Batch> {
-        let mut releases = Vec::new();
-        let mut index = 0;
-        while index < self.pending.len() {
-            if let Work::Release(watermark) = self.pending[index].demand.work {
-                if let Some(batch) = self.pending.remove(index) {
-                    if batch.wanted() {
-                        self.released_seq = self.released_seq.max(watermark);
-                    }
-                    releases.push(batch);
-                }
-            } else {
-                index += 1;
-            }
-        }
-        releases
     }
 
     /// The process that had the active requests is gone: the next one answers those still wanted.
@@ -896,39 +859,20 @@ impl Client {
         self.submit(Work::DjvuText(task), None, generation)
     }
 
-    pub fn needs_release(&self) -> bool {
-        let queue = self.reader.queue.lock().unwrap();
-        !queue.closed && queue.needs_release()
-    }
-
     pub fn release(&self) -> Result<(), Error> {
-        self.submit_release(false).map(|_| ())
+        self.submit(Work::Release, None, 0)
     }
 
-    pub fn release_if_needed(&self) -> Result<bool, Error> {
-        self.submit_release(true)
-    }
-
-    fn submit_release(&self, only_if_needed: bool) -> Result<bool, Error> {
+    /// Schedules an engine cache release to run once this reader becomes idle,
+    /// never cancelling or withdrawing an active conversion or optional base.
+    pub fn release_when_idle(&self, force: bool) -> Result<bool, Error> {
         let mut queue = self.reader.queue.lock().unwrap();
         if queue.closed {
             return Err(Error::new("ended", "The document reader stopped"));
         }
-        if only_if_needed && !queue.needs_release() {
+        if !queue.request_idle_release(force) {
             return Ok(false);
         }
-        let watermark = queue.work_seq;
-        let demand = Demand {
-            key: None,
-            work: Work::Release(watermark),
-            optional_base: false,
-        };
-        let view = Interest {
-            sender: self.sender.clone(),
-            generation: 0,
-            wanted: true,
-        };
-        queue.submit(demand, view);
         drop(queue);
         #[cfg(test)]
         self.reader.release_count.fetch_add(1, Ordering::Relaxed);
@@ -1072,6 +1016,8 @@ fn stop(session: &mut Session, queue: &Mutex<Queue>, pid: &AtomicU32, error: &Er
     let mut guard = queue.lock().unwrap();
     pid.store(0, Ordering::Release);
     guard.closed |= ended;
+    guard.release_when_idle = false;
+    guard.clean = true;
     let q = &mut *guard;
     for batch in q.active.drain(..).chain(q.pending.drain(..)) {
         deliver(batch.views, Err(error.clone()), None);
@@ -1127,7 +1073,7 @@ fn send_pipelined_tile(session: &mut Session, demand: &Demand, serial: u64) -> R
 
 fn reply_matches(demand: &Demand, serial: u64, reply: &Reply) -> bool {
     match (&demand.work, reply) {
-        (_, Reply::Failed { .. }) | (Work::Release(_), Reply::Released) => true,
+        (_, Reply::Failed { .. }) | (Work::Release, Reply::Released) => true,
         (Work::Text(_) | Work::DjvuText(_) | Work::Prepare(..), Reply::Data { generation, .. }) => {
             *generation == serial
         }
@@ -1180,9 +1126,10 @@ fn run(
     while wait(&wake, queue) {
         loop {
             if !running {
-                let releases = queue.lock().unwrap().take_pending_releases();
-                for batch in releases {
-                    deliver(batch.views, Ok(Reply::Released), None);
+                {
+                    let mut guard = queue.lock().unwrap();
+                    guard.release_when_idle = false;
+                    guard.clean = true;
                 }
                 let asked = restart_requested.swap(false, Ordering::AcqRel);
                 if !asked && queue.lock().unwrap().pending.is_empty() {
@@ -1314,8 +1261,9 @@ fn run(
             }
 
             // Single-request serialized path (in_flight == 1, text reads, appearances, release).
-            let demand = queue.lock().unwrap().next();
-            let Some(demand) = demand else { break };
+            let Some(demand) = queue.lock().unwrap().next_or_idle_release() else {
+                break;
+            };
             serial += 1;
             let mut result = execute(&mut session, &demand, serial, queue);
             if let (Some(djvu), Ok(Reply::DjvuTile(tile))) = (&djvu_restart, &mut result) {
@@ -1422,7 +1370,7 @@ fn execute(
         if let Some(result) = session.next(POLL_STEP) {
             match result? {
                 Reply::Opened | Reply::DjvuOpened(_) => continue,
-                Reply::Released if !matches!(demand.work, Work::Release(_)) => continue,
+                Reply::Released if !matches!(demand.work, Work::Release) => continue,
                 answer => return Ok(answer),
             }
         }
@@ -1485,7 +1433,7 @@ fn execute(
         Work::Prepare(page, slice) => session.prepare_pipelined(serial, *page, slice.clone())?,
         Work::Text(query) => session.read_viewer_data(serial, query.clone())?,
         Work::DjvuText(task) => session.read_djvu(serial, task.clone())?,
-        Work::Release(_) => session.release()?,
+        Work::Release => session.release()?,
     }
     let reply = next(session)?;
     if reply_matches(demand, serial, &reply) {
@@ -2278,119 +2226,60 @@ mod tests {
     }
 
     #[test]
-    fn release_demands_coalesce_in_queue() {
+    fn idle_release_never_withdraws_running_base_and_waits_until_idle() {
         let mut queue = Queue::default();
-        let w = queue.work_seq;
-        queue.submit(
-            Demand {
-                key: None,
-                work: Work::Release(w),
-                optional_base: false,
-            },
-            interest(1).0,
-        );
-        queue.submit(
-            Demand {
-                key: None,
-                work: Work::Release(w),
-                optional_base: false,
-            },
-            interest(2).0,
-        );
-        assert_eq!(
-            queue.pending.len(),
-            1,
-            "consecutive Work::Release demands with the same watermark must coalesce"
-        );
-        assert_eq!(queue.pending[0].views.len(), 2);
-        assert!(!queue.needs_release());
-    }
+        // Start an optional whole-page base render (simulates an active shown-page
+        // base or DjVu conversion in progress).
+        let (base_interest, _rx) = interest(1);
+        let sender = base_interest.sender.clone();
+        let mut base_demand = demand_for(1, false);
+        base_demand.optional_base = true;
+        let base_key = base_demand.key.clone().unwrap();
+        assert!(queue.try_submit_base(base_demand, base_interest));
+        let _active = queue.next().expect("optional base starts");
+        assert!(queue.active[0].wanted());
 
-    #[test]
-    fn release_watermark_keeps_later_work_dirty_and_does_not_coalesce_across_work() {
-        let mut queue = Queue::default();
-        // Release A covers initial open work (seq = 1) and enters active execution.
-        let w_a = queue.work_seq;
-        assert!(queue.needs_release());
-        queue.submit(
-            Demand {
-                key: None,
-                work: Work::Release(w_a),
-                optional_base: false,
-            },
-            interest(1).0,
+        // Withdrawing non-visible tiles while keeping viewport + visible base plan
+        // and requesting an idle release MUST NOT mark the running base unwanted.
+        queue.withdraw(&sender, Some(&[base_key]));
+        assert!(queue.request_idle_release(false));
+        assert!(
+            queue.active[0].wanted(),
+            "idle release must never withdraw a running optional base or conversion"
         );
-        assert!(!queue.needs_release());
-        let active_release = queue.next().unwrap();
-        assert!(matches!(active_release.work, Work::Release(w) if w == w_a));
+        assert!(
+            queue.next_or_idle_release().is_none(),
+            "idle release must wait until active work finishes"
+        );
+        // Duplicate release request while already pending is coalesced.
+        assert!(!queue.request_idle_release(false));
 
-        // Another pane queues Tile B while Release A is still executing.
+        // Once the active conversion completes and queue is idle, release runs.
+        let _ = queue.active.pop_front();
+        let release_demand = queue
+            .next_or_idle_release()
+            .expect("idle release fires once active work finishes");
+        assert!(matches!(release_demand.work, Work::Release));
+        let _ = queue.active.pop_front();
+        assert!(queue.clean);
+        assert!(!queue.request_idle_release(false));
+
+        // Later work marks the reader dirty again so a subsequent release runs.
         queue.submit(demand_for(2, false), interest(2).0);
+        assert!(!queue.clean);
+        assert!(queue.request_idle_release(false));
+        let work = queue
+            .next_or_idle_release()
+            .expect("pending work runs first");
         assert!(
-            queue.needs_release(),
-            "work submitted after Release A must make the reader dirty again"
+            !matches!(work.work, Work::Release),
+            "pending work must finish before idle release"
         );
-
-        // A second pressure notification must NOT coalesce into Release A; it
-        // queues Release B after Tile B with the newer watermark.
-        let w_b = queue.work_seq;
-        assert!(w_b > w_a);
-        queue.submit(
-            Demand {
-                key: None,
-                work: Work::Release(w_b),
-                optional_base: false,
-            },
-            interest(3).0,
-        );
-        assert_eq!(
-            queue.pending.len(),
-            2,
-            "Release B must queue behind Tile B rather than joining Release A"
-        );
-        assert!(matches!(queue.pending[0].demand.work, Work::Pdf(..)));
-        assert!(matches!(queue.pending[1].demand.work, Work::Release(w) if w == w_b));
-
-        // Release A completes: its acknowledgement advances released_seq only to w_a.
-        let completed_a = queue.active.pop_front().unwrap();
-        queue.answer(completed_a, Ok(Reply::Released), None);
-        assert_eq!(queue.released_seq, w_a);
-
-        // If Release B had not been queued (simulate dropping its view), Tile B
-        // keeps the reader dirty even after Release A completed.
-        let b_sender = queue.pending[1].views[0].sender.clone();
-        queue.withdraw(&b_sender, None);
-        assert_eq!(queue.pending.len(), 1);
-        assert!(
-            queue.needs_release(),
-            "reader must remain dirty after Release A completes when Tile B is newer"
-        );
-    }
-
-    #[test]
-    fn withdrawn_release_before_execution_leaves_reader_dirty() {
-        let mut queue = Queue::default();
-        let (view, _rx) = interest(1);
-        let sender = view.sender.clone();
-        let watermark = queue.work_seq;
-        queue.submit(
-            Demand {
-                key: None,
-                work: Work::Release(watermark),
-                optional_base: false,
-            },
-            view,
-        );
-        assert!(!queue.needs_release());
-
-        // Requesting view disappears before Release runs: withdraw removes it
-        // from pending, so covered_release_seq drops back and reader stays dirty.
-        queue.withdraw(&sender, None);
-        assert!(queue.pending.is_empty());
-        assert!(
-            queue.needs_release(),
-            "dropping the view that queued an unexecuted release must leave the reader dirty"
-        );
+        let _ = queue.active.pop_front();
+        assert!(matches!(
+            queue.next_or_idle_release().unwrap().work,
+            Work::Release
+        ));
     }
 
     /// The engine cancels only work nobody wants. If it cancels work a view

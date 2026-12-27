@@ -22,10 +22,9 @@ use windows_sys::Win32::{
     },
 };
 
-/// Resource constraints applied when spawning a helper process.
+/// Process launch constraints applied when spawning a helper process.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LaunchOptions {
-    pub memory_limit_bytes: Option<u64>,
     pub below_normal_priority: bool,
 }
 
@@ -37,13 +36,7 @@ pub fn format_args(
     args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     options: LaunchOptions,
 ) -> Vec<OsString> {
-    let mut out = Vec::new();
-    out.push(OsString::from(pipe_name));
-    out.push(OsString::from("1"));
-    if let Some(limit) = options.memory_limit_bytes.filter(|&bytes| bytes > 0) {
-        out.push(OsString::from("--memory-limit-bytes"));
-        out.push(OsString::from(limit.to_string()));
-    }
+    let mut out = vec![OsString::from(pipe_name), OsString::from("1")];
     if options.below_normal_priority {
         out.push(OsString::from("--below-normal-priority"));
     }

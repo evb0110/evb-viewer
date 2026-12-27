@@ -28,7 +28,7 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, Weak,
+        Arc, Condvar, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -43,9 +43,6 @@ const MAX_QUEUED_PER_OWNER: usize = 64;
 /// Default per-job inactivity timeout (30 minutes, PR-P07 / Stable `jobBroker.ts`).
 pub const DEFAULT_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-/// Low-frequency admission recheck interval while a queued long job is waiting
-/// for dynamic live-memory capacity to recover. Never armed when the queue is
-/// empty or on fixed-capacity supervisors.
 const QUEUED_ADMISSION_RECHECK_INTERVAL: Duration = Duration::from_secs(15);
 
 const MIB: u64 = 1 << 20;
@@ -304,24 +301,8 @@ pub fn native_process_capacity_for(
     }
 }
 
-/// Host tier from physical RAM, dropping to `Low` only while live available RAM
-/// is genuinely tight (`<= 2 GiB`, including a successful `Some(0)` reading).
-/// Normal free-RAM levels on a 16+ GiB host must not falsely trigger `HostTier::Low`.
-pub(crate) fn host_tier_for(
-    logical_cpus: usize,
-    scheduling_total_bytes: Option<u64>,
-    available_ram_bytes: Option<u64>,
-) -> HostTier {
-    if available_ram_bytes.is_some_and(|avail| avail <= 2 * GIB) {
-        return HostTier::Low;
-    }
-    detect_host_tier(logical_cpus, scheduling_total_bytes)
-}
-
-/// Concurrent `evb-engine` process cap combining total physical RAM policy with
-/// live available RAM without double-subtracting the total-RAM reserve. Keeps
-/// 1 GiB headroom for the OS and desktop UI before admitting extra background
-/// engines under tight memory. A successful `Some(0)` reading produces `1`.
+/// Concurrent `evb-engine` cap combining static RAM policy with live free RAM
+/// (reserving 1 GiB headroom). `Some(0)` yields `1`.
 pub(crate) fn live_native_process_capacity_for(
     logical_cpus: usize,
     scheduling_total_bytes: Option<u64>,
@@ -331,40 +312,24 @@ pub(crate) fn live_native_process_capacity_for(
     let Some(avail) = available_ram_bytes else {
         return base;
     };
-    let avail_bound =
-        (avail.saturating_sub(GIB) / NATIVE_PROCESS_MEMORY_BUDGET_BYTES).max(1) as usize;
-    base.min(avail_bound).max(1)
+    let bound = (avail.saturating_sub(GIB) / NATIVE_PROCESS_MEMORY_BUDGET_BYTES).max(1) as usize;
+    base.min(bound).max(1)
 }
 
-/// Current host resource tier from logical cores, physical RAM, and tight
-/// live available RAM (`EVB_MEMORY_MIB` aware). Reuses the single remembered
-/// available-memory sample when the live OS memory query fails (`None`).
+/// Static host resource tier from logical cores and physical RAM (`EVB_MEMORY_MIB` aware).
 pub fn host_tier() -> HostTier {
     let host = crate::ledger::resources::Resources::current();
-    if crate::ledger::resources::memory_override().is_some() {
-        return host_tier_for(host.cpus, host.scheduling_memory(), None);
-    }
-    host_tier_for(
-        host.cpus,
-        host.scheduling_memory(),
-        crate::ledger::host_available_memory_or_last(),
-    )
+    detect_host_tier(host.cpus, host.scheduling_memory())
 }
 
-/// Engines that may run at once across all windows, bounded by physical RAM
-/// tier rules and live available memory without double-subtracting reserves.
-/// Reuses the single remembered available-memory sample when the live OS
-/// memory query fails (`None`).
+/// Engines that may run at once across all windows, bounded by static policy and live free RAM.
 pub fn native_process_capacity() -> usize {
     let host = crate::ledger::resources::Resources::current();
-    if crate::ledger::resources::memory_override().is_some() {
-        return live_native_process_capacity_for(host.cpus, host.scheduling_memory(), None);
-    }
-    live_native_process_capacity_for(
-        host.cpus,
-        host.scheduling_memory(),
-        crate::ledger::host_available_memory_or_last(),
-    )
+    let avail = crate::ledger::resources::memory_override()
+        .is_none()
+        .then(crate::ledger::host_available_memory_or_last)
+        .flatten();
+    live_native_process_capacity_for(host.cpus, host.scheduling_memory(), avail)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -436,8 +401,6 @@ struct State {
     /// Reports dropped because their attempt was stale or stopped.
     stale: u64,
     sleep_changes: Option<futures::channel::mpsc::Sender<()>>,
-    /// True while one low-frequency admission recheck waiter is active for
-    /// queued jobs waiting on dynamic live-memory capacity.
     admission_recheck_armed: bool,
     #[cfg(test)]
     admission_recheck_ticks: usize,
@@ -498,6 +461,14 @@ impl Supervisor {
                 #[cfg(test)]
                 report_waiting: (Mutex::new(0), Condvar::new()),
             }),
+        }
+    }
+
+    /// Re-evaluates queued jobs once after host memory recovers.
+    pub fn reconsider_queued(&self) {
+        let mut state = self.shared.lock();
+        if !state.closed {
+            self.shared.admit(&mut state);
         }
     }
 
@@ -1047,9 +1018,6 @@ impl Shared {
         }
     }
 
-    /// Arms a single low-frequency admission recheck while queued jobs are
-    /// waiting on dynamic live-memory capacity. Stops immediately when the
-    /// queue empties, the supervisor closes, or all `Supervisor` handles drop.
     fn maybe_arm_admission_recheck(self: &Arc<Self>, state: &mut State) {
         if !self.dynamic_capacity
             || state.closed
@@ -1059,25 +1027,20 @@ impl Shared {
             return;
         }
         state.admission_recheck_armed = true;
-        let weak: Weak<Self> = Arc::downgrade(self);
-        let interval = self.recheck_interval;
-        if thread::Builder::new()
+        let (weak, interval) = (Arc::downgrade(self), self.recheck_interval);
+        let spawned = thread::Builder::new()
             .name("evb-job-admission".into())
             .spawn(move || {
-                loop {
-                    let Some(shared) = weak.upgrade() else {
-                        return;
-                    };
-                    let state = shared.lock();
+                while let Some(shared) = weak.upgrade() {
+                    let mut state = shared.lock();
                     if state.closed || state.queue.is_empty() {
-                        let mut state = state;
                         state.admission_recheck_armed = false;
                         return;
                     }
                     let (mut state, wait) = shared
                         .settled
                         .wait_timeout(state, interval)
-                        .unwrap_or_else(|poison| poison.into_inner());
+                        .unwrap_or_else(|e| e.into_inner());
                     if state.closed || state.queue.is_empty() {
                         state.admission_recheck_armed = false;
                         return;
@@ -1088,15 +1051,10 @@ impl Shared {
                             state.admission_recheck_ticks += 1;
                         }
                         shared.admit(&mut state);
-                        if state.queue.is_empty() {
-                            state.admission_recheck_armed = false;
-                            return;
-                        }
                     }
                 }
-            })
-            .is_err()
-        {
+            });
+        if spawned.is_err() {
             state.admission_recheck_armed = false;
         }
     }
@@ -1420,49 +1378,32 @@ mod capacity_tests {
     }
 
     #[test]
-    fn live_tier_and_capacity_do_not_penalize_normal_free_ram_but_shed_under_tight_ram() {
-        // 16 GiB 8-core host with 7.5 GiB free stays High with full 4-process capacity.
+    fn live_capacity_adapts_under_tight_ram_while_host_tier_stays_static() {
+        // 16 GiB 8-core host with 7.5 GiB free keeps full 4-process capacity.
         let seven_half = (7 * GIB) + (GIB / 2);
-        assert_eq!(
-            host_tier_for(8, Some(16 * GIB), Some(seven_half)),
-            HostTier::High
-        );
         assert_eq!(
             live_native_process_capacity_for(8, Some(16 * GIB), Some(seven_half)),
             4
         );
 
-        // Under genuine memory pressure (1.5 GiB free), tier drops to Low and capacity to 1.
+        // Under genuine memory pressure (1.5 GiB or 0 free), live process capacity
+        // drops to 1 while static host tier stays High.
         let one_half = GIB + (GIB / 2);
-        assert_eq!(
-            host_tier_for(8, Some(16 * GIB), Some(one_half)),
-            HostTier::Low
-        );
+        assert_eq!(detect_host_tier(8, Some(16 * GIB)), HostTier::High);
         assert_eq!(
             live_native_process_capacity_for(8, Some(16 * GIB), Some(one_half)),
             1
         );
-
-        // Weak 2 GiB host stays Low / 1 regardless of free RAM.
-        assert_eq!(host_tier_for(2, Some(2 * GIB), Some(GIB)), HostTier::Low);
-        assert_eq!(
-            live_native_process_capacity_for(2, Some(2 * GIB), Some(GIB)),
-            1
-        );
-    }
-
-    #[test]
-    fn zero_available_ram_forces_low_tier_and_minimum_process_capacity() {
-        // A successful OS reading of 0 bytes free must produce HostTier::Low
-        // and the smallest process capacity (1), never falling back to base.
-        assert_eq!(host_tier_for(8, Some(16 * GIB), Some(0)), HostTier::Low);
         assert_eq!(
             live_native_process_capacity_for(8, Some(16 * GIB), Some(0)),
             1
         );
+        // Expired / unknown available RAM falls back to static capacity.
+        assert_eq!(live_native_process_capacity_for(8, Some(16 * GIB), None), 4);
+        // Weak 2 GiB host stays at 1 regardless of free RAM.
         assert_eq!(
-            live_native_process_capacity_for(8, Some(16 * GIB), Some(8 * GIB)),
-            4
+            live_native_process_capacity_for(2, Some(2 * GIB), Some(GIB)),
+            1
         );
     }
 }

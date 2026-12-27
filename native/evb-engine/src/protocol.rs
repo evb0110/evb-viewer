@@ -13,9 +13,6 @@ pub struct Request {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub memory_mb: Option<usize>,
-    #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
-    pub max_workers: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
