@@ -2055,6 +2055,7 @@ impl Viewer {
     pub fn release(&mut self, cx: &mut Context<Self>) {
         self.remember(cx);
         self.close(cx);
+        self.retire_tab_images(cx);
     }
 
     /// Release after confirming every discard in the close request. A
@@ -2071,6 +2072,7 @@ impl Viewer {
             self.discard_open_note(cx);
         }
         self.close_document(discard, cx);
+        self.retire_tab_images(cx);
     }
 
     /// Drops an open note composition whose discard the user already confirmed.
