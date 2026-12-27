@@ -21,6 +21,8 @@ mod raster;
 const USAGE: &str = "usage: evb-viewer-next --print FILE [--printer NAME] [--save-to PDF]";
 
 struct Request {
+    #[cfg(not(windows))]
+    layout: bool,
     file: PathBuf,
     printer: Option<String>,
     save_to: Option<PathBuf>,
@@ -82,6 +84,8 @@ pub fn main(args: impl Iterator<Item = OsString>) -> i32 {
 
 fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
     let mut request = Request {
+        #[cfg(not(windows))]
+        layout: false,
         file: args.next()?.into(),
         printer: None,
         save_to: None,
@@ -145,11 +149,20 @@ pub(crate) fn deliver_prepared(
     path: &Path,
     title: PathBuf,
     printer: Option<String>,
-    #[cfg(windows)] sheets: u32,
+    sheets: u32,
+    layout: bool,
     #[cfg(any(target_os = "linux", windows))] stop: crate::jobs::Stop,
     #[cfg(any(target_os = "linux", windows))] parent: DialogParent,
 ) -> Result<serde_json::Value, Error> {
+    let title = if layout {
+        let name = title.file_stem().unwrap_or_default().to_string_lossy();
+        PathBuf::from(format!("{name} ({sheets}).pdf"))
+    } else {
+        title
+    };
     let request = Request {
+        #[cfg(not(windows))]
+        layout,
         file: title,
         printer,
         save_to: None,
@@ -216,6 +229,9 @@ mod platform {
             return Err(Error::new("usage", "--printer is not used on macOS"));
         }
         let mut helper = Command::new(env::current_exe()?.with_file_name("pdf-print-dialog"));
+        if request.layout {
+            helper.arg("--layout");
+        }
         if let Some(output) = request.new_output()? {
             helper.arg("--save-to").arg(output);
         }
@@ -296,13 +312,16 @@ mod platform {
         title: &str,
         request: &Request,
         session: impl Future<Output = zbus::Result<Connection>>,
-        lp: Command,
+        mut lp: Command,
     ) -> Result<Value, Error> {
         if request.save_to.is_some() {
             return Err(Error::new("usage", "--save-to is not used on Linux"));
         }
         let stop = &request.stop;
         if let Some(queue) = &request.printer {
+            if request.layout {
+                lp.args(["-o", "number-up=1", "-o", "page-set=all"]);
+            }
             return cups(lp, path, title, Some(queue), stop, LP_LIMIT);
         }
         // Only a portal that cannot be reached falls back to CUPS. Once its
@@ -320,7 +339,15 @@ mod platform {
             return Ok(delivered);
         };
         let parent = request.dialog_parent.as_deref().unwrap_or_default();
-        let confirmed = future::block_on(print(&connection, &portal, path, title, parent, stop))?;
+        let confirmed = future::block_on(print(
+            &connection,
+            &portal,
+            path,
+            title,
+            parent,
+            stop,
+            request.layout,
+        ))?;
         Ok(json!({ "route": "portal", "confirmed": confirmed }))
     }
 
@@ -559,6 +586,7 @@ mod platform {
         title: &str,
         parent: &str,
         stop: &Stop,
+        layout: bool,
     ) -> Result<bool, Error> {
         let file = File::open(path)?;
         let options = |handle: &'static str| {
@@ -572,12 +600,24 @@ mod platform {
         let single = unless_stopped(stop, async { Ok(gtk_dialog(connection).await) }).await?;
         if !single {
             let empty = HashMap::<&str, Variant>::new();
+            let mut settings = HashMap::<&str, Variant>::new();
+            if layout {
+                settings.insert("number-up", "1".into());
+                settings.insert("print-pages", "all".into());
+                settings.insert("page-set", "all".into());
+            }
             let (code, prepared) = call(
                 connection,
                 portal,
                 "PreparePrint",
                 "evb_prepare_print",
-                &(parent, title, &empty, &empty, options("evb_prepare_print")),
+                &(
+                    parent,
+                    title,
+                    &settings,
+                    &empty,
+                    options("evb_prepare_print"),
+                ),
                 stop,
             )
             .await
