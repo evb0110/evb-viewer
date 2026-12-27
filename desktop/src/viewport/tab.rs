@@ -1768,6 +1768,7 @@ impl Viewer {
         };
         self.end_dropped_commit(cx);
         self.invalidate_optimize(cx);
+        self.refresh_pdf(false, cx);
         let was_editable = self.editable();
         if let Some(document) = &mut self.document {
             if generation != self.tab.generation

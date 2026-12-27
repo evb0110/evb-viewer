@@ -1612,9 +1612,9 @@ export default {
         planFailed: 'Impossible de créer le PDF. La préparation des pages sélectionnées a échoué.',
         missing: 'Impossible d’afficher un champ ou une marque de la page {page}. Gardez le PDF modifiable ou choisissez d’autres pages.',
         marks: 'Annotations et champs',
-        printable: 'Intégrés à la page',
+        printable: 'Aspects imprimables',
         composedNote:
-            'Les annotations et les valeurs des champs sont intégrées à la page et ne sont plus modifiables. Le fichier peut conserver des calques masqués.',
+            'Les marques non imprimables, commentaires et réponses, liens, signets, pièces jointes, champs interactifs et signatures sont omis. Des calques masqués peuvent subsister.',
         sourcePages: 'Pages {left} et {right}',
         sheet: 'Feuille {page} sur {total}',
         tryPreview: 'Réessayer',

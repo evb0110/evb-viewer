@@ -1607,9 +1607,9 @@ export default {
         planFailed: 'Impossibile creare il PDF. Preparazione delle pagine selezionate non riuscita.',
         missing: 'Impossibile mostrare un campo o un segno a pagina {page}. Mantieni il PDF modificabile o scegli altre pagine.',
         marks: 'Annotazioni e campi',
-        printable: 'Parte della pagina',
+        printable: 'Aspetti stampabili',
         composedNote:
-            'Le annotazioni e i valori dei campi diventano parte della pagina e non sono più modificabili. Nel file possono restare livelli nascosti.',
+            'Sono esclusi segni non stampabili, commenti e risposte, link, segnalibri, allegati, campi interattivi e firme. Possono restare livelli nascosti.',
         sourcePages: 'Pagine {left} e {right}',
         sheet: 'Foglio {page} di {total}',
         tryPreview: 'Riprova',

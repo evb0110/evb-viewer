@@ -263,8 +263,7 @@ pub(super) enum FocusReturn {
 
 pub(super) struct Controls {
     dialog: Option<Dialog>,
-    hidden_pdf: Option<Dialog>,
-    hidden_optimize: Option<Dialog>,
+    parked: Parked,
     /// Container focus handle for `#reader-toolbar` (not a tab stop) so plain
     /// PageDown/PageUp/Home/End turn pages whenever any toolbar button has focus.
     pub(super) toolbar_focus: FocusHandle,
@@ -342,6 +341,11 @@ pub(super) struct TaskLabelWidths {
     pub(super) widths: [f32; 2],
 }
 
+#[derive(Default)]
+struct Parked {
+    optimize: Option<Dialog>,
+    pdf: Option<(u64, u64, Dialog)>,
+}
 impl Controls {
     /// Whether a close-confirmation dialog (which displays active job progress) is open.
     pub(super) fn confirming_close(&self) -> bool {
@@ -370,8 +374,7 @@ impl Controls {
     pub(super) fn new(cx: &mut Context<Viewer>) -> Self {
         Self {
             dialog: None,
-            hidden_pdf: None,
-            hidden_optimize: None,
+            parked: Parked::default(),
             toolbar_focus: cx.focus_handle(),
             toolbar_focused: None,
             page_editor: None,
@@ -1963,7 +1966,7 @@ impl Viewer {
     }
 
     pub(super) fn close_optimize(&mut self) {
-        self.controls.hidden_optimize = None;
+        self.controls.parked = Parked::default();
         if self
             .controls
             .dialog
@@ -1989,8 +1992,8 @@ impl Viewer {
                         self.history(redo, cx);
                     }
                 }
-                Panel::PrintConfirm { .. } => {
-                    self.finish_pdf(true, window, cx);
+                Panel::PrintConfirm { prepared, .. } => {
+                    self.finish_pdf(prepared.attempt, true, window, cx);
                     self.print_cancelled(cx)
                 }
                 Panel::Updates { .. } if update::held(cx) => {
@@ -2006,7 +2009,7 @@ impl Viewer {
                 Panel::Unprotected(notice) => self.unprotected_cancelled(notice, window, cx),
                 Panel::StopOcr(question) => self.stop_ocr_cancelled(question, cx),
                 Panel::Optimize(ref optimize) if optimize.running() => {
-                    self.controls.hidden_optimize = Some(dialog);
+                    self.controls.parked.optimize = Some(dialog);
                 }
                 Panel::Equalize(dialog) => dialog.stop(),
                 _ => {}

@@ -645,7 +645,7 @@ impl Viewer {
             .dialog
             .as_mut()
             .filter(|dialog| matches!(dialog.panel, Panel::Optimize(_)));
-        match visible.or(self.controls.hidden_optimize.as_mut()) {
+        match visible.or(self.controls.parked.optimize.as_mut()) {
             Some(Dialog {
                 panel: Panel::Optimize(dialog),
                 selected,
@@ -661,7 +661,7 @@ impl Viewer {
         let Some(Dialog {
             panel: Panel::Optimize(dialog),
             ..
-        }) = &self.controls.hidden_optimize
+        }) = &self.controls.parked.optimize
         else {
             return None;
         };
@@ -695,7 +695,7 @@ impl Viewer {
         if let Some(Dialog {
             panel: Panel::Optimize(dialog),
             ..
-        }) = self.controls.hidden_optimize.take()
+        }) = self.controls.parked.optimize.take()
         {
             self.show_panel(Panel::Optimize(dialog), window, cx);
             return;
@@ -1281,7 +1281,7 @@ impl Viewer {
                 futures::select! {
                     () = tick => {
                         let _ = this.update(cx, |viewer, cx| {
-                            if viewer.controls.hidden_optimize.is_none() {
+                            if viewer.controls.parked.optimize.is_none() {
                                 cx.notify();
                             }
                         });
@@ -1479,7 +1479,7 @@ impl Viewer {
             dialog.preview = None;
         }
         if !retain {
-            self.controls.hidden_optimize = None;
+            self.controls.parked.optimize = None;
         }
         self.record(event);
         cx.notify();
@@ -1495,7 +1495,7 @@ impl Viewer {
         let Dialog {
             panel: Panel::Optimize(dialog),
             ..
-        } = self.controls.hidden_optimize.as_ref()?
+        } = self.controls.parked.optimize.as_ref()?
         else {
             return None;
         };

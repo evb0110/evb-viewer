@@ -86,6 +86,7 @@ pub(crate) fn remap_warnings(data: &Value, selected_pages: &[u32]) -> Vec<Warnin
 }
 
 pub struct Prepared {
+    pub attempt: Option<u64>,
     layout: bool,
     pdf: Pdf,
     title: PathBuf,
@@ -98,6 +99,7 @@ impl Prepared {
     #[cfg(test)]
     pub(crate) fn for_test(omitted: u32, warnings: Vec<Warning>) -> Self {
         Self {
+            attempt: None,
             layout: false,
             pdf: Pdf::Test(PathBuf::from("test.pdf")),
             title: PathBuf::from("test.pdf"),
@@ -243,6 +245,9 @@ pub struct PdfLayout {
 }
 
 impl PdfLayout {
+    pub fn rewrites(self, count: usize, total: u32) -> bool {
+        self.imposed() || self.marks || self.extras.requires_extraction(count, total)
+    }
     pub fn imposed(self) -> bool {
         self.print.layout != ViewMode::Single || self.paper != Paper::Original
     }
@@ -450,6 +455,7 @@ impl Pdf {
         progress(count, count);
         Ok((
             Prepared {
+                attempt: None,
                 layout: payload.is_object(),
                 pdf,
                 title: source.destination.clone(),

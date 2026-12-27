@@ -210,6 +210,7 @@ impl Conversion {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct Export {
     pub format: Format,
     pub pages: Vec<u32>,

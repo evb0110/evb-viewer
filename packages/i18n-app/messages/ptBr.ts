@@ -1605,9 +1605,9 @@ export default {
         planFailed: 'Não foi possível criar o PDF porque a preparação das páginas selecionadas falhou.',
         missing: 'Não é possível mostrar um campo ou uma marca na página {page}. Mantenha o PDF editável ou escolha outras páginas.',
         marks: 'Anotações e campos',
-        printable: 'Parte da página',
+        printable: 'Aparências imprimíveis',
         composedNote:
-            'As anotações e os valores dos campos passam a fazer parte da página e não podem mais ser editados. O arquivo pode manter camadas ocultas.',
+            'Marcas não imprimíveis, comentários e respostas, links, marcadores, anexos, campos interativos e assinaturas são omitidos. Camadas ocultas podem permanecer.',
         sourcePages: 'Páginas {left} e {right}',
         sheet: 'Folha {page} de {total}',
         tryPreview: 'Tentar novamente',

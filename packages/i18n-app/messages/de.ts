@@ -1614,9 +1614,9 @@ export default {
         missing:
             'Auf Seite {page} kann ein Feld oder eine Markierung nicht angezeigt werden. Lassen Sie die Datei bearbeitbar oder wählen Sie andere Seiten.',
         marks: 'Markierungen und Felder',
-        printable: 'Teil der Seite',
+        printable: 'Druckbare Darstellungen',
         composedNote:
-            'Markierungen und Feldwerte werden Teil der Seite und können nicht mehr bearbeitet werden. Ausgeblendete Ebenen können in der Datei verbleiben.',
+            'Nicht druckbare Markierungen, Kommentare und Antworten, Links, Lesezeichen, Anhänge, interaktive Formularfelder und Signaturen entfallen. Ausgeblendete Ebenen können erhalten bleiben.',
         sourcePages: 'Seiten {left} und {right}',
         sheet: 'Blatt {page} von {total}',
         tryPreview: 'Erneut versuchen',

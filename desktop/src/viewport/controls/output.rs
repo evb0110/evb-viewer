@@ -249,6 +249,13 @@ impl PdfSelect {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct PdfRequest {
+    revision: Option<(u64, u64, Option<u64>)>,
+    export: Export,
+    layout: crate::output::PdfLayout,
+    sheet: u32,
+}
 type Preview = Result<
     (
         u32,
@@ -264,7 +271,7 @@ pub(super) struct OutputDialog {
     djvu: bool,
     layout: crate::output::PdfLayout,
     sheet: u32,
-    picture: Kept<(Vec<u32>, crate::output::PdfLayout, u32, Conversion), Preview>,
+    picture: Kept<PdfRequest, Preview>,
     target: Target,
     scope: Row,
     total: u32,
@@ -342,6 +349,23 @@ pub(crate) fn print_summary(s: &Strings, print: Print, selected_pages: usize) ->
 }
 
 impl OutputDialog {
+    fn request(&self, revision: Option<(u64, u64, Option<u64>)>, pages: Vec<u32>) -> PdfRequest {
+        PdfRequest {
+            revision,
+            layout: self.layout,
+            sheet: self.sheet,
+            export: Export {
+                pages,
+                format: Format::Pdf,
+                conversion: self.conversion,
+                bookmarks: self.bookmarks
+                    && self.has_bookmarks
+                    && !self.layout.imposed()
+                    && !self.layout.marks,
+            },
+        }
+    }
+
     fn retry_preview(&self) -> bool {
         matches!(self.picture.current(), Some(Err(_) | Ok((_, _, _, None))))
     }
@@ -358,7 +382,7 @@ impl OutputDialog {
         rows.push(Row::Range);
         match self.target {
             Target::File(Format::Pdf) => {
-                if self.djvu && !self.layout.imposed() {
+                if self.djvu && !self.layout.imposed() && !self.layout.marks {
                     rows.push(Row::Bookmarks)
                 }
                 rows.push(Row::Layout);
@@ -369,7 +393,7 @@ impl OutputDialog {
                 if self.layout.paper != Paper::Original {
                     rows.push(Row::Orientation)
                 }
-                if !self.layout.imposed() && !self.djvu {
+                if !self.layout.imposed() && !self.layout.marks && !self.djvu {
                     rows.push(Row::Marks);
                     if self.scope != Row::All && !self.layout.marks {
                         if self.extras.0 {
@@ -913,33 +937,58 @@ impl Viewer {
         }
     }
 
-    pub(in crate::viewport) fn suspend_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.controls.dialog.take() {
-            window.focus(&dialog.previous, cx);
-            self.controls.hidden_pdf = Some(dialog);
-        }
+    fn pdf_revision(&self, cx: &gpui::App) -> Option<(u64, u64, Option<u64>)> {
+        let doc = self.shared()?.read(cx);
+        Some((
+            doc.key,
+            doc.generation,
+            doc.edits.as_ref().map(|e| e.generation()),
+        ))
     }
-
+    pub(in crate::viewport) fn suspend_pdf(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let owner = self.shared()?.read(cx).key;
+        if self.output_dialog_mut()?.target != Target::File(Format::Pdf) {
+            return None;
+        }
+        let dialog = self.controls.dialog.take()?;
+        window.focus(&dialog.previous, cx);
+        let id = super::super::export::next_export_outcome_seq();
+        self.controls.parked.pdf = Some((id, owner, dialog));
+        Some(id)
+    }
     pub(in crate::viewport) fn finish_pdf(
         &mut self,
+        attempt: Option<u64>,
         restore: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(dialog) = self.controls.hidden_pdf.take()
+        if let Some((_, owner, dialog)) = self
+            .controls
+            .parked
+            .pdf
+            .take_if(|(id, _, _)| Some(*id) == attempt)
             && restore
             && self.controls.dialog.is_none()
             && let Panel::Output(d) = &dialog.panel
-            && self.targets_current(d.generation, cx)
+            && self.shared().is_some_and(|doc| doc.read(cx).key == owner)
+            && self
+                .shared()
+                .is_some_and(|doc| doc.read(cx).current(d.generation).is_ok())
             && self.accepts_input()
         {
             window.focus(&dialog.focus, cx);
             self.controls.dialog = Some(dialog);
+            self.refresh_pdf(false, cx);
             cx.notify();
         }
     }
-
-    fn refresh_pdf(&mut self, navigate: bool, cx: &mut Context<Self>) {
+    pub(in crate::viewport) fn refresh_pdf(&mut self, navigate: bool, cx: &mut Context<Self>) {
+        let revision = self.pdf_revision(cx);
         let Some(d) = self.output_dialog_mut() else {
             return;
         };
@@ -956,16 +1005,18 @@ impl Viewer {
             d.picture.forget();
             return;
         };
+        let mut key = d.request(revision, pages);
         if !navigate
             && !d
                 .picture
                 .wanted_key()
                 .or_else(|| d.picture.shown_key())
-                .is_some_and(|(old, l, _, c)| old == &pages && *l == d.layout && *c == d.conversion)
+                .is_some_and(|old| old.layout == key.layout && old.export == key.export)
         {
             d.sheet = 1;
+            key.sheet = 1;
         }
-        let key = (pages, d.layout, d.sheet, d.conversion);
+
         let stop = Stop::default();
         let cancel = stop.clone();
         let generation = d.generation;
@@ -976,38 +1027,46 @@ impl Viewer {
             cx,
             |v| v.output_dialog_mut().map(|d| &mut d.picture),
             move |v, key, cx| {
-                if generation != v.shown_generation() || !v.targets_current(generation, cx) {
-                    return ui::kept::Stage::Cancel;
+                if generation == v.shown_generation()
+                    && v.targets_current(generation, cx)
+                    && key.revision == v.pdf_revision(cx)
+                    && let Some(source) = v.output_source(cx)
+                {
+                    ui::kept::Stage::Read((source, key.clone()))
+                } else {
+                    ui::kept::Stage::Ready(Err(cx
+                        .global::<Settings>()
+                        .active
+                        .strings
+                        .text("print.planFailed")
+                        .to_owned()))
                 }
-                let Some(source) = v.output_source(cx) else {
-                    return ui::kept::Stage::Cancel;
-                };
-                ui::kept::Stage::Read((source, key.clone()))
             },
-            move |(source, (pages, layout, sheet, conversion))| {
-                Export {
-                    pages,
-                    format: Format::Pdf,
-                    conversion,
-                    bookmarks: false,
-                }
-                .preview_pdf(&source, layout, sheet, &stop)
+            move |(source, key)| {
+                key.export
+                    .preview_pdf(&source, key.layout, key.sheet, &stop)
             },
-            move |v, _, result, cx| {
-                (generation == v.shown_generation() && v.targets_current(generation, cx)).then(
-                    || {
+            move |v, key, result, cx| {
+                Some(
+                    if generation == v.shown_generation()
+                        && v.targets_current(generation, cx)
+                        && key.revision == v.pdf_revision(cx)
+                    {
                         result
                             .map(|(n, p, size, img)| {
                                 (n, p, size, img.map(super::optimize::image_of))
                             })
-                            .map_err(|_| {
-                                cx.global::<Settings>()
-                                    .active
-                                    .strings
-                                    .text("print.planFailed")
-                                    .to_owned()
-                            })
-                    },
+                            .map_err(|_| ())
+                    } else {
+                        Err(())
+                    }
+                    .map_err(|_| {
+                        cx.global::<Settings>()
+                            .active
+                            .strings
+                            .text("print.planFailed")
+                            .to_owned()
+                    }),
                 )
             },
         );
@@ -1291,6 +1350,7 @@ impl Viewer {
                     _ => None,
                 })
                 .unwrap_or(true);
+            let revision = self.pdf_revision(cx);
             let chosen_pages = self.controls.dialog.as_ref().and_then(|d| match &d.panel {
                 Panel::Output(out) => out.pages(cx),
                 _ => None,
@@ -1421,26 +1481,20 @@ impl Viewer {
                     let (target, bookmarks) = (d.target, d.bookmarks && d.has_bookmarks);
                     let generation = d.generation;
                     if target == Target::File(Format::Pdf) {
-                        let Some(((shown, _, _, _), Ok((total, _, _, _)))) =
-                            d.picture.current_entry()
-                        else {
+                        let key = d.request(revision, pages);
+                        let Some((shown, Ok((total, ..)))) = d.picture.current_entry() else {
                             return;
                         };
-                        if shown != &pages || (!conversion_allowed && d.djvu) {
+                        if shown != &key || (!conversion_allowed && d.djvu) {
+                            self.refresh_pdf(false, cx);
                             return;
                         }
                         let layout = crate::output::PdfLayout {
                             expected: Some(*total),
-                            ..d.layout
+                            ..key.layout
                         };
-                        let mut request = Export {
-                            format: Format::Pdf,
-                            pages,
-                            conversion,
-                            bookmarks: bookmarks && !layout.imposed(),
-                        };
+                        let mut request = key.export;
                         if row == Row::PrintLayout {
-                            self.suspend_pdf(window, cx);
                             self.prepare_print(
                                 std::mem::take(&mut request.pages),
                                 generation,
@@ -1452,7 +1506,19 @@ impl Viewer {
                                 },
                             );
                         } else {
-                            self.choose_layout(request, Some(layout), generation, window, cx);
+                            let dialog = self.controls.dialog.take();
+                            self.confirm_pdf_copy(window, cx, move |v, accepted, w, cx| {
+                                v.controls.dialog = dialog;
+                                if let Some(d) = &v.controls.dialog {
+                                    w.focus(&d.focus, cx);
+                                }
+                                if accepted && revision == v.pdf_revision(cx) {
+                                    v.choose_layout(request, Some(layout), generation, w, cx)
+                                } else {
+                                    v.refresh_pdf(false, cx)
+                                }
+                                cx.notify();
+                            });
                         }
                         return;
                     }
@@ -2160,7 +2226,7 @@ impl Viewer {
             }));
         }
 
-        let ready = matches!(d.picture.current_entry(), Some(((pages,_,_,_),Ok(_))) if Some(pages)==selected_pages.as_ref());
+        let ready = matches!(d.picture.current_entry(), Some((key,Ok(_))) if selected_pages.is_some_and(|pages|*key==d.request(self.pdf_revision(cx),pages)) && self.shared().is_some_and(|doc|doc.read(cx).current(d.generation).is_ok()));
         let body = if pdf {
             let handle = cx.entity();
             let nav = |row: Row, disabled: bool| {
@@ -2520,10 +2586,11 @@ mod tests {
 
     fn ready_export(v: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>) {
         v.open_output(Action::ExportPdf, w, cx);
+        let revision = v.pdf_revision(cx);
         let d = v.output_dialog_mut().unwrap();
         let pages = d.pages(cx).unwrap();
         d.picture.set_ready(
-            (pages, d.layout, 1, d.conversion),
+            d.request(revision, pages),
             Ok((1, vec![1], [612., 792.], None)),
         );
     }
@@ -2601,10 +2668,10 @@ mod tests {
         ] {
             cx.update(|_, cx| {
                 view.update(cx, |v, cx| {
+                    let revision = v.pdf_revision(cx);
                     let d = v.output_dialog_mut().unwrap();
                     let pages = d.pages(cx).unwrap();
-                    d.picture
-                        .set_ready((pages, d.layout, 1, d.conversion), result);
+                    d.picture.set_ready(d.request(revision, pages), result);
                     cx.notify();
                 })
             });
@@ -2630,8 +2697,10 @@ mod tests {
         cx.simulate_keystrokes("tab right");
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {
-                v.suspend_pdf(w, cx);
-                v.finish_pdf(true, w, cx);
+                let attempt = v.suspend_pdf(w, cx);
+                v.finish_pdf(None, true, w, cx);
+                assert!(v.output_dialog_mut().is_none());
+                v.finish_pdf(attempt, true, w, cx);
                 let d = v.output_dialog_mut().expect("restored PDF draft");
                 assert_eq!(d.pages(cx), Some(vec![1]));
                 assert!(d.layout.print.layout == ViewMode::Facing);

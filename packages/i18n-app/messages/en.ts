@@ -1588,8 +1588,9 @@ export default {
         planFailed: 'Can’t create the PDF. The selected pages couldn’t be prepared.',
         missing: 'Page {page} has a field or mark we can’t show. Keep editable or choose different pages.',
         marks: 'Marks and fields',
-        printable: 'Part of the page',
-        composedNote: 'Marks and field values become part of the page and can no longer be edited. Hidden layers may remain in the file.',
+        printable: 'Printable appearances',
+        composedNote:
+            'Nonprinting marks, comments and replies, links, bookmarks, attachments, interactive form fields and signatures are omitted. Hidden layers may remain.',
         sourcePages: 'Pages {left} and {right}',
         sheet: 'Sheet {page} of {total}',
         tryPreview: 'Try Again',

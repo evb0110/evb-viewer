@@ -1606,9 +1606,9 @@ export default {
         planFailed: 'Kan de PDF niet maken. De geselecteerde pagina’s konden niet worden voorbereid.',
         missing: 'Een veld of markering op pagina {page} kan niet worden weergegeven. Houd de PDF bewerkbaar of kies andere pagina’s.',
         marks: 'Markeringen en velden',
-        printable: 'Deel van de pagina',
+        printable: 'Afdrukbare weergaven',
         composedNote:
-            'Markeringen en veldwaarden worden deel van de pagina en zijn niet meer te bewerken. Verborgen lagen kunnen in het bestand blijven staan.',
+            'Niet-afdrukbare markeringen, opmerkingen en antwoorden, links, bladwijzers, bijlagen, interactieve velden en handtekeningen vervallen. Verborgen lagen kunnen blijven bestaan.',
         sourcePages: 'Pagina’s {left} en {right}',
         sheet: 'Vel {page} van {total}',
         tryPreview: 'Opnieuw proberen',

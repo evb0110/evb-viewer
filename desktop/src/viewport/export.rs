@@ -36,7 +36,7 @@ pub(super) mod annotations;
 
 static EXPORT_OUTCOME_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn next_export_outcome_seq() -> u64 {
+pub(super) fn next_export_outcome_seq() -> u64 {
     EXPORT_OUTCOME_SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -628,8 +628,8 @@ impl Viewer {
             );
         }
         if let Some(path) = reveal.clone() {
-            // A converted DjVu is already open here.
-            if path.extension().is_none_or(|extension| extension != "pdf") {
+            // Offer to open the saved file alongside the source.
+            if !self.extraction_notice() {
                 let open_path = path.clone();
                 item = item.action(
                     ToastAction::new(
@@ -1259,9 +1259,6 @@ impl Viewer {
                         if request.format == output::Format::Pdf && window.focused(cx) == previous {
                             window.focus(&viewer.focus, cx);
                         }
-                        if layout.is_some() {
-                            viewer.suspend_pdf(window, cx);
-                        }
                         viewer.run_output(source, request, chosen, window, cx);
                     }
                     Ok(_) => {}
@@ -1282,6 +1279,10 @@ impl Viewer {
         let strings = cx.global::<Settings>().active.strings.clone();
         let stop = Stop::default();
         let count = request.pages.len() as u32;
+        let attempt = matches!(&chosen, Ok(output::Chosen::Layout(..)))
+            .then(|| self.suspend_pdf(window, cx))
+            .flatten();
+        let rewrite = matches!(&chosen,Ok(output::Chosen::Layout(_,l)) if source.components.is_none() && (l.rewrites(request.pages.len(),source.total) || self.shared().is_some_and(|d|d.read(cx).dirty() || d.read(cx).protected)));
         let pages = request.pages.clone();
         let format = request.format;
         let readers = cx
@@ -1335,6 +1336,7 @@ impl Viewer {
             let _ = viewer.update_in(cx, |viewer, window, cx| {
                 viewer.export.running = None;
                 viewer.finish_pdf(
+                    attempt,
                     !matches!(&result, output::Outcome::Saved { .. }),
                     window,
                     cx,
@@ -1374,6 +1376,10 @@ impl Viewer {
                         {
                             summary.push_str(" · ");
                             summary.push_str(&name.to_string_lossy());
+                        }
+                        if rewrite {
+                            summary.push_str(" · ");
+                            summary.push_str(strings.text("pageOps.rewrittenSignatures"));
                         }
                         if !text_lost.is_empty() {
                             summary.push_str(" · ");
@@ -1479,6 +1485,7 @@ impl Viewer {
             return;
         };
         let owner = source.owner;
+        let attempt = self.suspend_pdf(window, cx);
         let count = pages.len() as u32;
         let stop = Stop::default();
         self.export.outcome = None;
@@ -1505,12 +1512,13 @@ impl Viewer {
                     || !viewer.accepts_input()
                     || viewer.shared().is_none_or(|doc| doc.read(cx).key != owner)
                 {
-                    viewer.finish_pdf(true, window, cx);
+                    viewer.finish_pdf(attempt, true, window, cx);
                     viewer.print_cancelled(cx);
                     return;
                 }
                 match result {
-                    Ok((prepared, queues)) => {
+                    Ok((mut prepared, queues)) => {
+                        prepared.attempt = attempt;
                         let warning_pages: Vec<u32> =
                             prepared.warnings.iter().map(|w| w.page).collect();
                         viewer.record(serde_json::json!({
@@ -1527,7 +1535,7 @@ impl Viewer {
                         }
                     }
                     Err(error) => {
-                        viewer.finish_pdf(true, window, cx);
+                        viewer.finish_pdf(attempt, true, window, cx);
                         viewer.print_failure(error, cx)
                     }
                 }
@@ -1571,6 +1579,7 @@ impl Viewer {
         let running = Running::SystemPrint(Some(stop.clone()));
         #[cfg(not(any(target_os = "linux", windows)))]
         let running = Running::SystemPrint(None);
+        let attempt = prepared.attempt;
         self.export.running = Some((running, 0, prepared.sheets));
         self.export._task = Some(cx.spawn_in(_window,async move |viewer, cx| {
             let result = cx.background_executor().spawn(async move {
@@ -1578,7 +1587,7 @@ impl Viewer {
             }).await;
             let _ = viewer.update_in(cx, |viewer,window, cx| {
                 viewer.export.running = None;
-                viewer.finish_pdf(result.is_err(),window,cx);
+                viewer.finish_pdf(attempt,result.is_err(),window,cx);
                 match result {
                     Ok(report) => {
                         let unconfirmed = report["confirmed"] == false;
