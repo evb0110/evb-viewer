@@ -1542,3 +1542,28 @@ fn outer_rail_does_not_own_a_bridged_zero() {
         }
     }
 }
+
+#[test]
+fn a_closed_gap_between_line_ends_cannot_certify_a_cut() {
+    let mut sheet = Sheet::new().text_blocks();
+    sheet.fill(593, 0, 15, HEIGHT, 0);
+    sheet.fill(593, 394, 15, 12, 255);
+    // Closing spans the single white column at the fitted axis. Neither
+    // letter belongs to the binding above and below the break.
+    for x in [593, 601] {
+        sheet.fill(x, 398, 7, 2, 0);
+        sheet.fill(x, 402, 7, 2, 0);
+    }
+    for x in [593, 606] {
+        sheet.fill(x, 398, 2, 6, 0);
+    }
+    let (owner, mask) = sheet.ownership(&[600.]);
+    let support = owner.cutter_support_mask(WIDTH, HEIGHT);
+    assert!(support.get(600, 200));
+    for y in [398, 399, 402, 403] {
+        for x in 593..608 {
+            assert!(!support.get(x, y), "uncertified cut at {x},{y}");
+            assert!(!mask.get(x, y), "removal at {x},{y}");
+        }
+    }
+}
