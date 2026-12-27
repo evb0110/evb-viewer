@@ -51,6 +51,7 @@ fn a_drag_left_by_the_window_keeps_the_committed_choice(cx: &mut gpui::TestAppCo
             let image = image_of(image::RgbaImage::new(400, 600), 0);
             let generation = viewer.shared().unwrap().read(cx).generation;
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: String::new(),

@@ -541,6 +541,7 @@ fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
             };
             let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: viewer.scan_options(cx).engine_settings().to_string(),
@@ -934,6 +935,7 @@ fn opening_shows_original_and_auto_switches_once_when_settled(cx: &mut TestAppCo
             };
             let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: viewer.scan_options(cx).engine_settings().to_string(),
@@ -1564,6 +1566,7 @@ fn scan_one_row_screenshots() {
 
     let make_rendered = |options: &Options, generation: u64, records_ptr: usize| {
         Arc::new(Rendered {
+            source: None,
             key: Key {
                 page: 1,
                 settings: options.engine_settings().to_string(),
@@ -2756,6 +2759,7 @@ fn auto_switch_requires_exact_current_key_settled_matched_size_and_stays_origina
             let generation = viewer.shared().unwrap().read(cx).generation;
             let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: viewer.scan_options(cx).engine_settings().to_string(),
@@ -2824,6 +2828,7 @@ fn auto_switch_requires_exact_current_key_settled_matched_size_and_stays_origina
                 .map_or(0, |r| Arc::as_ptr(r) as usize);
             let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: old_settings.clone(),
