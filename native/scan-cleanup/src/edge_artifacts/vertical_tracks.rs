@@ -238,6 +238,7 @@ pub(crate) struct TrackSearch<'a> {
     /// The page's spread classification rests on an independently
     /// supported seam, which corroborates a long displaced track along it.
     pub seam_supported: bool,
+    pub allow_divider: bool,
     /// Outer physical sides `[left, right]` this page may own marks on.
     pub outer_sides: [bool; 2],
     pub manual_protected: Option<&'a BinaryImage>,
@@ -764,7 +765,7 @@ fn divider_core(
     use crate::calibration::DIVIDER_MAX_WIDTH;
     let (width, height) = (search.raw.width(), search.raw.height());
     let (w, h) = (width as f64, height as f64);
-    if w < 1.15 * h || search.binding_hints.is_empty() {
+    if !search.allow_divider || w < 1.15 * h || search.binding_hints.is_empty() {
         return None;
     }
     let pixels = |n: f64| (n * search.dpi / 150.0).round().max(2.0) as usize;

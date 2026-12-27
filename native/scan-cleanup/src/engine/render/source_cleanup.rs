@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::domain::source_geometry::{
-    CertifiedLeafBoundaries, CutterCertification, SourceCleanupGeometry,
+    ribbon_columns_at, CertifiedLeafBoundaries, CutterCertification, SourceCleanupGeometry,
     SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
 };
 use crate::edge_artifacts::vertical_tracks::{
@@ -165,7 +165,7 @@ pub(super) fn resolve(
         .as_ref()
         .or(manual_protected)
         .or(fold_print.as_deref());
-    let ownership = match options
+    let mut ownership = match options
         .source_cleanup_geometry
         .as_ref()
         .filter(|geometry| geometry.rotation_degrees == options.rotation)
@@ -181,6 +181,7 @@ pub(super) fn resolve(
                 ink: &ink,
                 dpi: effective_dpi,
                 binding_hints: &hints,
+                allow_divider: !matches!(options.layout, LayoutMode::Single),
                 seam_supported: (split.classification == LayoutClassification::TwoPageSpread
                     && split.decision_basis != LayoutDecisionBasis::AbstentionFallback)
                     || unseeded_keep_half_spread
@@ -222,13 +223,14 @@ pub(super) fn resolve(
             split.collapse_fold_band(full_width, full_height);
         }
     }
-    let ownership_mask = (!ownership.is_empty()).then(|| Arc::new(ownership.mask(width, height)));
     let automatic_offcut = split.classification == LayoutClassification::PageWithOffcut
         && options.manual_split_x.is_none()
         && matches!(
             (options.layout, options.automatic_split.is_some()),
             (LayoutMode::Auto, _) | (LayoutMode::PageWithOffcut, true)
         );
+    let mask = |o: &VerticalOwnership| (!o.is_empty()).then(|| Arc::new(o.mask(width, height)));
+    let mut ownership_mask = mask(&ownership);
     let leaf_boundaries = if sealed.is_some() {
         sealed
     } else if proposal.is_some()
@@ -353,7 +355,8 @@ pub(super) fn resolve(
             None
         };
         certified.or_else(|| {
-            let mid = proposal?;
+            let mid = proposal
+                .filter(|_| split.classification != LayoutClassification::PageWithOffcut)?;
             let physical = measure_support(ownership_mask.as_ref()?);
             let candidates = ownership
                 .core
@@ -379,6 +382,15 @@ pub(super) fn resolve(
     } else {
         None
     };
+    // A failed split gives no permission to erase a printed column rule.
+    if ownership.divider_x.is_some() && split.classification != LayoutClassification::TwoPageSpread
+    {
+        let bounds = Some((ownership.core.start, ownership.core.end));
+        ownership
+            .ribbons
+            .retain(|r| ribbon_columns_at(r, height / 2, width, height) != bounds);
+        ownership_mask = mask(&ownership);
+    }
     Output {
         fold_print,
         ownership_mask,
