@@ -116,6 +116,8 @@ pub(super) enum Choice {
     ToggleKeepToolActive,
     /// Copy or save the annotations the list shows.
     TakeOut(TakeOut),
+    /// Open the workspace Split view menu (used when Split view folds into `More tools`).
+    SplitView,
 }
 
 /// A GPUI action a menu row dispatches from the view.
@@ -227,6 +229,7 @@ struct Dialog {
 struct PageEditor {
     field: Entity<Field>,
     synced_page: usize,
+    synced_text: String,
     /// Drawn over the pages, because fullscreen has no toolbar.
     fullscreen: bool,
     _blur: Subscription,
@@ -269,6 +272,7 @@ pub(super) struct Controls {
     pub(super) toolbar_focused: Option<FocusHandle>,
     /// Inline toolbar page-number editor (`PdfPageDropdown.vue`).
     page_editor: Option<PageEditor>,
+    label_width: std::cell::RefCell<Option<(crate::page_labels::PageLabels, f32, u32, f32)>>,
     /// Focus handle of the toolbar page button so Escape returns focus there.
     page_button_focus: FocusHandle,
     /// Anchored zoom popover with presets and inline custom zoom input (`PdfZoomDropdown.vue`).
@@ -369,6 +373,7 @@ impl Controls {
             toolbar_focus: cx.focus_handle(),
             toolbar_focused: None,
             page_editor: None,
+            label_width: Default::default(),
             page_button_focus: cx.focus_handle().tab_stop(true),
             zoom_popover: None,
             zoom_button_focus: cx.focus_handle().tab_stop(true),
@@ -556,6 +561,7 @@ impl Choice {
             Self::InvertPageSelection => "invert-page-selection",
             Self::ToggleKeepToolActive => "annotation-keep-active",
             Self::TakeOut(form) => form.name(),
+            Self::SplitView => "split-view",
         }
     }
 }
@@ -593,12 +599,13 @@ impl Viewer {
             || self.controls.closing.is_some()
             || self.editor.busy()
             || self.has_unsaved_note(cx)
+            || self.is_changing()
             || self.exporting()
             || self.converting()
             || self.combine_running()
             || self.optimize_job().is_some()
             || matches!(self.capture, super::capture::Capture::Copying)
-            || self.review_applying()
+            || self.review_applying(cx)
             || (self
                 .controls
                 .dialog
@@ -641,6 +648,23 @@ impl Viewer {
         if let Some(focused) = focused {
             window.focus(&focused, cx);
         }
+    }
+
+    /// Whether a document-changing gesture is currently under way in this view
+    /// that update preservation must wait for.
+    pub(crate) fn is_changing(&self) -> bool {
+        self.editor.annotation_button().is_some()
+            || self.scan_dragging()
+            || self.rail.dropping_slot().is_some()
+            || self
+                .tab
+                .sidebar
+                .as_ref()
+                .is_some_and(|sidebar| sidebar.outline.is_dragging())
+    }
+
+    pub(crate) fn cancel_rail_drag(&mut self) {
+        self.rail.cancel_drag();
     }
 
     /// Dismisses an update-restart confirmation dialog when the restart is
@@ -946,6 +970,7 @@ impl Viewer {
             return;
         }
         self.controls.error = None;
+        let _ = self.take_failed_zoom(Some(super::FailedZoomReason::Watchdog));
         if matches!(self.status, Status::Failed(_)) && !self.retained_output() {
             self.status = Status::Empty;
         }
@@ -1157,14 +1182,17 @@ impl Viewer {
                 || self.controls.picker
                 || self.converting()
                 || self.dialog_holds_close(cx)
-                || self.review_applying()
+                || (self.review_applying(cx)
+                    && self
+                        .shared()
+                        .is_none_or(|s| !s.read(cx).correction_queued()))
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
                     let doc = shared.read(cx);
                     !survives
                         && (doc.saving && !leaves_save
-                            || doc.paging
-                            || doc.correcting
+                            || (doc.paging && !doc.paging_queued())
+                            || (doc.correcting && !doc.correction_queued())
                             || doc.ocr.applying())
                 })
         };
@@ -1209,6 +1237,21 @@ impl Viewer {
                 .collect(),
         };
         if answers.covers(&changes) {
+            if scope != Scope::UpdateRestart
+                && let Some(shared) = self.shared().cloned()
+                && (!survives || self.review_applying(cx))
+            {
+                let blocked = shared.update(cx, |d, cx| {
+                    d.cancel_correction(cx);
+                    if !survives {
+                        d.cancel_paging(cx);
+                    }
+                    d.correcting || (!survives && d.paging)
+                });
+                if blocked {
+                    return Decision::Blocked;
+                }
+            }
             return Decision::Ready;
         }
         // ED-34 (C9), R02.3, A36.01: a whiteboard the app manages saves on close without prompting.
@@ -1332,11 +1375,18 @@ impl Viewer {
                 || self.converting()
                 || self.controls.closing.is_some()
                 || self.dialog_holds_close(cx)
-                || self.review_applying()
+                || (self.review_applying(cx)
+                    && self
+                        .shared()
+                        .is_none_or(|s| !s.read(cx).correction_queued()))
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
                     let doc = shared.read(cx);
-                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
+                    !survives
+                        && (doc.saving
+                            || (doc.paging && !doc.paging_queued())
+                            || (doc.correcting && !doc.correction_queued())
+                            || doc.ocr.applying())
                 })
         }
     }
@@ -1802,6 +1852,12 @@ impl Viewer {
                 }
                 self.take_out_annotations(form, cx);
             }
+            Choice::SplitView => {
+                let viewer = cx.entity();
+                window.defer(cx, move |_, cx| {
+                    viewer.update(cx, |_, cx| cx.emit(super::TabEvent::OpenSplitMenu));
+                });
+            }
             Choice::Row(index) => cx.emit(super::TabEvent::Chosen(index)),
             Choice::Canvas(choice) => {
                 if self.document.is_some() {
@@ -1988,7 +2044,7 @@ impl Viewer {
             gpui::TextAlign::Right
         };
         let initial = self.page_text();
-        let field = cx.new(|cx| Field::inline_page(initial, label, align, scale, cx));
+        let field = cx.new(|cx| Field::inline_page(initial.clone(), label, align, scale, cx));
         let focus = field.focus_handle(cx);
         let blur = cx.on_blur(&focus, window, |viewer, window, cx| {
             viewer.blur_page_editor(window, cx);
@@ -1996,6 +2052,7 @@ impl Viewer {
         self.controls.page_editor = Some(PageEditor {
             field,
             synced_page: self.page,
+            synced_text: initial,
             fullscreen: shell::fullscreen(window),
             _blur: blur,
         });
@@ -2021,8 +2078,10 @@ impl Viewer {
         let Some(editor) = self.controls.page_editor.take() else {
             return;
         };
-        if let Some(page) = self.entry_target(editor.field.read(cx)) {
-            self.jump(page);
+        if editor.field.read(cx).text() != editor.synced_text
+            && let Some(page) = self.entry_target(editor.field.read(cx))
+        {
+            self.explicit_jump(page, cx);
         }
         match return_focus {
             FocusReturn::Page => window.focus(&self.focus, cx),
@@ -2066,6 +2125,7 @@ impl Viewer {
             && editor.synced_page != page
         {
             editor.synced_page = page;
+            editor.synced_text.clone_from(&text);
             editor
                 .field
                 .update(cx, |field, cx| field.sync_text(&text, false, window, cx));
@@ -2174,6 +2234,17 @@ impl Viewer {
     /// an input method still composes: nobody can finish it.
     pub(crate) fn keep_typed_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_rename(window, cx);
+        self.commit_inline_editors(window, cx);
+    }
+
+    /// Commits inline editors for update-restart preparation, keeping an unfocused composing
+    /// bookmark rename before drafts are written and proved.
+    pub(crate) fn commit_inline_editors_for_restart(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep_unfocused_composing_rename(window, cx);
         self.commit_inline_editors(window, cx);
     }
 
@@ -2483,7 +2554,7 @@ impl Viewer {
         self.controls.page_editor = None;
         let target = if last { count } else { 1 };
         if target != self.page {
-            self.reveal_at(target, 0.0, cx);
+            self.explicit_jump(target, cx);
         }
         cx.notify();
     }
@@ -2659,6 +2730,7 @@ impl Viewer {
             None
         };
         if !update::accepting(cx) && !matches!(action, Reader(Settings)) {
+            self.command_event(action, source, "restarting");
             return;
         }
         self.commit_inline_editors_except(
@@ -2698,18 +2770,30 @@ impl Viewer {
         }
         let state = action.state(focus);
         if !state.enabled || state.target != target {
+            self.command_event(
+                action,
+                source,
+                if state.enabled {
+                    "stale-target"
+                } else {
+                    "disabled"
+                },
+            );
             return;
         }
         if action == DeleteAnnotation
             && self.editor.composing()
             && let Some((_, edits)) = self.edit_snapshot()
-            && self
+            && let Some(error) = self
                 .editor
                 .selected
                 .iter()
-                .any(|id| edits.has_locked_reply_id(id))
+                .filter(|id| edits.get(id).is_some())
+                .find_map(|id| edits.check_delete(id).err())
         {
-            self.editor.feedback_key("errors.annotation.lockedReply");
+            self.command_event(action, source, "refused");
+            self.editor
+                .feedback_error("errors.annotation.delete", &error);
             cx.notify();
             return;
         }
@@ -2718,12 +2802,14 @@ impl Viewer {
         {
             // The action keeps its original target. Recheck availability on
             // completion, before recording or running it.
+            self.command_event(action, source, "deferred");
             self.after_note(window, cx, move |viewer, window, cx| {
                 viewer.editor.pending_agent_save = receipt;
                 viewer.dispatch_on(action, source, target, pages, window, cx);
             });
             return;
         }
+        self.command_event(action, source, "dispatched");
         let detail = json!({"id": action.descriptor().0, "source": format!("{source:?}")});
         let workspace_only = matches!(
             action,

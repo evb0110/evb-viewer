@@ -760,6 +760,7 @@ fn binding_hints_includes_scored_fold_x_and_skips_unscored() {
         decision_basis: LayoutDecisionBasis::LocalEvidence,
         cohort_conflict: None,
         suggested_keep_half: None,
+        physical_fold: None,
     };
     let options = CleanupOptions::default();
 
@@ -775,4 +776,600 @@ fn binding_hints_includes_scored_fold_x_and_skips_unscored() {
         unscored.iter().all(|&hint| (hint - 880.0).abs() > 1.0),
         "rejected fold_x with fold_score == 0 must not be included: {unscored:?}"
     );
+}
+
+#[test]
+fn moving_the_divider_by_hand_keeps_off_centre_binding_spine_owned_and_boxes_tight() {
+    use crate::split::LayoutDecisionBasis;
+
+    let mut image = GrayImage::new(WIDTH, HEIGHT, 255);
+    let mut fill = |x0: usize, y0: usize, width: usize, height: usize, value: u8| {
+        for y in y0..(y0 + height).min(HEIGHT) {
+            for x in x0..(x0 + width).min(WIDTH) {
+                image.set(x, y, value);
+            }
+        }
+    };
+    for row in 0..8 {
+        let y = 80 + row * 26;
+        for glyph in 0..38 {
+            fill(100 + glyph * 11, y, 6, 11, 0);
+        }
+    }
+    for row in 0..26 {
+        let y = 110 + row * 26;
+        for glyph in 0..38 {
+            fill(860 + glyph * 11, y, 6, 11, 0);
+        }
+    }
+    let spine_x = 768usize;
+    fill(spine_x - 12, 0, 26, 620, 212);
+    for y in 0..240 {
+        if (y % 5) < 3 {
+            fill(spine_x - 4 + ((y * 3) % 8), y, 4, 1, 0);
+        }
+    }
+
+    let moved_cut = 640.0;
+    let result = analyze_page(&image, &options(None, Some(moved_cut))).unwrap();
+    assert_eq!(result.classification, LayoutClassification::TwoPageSpread);
+    assert_eq!(result.decision_basis, LayoutDecisionBasis::ExplicitOverride);
+    assert!((result.cutter_x.unwrap() - moved_cut).abs() < 1e-6);
+
+    let corridor_half = (0.035 * WIDTH as f64).max(8.0 * 150.0 / 25.4);
+    assert!(
+        result.split_diagnostics.fold_score > 0.0
+            && (result.split_diagnostics.fold_x - spine_x as f64).abs() <= corridor_half,
+        "manual split lost the physical fold line: fold_x={} fold_score={}",
+        result.split_diagnostics.fold_x,
+        result.split_diagnostics.fold_score
+    );
+    let geometry = result.source_cleanup_geometry.expect("measured geometry");
+    assert!(
+        geometry.leaf_boundaries.is_none(),
+        "manual split must not seal automatic leaf boundaries"
+    );
+    assert!(
+        !geometry.vertical_ownership.is_empty(),
+        "off-centre spine at x={spine_x} must stay owned after moving the divider"
+    );
+
+    let right = result
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Right)
+        .unwrap();
+    assert!(
+        (right.source_region.x - moved_cut).abs() < 1e-6,
+        "right leaf must begin at the operator cut, not the automatic fold: {:?}",
+        right.source_region
+    );
+    let right_box = right.content_box.expect("right leaf content box");
+    assert!(
+        right.source_region.x + right_box.x > (spine_x + 30) as f64,
+        "moving the divider let the off-centre spine loosen the right content box: region={:?} box={right_box:?}",
+        right.source_region
+    );
+
+    // KeepLeft with a manual divider past the off-centre spine keeps the spine
+    // owned and keeps the left leaf's content box tight.
+    let mut keep_left_opts = options(None, Some(820.0));
+    keep_left_opts.layout = LayoutMode::KeepLeft;
+    let keep_left = analyze_page(&image, &keep_left_opts).unwrap();
+    assert_eq!(
+        keep_left.classification,
+        LayoutClassification::PageWithOffcut
+    );
+    assert!((keep_left.outputs[0].source_region.width - 820.0).abs() < 1e-6);
+    assert!(
+        keep_left.outputs[0].content_box.unwrap().right() < (spine_x - 30) as f64,
+        "KeepLeft manual divider let the off-centre spine loosen the left box: {:?}",
+        keep_left.outputs[0].content_box
+    );
+
+    // Real print standing between the operator's cut and the physical fold
+    // stays inside the leaf and inside its content box.
+    let mut with_margin_note = image.clone();
+    for row in 0..4 {
+        let y = 320 + row * 18;
+        for glyph in 0..4 {
+            for dy in 0..11 {
+                for dx in 0..6 {
+                    with_margin_note.set(680 + glyph * 10 + dx, y + dy, 0);
+                }
+            }
+        }
+    }
+    let with_note = analyze_page(&with_margin_note, &options(None, Some(moved_cut))).unwrap();
+    let note_right = with_note
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Right)
+        .unwrap();
+    assert!((note_right.source_region.x - moved_cut).abs() < 1e-6);
+    let note_box = note_right.content_box.expect("right content box");
+    assert!(
+        note_right.source_region.x + note_box.x <= 684.0,
+        "print between the operator cut and the fold was dropped: region={:?} box={note_box:?}",
+        note_right.source_region
+    );
+}
+
+#[test]
+fn moving_the_divider_by_hand_keeps_clean_tonal_fold_out_of_box_and_protects_crossing_print() {
+    let mut image = GrayImage::new(WIDTH, HEIGHT, 245);
+    let mut fill = |x0: usize, y0: usize, width: usize, height: usize, value: u8| {
+        for y in y0..(y0 + height).min(HEIGHT) {
+            for x in x0..(x0 + width).min(WIDTH) {
+                image.set(x, y, value);
+            }
+        }
+    };
+    for row in 0..26 {
+        let y = 110 + row * 26;
+        for glyph in 0..40 {
+            fill(120 + glyph * 11, y, 6, 11, 10);
+            fill(840 + glyph * 11, y, 6, 11, 10);
+        }
+    }
+    // Wide gradual tonal fold shadow centered at x=700 (69 px wide, > 10 mm
+    // vertical-track limit at 150 DPI) dipping smoothly from 245 to 110.
+    let fold_center = 700usize;
+    let half_w = 34usize;
+    for y in 0..HEIGHT {
+        for x in (fold_center - half_w)..=(fold_center + half_w) {
+            let dist = x.abs_diff(fold_center) as f64 / half_w as f64;
+            let value = (110.0 + 135.0 * dist).round().clamp(110.0, 245.0) as u8;
+            image.set(x, y, value);
+        }
+    }
+
+    let scanned = analyze_page(&image, &options(None, None)).unwrap();
+    assert_eq!(scanned.classification, LayoutClassification::TwoPageSpread);
+    let scanned_right = scanned
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Right)
+        .unwrap();
+    let scanned_right_left = scanned_right.source_region.x + scanned_right.content_box.unwrap().x;
+    assert!(
+        scanned_right_left > 800.0,
+        "baseline scanned right box should clear the tonal fold: {scanned_right_left}"
+    );
+
+    // Move the divider left of the tonal fold so the fold lies inside the right leaf.
+    let moved_cut = 620.0;
+    let moved = analyze_page(&image, &options(None, Some(moved_cut))).unwrap();
+    let moved_right = moved
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Right)
+        .unwrap();
+    assert!((moved_right.source_region.x - moved_cut).abs() < 1e-6);
+    let moved_right_left = moved_right.source_region.x + moved_right.content_box.unwrap().x;
+    assert!(
+        moved_right_left > 800.0,
+        "clean tonal fold loosened right content box after hand move: moved_right_left={moved_right_left} region={:?} box={:?}",
+        moved_right.source_region,
+        moved_right.content_box
+    );
+
+    // KeepLeft with a manual divider right of the tonal fold also excludes the clean fold.
+    let mut keep_left_opts = options(None, Some(780.0));
+    keep_left_opts.layout = LayoutMode::KeepLeft;
+    let keep_left = analyze_page(&image, &keep_left_opts).unwrap();
+    assert!((keep_left.outputs[0].source_region.width - 780.0).abs() < 1e-6);
+    assert!(
+        keep_left.outputs[0].content_box.unwrap().right() < 600.0,
+        "clean tonal fold loosened KeepLeft content box: {:?}",
+        keep_left.outputs[0].content_box
+    );
+
+    // Count actual printed samples after cropping and rendering. A note is
+    // darker than its local paper even when it is lighter than a dark spine.
+    for (start, pitch) in [(649, 10), (688, 9)] {
+        for value in [0, 78] {
+            let mut marked = image.clone();
+            let mut samples = Vec::new();
+            for row in 0..3 {
+                for glyph in 0..4 {
+                    for dy in 0..11 {
+                        for dx in 0..6 {
+                            let x = start + glyph * pitch + dx;
+                            let y = 380 + row * 18 + dy;
+                            marked.set(x, y, value);
+                            samples.push((x, y));
+                        }
+                    }
+                }
+            }
+            let mut opts = options(None, Some(moved_cut));
+            opts.manual_skew_degrees = Some(0.0);
+            opts.margins_mm = None;
+            opts.margins_pixels = Some([0.; 4]);
+            let result = clean_page(&marked, &opts, 0).unwrap();
+            let right = &result.outputs[1];
+            let region = right.metadata.source_region;
+            assert_eq!(region.x, moved_cut);
+            let crop = right.metadata.crop_rect;
+            assert!(crop.x + region.x <= start as f64);
+            let raster = &right.image;
+            for (x, y) in samples {
+                let u = (x as f64 + 0.5 - region.x - crop.x) * raster.width() as f64 / crop.width;
+                let v = (y as f64 + 0.5 - crop.y) * raster.height() as f64 / crop.height;
+                assert!(
+                    u >= 0.0
+                        && v >= 0.0
+                        && u < raster.width() as f64
+                        && v < raster.height() as f64
+                        && raster.get(u as usize, v as usize) < 128,
+                    "lost ink at ({x},{y}) level {value}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hand_set_divider_beside_a_shadowed_fold_cleans_gutter_and_keeps_bw_mode_and_margin_print() {
+    use crate::engine::render::{
+        clean_page_with_color_and_document_prior_cancellable, PageStageTimings,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    let fold_x = 750usize;
+    let mut bg = GrayImage::new(WIDTH, HEIGHT, 248);
+    // Smooth tonal binding shadow centered at x = 750 (~53 px wide in the body,
+    // flaring to ~79 px wide in the bottom 18% of the sheet).
+    for y in 0..HEIGHT {
+        let (left, right) = if y >= 740 {
+            (fold_x - 30, fold_x + 48)
+        } else {
+            (fold_x - 26, fold_x + 26)
+        };
+        for x in left..=right {
+            let half = ((right - left) as f64 * 0.5).max(1.0);
+            let center = (left + right) as f64 * 0.5;
+            let dist = ((x as f64 - center).abs() / half).min(1.0);
+            let value = (182.0 + 52.0 * dist).round() as u8;
+            bg.set(x, y, value);
+        }
+    }
+    let mut image = bg.clone();
+    let fill = |img: &mut GrayImage, x0: usize, y0: usize, w: usize, h: usize, value: u8| {
+        for y in y0..(y0 + h).min(HEIGHT) {
+            for x in x0..(x0 + w).min(WIDTH) {
+                img.set(x, y, value);
+            }
+        }
+    };
+    // Left and right page text blocks.
+    for row in 0..26 {
+        let y = 110 + row * 26;
+        for glyph in 0..40 {
+            fill(&mut image, 120 + glyph * 11, y, 6, 11, 0);
+            fill(&mut image, 920 + glyph * 11, y, 6, 11, 0);
+        }
+    }
+    // Hard dark spine specks embedded in the shadow body and inside the wide
+    // bottom tail flare.
+    for y in (40..720).step_by(15) {
+        fill(&mut image, fold_x - 4 + ((y * 3) % 8), y, 3, 5, 0);
+    }
+    fill(&mut image, fold_x + 10, 888, 3, 5, 0);
+
+    // Offset broken thin vertical scanner line beside the fold at x = 714..715
+    // with sparse fading tips, an intermediate dot and a bottom edge cap.
+    let line_x = 714usize;
+    for y in 480usize..680 {
+        let lit = if (515..645).contains(&y) {
+            !y.is_multiple_of(5)
+        } else {
+            y.is_multiple_of(4)
+        };
+        if lit {
+            fill(&mut image, line_x, y, 2, 1, 0);
+        }
+    }
+    fill(&mut image, line_x, 790, 2, 2, 0);
+    fill(&mut image, line_x, 884, 2, 7, 0);
+
+    let run = |src: &GrayImage, manual_cut: Option<f64>| {
+        let mut opts = options(None, manual_cut);
+        opts.output_mode = OutputMode::Auto;
+        opts.trusted_mrc_source_available = true;
+        opts.manual_skew_degrees = Some(0.0);
+        opts.margins_mm = None;
+        opts.margins_pixels = Some([0.0; 4]);
+        let cancel = AtomicBool::new(false);
+        let mut timings = PageStageTimings::default();
+        clean_page_with_color_and_document_prior_cancellable(
+            src,
+            None,
+            None,
+            None,
+            Some(&bg),
+            &opts,
+            0,
+            None,
+            false,
+            true,
+            false,
+            false,
+            false,
+            &mut timings,
+            &cancel,
+        )
+        .unwrap()
+    };
+
+    // Test auto, ~4.5% left (686), ~8.6% left (630), and ~4.5% right (814) of fold.
+    for manual_cut in [None, Some(686.0), Some(630.0), Some(814.0)] {
+        let result = run(&image, manual_cut);
+        assert_eq!(result.outputs.len(), 2, "cut={manual_cut:?}");
+        for output in &result.outputs {
+            assert_eq!(
+                output.metadata.output_mode,
+                OutputMode::Bw,
+                "cut={manual_cut:?} half={:?} falsely left B&W mode",
+                output.metadata.half
+            );
+            // Count any dark pixel in the gutter corridor (source x in [704..806])
+            // that survived into the rendered leaf.
+            let region = output.metadata.source_region;
+            let crop = output.metadata.crop_rect;
+            let raster = &output.image;
+            let mut surviving_gutter_ink = 0usize;
+            for sy in 0..HEIGHT {
+                for sx in 704..=806 {
+                    let u = (sx as f64 + 0.5 - region.x - crop.x) * raster.width() as f64
+                        / crop.width.max(1.0);
+                    let v =
+                        (sy as f64 + 0.5 - crop.y) * raster.height() as f64 / crop.height.max(1.0);
+                    if u >= 0.0
+                        && v >= 0.0
+                        && u < raster.width() as f64
+                        && v < raster.height() as f64
+                        && raster.get(u as usize, v as usize) < 128
+                    {
+                        surviving_gutter_ink += 1;
+                    }
+                }
+            }
+            assert_eq!(
+                surviving_gutter_ink, 0,
+                "cut={manual_cut:?} half={:?} leaked {surviving_gutter_ink} gutter pixels",
+                output.metadata.half
+            );
+        }
+        let left_box = result.outputs[0].metadata.crop_rect;
+        let right_region = result.outputs[1].metadata.source_region;
+        let right_box = result.outputs[1].metadata.crop_rect;
+        assert!(
+            left_box.right() < 600.0,
+            "cut={manual_cut:?} left crop swallowed gutter: {left_box:?}"
+        );
+        assert!(
+            right_region.x + right_box.x > 880.0,
+            "cut={manual_cut:?} right crop swallowed gutter: region={right_region:?} crop={right_box:?}"
+        );
+    }
+
+    // Real print standing between a hand-set divider (630) and the physical
+    // fold (750) stays intact while the fold shadow and scanner line are cleaned.
+    let mut with_print = image.clone();
+    let mut print_samples = Vec::new();
+    for row in 0..3 {
+        for glyph in 0..4 {
+            for dy in 0..11 {
+                for dx in 0..6 {
+                    let x = 648 + glyph * 10 + dx;
+                    let y = 380 + row * 18 + dy;
+                    with_print.set(x, y, 0);
+                    print_samples.push((x, y));
+                }
+            }
+        }
+    }
+    let result = run(&with_print, Some(630.0));
+    let right = &result.outputs[1];
+    assert_eq!(right.metadata.output_mode, OutputMode::Bw);
+    let region = right.metadata.source_region;
+    let crop = right.metadata.crop_rect;
+    let raster = &right.image;
+    assert!(
+        region.x + crop.x <= 650.0,
+        "margin print between divider and fold was cropped out: region={region:?} crop={crop:?}"
+    );
+    for (x, y) in print_samples {
+        let u = (x as f64 + 0.5 - region.x - crop.x) * raster.width() as f64 / crop.width;
+        let v = (y as f64 + 0.5 - crop.y) * raster.height() as f64 / crop.height;
+        assert!(
+            u >= 0.0
+                && v >= 0.0
+                && u < raster.width() as f64
+                && v < raster.height() as f64
+                && raster.get(u as usize, v as usize) < 128,
+            "lost real print between divider and fold at ({x},{y})"
+        );
+    }
+    let mut surviving_gutter_ink = 0usize;
+    for sy in 0..HEIGHT {
+        for sx in 704..=806 {
+            let u = (sx as f64 + 0.5 - region.x - crop.x) * raster.width() as f64 / crop.width;
+            let v = (sy as f64 + 0.5 - crop.y) * raster.height() as f64 / crop.height;
+            if u >= 0.0
+                && v >= 0.0
+                && u < raster.width() as f64
+                && v < raster.height() as f64
+                && raster.get(u as usize, v as usize) < 128
+            {
+                surviving_gutter_ink += 1;
+            }
+        }
+    }
+    assert_eq!(
+        surviving_gutter_ink, 0,
+        "gutter dirt survived beside retained margin print: {surviving_gutter_ink}"
+    );
+}
+
+#[test]
+fn moving_the_divider_preserves_uncertain_ink_in_fold_band_and_replays_identical_pixels() {
+    let mut image = GrayImage::new(WIDTH, HEIGHT, 245);
+    let fill = |img: &mut GrayImage, x0: usize, y0: usize, w: usize, h: usize, value: u8| {
+        for y in y0..(y0 + h).min(HEIGHT) {
+            for x in x0..(x0 + w).min(WIDTH) {
+                img.set(x, y, value);
+            }
+        }
+    };
+    for row in 0..26 {
+        let y = 110 + row * 26;
+        for glyph in 0..40 {
+            fill(&mut image, 120 + glyph * 11, y, 6, 11, 10);
+            fill(&mut image, 840 + glyph * 11, y, 6, 11, 10);
+        }
+    }
+    // Wide gradual tonal fold shadow centered at x=700 (85 px wide, with a
+    // > 10 mm shaded body exceeding MAX_BINDING_RUN_MM so vertical_tracks does
+    // not own it). own_tonal_fold certifies the smooth shading for the cutter,
+    // so ProtectedSupport::clean passes even with uncertain marks inside the
+    // fold band; blanket band ownership previously erased both marks and
+    // diverged on SourceCleanupGeometry replay.
+    let fold_center = 700usize;
+    let half_w = 42usize;
+    for y in 0..HEIGHT {
+        for x in (fold_center - half_w)..=(fold_center + half_w) {
+            let d = x.abs_diff(fold_center);
+            let value = if d <= 20 {
+                160.0 + (d as f64) * 0.5
+            } else {
+                170.0 + ((d - 20) as f64 / (half_w - 20) as f64) * 75.0
+            };
+            image.set(x, y, value.round().clamp(160.0, 245.0) as u8);
+        }
+    }
+
+    // Place two marks inside the physical fold band [658..=742] that
+    // ProtectedSupport::measure omits as uncertain:
+    // 1. A faint noncompact diagonal pen stroke (spans 48 px > MAX_COMPACT_GLYPH_MM,
+    //    lighter than global threshold, not compact).
+    let mut pen_samples = Vec::new();
+    for step in 0..48usize {
+        let x = 716 + step / 4;
+        let y = 260 + step;
+        let bg = image.get(x, y);
+        let stroke = bg.saturating_sub(40);
+        for dx in 0..2 {
+            image.set(x + dx, y, stroke);
+        }
+        pen_samples.push((x, y));
+    }
+    // 2. An isolated small printed sign (2x1 dark mark: area <= speck_area and
+    //    smaller than glyph_floor, far from any compact glyph).
+    let sign_x = 720usize;
+    let sign_y = 520usize;
+    fill(&mut image, sign_x, sign_y, 2, 1, 10);
+
+    let moved_cut = 620.0;
+    let mut opts = options(None, Some(moved_cut));
+    opts.output_mode = OutputMode::Grayscale;
+    opts.crop_content = false;
+    opts.despeckle = false;
+    opts.manual_skew_degrees = Some(0.0);
+    opts.margins_mm = None;
+    opts.margins_pixels = Some([0.0; 4]);
+
+    let analysis = analyze_page(&image, &opts).unwrap();
+    let geometry = analysis
+        .source_cleanup_geometry
+        .clone()
+        .expect("measured source cleanup geometry");
+    let ownership =
+        crate::edge_artifacts::vertical_tracks::VerticalOwnership::from_ribbons(geometry.ribbons())
+            .mask(WIDTH, HEIGHT);
+    for &(x, y) in &pen_samples {
+        assert!(
+            !ownership.get(x, y),
+            "faint noncompact pen stroke at ({x},{y}) must not be owned by fold ribbons"
+        );
+    }
+    for dx in 0..2 {
+        assert!(
+            !ownership.get(sign_x + dx, sign_y),
+            "isolated small printed sign at ({},{sign_y}) must not be owned by fold ribbons",
+            sign_x + dx
+        );
+    }
+
+    let first = clean_page(&image, &opts, 0).unwrap();
+    let right = &first.outputs[1];
+    let right_gray = right.image.to_gray();
+    let right_gray_ref = right_gray.as_ref();
+    let rx = right.metadata.source_region.x as usize;
+    let darkest_pen = pen_samples
+        .iter()
+        .map(|&(x, y)| right_gray_ref.get(x - rx, y))
+        .min()
+        .unwrap();
+    assert!(
+        darkest_pen < 225,
+        "faint noncompact pen stroke inside fold band was erased (min gray={darkest_pen})"
+    );
+
+    // Replaying the serialized SourceCleanupGeometry must remove the exact same
+    // pixels as the measuring pass.
+    let mut replay_opts = opts.clone();
+    replay_opts.source_cleanup_geometry = Some(geometry.clone());
+    let replayed = clean_page(&image, &replay_opts, 0).unwrap();
+    assert_eq!(first.outputs.len(), replayed.outputs.len());
+    for (a, b) in first.outputs.iter().zip(&replayed.outputs) {
+        let ag = a.image.to_gray();
+        let bg = b.image.to_gray();
+        assert_eq!((ag.width(), ag.height()), (bg.width(), bg.height()));
+        for y in 0..ag.height() {
+            assert_eq!(
+                ag.row(y),
+                bg.row(y),
+                "sealed SourceCleanupGeometry replay diverged at row {y} for half {:?}",
+                a.metadata.half
+            );
+        }
+    }
+
+    // In B&W output without despeckle, the isolated 2x1 dark printed sign
+    // omitted by ProtectedSupport::measure also survives intact and replays
+    // identically (blanket band ownership previously whitened it).
+    let mut bw_opts = opts.clone();
+    bw_opts.output_mode = OutputMode::Bw;
+    let bw_first = clean_page(&image, &bw_opts, 0).unwrap();
+    let bw_right = &bw_first.outputs[1];
+    let bw_gray = bw_right.image.to_gray();
+    let bw_region = bw_right.metadata.source_region;
+    let bw_crop = bw_right.metadata.crop_rect;
+    let darkest_sign = (0..2)
+        .map(|dx| {
+            let u = ((sign_x + dx) as f64 + 0.5 - bw_region.x - bw_crop.x) * bw_gray.width() as f64
+                / bw_crop.width;
+            let v = (sign_y as f64 + 0.5 - bw_crop.y) * bw_gray.height() as f64 / bw_crop.height;
+            bw_gray.get(u as usize, v as usize)
+        })
+        .min()
+        .unwrap();
+    assert!(
+        darkest_sign < 128,
+        "isolated small printed sign inside fold band was erased in B&W (min gray={darkest_sign})"
+    );
+    let mut bw_replay_opts = bw_opts;
+    bw_replay_opts.source_cleanup_geometry = Some(geometry);
+    let bw_replayed = clean_page(&image, &bw_replay_opts, 0).unwrap();
+    for (a, b) in bw_first.outputs.iter().zip(&bw_replayed.outputs) {
+        let ag = a.image.to_gray();
+        let bg = b.image.to_gray();
+        assert_eq!((ag.width(), ag.height()), (bg.width(), bg.height()));
+        for y in 0..ag.height() {
+            assert_eq!(ag.row(y), bg.row(y));
+        }
+    }
 }

@@ -155,6 +155,15 @@ fn load_split_fixtures() -> Result<Vec<CorpusEntry>, String> {
         .collect()
 }
 
+/// Marks of a fixture that are dust in the margin and not its text, as
+/// `[left, top, width, height]`: a box that holds them is no better.
+fn dust_beside_the_text(id: &str) -> &'static [[usize; 4]] {
+    match id {
+        "real-glyph-toc-speckles" => &[[642, 188, 2, 1], [88, 468, 2, 1], [661, 560, 2, 2]],
+        _ => &[],
+    }
+}
+
 fn load_glyph_fixtures() -> Result<Vec<CorpusEntry>, String> {
     let root = fixture_root().join("glyphs");
     let cases = [
@@ -202,6 +211,14 @@ fn load_glyph_fixtures() -> Result<Vec<CorpusEntry>, String> {
                 4_000,
             )?;
             let mask = dark_mask(&image, 128);
+            let mut text = mask.clone();
+            for &[x, y, width, height] in dust_beside_the_text(id) {
+                for row in y..y + height {
+                    for column in x..x + width {
+                        text.set(column, row, false);
+                    }
+                }
+            }
             let expected_components = ComponentMap::from_binary(&mask).components().len();
             Ok(CorpusEntry {
                 id: id.into(),
@@ -211,7 +228,7 @@ fn load_glyph_fixtures() -> Result<Vec<CorpusEntry>, String> {
                 dpi,
                 options: pipeline_options(dpi),
                 truth: GroundTruth {
-                    content_box: mask_bounds(&mask),
+                    content_box: mask_bounds(&text),
                     content_mask: Some(mask),
                     expected_components: Some(expected_components),
                     punctuation,

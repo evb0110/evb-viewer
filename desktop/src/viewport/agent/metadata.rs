@@ -65,7 +65,13 @@ impl Viewer {
         })?;
         let changed = edits.set_metadata(next).map_err(|error| error.message)?;
         if changed {
-            self.commit_edits(edits, cx);
+            if !self.commit_edits(edits, cx) {
+                return Err(if crate::application::update::sealed(cx) {
+                    "EVB Viewer is restarting to install an update. Nothing was changed.".into()
+                } else {
+                    "The edit could not be applied right now.".into()
+                });
+            }
             if let Some(sidebar) = self.tab.sidebar.as_mut() {
                 // Paths shift with an edit: no opened branch stays. The selection follows
                 // its bookmarks when the panel next reads the outline.

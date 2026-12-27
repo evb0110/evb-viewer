@@ -453,18 +453,10 @@ impl Viewer {
             self.finish_note(super::FinishNote::DeleteComment, window, cx);
             return;
         }
-        if self
-            .edit_snapshot()
-            .is_some_and(|(_, edits)| edits.has_locked_reply(draft.note.annotation()))
-        {
-            self.editor.feedback_key("errors.annotation.lockedReply");
-            cx.notify();
-            return;
-        }
         let id = draft.note.id().to_owned();
-        self.cancel_note(window, cx);
-        self.editor.select(Some(id));
-        self.delete_annotation(cx);
+        if self.delete_annotations(&[id], cx) {
+            self.cancel_note(window, cx);
+        }
     }
 
     fn floating_note(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2834,6 +2826,236 @@ mod tests {
                     .feedback_state()
                     .map(crate::shell::catalog::NoticeText::key),
                 Some("errors.annotation.lockedReply")
+            );
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn refused_trash_delete_on_incomplete_inventory_keeps_open_note_text_and_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let stream = concat!(
+            "{\"format\":\"evb-pdf-annotation-parse\",\"schemaVersion\":1,\"unreadablePages\":[1]}\n",
+            "{\"entries\":[{\"kind\":\"note\",\"objectNumber\":5,\"generationNumber\":0,\"name\":\"good-page-note\",\"pageIndex\":0,\"contents\":\"Readable note on page one\",\"position\":{\"left\":0.1,\"top\":0.2,\"width\":0.04,\"height\":0.04},\"color\":\"#ffeb3b\",\"open\":false}]}\n",
+        );
+        let (entities, inventory) = crate::pilot_edit::kinds::parse_bounded_stream(
+            std::io::Cursor::new(stream.as_bytes()),
+            2,
+            crate::pilot_edit::MAX_ANNOTATION_RECORDS,
+            &crate::jobs::Stop::default(),
+        )
+        .expect("partial stream must succeed when only page 2 is unreadable");
+        assert!(!inventory.complete);
+
+        let (dir, view, cx) = editable_tab("note-incomplete-delete", cx);
+        let note_id = entities[0].identity.id.clone();
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.import(entities, "rev-partial").unwrap();
+                edits.set_inventory(inventory);
+                let entity = edits.get(&note_id).unwrap().clone();
+                viewer.commit_edits(edits, cx);
+                viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" plus unsaved draft");
+        cx.run_until_parked();
+
+        let expected_text = "Readable note on page one plus unsaved draft";
+        let expected_caret = (9, 13);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+                field.update(cx, |field, cx| {
+                    field.select_range_for_test(expected_caret.0, expected_caret.1, window, cx);
+                });
+                assert_eq!(field.read(cx).text(), expected_text);
+                assert_eq!(field.read(cx).caret(), expected_caret);
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        let trash = cx
+            .debug_bounds("note-header-delete")
+            .expect("existing note must show header trash button")
+            .center();
+        cx.simulate_click(trash, Modifiers::none());
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let draft = viewer
+                .editor
+                .draft
+                .as_ref()
+                .expect("refused trash delete must keep the note open");
+            assert_eq!(
+                draft.field.read(cx).text(),
+                expected_text,
+                "refused trash delete must keep typed text"
+            );
+            assert_eq!(
+                draft.field.read(cx).caret(),
+                expected_caret,
+                "refused trash delete must keep selection and caret"
+            );
+            assert_eq!(
+                viewer
+                    .editor
+                    .feedback_state()
+                    .map(crate::shell::catalog::NoticeText::key),
+                Some("annotations.incompleteThread")
+            );
+            let edits = viewer.edit_snapshot().unwrap().1;
+            let entity = edits.get(&note_id).expect("note must remain in history");
+            assert_eq!(
+                entity.fields.get("contents").and_then(|v| v.as_str()),
+                Some("Readable note on page one"),
+                "refused trash delete must not commit the half-typed draft"
+            );
+        });
+
+        // Action::DeleteAnnotation while composing must also refuse without closing or committing.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|d| d.id);
+                viewer.dispatch(
+                    crate::shell::commands::Action::DeleteAnnotation,
+                    crate::shell::commands::Origin::Menu,
+                    target,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            let draft = viewer
+                .editor
+                .draft
+                .as_ref()
+                .expect("refused Action::DeleteAnnotation must keep the note open");
+            assert_eq!(draft.field.read(cx).text(), expected_text);
+            assert_eq!(draft.field.read(cx).caret(), expected_caret);
+            assert_eq!(
+                viewer
+                    .editor
+                    .feedback_state()
+                    .map(crate::shell::catalog::NoticeText::key),
+                Some("annotations.incompleteThread")
+            );
+            let edits = viewer.edit_snapshot().unwrap().1;
+            let entity = edits.get(&note_id).expect("note must remain in history");
+            assert_eq!(
+                entity.fields.get("contents").and_then(|v| v.as_str()),
+                Some("Readable note on page one")
+            );
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn allowed_trash_delete_of_open_note_deletes_and_single_undo_restores(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::application::update::{StateSummary, test_support};
+
+        let (dir, view, cx) = editable_tab("note-allowed-trash-undo", cx);
+        let note_id = cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let page = viewer.document.as_ref().unwrap().pages[0];
+                let mut draft = NoteDraft::sticky(0, page, [200., 660.], "#f59e0b").unwrap();
+                draft.text = "Original note".into();
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.accept_sticky(draft).unwrap();
+                let entity = edits.live().find(|e| e.kind == Kind::Note).unwrap().clone();
+                let id = entity.identity.id.clone();
+                viewer.commit_edits(edits, cx);
+                viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+                id
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" unsaved edit");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let trash = cx
+            .debug_bounds("note-header-delete")
+            .expect("existing note must show header trash button")
+            .center();
+
+        // During an update restart handover seal, clicking trash refuses commit and keeps the note open.
+        cx.update(|_, cx| {
+            test_support::install_mock(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+        });
+        cx.simulate_click(trash, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let draft = viewer
+                .editor
+                .draft
+                .as_ref()
+                .expect("sealed handover must keep the open note draft");
+            assert_eq!(draft.field.read(cx).text(), "Original note unsaved edit");
+            let edits = viewer.edit_snapshot().unwrap().1;
+            assert!(
+                edits.get(&note_id).is_some(),
+                "sealed handover must not delete the note"
+            );
+        });
+
+        // Once handover unseals, clicking trash deletes the note and one Undo brings it back.
+        cx.update(|_, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+        });
+        cx.simulate_click(trash, Modifiers::none());
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(
+                !viewer.editor.composing(),
+                "allowed trash delete must close the note"
+            );
+            let edits = viewer.edit_snapshot().unwrap().1;
+            assert!(
+                edits.get(&note_id).is_none(),
+                "allowed trash delete must remove the note"
+            );
+            assert!(edits.can_undo(), "deletion must be undoable");
+        });
+
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let edits = viewer.edit_snapshot().unwrap().1;
+            let restored = edits
+                .get(&note_id)
+                .expect("one Undo must bring the deleted note back");
+            assert_eq!(
+                restored.fields.get("contents").and_then(|v| v.as_str()),
+                Some("Original note")
             );
         });
         let _ = fs::remove_dir_all(dir);

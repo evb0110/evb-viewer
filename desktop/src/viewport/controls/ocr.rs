@@ -47,6 +47,7 @@ enum Act {
     /// The language search field.
     Search,
     Languages,
+    Use(&'static str),
     Policy,
     Options,
     Start,
@@ -151,6 +152,8 @@ impl FooterAction {
     }
 }
 
+type DrawnStart = (Vec<&'static str>, u64, usize);
+
 pub(in crate::viewport) struct OcrDialog {
     page: Page,
     /// What the languages or options page stages until Done (`useOcrPopupEditor`).
@@ -177,6 +180,10 @@ pub(in crate::viewport) struct OcrDialog {
     /// Keeps the initial open state visually calm (no focus ring until Tab/Arrows).
     keyboard_nav: bool,
     reveal_language: std::cell::Cell<bool>,
+    suggestion: Option<session::Request>,
+    drawn: std::cell::RefCell<Option<DrawnStart>>,
+    language_scroll: gpui::ScrollHandle,
+    selected_scroll: gpui::ScrollHandle,
     _changes: Vec<Subscription>,
 }
 
@@ -203,23 +210,56 @@ impl Viewer {
         self.shared().cloned()
     }
 
+    fn language_request(
+        &self,
+        doc: &mut SharedDocument,
+        cx: &mut Context<SharedDocument>,
+    ) -> Option<session::Request> {
+        let view = self
+            .document
+            .as_ref()
+            .filter(|v| v.path == doc.view_path())?;
+        let sample = doc
+            .ocr
+            .settings
+            .pages(self.page as u32, view.pages.len() as u32)
+            .and_then(|p| p.sample());
+        doc.suggest_ocr(view.revision.clone(), sample, cx)
+    }
+
+    fn refresh_language_request(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = self.ocr_document() {
+            let request = doc.update(cx, |doc, cx| self.language_request(doc, cx));
+            if let Some(dialog) = self.ocr_dialog_mut() {
+                dialog.suggestion = request;
+            }
+            cx.notify();
+        }
+    }
+
     /// A12: opens the dialog on the document's settings and run.
     pub(crate) fn open_ocr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document) = self.ocr_document() else {
             return;
         };
-        let (settings, cached_states) = document.update(cx, |doc, cx| {
+        let (settings, cached_states, suggestion) = document.update(cx, |doc, cx| {
             // The notice told a clean result already: the choices for the next run come first.
             if let Status::Finished(
                 outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. }),
             ) = &doc.ocr.status
+                && outcome.empty_pages().is_empty()
                 && !session::outcome(outcome, &cx.global::<Settings>().active.strings).1
             {
                 doc.ocr.status = Status::Idle;
                 doc.ocr.unseen = false;
             }
             doc.ocr.offer_languages(cx);
-            (doc.ocr.settings.clone(), doc.ocr.cached_states.clone())
+            let request = self.language_request(doc, cx);
+            (
+                doc.ocr.settings.clone(),
+                doc.ocr.cached_states.clone(),
+                request,
+            )
         });
         let search_label = text(cx, "ocr.languagePicker.searchPlaceholder");
         let custom_label = text(cx, "ocr.customRange");
@@ -254,6 +294,7 @@ impl Viewer {
                     document.update(cx, |document, cx| {
                         if !document.ocr.active() && document.ocr.settings.custom != text {
                             document.ocr.settings.custom = text;
+                            document.ocr.revised();
                             cx.notify();
                         }
                     });
@@ -261,6 +302,15 @@ impl Viewer {
             }),
             cx.observe(&document, |viewer, _, cx| {
                 viewer.refresh_ocr_states(cx);
+                if viewer.pane_visible
+                    && viewer.ocr_document().is_some_and(|d| {
+                        let o = &d.read(cx).ocr;
+                        o.origin == session::Origin::Default
+                            && (o.sample.is_none() || o.pending.strong_count() > 0)
+                    })
+                {
+                    viewer.refresh_language_request(cx);
+                }
                 viewer.sync_ocr_choices(cx);
             }),
         ];
@@ -318,6 +368,10 @@ impl Viewer {
                 refusal: None,
                 keyboard_nav: false,
                 reveal_language: Default::default(),
+                suggestion,
+                drawn: Default::default(),
+                language_scroll: Default::default(),
+                selected_scroll: Default::default(),
                 _changes: changes,
             })),
             window,
@@ -370,6 +424,12 @@ impl Viewer {
                 document.ocr.unseen = false;
                 cx.notify();
             });
+        }
+    }
+
+    pub(in crate::viewport) fn drop_ocr_probe(&mut self) {
+        if let Some(dialog) = self.ocr_dialog_mut() {
+            dialog.suggestion = None;
         }
     }
 
@@ -528,12 +588,16 @@ impl Viewer {
                 if form.page_range == PageRange::Custom {
                     targets.push(Act::CustomRange);
                 }
-                targets.extend([Act::Languages, Act::Policy, Act::Options]);
+                targets.push(Act::Languages);
+                targets.extend([Act::Policy, Act::Options]);
                 targets.push(Act::Close);
                 let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
                     && !custom_range_invalid(form, dialog.custom.read(cx).text(), total);
-                if states.is_some() && valid && !document.saving {
+                if dialog.states.current().is_some() && valid && !document.saving {
                     targets.push(Act::Start);
+                }
+                if let session::Origin::Proposal(code) = session.origin {
+                    targets.push(Act::Use(code));
                 }
             }
             (_, Page::Languages) => {
@@ -602,9 +666,14 @@ impl Viewer {
         if let Some(document) = self.ocr_document() {
             document.update(cx, |document, cx| {
                 if !document.ocr.active() {
-                    let before = document.ocr.settings.languages.clone();
+                    let before = document.ocr.settings.clone();
                     change(&mut document.ocr.settings);
-                    document.ocr.own_languages |= document.ocr.settings.languages != before;
+                    if document.ocr.settings.languages != before.languages {
+                        document.ocr.manual();
+                    }
+                    if document.ocr.settings.page_range != before.page_range {
+                        document.ocr.revised();
+                    }
                     cx.notify();
                 }
             });
@@ -616,6 +685,17 @@ impl Viewer {
             .ocr_document()
             .map(|document| document.read(cx).ocr.settings.clone())
             .unwrap_or_default();
+        if page == Page::Languages
+            && let Some(document) = self.ocr_document()
+        {
+            document.update(cx, |doc, cx| {
+                doc.ocr.stop_suggesting();
+                if doc.ocr.origin == session::Origin::Default {
+                    doc.ocr.manual();
+                }
+                cx.notify();
+            });
+        }
         let Some(dialog) = self.ocr_dialog_mut() else {
             return;
         };
@@ -623,6 +703,8 @@ impl Viewer {
         dialog.announce_result = false;
         dialog.keyboard_nav = false;
         dialog.edited.clear();
+        dialog.language_scroll = Default::default();
+        dialog.selected_scroll = Default::default();
         dialog.draft = (page != Page::Main).then_some(settings);
         let search = dialog.search.clone();
         search.update(cx, |field, cx| {
@@ -759,12 +841,11 @@ impl Viewer {
                     Act::Remove(code) | Act::Toggle(code) => s.toggle(code),
                     _ => {}
                 });
-                // `changeLanguage`: the query clears and the search takes the keyboard for the next choice.
-                if let Some(dialog) = self.ocr_dialog_mut() {
-                    let search = dialog.search.clone();
-                    search.update(cx, |field, cx| {
-                        field.clear_text(cx);
-                    });
+                if let Some(dialog) = self.ocr_dialog() {
+                    if window.last_input_was_keyboard() {
+                        dialog.language_scroll.scroll_to_item(0);
+                    }
+                    let search = &dialog.search;
                     window.focus(&search.focus_handle(cx), cx);
                 }
             }
@@ -772,7 +853,33 @@ impl Viewer {
             Act::Options => self.ocr_editor(Page::Options, window, cx),
             Act::EditorCancel => self.close_ocr_editor(false, window, cx),
             Act::EditorDone => self.close_ocr_editor(true, window, cx),
-            Act::Start => self.start_ocr(window, cx),
+            Act::Use(code) => {
+                if let Some(doc) = self.ocr_document() {
+                    doc.update(cx, |doc, cx| {
+                        if doc.ocr.origin == session::Origin::Proposal(code) {
+                            doc.ocr.settings.languages = vec![code];
+                            doc.ocr.origin = session::Origin::Accepted;
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+            Act::Start => {
+                let Some(doc) = self.ocr_document() else {
+                    return;
+                };
+                let Some(dialog) = self.ocr_dialog() else {
+                    return;
+                };
+                let ocr = &doc.read(cx).ocr;
+                if *dialog.drawn.borrow() != dialog.start_state(&ocr.settings)
+                    || dialog.states.current().is_none()
+                {
+                    cx.notify();
+                    return;
+                }
+                self.start_ocr(window, cx)
+            }
             Act::Stop => {
                 if let Some(document) = self.ocr_document() {
                     document.update(cx, |document, cx| document.cancel_ocr(cx));
@@ -821,6 +928,21 @@ impl Viewer {
         let total = self.pages().len() as u32;
         let current = self.page as u32;
         let shown = self.shown_generation();
+        let ocr = &document.read(cx).ocr;
+        if ocr.settings.page_range == PageRange::Custom
+            && custom != ocr.settings.custom
+            && matches!(
+                ocr.origin,
+                session::Origin::Suggested(_) | session::Origin::Proposal(_)
+            )
+        {
+            document.update(cx, |doc, cx| {
+                doc.ocr.settings.custom = custom;
+                doc.ocr.revised();
+                cx.notify();
+            });
+            return;
+        }
         let refusal = document.update(cx, |document, cx| {
             // The current page and the selection are where this view shows them (T3).
             if document.current(shown).is_err() {
@@ -903,7 +1025,18 @@ impl Viewer {
                 state.selected = next;
                 if let Panel::Ocr(ocr) = &mut state.panel {
                     ocr.keyboard_nav = true;
-                    ocr.reveal_language.set(page == Page::Languages);
+                    if page == Page::Languages {
+                        // Body order: search, selected languages, available languages.
+                        match targets[next] {
+                            Act::Search => ocr.language_scroll.scroll_to_item(0),
+                            Act::Promote(_) | Act::Remove(_) => {
+                                ocr.language_scroll.scroll_to_item(1)
+                            }
+                            Act::Toggle(_) => ocr.language_scroll.scroll_to_item(2),
+                            _ => {}
+                        }
+                        ocr.reveal_language.set(true);
+                    }
                 }
                 window.focus(&field_of(targets[next]).unwrap_or(state.focus.clone()), cx);
                 cx.notify();
@@ -936,10 +1069,13 @@ impl Viewer {
         if !dialog.search.focus_handle(cx).is_focused(window) {
             return;
         }
+        let Some(draft) = &dialog.draft else {
+            return;
+        };
         let first = self
             .ocr_targets(cx)
             .into_iter()
-            .find(|act| matches!(act, Act::Toggle(_)));
+            .find(|act| matches!(act, Act::Toggle(code) if !draft.languages.contains(code)));
         if let Some(act) = first {
             self.ocr_activate(act, window, cx);
         }
@@ -1007,6 +1143,8 @@ impl Viewer {
                     .gap(pad(tokens::SPACE_6XL))
                     // Stable `--app-compact-list-row-height: 56px` is unscaled px across UI scales.
                     .min_h(px(tokens::COMPACT_LIST_ROW_HEIGHT))
+                    .mx(-pad(tokens::SPACE_3XL))
+                    .px(pad(tokens::SPACE_3XL))
                     .hover(move |s| s.bg(theme.raised.hover))
                     .when(selected, |s| {
                         s.shadow(inset_focus_ring(
@@ -1053,13 +1191,19 @@ impl Viewer {
         act: Act,
         label: String,
         summary: String,
-        muted_summary: bool,
+        description: Option<String>,
         selected: bool,
         theme: Theme,
         scale: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
         let pad = |v: f32| px(v * scale);
+        let muted_summary = act == Act::Options;
+        let (size, color) = if muted_summary {
+            (tokens::TEXT_SIZE_BODY_SM * scale, theme.muted)
+        } else {
+            (tokens::TEXT_SIZE_BODY * scale, theme.strong)
+        };
         let aria = SharedString::from(format!("{label} {summary}"));
         let entity = cx.entity();
         div()
@@ -1067,6 +1211,7 @@ impl Viewer {
             .debug_selector(|| act.id().to_string())
             .role(Role::Button)
             .aria_label(aria)
+            .when_some(description, |row, text| row.aria_description(text))
             .flex()
             .flex_none()
             .items_center()
@@ -1074,6 +1219,8 @@ impl Viewer {
             .gap(pad(tokens::SPACE_6XL))
             // Stable `--app-compact-list-row-height: 56px` is unscaled px across UI scales.
             .min_h(px(tokens::COMPACT_LIST_ROW_HEIGHT))
+            .mx(-pad(tokens::SPACE_3XL))
+            .px(pad(tokens::SPACE_3XL))
             .py(pad(tokens::SPACE_3XL))
             .border_t_1()
             .border_color(theme.border)
@@ -1092,6 +1239,7 @@ impl Viewer {
             })
             .child(
                 div()
+                    .debug_selector(|| format!("{}-label", act.id()))
                     .min_w_0()
                     .text_size(pad(tokens::TEXT_SIZE_BODY))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -1101,26 +1249,25 @@ impl Viewer {
             )
             .child(
                 div()
+                    .debug_selector(|| format!("{}-summary", act.id()))
                     .flex()
                     .items_center()
                     .justify_end()
                     .gap(pad(tokens::SPACE_9XL))
                     .min_w_0()
                     .max_w(relative(0.69))
+                    .when(!muted_summary, |row| {
+                        row.min_h(px(2. * size * tokens::LINE_HEIGHT_TEXT))
+                    })
                     .child(
                         div()
                             .min_w_0()
-                            .text_size(pad(if muted_summary {
-                                tokens::TEXT_SIZE_BODY_SM
-                            } else {
-                                tokens::TEXT_SIZE_BODY
-                            }))
-                            .text_color(if muted_summary {
-                                theme.muted
-                            } else {
-                                theme.strong
-                            })
+                            .text_size(px(size))
+                            .text_color(color)
                             .whitespace_normal()
+                            .when(!muted_summary, |s| {
+                                s.line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                            })
                             .child(summary),
                     )
                     .child(
@@ -1267,6 +1414,7 @@ impl Viewer {
                                     caption.child(
                                         div()
                                             .id("ocr-time-left")
+                                            .child(crate::ui::motion::Countdown)
                                             .debug_selector(|| "ocr-time-left".into())
                                             .child(format!("\u{a0}· {time}")),
                                     )
@@ -1339,7 +1487,8 @@ impl Viewer {
                 _,
             ) => {
                 show_document_subtitle = true;
-                let (headline, warn, lines) = session::outcome(outcome, &strings);
+                let (headline, warn, mut lines) = session::outcome(outcome, &strings);
+                lines.extend(outcome.empty_detail(&strings));
                 let voice = match (ocr.announce_result, warn) {
                     (false, _) => Voice::Quiet,
                     (true, false) => Voice::Status,
@@ -1574,14 +1723,56 @@ impl Viewer {
                 body = body.child(self.ocr_link_row(
                     Act::Languages,
                     t("ocr.languages"),
-                    form.summary(&strings),
-                    false,
+                    session.summary(&strings),
+                    session.description(&strings),
                     active_target == Some(Act::Languages),
                     theme,
                     scale,
                     cx,
                 ));
 
+                if let session::Origin::Proposal(code) = session.origin {
+                    let act = Act::Use(code);
+                    let language = [("language", chooser::name(code, &strings))];
+                    let label =
+                        session::fill(strings.text("ocr.languagePicker.useLanguage"), &language);
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(pad(tokens::SPACE_3XL))
+                            .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                            .text_color(theme.muted)
+                            .child(div().min_w_0().whitespace_normal().child(session::fill(
+                                strings.text("ocr.languagePicker.looksLike"),
+                                &language,
+                            )))
+                            .child(
+                                div()
+                                    .id(act.id())
+                                    .role(Role::Button)
+                                    .aria_label(label.clone())
+                                    .flex_none()
+                                    .px(pad(tokens::SPACE_3XL))
+                                    .py(pad(tokens::SPACE_SM))
+                                    .rounded(pad(tokens::CONTROL_RADIUS))
+                                    .text_color(theme.primary)
+                                    .control_states(theme.raised, false)
+                                    .when(active_target == Some(act), |s| {
+                                        s.aria_active_descendant().shadow(inset_focus_ring(
+                                            theme.primary,
+                                            tokens::DROP_INDICATOR_HEIGHT * scale,
+                                        ))
+                                    })
+                                    .on_click(cx.listener(move |v, _: &ClickEvent, w, cx| {
+                                        v.ocr_activate(act, w, cx)
+                                    }))
+                                    .child(label),
+                            ),
+                    );
+                }
+                ocr.drawn.replace(ocr.start_state(form));
                 let (policy_val, policy_help) = form.policy.label();
                 body = body.child(self.ocr_setting_row(
                     ocr,
@@ -1599,7 +1790,7 @@ impl Viewer {
                     Act::Options,
                     t("ocr.options"),
                     form.options_summary(&strings),
-                    true,
+                    None,
                     active_target == Some(Act::Options),
                     theme,
                     scale,
@@ -1672,8 +1863,6 @@ impl Viewer {
                 } else {
                     "ocr.languagePicker.startWithoutDownload"
                 };
-                let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
-                    && !custom_range_invalid(form, &custom, total);
                 footer_buttons.push(FooterAction::new(
                     Act::Close,
                     ButtonKind::Ghost,
@@ -1681,11 +1870,22 @@ impl Viewer {
                 ));
                 footer_buttons.push(
                     FooterAction::new(Act::Start, ButtonKind::Primary, t(start_key))
-                        .enabled(states.is_some() && valid && !document.saving),
+                        .enabled(targets.contains(&Act::Start)),
                 );
             }
             (_, Page::Languages) => {
                 let query = ocr.search.read(cx).text().to_owned();
+                if let Some(note) = session.description(&strings)
+                    && form.languages == session.settings.languages
+                {
+                    body = body.child(
+                        div()
+                            .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                            .text_color(theme.muted)
+                            .whitespace_normal()
+                            .child(note),
+                    );
+                }
                 body =
                     body.gap(pad(tokens::SPACE_SM))
                         .child(div().py(pad(tokens::SPACE_SM)).child(ui::search_field(
@@ -1696,26 +1896,7 @@ impl Viewer {
                             cx,
                         )));
 
-                if states.is_none() {
-                    if ocr.states.waiting_shown() {
-                        body = body.child(
-                            div()
-                                .py(pad(tokens::SPACE_9XL))
-                                .text_center()
-                                .text_size(pad(tokens::TEXT_SIZE_META))
-                                .text_color(theme.muted)
-                                .child(t("ocr.languagePicker.inventoryLoading")),
-                        );
-                    }
-                    footer_buttons.push(
-                        FooterAction::new(Act::EditorCancel, ButtonKind::Ghost, t("common.cancel"))
-                            .leading(),
-                    );
-                    footer_buttons.push(
-                        FooterAction::new(Act::EditorDone, ButtonKind::Primary, t("ocr.done"))
-                            .enabled(false),
-                    );
-                } else {
+                {
                     let all = chooser::items(form, &state, &failed, &query, &strings);
                     let selected_count_text = session::fill(
                         strings.text("ocr.languagePicker.selectionCount"),
@@ -1727,12 +1908,13 @@ impl Viewer {
                             ),
                         ],
                     );
-                    let mut selected_section = div()
+                    let at_limit = form.languages.len() >= registry::MAX_LANGUAGES_PER_PAGE;
+                    let selected_section = div()
                         .id("ocr-selected-languages")
                         .role(Role::Group)
                         .flex()
                         .flex_col()
-                        .flex_none()
+                        .min_h(pad(tokens::CONTROL_HEIGHT_MD * 2.))
                         .child(
                             div()
                                 .flex()
@@ -1747,12 +1929,40 @@ impl Viewer {
                                 .child(t("ocr.languagePicker.groups.selected"))
                                 .child(
                                     div()
+                                        .id("ocr-language-limit")
+                                        .min_w_0()
+                                        .when(!at_limit, |el| el.invisible())
+                                        .when(at_limit, |el| {
+                                            el.message(
+                                                Voice::Status,
+                                                t("ocr.languagePicker.atLimit"),
+                                            )
+                                        })
+                                        .whitespace_normal()
+                                        .child(t("ocr.languagePicker.atLimit")),
+                                )
+                                .child(
+                                    div()
                                         .font_family(tokens::FONT_MONO[0])
                                         .flex_none()
                                         .child(selected_count_text),
                                 ),
                         );
 
+                    let reveal = ocr.reveal_language.replace(false);
+                    if reveal
+                        && let Some(Act::Promote(code) | Act::Remove(code)) = active_target
+                        && let Some(index) = form.languages.iter().position(|c| *c == code)
+                    {
+                        ocr.selected_scroll.scroll_to_item(index);
+                    }
+                    let mut slots = ui::focus_ring_scroll_y("ocr-selected-slots", scale)
+                        .track_scroll(&ocr.selected_scroll)
+                        .h(pad(
+                            tokens::CONTROL_HEIGHT_MD * registry::MAX_LANGUAGES_PER_PAGE as f32
+                        ))
+                        .pb_0()
+                        .min_h(pad(tokens::CONTROL_HEIGHT_MD));
                     // One row per selected language: name (+ optional state), primary badge OR
                     // "Make primary" ghost button, and IconButton("ph:x") when not last.
                     for item in all.iter().filter(|item| item.group == Group::Selected) {
@@ -1871,35 +2081,16 @@ impl Viewer {
                                     }),
                             );
                         }
-                        selected_section = selected_section.child(row);
+                        slots = slots.child(row.flex_none());
                     }
-                    body = body.child(selected_section);
-
-                    let at_limit = form.languages.len() >= registry::MAX_LANGUAGES_PER_PAGE;
-                    if at_limit {
-                        body = body.child(
-                            div()
-                                .id("ocr-language-limit")
-                                .message(Voice::Status, t("ocr.languagePicker.atLimit"))
-                                .pt(pad(tokens::SPACE_3XL))
-                                .pb(pad(tokens::SPACE_LG))
-                                .border_b_1()
-                                .border_color(theme.border)
-                                .text_size(pad(tokens::TEXT_SIZE_KICKER))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.muted)
-                                .whitespace_normal()
-                                .child(t("ocr.languagePicker.atLimit")),
-                        );
-                    }
+                    body = body.child(selected_section.child(slots));
 
                     // Bounded scrollable available list with real Checkboxes and muted codes.
                     let mut available = ui::focus_ring_scroll_y("ocr-language-available", scale)
                         .track_scroll(&dialog.scroll)
                         .debug_selector(|| "ocr-language-available".into())
-                        .max_h(pad(tokens::OCR_LANGUAGE_LIST_HEIGHT + tokens::SPACE_19XL))
-                        .when(at_limit, |el| el.pt(ui::focus_ring_bleed(scale)));
-                    let reveal = ocr.reveal_language.replace(false);
+                        .h(pad(tokens::OCR_LANGUAGE_LIST_HEIGHT + tokens::SPACE_19XL))
+                        .min_h(pad(tokens::CONTROL_HEIGHT_MD * 2.));
                     let mut child_index = 0;
                     let mut any = false;
                     for (group, heading_key) in [
@@ -1908,15 +2099,16 @@ impl Viewer {
                     ] {
                         let members: Vec<_> =
                             all.iter().filter(|item| item.group == group).collect();
-                        if members.is_empty() {
+                        if states.is_none() || members.is_empty() {
                             continue;
                         }
                         any = true;
-                        if !at_limit {
+                        {
                             child_index += 1;
                             available = available.child(
                                 div()
-                                    .pt(pad(tokens::SPACE_9XL))
+                                    .flex_none()
+                                    .pt(pad(tokens::SPACE_SM))
                                     .pb(pad(tokens::SPACE_LG))
                                     .border_b_1()
                                     .border_color(theme.border)
@@ -1944,15 +2136,16 @@ impl Viewer {
                                         )
                                     },
                                 );
-                            let checkbox = Checkbox::new(toggle_act.id(), false)
-                                .label(item.label.clone())
-                                .size(CheckboxSize::Md)
-                                .disabled(item.disabled)
-                                .on_change(move |_, window, cx| {
-                                    entity.update(cx, |viewer, cx| {
-                                        viewer.ocr_activate(toggle_act, window, cx)
+                            let checkbox =
+                                Checkbox::new(toggle_act.id(), form.languages.contains(&code))
+                                    .label(item.label.clone())
+                                    .size(CheckboxSize::Md)
+                                    .disabled(item.disabled)
+                                    .on_change(move |_, window, cx| {
+                                        entity.update(cx, |viewer, cx| {
+                                            viewer.ocr_activate(toggle_act, window, cx)
+                                        });
                                     });
-                                });
                             available = available.child(
                                 div()
                                     .id(SharedString::from(format!("ocr-avail-row-{code}")))
@@ -1998,17 +2191,21 @@ impl Viewer {
                             );
                         }
                     }
-                    if !any {
+                    if !any && (states.is_some() || ocr.states.waiting_shown()) {
                         available = available.child(
                             div()
                                 .py(pad(tokens::SPACE_9XL))
                                 .text_center()
                                 .text_size(pad(tokens::TEXT_SIZE_META))
                                 .text_color(theme.muted)
-                                .child(t("ocr.languagePicker.noResults")),
+                                .child(t(if states.is_none() {
+                                    "ocr.languagePicker.inventoryLoading"
+                                } else {
+                                    "ocr.languagePicker.noResults"
+                                })),
                         );
                     }
-                    if form.languages.len() > 1 {
+                    if states.is_some() && form.languages.len() > 1 {
                         available = available.child(
                             div()
                                 .py(pad(tokens::SPACE_9XL))
@@ -2023,11 +2220,10 @@ impl Viewer {
                         FooterAction::new(Act::EditorCancel, ButtonKind::Ghost, t("common.cancel"))
                             .leading(),
                     );
-                    footer_buttons.push(FooterAction::new(
-                        Act::EditorDone,
-                        ButtonKind::Primary,
-                        t("ocr.done"),
-                    ));
+                    footer_buttons.push(
+                        FooterAction::new(Act::EditorDone, ButtonKind::Primary, t("ocr.done"))
+                            .enabled(states.is_some()),
+                    );
                 }
             }
             (_, Page::Options) => {
@@ -2085,7 +2281,16 @@ impl Viewer {
                 session.status,
                 Status::Finished(Outcome::Applied { .. } | Outcome::NothingToDo { .. })
             );
+        let languages = ocr.page == Page::Languages && editor_open;
+        if languages {
+            body = body
+                .flex_auto()
+                .px(pad(tokens::SPACE_12XL))
+                .track_scroll(&ocr.language_scroll)
+                .overflow_y_scroll();
+        }
         let mut modal = ui::Dialog::new(&dialog.focus, title)
+            .when(languages, ui::Dialog::flush_body)
             .width(tokens::OCR_DIALOG_MAX_WIDTH)
             .description_size(tokens::TEXT_SIZE_KICKER)
             .header_border(false)
@@ -2166,6 +2371,9 @@ impl Viewer {
                     .lifetime(ToastLifetime::Persistent)
                     .dismissible(false)
                     .action(details);
+                toast.countdown =
+                    matches!(session.status, Status::Running(Phase::Processing { .. }))
+                        && session.estimate.left().is_some();
                 toast.spinning = true;
                 if matches!(session.status, Status::Running(_)) && !session.stopping {
                     let document = document.downgrade();
@@ -2181,6 +2389,7 @@ impl Viewer {
             }
             Status::Finished(outcome) if session.unseen && *outcome != Outcome::Cancelled => {
                 let (title, warn, lines) = session::outcome(outcome, strings);
+                let has_empty = !outcome.empty_pages().is_empty();
                 let first_line = lines
                     .iter()
                     .flat_map(|line| line.lines())
@@ -2207,7 +2416,7 @@ impl Viewer {
                         item
                     }
                 };
-                if warn {
+                if warn || has_empty {
                     toast = toast.action(details);
                 }
                 let generation = session.generation;
@@ -2239,6 +2448,16 @@ impl Viewer {
 }
 
 impl OcrDialog {
+    fn start_state(&self, settings: &Choice) -> Option<DrawnStart> {
+        let states = self.states.shown()?;
+        let state = |code: &'static str| states.get(code).copied().unwrap_or(State::Missing);
+        Some((
+            settings.languages.clone(),
+            settings.download_bytes(&state),
+            settings.download_count(&state),
+        ))
+    }
+
     pub(super) fn focus(&self, cx: &App) -> Option<FocusHandle> {
         (self.page == Page::Languages).then(|| self.search.focus_handle(cx))
     }
@@ -2260,6 +2479,209 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn opening_languages_in_either_pane_blocks_a_late_suggestion(cx: &mut gpui::TestAppContext) {
+        let (pair, cx) = linked(cx, "ocr-language-touch");
+        let (a, b, shared, dir) = cx.update(|_, cx| {
+            let pair = pair.read(cx);
+            (
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.shared.clone(),
+                pair.dir.clone(),
+            )
+        });
+        cx.update(|window, cx| {
+            a.update(cx, |v, cx| v.open_ocr(window, cx));
+            b.update(cx, |v, cx| v.open_ocr(window, cx));
+            let request = shared.read(cx).ocr.pending.clone();
+            assert!(request.strong_count() > 0);
+            b.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Languages, window, cx)
+            });
+            shared.update(cx, |doc, _| {
+                doc.ocr
+                    .accept(&request, &serde_json::json!({"Suggested":"deu"}))
+            });
+            assert_eq!(shared.read(cx).ocr.settings.languages, ["eng"]);
+            b.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::EditorCancel, window, cx)
+            });
+            assert_eq!(shared.read(cx).ocr.settings.languages, ["eng"]);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn suggest_german(doc: &mut SharedDocument) {
+        let report = serde_json::json!({"Suggested":"deu"});
+        doc.ocr.accept(&doc.ocr.pending.clone(), &report);
+    }
+
+    #[gpui::test]
+    fn a_proposal_preserves_multiple_languages(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-many", cx);
+        cx.update(|_, cx| Settings::remember_ocr_languages(&["rus", "eng"], cx));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_ocr(window, cx));
+            let shared = view.read(cx).ocr_document().unwrap();
+            shared.update(cx, |doc, _| suggest_german(doc));
+            assert_eq!(shared.read(cx).ocr.settings.languages, ["rus", "eng"]);
+            assert!(view.read(cx).ocr_targets(cx).contains(&Act::Use("deu")));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_new_range_retracts_the_previous_suggestion(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-range", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_ocr(window, cx));
+            let shared = view.read(cx).ocr_document().unwrap();
+            shared.update(cx, |doc, _| suggest_german(doc));
+            assert_eq!(shared.read(cx).ocr.settings.languages, ["deu"]);
+            view.update(cx, |v, cx| {
+                v.edit_ocr(cx, |s| {
+                    s.custom = "1-2".into();
+                    s.page_range = PageRange::Custom;
+                })
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let shared = view.read(cx).ocr_document().unwrap();
+            assert_eq!(shared.read(cx).ocr.settings.languages, ["eng"]);
+            assert_eq!(shared.read(cx).ocr.sample, Some([1, 2]));
+            assert!(shared.read(cx).ocr.pending.upgrade().is_none());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_changed_language_needs_another_start_click(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-frame", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.refresh_language_request(cx));
+            window.draw(cx).clear(cx);
+            let shared = view.read(cx).ocr_document().unwrap();
+            shared.update(cx, |doc, _| suggest_german(doc));
+            crate::ocr::run::HOLD_UNTIL_CANCELLED.set(true);
+            view.update(cx, |v, cx| v.ocr_activate(Act::Start, window, cx));
+            assert!(view.read(cx).ocr_dialog_open() && !shared.read(cx).ocr.active());
+            window.draw(cx).clear(cx);
+            view.update(cx, |v, cx| v.ocr_activate(Act::Start, window, cx));
+            assert!(shared.read(cx).ocr.active());
+            shared.update(cx, |doc, cx| doc.cancel_ocr(cx));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_hidden_or_closed_dialog_cannot_receive_a_scan_question(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("scan-question", cx);
+        cx.executor().allow_parking();
+        for close in [true, false] {
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| v.open_ocr(window, cx));
+                let shared = view.read(cx).ocr_document().unwrap();
+                let request = shared.read(cx).ocr.pending.clone();
+                assert!(request.strong_count() > 0);
+                view.update(cx, |v, cx| {
+                    if close {
+                        v.ocr_activate(Act::Close, window, cx);
+                    } else {
+                        v.set_pane_visible(true);
+                        v.set_pane_visible(false);
+                    }
+                });
+                shared.update(cx, |doc, _| {
+                    doc.ocr.accept(&request, &serde_json::json!({"Scan":"deu"}))
+                });
+                assert_eq!(shared.read(cx).ocr.settings.languages, ["eng"]);
+                assert_eq!(request.strong_count(), 0);
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn scan_proposal(view: &Entity<Viewer>, cx: &mut App) -> Entity<SharedDocument> {
+        view.update(cx, |v, cx| v.refresh_language_request(cx));
+        let shared = view.read(cx).ocr_document().unwrap();
+        shared.update(cx, |doc, _| {
+            doc.ocr
+                .accept(&doc.ocr.pending.clone(), &serde_json::json!({"Scan":"deu"}))
+        });
+        assert!(view.read(cx).ocr_targets(cx).contains(&Act::Use("deu")));
+        shared
+    }
+
+    #[gpui::test]
+    fn starting_without_accepting_the_scan_keeps_english(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-ignore-scan", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        cx.update(|window, cx| {
+            let shared = scan_proposal(&view, cx);
+            window.draw(cx).clear(cx);
+            crate::ocr::run::HOLD_UNTIL_CANCELLED.set(true);
+            view.update(cx, |v, cx| v.ocr_activate(Act::Start, window, cx));
+            let run = shared.read(cx).ocr.run.as_ref().unwrap();
+            assert_eq!(run.settings.languages, ["eng"]);
+            shared.update(cx, |doc, cx| doc.cancel_ocr(cx));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_scan_asks_about_the_language_and_a_manual_change_wins(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("scan-question-manual", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        cx.update(|window, cx| {
+            let shared = scan_proposal(&view, cx);
+            let strings = crate::shell::catalog::Strings::default();
+            assert_eq!(shared.read(cx).ocr.summary(&strings), "English");
+            view.update(cx, |v, cx| v.ocr_activate(Act::Use("deu"), window, cx));
+            assert_eq!(shared.read(cx).ocr.summary(&strings), "German");
+            view.update(cx, |v, cx| {
+                use Act::{EditorDone, Languages, Toggle};
+                for act in [Languages, Toggle("fra"), Toggle("deu"), EditorDone] {
+                    v.ocr_activate(act, window, cx);
+                }
+            });
+            assert_eq!(shared.read(cx).ocr.summary(&strings), "French");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn starting_with_suggested_german_does_not_set_the_next_books_language(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-suggestion", cx);
+        cx.executor().allow_parking();
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_ocr(window, cx));
+            let shared = view.read(cx).ocr_document().unwrap();
+            Settings::remember_ocr_languages(&["fra"], cx);
+            shared.update(cx, |doc, cx| {
+                suggest_german(doc);
+                assert_eq!(
+                    doc.ocr.summary(&crate::shell::catalog::Strings::default()),
+                    "German · suggested"
+                );
+                crate::ocr::run::HOLD_UNTIL_CANCELLED.set(true);
+                let run = doc.start_ocr(chooser::Pages::All { count: 4 }, cx).unwrap();
+                assert_eq!(run.settings.languages, ["deu"]);
+                doc.cancel_ocr(cx);
+            });
+            assert_eq!(cx.global::<Settings>().active.ocr_languages, ["fra"]);
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -2340,6 +2762,7 @@ mod tests {
         cx.executor().allow_parking();
         open(&view, cx);
         cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
             view.update(cx, |viewer, cx| viewer.ocr_activate(Act::Start, window, cx));
             let toast = |cx: &App| {
                 let weak = view.downgrade();
@@ -2699,6 +3122,84 @@ mod tests {
     }
 
     #[gpui::test]
+    fn languages_stay_put_through_selection_and_filtering(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-stay-put", cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(1000.)));
+        open(&view, cx);
+        let activate = |act, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.ocr_activate(act, window, cx))
+            });
+            cx.run_until_parked();
+        };
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let link = cx.debug_bounds("ocr-options").unwrap();
+        let left = cx.debug_bounds("ocr-options-label").unwrap().left() - link.left();
+        let right = link.right() - cx.debug_bounds("ocr-options-summary").unwrap().right();
+        assert_eq!(left, px(tokens::SPACE_3XL));
+        assert_eq!(left, right);
+        activate(Act::Languages, cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let states = &mut viewer.ocr_dialog_mut().unwrap().states;
+                let key = *states.shown_key().unwrap();
+                states.set_ready(key, HashMap::from([("deu", State::Installed)]));
+                cx.notify();
+            })
+        });
+        let bounds = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            [
+                "dialog-header",
+                "ocr-language-search",
+                "ocr-language-available",
+                "dialog-button-1",
+            ]
+            .map(|id| cx.debug_bounds(id).unwrap())
+        };
+        cx.simulate_input("german");
+        let initial = bounds(cx);
+        let german = cx.debug_bounds("ocr-language-deu-box").unwrap();
+        for selected in [true, false, true] {
+            cx.simulate_click(german.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(bounds(cx), initial);
+            assert_eq!(cx.debug_bounds("ocr-language-deu-box"), Some(german));
+            assert_eq!(cx.debug_bounds("ocr-selected-row-deu").is_some(), selected);
+        }
+        for act in [
+            Act::Toggle("fra"),
+            Act::Toggle("rus"),
+            Act::Promote("deu"),
+            Act::Remove("fra"),
+        ] {
+            activate(act, cx);
+            assert_eq!(bounds(cx), initial);
+            assert_eq!(cx.debug_bounds("ocr-language-deu-box"), Some(german));
+        }
+        cx.simulate_input("zzz");
+        assert_eq!(bounds(cx), initial);
+        assert!(cx.debug_bounds("ocr-language-deu-box").is_none());
+        press("escape", cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(850.)));
+        for scale in [1.5, 2.] {
+            cx.update(|window, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(Some(scale));
+                window.refresh();
+            });
+            let scaled = bounds(cx);
+            let row = cx.debug_bounds("ocr-language-deu-box").unwrap();
+            assert!(row.bottom() <= scaled[3].top(), "{row:?} vs {scaled:?}");
+            assert!(scaled[3].bottom() <= px(850.));
+            activate(Act::Toggle("fra"), cx);
+            assert_eq!(bounds(cx), scaled);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn languages_subpage_renders_one_row_per_selected_language_and_warning_result_shows_copy_logs(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -2793,6 +3294,7 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         let selectors = ["ocr-selected-row-eng", "ocr-language-available"];
+        let before = selectors.map(|id| cx.debug_bounds(id).unwrap());
         let frames = crate::ui::kept::assert_stable_across_frames(cx, &selectors, |cx| {
             cx.update(|_, cx| {
                 doc.update(cx, |doc, cx| {
@@ -2805,6 +3307,7 @@ mod tests {
             frames[0].iter().all(|&seen| seen) && frames.last().unwrap().iter().all(|&seen| seen),
             "expected OCR language picker rows present on first and last frame: {frames:?}"
         );
+        assert_eq!(selectors.map(|id| cx.debug_bounds(id).unwrap()), before);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2850,6 +3353,73 @@ mod tests {
             Segmentation::SparseText,
             "untouched linked view must retain the confirmed layout choice"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn language_keys_reveal_both_lists_in_a_short_pane(cx: &mut gpui::TestAppContext) {
+        struct Half(Entity<Viewer>);
+        impl gpui::Render for Half {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let pane = gpui::size(px(1200.), px(480.));
+                self.0.update(cx, |viewer, _| viewer.set_pane(pane));
+                div()
+                    .flex()
+                    .w(pane.width)
+                    .h(pane.height)
+                    .child(self.0.clone())
+            }
+        }
+        let (dir, view, cx) = editable_tab("ocr-half", cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(960.)));
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(Some(2.));
+            window.replace_root(cx, |_, _| Half(view.clone()));
+            let doc = view.read(cx).ocr_document().unwrap();
+            doc.update(cx, |doc, _| {
+                doc.ocr.manual();
+                doc.ocr.settings.languages = vec!["eng", "deu", "fra", "rus"]
+            });
+        });
+        open(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Languages, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        let targets = cx.read(|cx| view.read(cx).ocr_targets(cx));
+        let mut visited = [0; 4];
+        for action in targets.iter().cycle().take(targets.len() + 1).skip(1) {
+            press("tab", cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let (kind, id) = match action {
+                Act::Search => (0, "ocr-language-search".to_owned()),
+                Act::Remove(code) | Act::Promote(code) => (1, format!("ocr-selected-row-{code}")),
+                Act::Toggle(code) => (2, format!("ocr-avail-row-{code}")),
+                Act::EditorDone => (3, "dialog-button-1".to_owned()),
+                Act::EditorCancel => continue,
+                _ => unreachable!(),
+            };
+            visited[kind] += 1;
+            let row = cx.debug_bounds(id.leak()).unwrap();
+            let clip = cx
+                .debug_bounds(if kind == 3 {
+                    "dialog-surface"
+                } else {
+                    "dialog-body"
+                })
+                .unwrap();
+            assert!(
+                row.top() >= clip.top()
+                    && row.bottom() <= clip.bottom()
+                    && row.bottom() <= px(480.),
+                "{action:?}: {row:?} outside {clip:?}"
+            );
+        }
+        assert_eq!(visited, [1, 7, 4, 1]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

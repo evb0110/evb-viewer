@@ -99,6 +99,12 @@ pub(crate) struct PageResultMetadata {
     pub(crate) rotated_width: usize,
     #[serde(skip)]
     pub(crate) rotated_height: usize,
+    /// The resolution at which `rotated_width` by `rotated_height` is the
+    /// paper size the PDF states. Not the scan resolution assumed for a
+    /// placeholder placement: that depends on the sheet's length, so two
+    /// sheets of one book could get different ones.
+    #[serde(skip)]
+    pub(crate) rotated_dpi: f64,
     #[serde(skip)]
     pub(crate) candidate_cutter_ratio: Option<f64>,
     #[serde(skip)]
@@ -647,6 +653,7 @@ fn finalize_rendered_page(
         } else {
             input_height
         },
+        rotated_dpi: options.placement_dpi(),
         candidate_cutter_ratio: result
             .cutter_x
             .map(|cutter| cutter / input_width.max(1) as f64),
@@ -1220,6 +1227,7 @@ pub(crate) fn classify_page(
         source_cleanup_geometry: result.source_cleanup_geometry.clone(),
         rotated_width: result.rotated_width,
         rotated_height: result.rotated_height,
+        rotated_dpi: options.placement_dpi(),
         candidate_cutter_ratio: result.candidate_cutter_ratio,
         whitespace_score: result.whitespace_score,
         reconciliation_eligible: matches!(options.layout, crate::LayoutMode::Auto)

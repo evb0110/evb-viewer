@@ -132,6 +132,9 @@ export default {
         zones: {
             toggle: 'Afbeeldings- en vulzones bewerken',
             toggleHint: 'Teken en bewerk afbeeldings- of achtergrondvulzones per pagina.',
+            areas: 'Afbeeldingsgebieden',
+            drawArea: 'Teken een rechthoek rond de afbeelding of het op te vullen gebied.',
+            switchPage: 'Deze pagina omzetten naar zwart-wittekst met kleurenafbeeldingen',
             controlsLabel: 'Gereedschap voor handmatige zones',
             editorLabel:
                 'Editor voor handmatige zones. Sleep over de pagina om een zone te tekenen, of druk op Enter om er een in het midden toe te voegen.',
@@ -375,6 +378,7 @@ export default {
             comparisonHint: 'Origineel en opgeschoonde pagina vergelijken (houd C ingedrukt)',
             original: 'Origineel',
             cleaned: 'Opgeschoond',
+            cropLegend: 'Grijs wordt weggesneden',
             zoomControls: 'Voorbeeldzoom',
             zoomIn: 'Inzoomen',
             zoomOut: 'Uitzoomen',
@@ -439,7 +443,7 @@ export default {
         rasterNotice:
             'Kleur behoudt de kleuren van de scan; grijstinten zet ze om naar grijs. Pagina’s worden opgeslagen als afbeeldingen met de gedetecteerde bronresolutie (150–600 DPI).',
         lossNotice:
-            'Brontekst en annotaties blijven behouden op de opgeschoonde pagina’s. Een pagina waarvan de kromming wordt gecorrigeerd of die anders wordt vervormd behoudt alleen haar afbeelding, dus een verwerking die een pagina met annotaties zou vervormen, stopt. Zet de correctie van paginakromming uit of ‘Originele afbeeldingen’ aan om ze te behouden. Formulieren, bijlagen en vectortekeningen worden niet overgedragen.',
+            'Brontekst en annotaties blijven behouden op de opgeschoonde pagina’s. De automatische correctie van de paginakromming slaat pagina’s met annotaties over zodat die op hun plaats blijven. Gecorrigeerde pagina’s behouden alleen hun afbeelding. Formulieren, bijlagen en vectortekeningen worden niet overgedragen.',
         imageOnly: 'Pagina’s worden opnieuw opgebouwd als afbeeldingen.',
         details: 'Details',
         cleanUp: 'Opschonen',
@@ -597,6 +601,7 @@ export default {
             cleanupQueued: 'Opschonen in de wachtrij',
             cleanupQueuedHint: 'Opschonen staat in de wachtrij en begint zodra de analyse klaar is.',
             rechecked: '{count} opnieuw gecontroleerd',
+            etaWaiting: 'Wachten op voortgang…',
             etaSeconds: 'nog ongeveer {seconds} s',
             etaMinutes: 'nog ongeveer {minutes} min',
             elapsed: '{time} verstreken',
@@ -625,6 +630,9 @@ export default {
         },
         sourceTextOmitted:
             'De brontekst is weggelaten in de uitvoer van {count} bronpagina’s: {pages}. Zoeken en kopiëren zijn niet beschikbaar op de betrokken uitvoerpagina’s. Voer OCR uit op de opgeschoonde PDF om doorzoekbare tekst te herstellen.',
+        flatteningSkipped:
+            'Om de annotaties op hun plaats te houden, is de kromming van deze bronpagina’s ({count}) niet gecorrigeerd: {pages}.',
+        annotationsOutsideCrop: 'Annotaties op {count} bronpagina’s vallen geheel of gedeeltelijk buiten de bijgesneden uitvoer: {pages}.',
         sourceTextOmittedMorePages: '{pages} en nog {remaining}',
         accessibilityTagsRemoved:
             'De toegankelijkheidstags zijn verwijderd, omdat de opgeschoonde pagina’s niet meer overeenkomen met de oorspronkelijke documentstructuur.',
@@ -748,6 +756,11 @@ export default {
         openSettings: 'Assistentinstellingen',
         instanceDisabled: 'Deze instantie is uitgeschakeld in Instellingen.',
         instanceMissing: 'Selecteer of configureer een providerinstantie in Instellingen.',
+        chooseProvider: 'Wie moet antwoorden?',
+        chooseProviderPrivacy: 'Documenttekst wordt verzonden naar de provider die u kiest.',
+        noProvidersEnabled: 'Er is geen assistentprovider ingeschakeld.',
+        noProvidersInstalled: 'Er is geen assistentprovider op deze computer geïnstalleerd.',
+        choiceSessionOnly: 'Deze keuze geldt alleen voor deze sessie omdat voorkeuren niet konden worden opgeslagen.',
         signInRequired: 'Meld u aan bij deze instantie om een bericht te versturen.',
         preparingImages: 'Afbeeldingen voorbereiden…',
         sending: 'Versturen…',
@@ -1019,6 +1032,13 @@ export default {
     tabs: {
         moving: 'Tabblad verplaatsen…',
         splitView: 'Weergave splitsen',
+        splitSideBySide: 'Naast elkaar',
+        splitOneAboveAnother: 'Boven elkaar',
+        switchToOneAboveAnother: 'Wisselen naar boven elkaar',
+        switchToSideBySide: 'Wisselen naar naast elkaar',
+        openOnOtherSide: 'Aan de andere kant openen',
+        closeThisSide: 'Deze kant sluiten',
+        closeThisSideNote: 'De tabbladen blijven open',
         anotherView: 'Andere weergave van deze PDF',
         moveOpenTab: 'Een geopend tabblad verplaatsen',
         joinPanes: 'Alle deelvensters samenvoegen',
@@ -1086,6 +1106,7 @@ export default {
         singleShort: 'Enkel',
         facingShort: 'Dubbel',
         facingFirstShort: '1e',
+        memoryLimited: 'Onvoldoende geheugen voor dit zoomniveau. De huidige weergave blijft behouden.',
     },
     textReview: {
         title: 'Tekstcontrole',
@@ -1406,6 +1427,11 @@ export default {
             makePrimary: 'Primair maken',
             makePrimaryAria: 'Primair maken: {language}',
             multiLanguageNote: 'De primaire taal bepaalt de indeling en leesvolgorde. Elk extra schrift vraagt een extra herkenningsronde.',
+            suggested: '{language} · voorstel',
+            looksLike: 'Dit lijkt {language}.',
+            useLanguage: 'Gebruik {language}',
+            suggestionDetail: 'Voorgesteld op basis van de tekst van 2 pagina’s',
+            uncertain: '{language} · controleer',
             inventoryLoading: 'Controleren…',
             inventoryUnavailable: 'De beschikbaarheid van taalgegevens is onbekend. Probeer het opnieuw voordat u OCR start.',
             downloadAndStart: 'Downloaden en OCR starten',
@@ -1484,6 +1510,7 @@ export default {
         complete: 'OCR voltooid. De PDF is nu doorzoekbaar.',
         partialComplete: 'OCR voltooid met waarschuwingen',
         existingTextKept: 'Pagina’s die hun bestaande tekst hebben behouden: {count}',
+        emptyPages: 'Lege pagina’s: {pages}',
         noTextPagesOne: 'Geen tekst gevonden op pagina {page}.',
         noTextPagesMany: 'Geen tekst gevonden op {count} pagina’s: {pages}.',
         noTextPagesMore: 'Geen tekst gevonden op {count} pagina’s: {pages} en {more} meer.',
@@ -2177,6 +2204,8 @@ export default {
         wrappedToFirst: 'Verder vanaf het eerste resultaat',
         wrappedToLast: 'Verder vanaf het laatste resultaat',
         page: 'Pagina {page}',
+        collapseAll: 'Alles inklappen',
+        expandAll: 'Alles uitklappen',
         pageWithCount: plural({
             one: 'Pagina {page} ({count} overeenkomst)',
             other: 'Pagina {page} ({count} overeenkomsten)',
@@ -2876,6 +2905,8 @@ export default {
                 'Een eerdere versie van deze PDF is ernaast bewaard als {path}. Is deze PDF juist, dan kunt u {path} verwijderen. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
             unclearVersionKept:
                 'Een eerdere versie van deze PDF, of van een PDF waarvan de naam alleen in hoofdletters verschilt, is bewaard als {path}. Vergelijk de bestanden voordat u {path} verwijdert. Deze melding komt bij elke opening van een van beide PDF’s terug totdat u die sluit.',
+            unverifiedVersionKept:
+                'Er staat een bestand op {path}, waar een eerdere versie van deze PDF bewaard zou worden, maar EVB Viewer kon niet controleren of het die versie is. Vergelijk de twee bestanden voordat u iets doet. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
             browserStorageTitle: 'Browseropslag is niet beschikbaar',
             browserStorageDescription: '‘{name}’ is in het geheugen geopend, maar verschijnt niet opnieuw na herladen.',
             xfaFormUnsupportedTitle: 'XFA-formulier niet ondersteund',

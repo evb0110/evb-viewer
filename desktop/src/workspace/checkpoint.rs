@@ -607,16 +607,18 @@ impl Checkpoints {
             };
             let waits = waiting.copies.contains(&id);
             // M18: an open's own copy nobody edited is not offered; `remove_leftovers_but` takes it.
+            // A clean directory with an unsettled publish still enters the settle path below, then
+            // cleans up without offering a tab.
             if !waits
-                && (!manifest.is_dirty()
-                    || manifest.is_unedited_prepared_open()
-                    || manifest.is_discarded())
+                && (manifest.is_discarded()
+                    || (manifest.is_settled()
+                        && (!manifest.is_dirty() || manifest.is_unedited_prepared_open())))
             {
                 continue;
             }
             // Settle an unshown publish receipt (for example an unadopted Save As whose tab was
-            // closed cleanly) before offering recovery: if nothing unsaved remains, clean up the
-            // directory without reopening a tab the user closed.
+            // closed cleanly, or an owed kept-version receipt on a saved document) before offering
+            // recovery: if nothing unsaved remains, clean up the directory without reopening a tab.
             let manifest = if !manifest.is_settled() {
                 let settled = {
                     let id = id.clone();
@@ -625,7 +627,9 @@ impl Checkpoints {
                         let kept = document.take_kept_originals();
                         let state = document.state();
                         if !waits && !state.damaged && !state.dirty {
-                            let _ = document.clean_up();
+                            if document.snapshot().is_settled() {
+                                let _ = document.clean_up();
+                            }
                             return Some((kept, None));
                         }
                         // A combined draft still awaits its pages. The on-disk manifest names the previous one.

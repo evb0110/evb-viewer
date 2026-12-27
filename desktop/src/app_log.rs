@@ -3,6 +3,9 @@
 //! the UI thread to a size-bounded rotating log file when the process owns a
 //! profile. Diagnostic and test runs that claim no profile write no file.
 
+mod interactions;
+pub(crate) use interactions::{Event, View, interaction, interactions_enabled, job};
+
 use crate::{store::fsio, version::Identity};
 use regex::Regex;
 use std::{
@@ -85,6 +88,7 @@ impl Config {
 }
 
 enum Command {
+    Interaction(interactions::Record),
     Line { text: String, immediate: bool },
     Flush(mpsc::SyncSender<()>),
 }
@@ -113,10 +117,14 @@ impl FileSink {
     }
 
     fn enqueue(&self, line: String, immediate: bool) {
-        match self.tx.try_send(Command::Line {
+        self.send(Command::Line {
             text: line,
             immediate,
-        }) {
+        });
+    }
+
+    fn send(&self, command: Command) {
+        match self.tx.try_send(command) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -211,6 +219,7 @@ pub fn init_default() {
     let Some(dir) = default_log_dir() else {
         return;
     };
+    interactions::init(&dir);
     init_in(dir);
 }
 
@@ -287,6 +296,7 @@ pub fn error(message: &str) {
 
 /// Flushes buffered log lines to disk with a bounded wait so exit never stalls.
 pub fn flush() {
+    interactions::flush();
     if let Some(sink) = SINK.get() {
         let _ = sink.flush(FLUSH_TIMEOUT);
     }
@@ -1298,10 +1308,16 @@ fn run_writer(config: Config, rx: mpsc::Receiver<Command>, dropped: Arc<AtomicUs
     let flush_buffer = |buffer: &mut String, last_prune: &mut Option<Instant>| {
         let dropped_count = dropped.swap(0, Ordering::AcqRel);
         if dropped_count > 0 {
-            let warn_line = format_line(
-                Level::Warn,
-                &format!("dropped {dropped_count} buffered log lines due to backpressure"),
-            );
+            let warn_line = if config.file_name == interactions::FILE {
+                serde_json::json!({"event": "dropped", "count": dropped_count,
+                    "pid": std::process::id(), "ts_ms": jiff::Timestamp::now().as_millisecond()})
+                .to_string()
+            } else {
+                format_line(
+                    Level::Warn,
+                    &format!("dropped {dropped_count} buffered log lines due to backpressure"),
+                )
+            };
             let mut combined = String::with_capacity(warn_line.len() + 1 + buffer.len());
             combined.push_str(&warn_line);
             combined.push('\n');
@@ -1335,6 +1351,15 @@ fn run_writer(config: Config, rx: mpsc::Receiver<Command>, dropped: Arc<AtomicUs
         };
 
         match command {
+            Command::Interaction(record) => {
+                if let Ok(line) = serde_json::to_string(&record) {
+                    buffer.push_str(&line);
+                    buffer.push('\n');
+                }
+                if buffer.len() >= LOG_WRITE_FLUSH_BYTES {
+                    flush_buffer(&mut buffer, &mut last_prune);
+                }
+            }
             Command::Line { text, immediate } => {
                 buffer.push_str(&text);
                 buffer.push('\n');

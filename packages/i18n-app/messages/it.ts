@@ -132,6 +132,9 @@ export default {
         zones: {
             toggle: 'Modifica zone immagine e riempimento',
             toggleHint: 'Disegna e modifica zone immagine o di riempimento dello sfondo per ogni pagina.',
+            areas: 'Aree delle immagini',
+            drawArea: 'Disegna un rettangolo intorno all’immagine o all’area da riempire.',
+            switchPage: 'Passa questa pagina al testo in bianco e nero con immagini a colori',
             controlsLabel: 'Strumenti per le zone manuali',
             editorLabel:
                 'Editor delle zone manuali. Trascina sulla pagina per disegnare una zona o premi Invio per aggiungerne una al centro.',
@@ -375,6 +378,7 @@ export default {
             comparisonHint: 'Confronta la pagina originale e quella pulita (tieni premuto C)',
             original: 'Originale',
             cleaned: 'Pulito',
+            cropLegend: 'La parte grigia viene tagliata',
             zoomControls: 'Zoom anteprima',
             zoomIn: 'Aumenta zoom',
             zoomOut: 'Riduci zoom',
@@ -438,7 +442,7 @@ export default {
         rasterNotice:
             'Il colore conserva il colore della scansione; la scala di grigi lo converte in grigio. Le pagine vengono salvate come immagini alla risoluzione sorgente rilevata (150–600 DPI).',
         lossNotice:
-            'Il testo di origine e le annotazioni vengono conservati sulle pagine pulite. Una pagina di cui si corregge la curvatura o che viene altrimenti deformata conserva solo la sua immagine, quindi un’elaborazione che deformerebbe una pagina con annotazioni si interrompe. Disattiva la correzione della curvatura della pagina o attiva «Immagini originali» per mantenerle. Moduli, allegati e disegni vettoriali non vengono trasferiti.',
+            'Il testo di origine e le annotazioni vengono conservati sulle pagine pulite. Per mantenere le annotazioni al loro posto, la correzione automatica della curvatura salta le pagine con annotazioni. Le pagine corrette conservano solo l’immagine. Moduli, allegati e disegni vettoriali non vengono trasferiti.',
         imageOnly: 'Le pagine vengono ricostruite come immagini.',
         details: 'Dettagli',
         cleanUp: 'Pulisci',
@@ -596,6 +600,7 @@ export default {
             cleanupQueued: 'Pulizia in coda',
             cleanupQueuedHint: 'La pulizia è in coda e inizierà al termine dell’analisi.',
             rechecked: '{count} ricontrollate',
+            etaWaiting: 'In attesa di avanzamento…',
             etaSeconds: 'circa {seconds} s rimanenti',
             etaMinutes: 'circa {minutes} min rimanenti',
             elapsed: '{time} trascorsi',
@@ -624,6 +629,10 @@ export default {
         },
         sourceTextOmitted:
             'Il testo originale è stato omesso nei risultati di {count} pagina/e di origine: {pages}. Ricerca e copia non sono disponibili nelle pagine di output interessate. Esegui OCR sul PDF pulito per ripristinare il testo ricercabile.',
+        flatteningSkipped:
+            'Per mantenere le annotazioni al loro posto, la curvatura non è stata corretta su queste pagine di origine ({count}): {pages}.',
+        annotationsOutsideCrop:
+            'Le annotazioni di {count} pagina/e di origine si trovano del tutto o in parte fuori dal risultato ritagliato: {pages}.',
         sourceTextOmittedMorePages: '{pages} e altre {remaining}',
         accessibilityTagsRemoved:
             'I tag di accessibilità sono stati rimossi perché le pagine pulite non corrispondono più alla struttura originale del documento.',
@@ -747,6 +756,11 @@ export default {
         openSettings: 'Impostazioni dell’assistente',
         instanceDisabled: 'Questa istanza è disattivata nelle impostazioni.',
         instanceMissing: 'Seleziona o configura un’istanza del provider nelle impostazioni.',
+        chooseProvider: 'Chi deve rispondere?',
+        chooseProviderPrivacy: 'Il testo del documento viene inviato al provider che scegli.',
+        noProvidersEnabled: 'Nessun provider dell’assistente è attivato.',
+        noProvidersInstalled: 'Nessun provider dell’assistente è installato su questo computer.',
+        choiceSessionOnly: 'Questa scelta vale solo per questa sessione perché non è stato possibile salvare le preferenze.',
         signInRequired: 'Accedi a questa istanza per inviare un messaggio.',
         preparingImages: 'Preparazione delle immagini…',
         sending: 'Invio…',
@@ -1018,6 +1032,13 @@ export default {
     tabs: {
         moving: 'Spostamento della scheda…',
         splitView: 'Dividi vista',
+        splitSideBySide: 'Affiancati',
+        splitOneAboveAnother: 'Uno sopra l’altro',
+        switchToOneAboveAnother: 'Passa a uno sopra l’altro',
+        switchToSideBySide: 'Passa ad affiancati',
+        openOnOtherSide: 'Apri sull’altro lato',
+        closeThisSide: 'Chiudi questo lato',
+        closeThisSideNote: 'Le sue schede restano aperte',
         anotherView: 'Altra vista di questo PDF',
         moveOpenTab: 'Sposta una scheda aperta',
         joinPanes: 'Riunisci tutti i riquadri',
@@ -1084,6 +1105,7 @@ export default {
         singleShort: 'Singola',
         facingShort: 'Doppia',
         facingFirstShort: '1ª',
+        memoryLimited: 'Memoria insufficiente per questo livello di zoom. Viene mantenuta la vista attuale.',
     },
     textReview: {
         title: 'Revisione del testo',
@@ -1405,6 +1427,11 @@ export default {
             makePrimaryAria: 'Rendi principale: {language}',
             multiLanguageNote:
                 'La lingua principale guida il layout e l’ordine di lettura. Ogni sistema di scrittura aggiuntivo richiede un ulteriore passaggio di riconoscimento.',
+            suggested: '{language} · suggerito',
+            looksLike: 'Sembra {language}.',
+            useLanguage: 'Usa {language}',
+            suggestionDetail: 'Suggerito dal testo di 2 pagine',
+            uncertain: '{language} · verifica',
             inventoryLoading: 'Verifica…',
             inventoryUnavailable: 'La disponibilità dei dati linguistici non è disponibile. Riprova prima di avviare OCR.',
             downloadAndStart: 'Scarica e avvia OCR',
@@ -1484,6 +1511,7 @@ export default {
         complete: 'OCR completato. Il PDF è ora ricercabile.',
         partialComplete: 'OCR completato con avvisi',
         existingTextKept: 'Pagine che hanno mantenuto il testo esistente: {count}',
+        emptyPages: 'Pagine vuote: {pages}',
         noTextPagesOne: 'Nessun testo trovato a pagina {page}.',
         noTextPagesMany: 'Nessun testo trovato su {count} pagine: {pages}.',
         noTextPagesMore: 'Nessun testo trovato su {count} pagine: {pages} e altre {more}.',
@@ -2176,6 +2204,8 @@ export default {
         wrappedToFirst: 'Si riprende dal primo risultato',
         wrappedToLast: 'Si riprende dall’ultimo risultato',
         page: 'Pagina {page}',
+        collapseAll: 'Comprimi tutto',
+        expandAll: 'Espandi tutto',
         pageWithCount: plural({
             one: 'Pagina {page} ({count} corrispondenza)',
             other: 'Pagina {page} ({count} corrispondenze)',
@@ -2871,6 +2901,8 @@ export default {
                 'Una versione precedente di questo PDF è stata conservata accanto come {path}. Se questo PDF è corretto, puoi eliminare {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non lo chiudi.',
             unclearVersionKept:
                 'Una versione precedente di questo PDF, o di un altro il cui nome differisce solo per le maiuscole, è stata conservata come {path}. Confronta i file prima di eliminare {path}. Questo avviso ricompare a ogni apertura di uno dei due PDF finché non lo chiudi.',
+            unverifiedVersionKept:
+                'C’è un file in {path}, dove doveva essere conservata una versione precedente di questo PDF, ma EVB Viewer non ha potuto verificare che sia quella versione. Confronta i due file prima di fare qualsiasi cosa. Questo avviso ricompare a ogni apertura di questo PDF finché non lo chiudi.',
             browserStorageTitle: 'Lo spazio di archiviazione del browser non è disponibile',
             browserStorageDescription: '«{name}» è aperto in memoria, ma non riapparirà dopo il ricaricamento.',
             xfaFormUnsupportedTitle: 'Modulo XFA non supportato',

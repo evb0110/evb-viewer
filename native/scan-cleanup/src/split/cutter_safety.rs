@@ -229,6 +229,24 @@ pub(crate) const LOCAL_REPAIR_REACH_FRACTION: f64 = 0.075;
 /// The central band a local repair may move a cut within.
 pub(crate) const LOCAL_REPAIR_DOMAIN: (f64, f64) = (0.28, 0.72);
 
+/// A printed stroke must stand out both from nearby paper and from
+/// the shadow in its own column. The shadow itself is continuous down the page.
+pub(crate) fn fold_ink(
+    raw: &GrayImage,
+    local: &BinaryImage,
+    range: std::ops::Range<usize>,
+) -> BinaryImage {
+    let mut ink = BinaryImage::new(raw.width(), raw.height());
+    for (x, profile) in range.clone().zip(super::gutter_column_profiles(raw, range)) {
+        for y in 0..raw.height() {
+            if local.get(x, y) && f64::from(raw.get(x, y)) < profile.bright - 12.0 {
+                ink.set(x, y, true);
+            }
+        }
+    }
+    ink
+}
+
 /// Adds tonal shadow support inside a measured fold. A repeatable, gradual
 /// cross-fold luminance profile is evidence of paper shading. Darker taps
 /// that depart from that profile remain available to protect authored ink.

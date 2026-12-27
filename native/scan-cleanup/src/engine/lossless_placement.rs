@@ -650,7 +650,7 @@ pub(crate) fn plan_lossless_page(
         .map(|(output, crop)| {
             let fitted = frame_for(output);
             let (paper_width, paper_height) = paper(output.half);
-            let paper_scale = if options.crop_content && output.content_box.is_some() {
+            let paper_scale = if options.crop_content || options.original_paper.is_some() {
                 1.0
             } else {
                 fit_scale(box_width, box_height, paper_width, paper_height)
@@ -662,7 +662,9 @@ pub(crate) fn plan_lossless_page(
                 UserPt(crop.height) * paper_scale,
             )
             .min(1.0);
-            (paper_scale, leaf_fit)
+            let has_surplus =
+                options.has_size_voting_surplus(output.half, output.content_diagnostics.as_ref());
+            (paper_scale, leaf_fit, has_surplus)
         })
         .collect::<Vec<_>>();
     let shared_spread_fit = (outputs.len() == 2
@@ -671,11 +673,13 @@ pub(crate) fn plan_lossless_page(
     .then(|| {
         scales
             .iter()
-            .map(|(_, leaf_fit)| *leaf_fit)
-            .fold(f64::INFINITY, f64::min)
+            .filter(|(_, _, has_surplus)| !*has_surplus)
+            .map(|(_, leaf_fit, _)| *leaf_fit)
+            .reduce(f64::min)
+            .unwrap_or(1.0)
     });
     let preview_grid = preview.then(|| canvas.at_dpi(canvas.dpi().floor().max(1.0)));
-    for ((output, crop), (paper_scale, leaf_fit)) in outputs.iter_mut().zip(crops).zip(scales) {
+    for ((output, crop), (paper_scale, leaf_fit, _)) in outputs.iter_mut().zip(crops).zip(scales) {
         let fitted = frame_for(output);
         let (paper_width, paper_height) = paper(output.half);
         let mut warning_events = Vec::new();
@@ -685,7 +689,7 @@ pub(crate) fn plan_lossless_page(
         if fitted.reduced {
             warning_events.push(CleanupWarningEvent::MatchedCanvasMarginsReduced);
         }
-        let fit = shared_spread_fit.unwrap_or(leaf_fit);
+        let fit = shared_spread_fit.map_or(leaf_fit, |shared| shared.min(leaf_fit));
         let scale = paper_scale * fit;
         if !options.crop_content
             && (page_grid_width * (paper_width / box_width) > page_grid_width + GRID_TOLERANCE_PX
@@ -1046,7 +1050,11 @@ mod tests {
             input_width: input.0,
             input_height: input.1,
             pdf_placement: None,
+            intact_straight_frame: false,
+            trim_margin_specks: false,
+            straight_confirmed: false,
             print_landmarks: None,
+            blank_verdict: Default::default(),
         }
     }
 
@@ -1086,55 +1094,61 @@ mod tests {
             match_page_size: true,
             ..options([5.08; 4], PageAlignment::TopCenter)
         };
-        let canvas = DocumentCanvas {
-            width_points: 72.0,
-            height_points: 72.0,
-            width_px: 100,
-            height_px: 100,
-        };
-        let raster = crate::engine::output_geometry::plan_canvas_placement_for(
-            100,
-            100,
-            100.0,
-            100.0,
-            false,
-            &options,
-            PageHalf::Full,
-            &canvas,
-        );
-        assert!(raster.margins_unavailable);
-        assert_eq!(raster.requested_margins, [0; 4]);
-        plan_lossless_page(
-            &mut outputs,
-            &PdfPageGeometry {
-                source_dpi: 100.0,
-                ..page(72.0, 72.0, 0)
-            },
-            OrthogonalRotation::None,
-            &options,
-            Some(canvas),
-            true,
-        );
-        let placement = outputs[0].pdf_placement.as_ref().unwrap();
-        let preview = placement.preview.unwrap();
-        assert_eq!(
-            preview.margins,
-            AppliedMargins::from([0.0; 4]),
-            "lossless placement must omit unavailable margins just as raster placement does"
-        );
-        assert!(
-            !placement.content_scaled,
-            "abstaining must retain the full page at its original scale"
-        );
-        assert!(placement.content_transform.is_none());
-        assert_eq!(
-            (preview.content_width_px, preview.content_height_px),
-            (100, 100)
-        );
-        assert_eq!((preview.offset_x_px, preview.offset_y_px), (0, 0));
-        assert!(placement
-            .warning_events
-            .contains(&CleanupWarningEvent::MatchedCanvasMarginsUnavailable));
+        for side in [100, 200] {
+            let canvas = DocumentCanvas {
+                width_points: side as f64 * 0.72,
+                height_points: side as f64 * 0.72,
+                width_px: side,
+                height_px: side,
+            };
+            let raster = crate::engine::output_geometry::plan_canvas_placement_for(
+                100,
+                100,
+                100.0,
+                100.0,
+                false,
+                &options,
+                PageHalf::Full,
+                &canvas,
+            );
+            assert_eq!((raster.content_width, raster.content_height), (100, 100));
+            assert!(raster.margins_unavailable);
+            assert_eq!(raster.requested_margins, [0; 4]);
+            plan_lossless_page(
+                &mut outputs,
+                &PdfPageGeometry {
+                    source_dpi: 100.0,
+                    ..page(72.0, 72.0, 0)
+                },
+                OrthogonalRotation::None,
+                &options,
+                Some(canvas),
+                true,
+            );
+            let placement = outputs[0].pdf_placement.as_ref().unwrap();
+            let preview = placement.preview.unwrap();
+            assert_eq!(
+                preview.margins,
+                AppliedMargins::from([0.0; 4]),
+                "lossless placement must omit unavailable margins just as raster placement does"
+            );
+            assert!(
+                !placement.content_scaled,
+                "abstaining must retain the full page at its original scale"
+            );
+            assert!(placement.content_transform.is_none());
+            assert_eq!(
+                (preview.content_width_px, preview.content_height_px),
+                (100, 100)
+            );
+            assert_eq!(
+                (preview.offset_x_px, preview.offset_y_px),
+                ((side - 100) / 2, 0)
+            );
+            assert!(placement
+                .warning_events
+                .contains(&CleanupWarningEvent::MatchedCanvasMarginsUnavailable));
+        }
     }
 
     #[test]
@@ -1948,6 +1962,102 @@ mod tests {
         assert!(
             run_case(4.0, 12).is_none(),
             "clipped intrinsic overflow must fall back to raster instead of shifting content"
+        );
+    }
+
+    #[test]
+    fn lossless_size_voting_surplus_half_fits_without_shrinking_sound_neighbour() {
+        use crate::protocol::manifest_v3::{
+            ContentDiagnosticRect, ContentDiagnostics, ContentSideConfidence,
+            ContentTextMaskSummary,
+        };
+        let geometry = page(800.0, 600.0, 0);
+        let opts = options([0.0; 4], PageAlignment::TopCenter);
+        let canvas = DocumentCanvas {
+            width_points: 300.0,
+            height_points: 500.0,
+            width_px: 300,
+            height_px: 500,
+        };
+        let make_output =
+            |half: PageHalf, crop_x: f64, crop_w: f64, surplus: bool| AnalysisOutputMetadata {
+                half,
+                source_region: if half == PageHalf::Left {
+                    Rect::new(0.0, 0.0, 400.0, 600.0)
+                } else {
+                    Rect::new(400.0, 0.0, 400.0, 600.0)
+                },
+                content_box: Some(Rect::new(crop_x, 50.0, crop_w, 480.0)),
+                content_diagnostics: surplus.then_some(ContentDiagnostics {
+                    side_confidence: ContentSideConfidence {
+                        left: 1.0,
+                        top: 1.0,
+                        right: 1.0,
+                        bottom: 1.0,
+                    },
+                    text_mask: ContentTextMaskSummary {
+                        analysis_width_px: 400,
+                        analysis_height_px: 600,
+                        ink_pixels: 1_000,
+                        line_count: 10,
+                        bounds: None,
+                    },
+                    shipped_bounds: Some(ContentDiagnosticRect {
+                        x_px: 20,
+                        y_px: 50,
+                        width_px: 360,
+                        height_px: 480,
+                    }),
+                    size_voting_bounds: Some(ContentDiagnosticRect {
+                        x_px: 80,
+                        y_px: 50,
+                        width_px: 280,
+                        height_px: 480,
+                    }),
+                    accepted_trims: Vec::new(),
+                    protected_blocks: Vec::new(),
+                }),
+                text_tone_diagnostics: None,
+                crop_rect: Rect::new(crop_x, 50.0, crop_w, 480.0),
+                applied_margins: AppliedMargins::from([0.0; 4]),
+                input_width: 800,
+                input_height: 600,
+                pdf_placement: None,
+                intact_straight_frame: false,
+                trim_margin_specks: false,
+                straight_confirmed: false,
+                print_landmarks: None,
+                blank_verdict: Default::default(),
+            };
+        // Left half overflows (360 > 300 pt) because of likely surplus; right half fits (280 <= 300 pt).
+        let mut outputs = vec![
+            make_output(PageHalf::Left, 20.0, 360.0, true),
+            make_output(PageHalf::Right, 460.0, 280.0, false),
+        ];
+        plan_lossless_page(
+            &mut outputs,
+            &geometry,
+            OrthogonalRotation::None,
+            &opts,
+            Some(canvas),
+            false,
+        );
+        let left = outputs[0].pdf_placement.as_ref().unwrap();
+        let right = outputs[1].pdf_placement.as_ref().unwrap();
+        assert!(left.content_scaled, "overflowing surplus half should fit");
+        let left_scale = left.content_transform.unwrap().scale;
+        assert!(
+            (left_scale - 300.0 / 360.0).abs() < 0.01,
+            "left half should fit to canvas width without cutting, got {left_scale}"
+        );
+        assert!(
+            !right.content_scaled,
+            "sound spread neighbour must never be shrunk by a surplus-overflowing partner"
+        );
+        let right_scale = right.content_transform.map_or(1.0, |ct| ct.scale);
+        assert!(
+            (right_scale - 1.0).abs() < 1e-6,
+            "sound spread neighbour must keep 1.0 scale, got {right_scale}"
         );
     }
 }

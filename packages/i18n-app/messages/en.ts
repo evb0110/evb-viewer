@@ -116,6 +116,11 @@ export default {
         openSettings: 'Assistant settings',
         instanceDisabled: 'This instance is disabled in Settings.',
         instanceMissing: 'Select or configure a provider instance in Settings.',
+        chooseProvider: 'Who should answer?',
+        chooseProviderPrivacy: 'Document text is sent to the provider you choose.',
+        noProvidersEnabled: 'No assistant provider is turned on.',
+        noProvidersInstalled: 'No assistant provider is installed on this computer.',
+        choiceSessionOnly: 'This choice applies only to this session because preferences could not be saved.',
         signInRequired: 'Sign in to this instance to send a message.',
         preparingImages: 'Preparing images…',
         sending: 'Sending…',
@@ -386,6 +391,13 @@ export default {
     tabs: {
         moving: 'Moving tab…',
         splitView: 'Split view',
+        splitSideBySide: 'Side by side',
+        splitOneAboveAnother: 'One above the other',
+        switchToOneAboveAnother: 'Switch to one above the other',
+        switchToSideBySide: 'Switch to side by side',
+        openOnOtherSide: 'Open on the other side',
+        closeThisSide: 'Close this side',
+        closeThisSideNote: 'Its tabs stay open',
         anotherView: 'Another view of this PDF',
         moveOpenTab: 'Move an open tab',
         joinPanes: 'Join all panes',
@@ -452,6 +464,7 @@ export default {
         singleShort: 'Single',
         facingShort: 'Facing',
         facingFirstShort: '1st',
+        memoryLimited: 'Not enough memory for this zoom level. Keeping the current view.',
     },
     textReview: {
         title: 'Text Review',
@@ -769,6 +782,11 @@ export default {
             makePrimaryAria: 'Make primary: {language}',
             multiLanguageNote:
                 'The primary language guides layout and reading order. Each additional writing system needs an extra recognition pass.',
+            suggested: '{language} · suggested',
+            looksLike: 'This looks like {language}.',
+            useLanguage: 'Use {language}',
+            suggestionDetail: 'Suggested from the text of 2 pages',
+            uncertain: '{language} · please check',
             inventoryLoading: 'Checking packs…',
             inventoryUnavailable: 'Language data could not be checked. Try again before starting OCR.',
             downloadAndStart: 'Download & start OCR',
@@ -846,6 +864,7 @@ export default {
         complete: 'OCR complete - PDF is now searchable',
         partialComplete: 'OCR complete with warnings',
         existingTextKept: 'Pages that kept their existing text: {count}',
+        emptyPages: 'Empty pages: {pages}',
         noTextPagesOne: 'No text found on page {page}.',
         noTextPagesMany: 'No text found on {count} pages: {pages}.',
         noTextPagesMore: 'No text found on {count} pages: {pages}, and {more} more.',
@@ -996,6 +1015,9 @@ export default {
         zones: {
             toggle: 'Edit picture and fill zones',
             toggleHint: 'Draw and edit per-page picture or background-fill zones.',
+            areas: 'Picture areas',
+            drawArea: 'Draw a rectangle around a picture or an area to fill.',
+            switchPage: 'Switch this page to black-and-white text with color pictures',
             controlsLabel: 'Manual zone tools',
             editorLabel: 'Manual zone editor. Drag on the page to draw a zone, or press Enter to add one in the middle.',
             kindLabel: 'New zone type',
@@ -1235,6 +1257,7 @@ export default {
             comparisonHint: 'Compare original and cleaned (hold C)',
             original: 'Original',
             cleaned: 'Cleaned',
+            cropLegend: 'Grey is cut off',
             zoomControls: 'Preview zoom',
             zoomIn: 'Zoom in',
             zoomOut: 'Zoom out',
@@ -1299,7 +1322,7 @@ export default {
         rasterNotice:
             'Color preserves scan color; grayscale converts it to gray. Pages are saved as images at the detected source resolution (150–600 DPI).',
         lossNotice:
-            'Source text and annotations are preserved on the cleaned pages. A page whose curvature is corrected or that is otherwise reshaped keeps only its image, so a run that would reshape a page with annotations stops. Turn off page curvature correction or choose Original images to keep them. Forms, attachments, and vector drawings are not carried over.',
+            'Source text and annotations are preserved on the cleaned pages. Automatic flattening skips pages with annotations to keep them in place. Flattened pages keep only their image. Forms, attachments, and vector drawings are not carried over.',
         imageOnly: 'Pages are rebuilt as images.',
         details: 'Details',
         cleanUp: 'Clean up',
@@ -1455,6 +1478,7 @@ export default {
             cleanupQueued: 'Cleanup queued',
             cleanupQueuedHint: 'Cleanup is queued and will start when analysis finishes.',
             rechecked: '{count} re-checked',
+            etaWaiting: 'Waiting for progress…',
             etaSeconds: 'about {seconds} s left',
             etaMinutes: 'about {minutes} min left',
             elapsed: '{time} elapsed',
@@ -1483,6 +1507,8 @@ export default {
         },
         sourceTextOmitted:
             'Source text was omitted from outputs of {count} source page(s): {pages}. Search and copy are unavailable on the affected output pages. Run OCR on the cleaned PDF to restore searchable text.',
+        flatteningSkipped: 'To keep annotations in place, automatic flattening skipped these source pages ({count}): {pages}.',
+        annotationsOutsideCrop: 'Annotations on {count} source page(s) lie wholly or partly outside the cropped output: {pages}.',
         sourceTextOmittedMorePages: '{pages} and {remaining} more',
         accessibilityTagsRemoved:
             'Accessibility tags were removed because the cleaned pages no longer match the original document structure.',
@@ -2147,6 +2173,8 @@ export default {
         wrappedToFirst: 'Continued from the first result',
         wrappedToLast: 'Continued from the last result',
         page: 'Page {page}',
+        collapseAll: 'Collapse all',
+        expandAll: 'Expand all',
         pageWithCount: plural({
             one: 'Page {page} ({count} match)',
             other: 'Page {page} ({count} matches)',
@@ -2832,6 +2860,8 @@ export default {
                 'An earlier version of this PDF was kept next to it as {path}. If this PDF is right, you can delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
             unclearVersionKept:
                 'An earlier version of this PDF, or of one whose name differs from it only in capital letters, was kept as {path}. Compare the files before you delete {path}. This notice comes back each time you open either PDF until you dismiss it.',
+            unverifiedVersionKept:
+                'A file is at {path}, where an earlier version of this PDF was to be kept, but EVB Viewer could not check that it is that version. Compare the two files before doing anything. This notice comes back each time you open this PDF until you dismiss it.',
             browserStorageTitle: 'Browser storage is unavailable',
             browserStorageDescription: '“{name}” is open in memory, but it will not reappear after reload.',
             xfaFormUnsupportedTitle: 'XFA form not supported',

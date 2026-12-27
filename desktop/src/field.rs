@@ -189,6 +189,39 @@ struct Composition {
     marked: Range<usize>,
 }
 
+#[derive(Default)]
+struct ActiveCompositions(Vec<gpui::WeakEntity<Field>>);
+
+impl gpui::Global for ActiveCompositions {}
+
+/// Whether any composing [`Field`] still holds its window's logical focus.
+pub(crate) fn any_composing(cx: &mut App) -> bool {
+    let fields: Vec<_> = cx
+        .try_global::<ActiveCompositions>()
+        .map(|active| {
+            active
+                .0
+                .iter()
+                .filter_map(gpui::WeakEntity::upgrade)
+                .filter(|field| {
+                    let field = field.read(cx);
+                    field.composition.is_some() && !field.disabled
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    !fields.is_empty()
+        && cx.windows().into_iter().any(|window| {
+            window
+                .update(cx, |_, window, cx| {
+                    fields
+                        .iter()
+                        .any(|field| field.read(cx).focus_handle.is_focused(window))
+                })
+                .unwrap_or(false)
+        })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Probe,
@@ -287,6 +320,7 @@ pub struct Field {
     max_visible_lines: Option<usize>,
     align: TextAlign,
     font_family: Option<&'static str>,
+    font_features: gpui::FontFeatures,
     disabled: bool,
     read_only: bool,
     password_too_long: bool,
@@ -306,8 +340,8 @@ impl Drop for Field {
 
 impl Field {
     /// An inline toolbar page field (`PdfPageDropdown.vue`) holding `text`
-    /// (the current page's printed label or ordinal), right-aligned in the
-    /// toolbar's monospace face with all text selected on open.
+    /// (the current page's printed label or ordinal), aligned in the toolbar's
+    /// tabular UI face with all text selected on open.
     pub fn inline_page(
         text: String,
         label: String,
@@ -324,12 +358,13 @@ impl Field {
         field.font_size = tokens::TEXT_SIZE_BODY * scale;
         field.line_height = 20.0 * scale;
         field.align = align;
-        field.font_family = Some(crate::ui::mono_font(cx));
+        field.font_family = Some(crate::ui::FONT);
+        field.font_features = crate::ui::tabular_digits();
         field
     }
 
     /// An inline custom zoom percentage field inside the zoom popover
-    /// (`PdfZoomDropdown.vue`), centered with all text selected on open.
+    /// (`PdfZoomDropdown.vue`), centered in the tabular UI face with all text selected on open.
     pub fn inline_zoom(text: String, label: String, scale: f32, cx: &mut Context<Self>) -> Self {
         let mut field = Self::new(cx.focus_handle().tab_stop(true), Mode::Zoom, 10_000.0);
         field.label = Some(label);
@@ -340,7 +375,8 @@ impl Field {
         field.font_size = tokens::TEXT_SIZE_BODY_SM * scale;
         field.line_height = 20.0 * scale;
         field.align = TextAlign::Center;
-        field.font_family = Some(crate::ui::mono_font(cx));
+        field.font_family = Some(crate::ui::FONT);
+        field.font_features = crate::ui::tabular_digits();
         field
     }
 
@@ -942,6 +978,7 @@ impl Field {
             max_visible_lines: None,
             align: TextAlign::Left,
             font_family: None,
+            font_features: gpui::FontFeatures::default(),
             disabled: false,
             read_only: false,
             password_too_long: false,
@@ -1019,6 +1056,7 @@ impl Field {
         next.ink = self.ink;
         next.align = self.align;
         next.font_family = self.font_family;
+        next.font_features = self.font_features.clone();
         next.disabled = self.disabled;
         next.read_only = self.read_only;
         next.pdf_password = self.pdf_password;
@@ -1921,6 +1959,7 @@ impl Field {
             gpui::black(),
             em,
             None,
+            &gpui::FontFeatures::default(),
         )
         .lines
         .len()
@@ -1950,6 +1989,7 @@ impl Field {
             self.ink,
             font_size,
             self.font_family,
+            &self.font_features,
         )
     }
 
@@ -2037,8 +2077,8 @@ impl Field {
 }
 
 impl EntityInputHandler for Field {
-    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.takes_input()
+    fn accepts_text_input(&self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.takes_input() && !crate::application::update::sealed(cx)
     }
 
     fn text_for_range(
@@ -2091,7 +2131,7 @@ impl EntityInputHandler for Field {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode == Mode::Pending || self.read_only {
+        if self.mode == Mode::Pending || self.read_only || crate::application::update::sealed(cx) {
             return;
         }
         if self.mode == Mode::Probe {
@@ -2110,7 +2150,11 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled || self.read_only || self.mode == Mode::Pending {
+        if self.disabled
+            || self.read_only
+            || self.mode == Mode::Pending
+            || crate::application::update::sealed(cx)
+        {
             return;
         }
         let range = range_utf16
@@ -2138,7 +2182,11 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled || self.read_only || self.mode == Mode::Pending {
+        if self.disabled
+            || self.read_only
+            || self.mode == Mode::Pending
+            || crate::application::update::sealed(cx)
+        {
             return;
         }
         let range = range_utf16
@@ -2163,6 +2211,10 @@ impl EntityInputHandler for Field {
                 before: self.snapshot(),
                 marked,
             });
+            let weak = cx.entity().downgrade();
+            let list = &mut cx.default_global::<ActiveCompositions>().0;
+            list.retain(|f| f.is_upgradable() && f.entity_id() != weak.entity_id());
+            list.push(weak);
         }
         self.typing = false;
         self.drag = DragMode::None;
@@ -2505,6 +2557,7 @@ fn text_runs(
     marked: Option<&Range<usize>>,
     color: Hsla,
     fallback_family: Option<&'static str>,
+    font_features: &gpui::FontFeatures,
 ) -> Vec<TextRun> {
     let mut runs: Vec<TextRun> = Vec::new();
     for (offset, grapheme) in text[range.clone()].grapheme_indices(true) {
@@ -2515,18 +2568,22 @@ fn text_runs(
             Some(run) if run.font.family == family && run.underline.is_some() == marked => {
                 run.len += grapheme.len();
             }
-            _ => runs.push(TextRun {
-                len: grapheme.len(),
-                font: font(family),
-                color,
-                background_color: None,
-                underline: marked.then_some(UnderlineStyle {
-                    thickness: px(2.0),
-                    color: Some(color),
-                    wavy: false,
-                }),
-                strikethrough: None,
-            }),
+            _ => {
+                let mut run_font = font(family);
+                run_font.features = font_features.clone();
+                runs.push(TextRun {
+                    len: grapheme.len(),
+                    font: run_font,
+                    color,
+                    background_color: None,
+                    underline: marked.then_some(UnderlineStyle {
+                        thickness: px(2.0),
+                        color: Some(color),
+                        wavy: false,
+                    }),
+                    strikethrough: None,
+                });
+            }
         }
     }
     runs
@@ -2630,6 +2687,7 @@ fn lay_out(
     color: Hsla,
     font_size: f32,
     fallback_family: Option<&'static str>,
+    font_features: &gpui::FontFeatures,
 ) -> Layout<Piece> {
     text_layout::layout(text, width, direction, &mut |text, range, rtl| {
         // One shape per face, ordered here: GPUI's Linux shaper puts the faces
@@ -2653,7 +2711,14 @@ fn lay_out(
         let mut advances = Vec::new();
         let mut shaped: Vec<(usize, f32, ShapedLine)> = Vec::new();
         for face in faces {
-            let mut runs = text_runs(text, face.clone(), marked, color, fallback_family);
+            let mut runs = text_runs(
+                text,
+                face.clone(),
+                marked,
+                color,
+                fallback_family,
+                font_features,
+            );
             let piece = &text[face.clone()];
             // Platform shapers run their own bidi pass. Marks on both sides
             // keep a right-to-left piece right-to-left there, which a piece of
@@ -3335,6 +3400,7 @@ mod tests {
                         gpui::black(),
                         FONT_SIZE,
                         None,
+                        &gpui::FontFeatures::default(),
                     );
                     let (outside, worst) = glyph_outside(&layout);
                     assert!(outside < 0.5, "{name}, {width} px, {direction:?}: {worst}");
@@ -3351,6 +3417,7 @@ mod tests {
             gpui::black(),
             FONT_SIZE,
             None,
+            &gpui::FontFeatures::default(),
         );
         let first_line = &layout.lines[0];
         let rightmost = first_line

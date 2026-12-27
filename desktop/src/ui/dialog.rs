@@ -374,7 +374,7 @@ fn shadows(list: &[tokens::Shadow]) -> Vec<BoxShadow> {
 }
 
 /// Below this height a fixed header and footer would leave the body no room.
-const WHOLE_SCROLL_HEIGHT: f32 = 400.;
+const WHOLE_SCROLL_HEIGHT: f32 = 360.;
 
 /// The place of the footer in the scroll handle of a short dialog that has a body.
 pub const FOOTER: usize = 2;
@@ -406,14 +406,105 @@ fn scrolling_section(
         .into_any_element()
 }
 
+#[derive(Clone, Copy)]
+struct Placement {
+    host: gpui::Size<Pixels>,
+    scale: f32,
+    top: Pixels,
+    height: Pixels,
+}
+
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = self.focus.clone();
+        let dismiss = self.on_dismiss.clone();
+        let on_bounds = self.on_bounds.clone();
+        let active = &cx.global::<Settings>().active;
+        let scale = active.scale();
+        let scrim = Theme::new(active.dark).scrim;
+        // Keep the last presented top for this opening only. Measure and place
+        // before hit testing, including when the host is just one split pane.
+        let placement =
+            window.use_keyed_state((ElementId::from(&focus), "dialog-top"), cx, |_, _| {
+                std::cell::Cell::new(None::<Placement>)
+            });
+        let layer = div()
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .occlude()
+            .bg(scrim)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.prevent_default();
+                if let Some(dismiss) = &dismiss {
+                    dismiss(window, cx);
+                }
+            })
+            .child(
+                gpui::canvas(
+                    move |host, window, cx| {
+                        let mut area = host;
+                        if !self.fullscreen {
+                            let margin = px(tokens::SPACE_9XL).min(host.size.height / 2.);
+                            area.origin.y += margin;
+                            area.size.height -= margin * 2.;
+                        }
+                        let previous = placement
+                            .read(cx)
+                            .get()
+                            .filter(|p| p.host == host.size && p.scale == scale);
+                        // A confirmation can lose a line of live progress between
+                        // mouse-down and mouse-up. Keep the space under its text
+                        // so the pressed button stays at the same position.
+                        let reserved = previous.map_or(px(0.), |p| p.height);
+                        let mut surface =
+                            self.surface(host.size, area.size.height, reserved, window, cx);
+                        let measured = surface.layout_as_root(
+                            gpui::size(area.size.width.into(), gpui::AvailableSpace::MaxContent),
+                            window,
+                            cx,
+                        );
+                        let mut bounds = Bounds::centered_at(area.center(), measured);
+                        if let Some(previous) = previous {
+                            bounds.origin.y = (host.top() + previous.top)
+                                .min(area.bottom() - measured.height)
+                                .max(area.top());
+                        }
+                        placement.read(cx).set(Some(Placement {
+                            host: host.size,
+                            scale,
+                            top: bounds.top() - host.top(),
+                            height: measured.height,
+                        }));
+                        surface.prepaint_at(bounds.origin, window, cx);
+                        if let Some(report) = on_bounds {
+                            report(bounds, cx);
+                        }
+                        surface
+                    },
+                    |_, mut surface, window, cx| surface.paint(window, cx),
+                )
+                .size_full(),
+            );
+        super::motion::overlay_in(layer, &focus)
+    }
+}
+
+impl Dialog {
+    fn surface(
+        self,
+        viewport: gpui::Size<Pixels>,
+        height: Pixels,
+        reserved: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let (dark, scale) = (active.dark, active.scale());
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let color = |value: u32| -> Hsla { rgba(value).into() };
-        let viewport = window.viewport_size();
+
         let gutter = tokens::OVERLAY_VIEWPORT_GUTTER;
         let width = (self.width * scale)
             .min(f32::from(viewport.width) - gutter)
@@ -786,7 +877,8 @@ impl RenderOnce for Dialog {
             .overflow_hidden()
             .w(px(width))
             .max_w_full()
-            .max_h_full()
+            .max_h(height)
+            .when(self.body_description, |surface| surface.min_h(reserved))
             .rounded(pad(tokens::RADIUS_3XL))
             .bg(theme.overlay)
             .text_color(theme.text)
@@ -794,7 +886,7 @@ impl RenderOnce for Dialog {
             .border_color(theme.border)
             .shadow(shadows(palette.shadow_lg))
             .when(self.fullscreen, |surface| {
-                surface.size_full().max_h_full().rounded_none().border_0()
+                surface.w_full().h(height).rounded_none().border_0()
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .map(|surface| {
@@ -845,36 +937,7 @@ impl RenderOnce for Dialog {
                 cx.stop_propagation();
             });
         }
-        let dismiss = self.on_dismiss;
-        let on_bounds = self.on_bounds;
-        let layer = div()
-            .absolute()
-            .inset_0()
-            .overflow_hidden()
-            .when(!self.fullscreen, |el| {
-                el.px(px(gutter * 0.5)).py(px(tokens::SPACE_9XL))
-            })
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.scrim)
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.prevent_default();
-                if let Some(dismiss) = &dismiss {
-                    dismiss(window, cx);
-                }
-            })
-            .child(surface)
-            .when_some(on_bounds, |scrim, on_bounds| {
-                scrim.on_children_prepainted(move |bounds, _, cx| {
-                    if let Some(surface) = bounds.first() {
-                        on_bounds(*surface, cx)
-                    }
-                })
-            });
-        // A dialog that replaces another has its own focus, so it fades in too.
-        super::motion::overlay_in(layer, &self.focus)
+        surface.into_any_element()
     }
 }
 
@@ -887,6 +950,8 @@ mod tests {
     struct Host {
         focus: FocusHandle,
         selected: Option<usize>,
+        extra: f32,
+        confirmation: Option<&'static str>,
         panel: bool,
         header_border: bool,
         leading_slot: bool,
@@ -929,6 +994,12 @@ mod tests {
                 .button(first)
                 .button(DialogButton::danger("Discard", log("discard")).disabled(true))
                 .button(DialogButton::primary("Save", log("save")).icon("ph:floppy-disk"));
+            if let Some(message) = self.confirmation {
+                dialog = dialog.body_description(message);
+            }
+            if self.extra > 0. {
+                dialog = dialog.child(div().flex_none().h(px(self.extra)));
+            }
             if self.leading_slot {
                 dialog = dialog.footer_leading(
                     div()
@@ -948,6 +1019,8 @@ mod tests {
         let (host, cx) = cx.add_window_view(|_, cx| Host {
             focus: cx.focus_handle(),
             selected: None,
+            extra: 0.,
+            confirmation: None,
             panel: false,
             header_border: true,
             leading_slot: false,
@@ -967,6 +1040,53 @@ mod tests {
             cx.simulate_keystrokes(key);
         }
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_confirmation_keeps_the_pressed_button_when_progress_disappears(cx: &mut TestAppContext) {
+        let (host, cx) = setup(cx);
+        let draw = |message, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                host.update(cx, |host, cx| {
+                    host.confirmation = Some(message);
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            cx.debug_bounds("dialog-button-2").unwrap()
+        };
+        let button = draw("Stop recognition?\n120 of 500 pages", cx);
+        cx.simulate_mouse_down(button.center(), MouseButton::Left, gpui::Modifiers::none());
+        let after = draw("Stop recognition?", cx);
+        cx.simulate_mouse_up(button.center(), MouseButton::Left, gpui::Modifiers::none());
+        assert_eq!(*cx.read(|cx| host.read(cx).seen.clone()).borrow(), ["save"]);
+        assert_eq!(button, after);
+    }
+
+    #[gpui::test]
+    fn dialog_stays_put_until_growth_reaches_the_bottom(cx: &mut TestAppContext) {
+        let (host, cx) = setup(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+        let draw = |extra, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                host.update(cx, |host, cx| {
+                    host.extra = extra;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            cx.debug_bounds("dialog-surface").unwrap()
+        };
+        let first = draw(0., cx);
+        let taller = draw(80., cx);
+        assert!(taller.bottom() > first.bottom());
+        assert_eq!(taller.top(), first.top());
+        let full = draw(1000., cx);
+        assert!(full.top() < first.top());
+        assert_eq!(full.bottom(), px(900. - tokens::SPACE_9XL));
+        assert_eq!(draw(0., cx).top(), full.top());
+        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        assert_eq!(draw(0., cx).center().y, px(400.));
     }
 
     #[gpui::test]
@@ -1439,6 +1559,30 @@ mod tests {
                 cx,
             );
         });
+    }
+
+    #[gpui::test]
+    fn tab_reveals_the_footer_in_a_short_split_of_a_tall_window(cx: &mut TestAppContext) {
+        struct Pane(Entity<Host>);
+        impl Render for Pane {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w_full().h(px(160.)).child(self.0.clone())
+            }
+        }
+        let (host, cx) = setup(cx);
+        cx.simulate_resize(gpui::size(px(800.), px(900.)));
+        cx.update(|window, cx| {
+            window.replace_root(cx, |_, _| Pane(host.clone()));
+            window.focus(&host.read(cx).focus.clone(), cx);
+        });
+        press(cx, "tab");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let button = cx.debug_bounds("dialog-button-0").unwrap();
+        let header = cx.debug_bounds("dialog-header").unwrap();
+        assert!(
+            button.bottom() <= px(160. - tokens::SPACE_9XL) && header.top() < px(tokens::SPACE_9XL),
+            "{header:?}, {button:?}"
+        );
     }
 
     #[gpui::test]

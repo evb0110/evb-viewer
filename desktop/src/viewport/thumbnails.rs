@@ -35,7 +35,7 @@ use std::{
 const RAIL_PADDING: f32 = 8.0;
 const RAIL_INSET_X: f32 = 14.0;
 /// Vertical gap between inline thumbnail rows (`DocumentThumbnailLayout.itemGap`).
-const ROW_GAP: f32 = 8.0;
+pub(super) const ROW_GAP: f32 = 8.0;
 /// Vertical padding inside each inline row (`--app-space-6xl: 0.625rem`, 10 px).
 const ROW_PAD_Y: f32 = 10.0;
 /// Horizontal padding inside each inline row (`--app-sidebar-content-padding: 0.5rem`, 8 px).
@@ -64,7 +64,7 @@ const CHECKBOX_BOX_SIZE: f32 = 16.0;
 const NARROW_LABEL_MAX_WIDTH: f32 = 72.0;
 /// Left active indicator width on the current page row (`--app-focus-ring-width`).
 /// Width reserved on the right edge for the rail scrollbar when overflowing (SB-T8).
-const SCROLLBAR_WIDTH: f32 = 10.0;
+pub(super) const SCROLLBAR_WIDTH: f32 = 14.0;
 const MIN_THUMB: f64 = 24.0;
 /// The page list keeps room for its smallest row, at 1x interface scale, however tall the
 /// footer below it wants to be.
@@ -562,6 +562,16 @@ impl Rail {
         self.dropping
     }
 
+    #[cfg(test)]
+    pub(super) fn set_thumb_drag_for_test(&mut self, grab: Option<f64>) {
+        self.thumb_drag = grab;
+    }
+
+    #[cfg(test)]
+    pub(super) fn thumb_drag_for_test(&self) -> Option<f64> {
+        self.thumb_drag
+    }
+
     pub(super) fn blank_rows(&self) -> usize {
         self.blank_rows
     }
@@ -586,8 +596,10 @@ impl Rail {
     fn finish_reorder(&mut self) -> Option<(usize, u32)> {
         self.drag_pointer_y = None;
         self.auto_scroll_task = None;
-        let (page, _) = self.press.take()?;
-        let slot = self.dropping.take()?;
+        let press = self.press.take();
+        let dropping = self.dropping.take();
+        let (page, _) = press?;
+        let slot = dropping?;
         self.dragged = true;
         Some((page, slot))
     }
@@ -1401,7 +1413,11 @@ impl Viewer {
         );
     }
 
-    fn selection_bar_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn selection_bar_element(
+        &self,
+        column: crate::ui::panel::Column,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let selected_count = self.rail.selection.pages.len();
         if selected_count == 0 {
             return None;
@@ -1456,14 +1472,14 @@ impl Viewer {
             };
 
         Some(
-            div()
+            column
+                .element()
                 .id("page-selection-bar")
                 .flex()
                 .flex_col()
                 .flex_none()
                 .w_full()
                 .gap(px(tokens::SPACE_3XS * scale))
-                .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                 .pt(px(tokens::SPACE_SM * scale))
                 .pb(px(tokens::SPACE_3XL * scale))
                 .mb_2()
@@ -1613,7 +1629,11 @@ impl Viewer {
     }
 
     /// The thumbnails of the open document, as the sidebar's page list.
-    pub(super) fn rail_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn rail_element(
+        &mut self,
+        column: crate::ui::panel::Column,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         self.sync_rail_sections();
         self.document.as_ref()?;
         let focus = self.tab.sidebar.as_ref()?.focuses.rail.clone();
@@ -1639,7 +1659,7 @@ impl Viewer {
         let retry_word = active.strings.text("common.retry").to_owned();
         let label = active.strings.text("sidebar.pages").to_owned();
         let opening_page = self.rail_opening_page();
-        let selection_bar = self.selection_bar_element(cx);
+        let selection_bar = self.selection_bar_element(column, cx);
         let drag_targets = self
             .rail
             .dropping

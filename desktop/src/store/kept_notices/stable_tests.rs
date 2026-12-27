@@ -35,6 +35,22 @@ fn kept_in(folder: &Path, name: &str) -> KeptOriginal {
     )
 }
 
+/// Dismisses what the list shows of this copy, as the reader does.
+fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
+    let shown = find(profile, &notice.original);
+    let mut shown = shown.iter().filter(|shown| shown.kept == notice.kept);
+    shown.try_for_each(|shown| super::forget(profile, shown))
+}
+
+/// A notice of `kept` that was never shown for `original`.
+fn wrong(original: &KeptOriginal, kept: &KeptOriginal) -> KeptOriginal {
+    KeptOriginal {
+        original: original.original.clone(),
+        receipt: None,
+        ..kept.clone()
+    }
+}
+
 fn remember_in_stable(profile: &Path, notice: &KeptOriginal) -> Option<()> {
     stable(profile, "remember", &[&notice.original, &notice.kept]).map(drop)
 }
@@ -138,8 +154,16 @@ fn a_notice_of_an_earlier_build_is_told_until_it_is_dismissed() {
     let key = earlier(&plain.original);
     let named = format!("{key}\nfailed-save\n{}", failed.kept.display());
     write_list(&dir, &[(key, &plain), (named, &failed)]);
-    // The same copy does not get a second entry.
+    let found = find(&dir, &plain.original);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.contains(&plain) && found.contains(&failed));
+    // An unverified new receipt beside an earlier receipt-less entry keeps both until each is dismissed.
     remember(&dir, &plain).unwrap();
+    let found = find(&dir, &plain.original);
+    assert_eq!(found.len(), 2, "{found:?}");
+    let unverified = KeptOriginal::new(&plain.original, plain.kept.clone(), KeptCause::Unverified);
+    assert!(found.contains(&unverified) && found.contains(&failed));
+    forget(&dir, &plain).unwrap();
     let found = find(&dir, &plain.original);
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found.contains(&plain) && found.contains(&failed));
@@ -222,11 +246,7 @@ fn a_notice_of_an_earlier_build_goes_to_the_pdf_its_copy_is_named_after() {
                 write_list(folder, &[(earlier(&one.original), one)]);
                 assert_eq!(find(folder, &other.original), []);
                 assert_eq!(find(folder, &one.original), std::slice::from_ref(one));
-                forget(
-                    folder,
-                    &KeptOriginal::new(&other.original, one.kept.clone(), one.cause),
-                )
-                .unwrap();
+                super::forget(folder, &wrong(other, one)).unwrap();
                 assert_eq!(find(folder, &one.original), std::slice::from_ref(one));
             }
             // A copy without the name of either tells nothing, so both show it and say so.
@@ -344,8 +364,7 @@ fn a_notice_of_an_earlier_build_goes_to_the_folder_its_copy_is_in() {
             for profile in [folder, &merged] {
                 assert_eq!(find(profile, &other.original), []);
                 assert_eq!(find(profile, &one.original), std::slice::from_ref(one));
-                let wrong = KeptOriginal::new(&other.original, one.kept.clone(), one.cause);
-                forget(profile, &wrong).unwrap();
+                super::forget(profile, &wrong(other, one)).unwrap();
                 assert_eq!(find(profile, &one.original), std::slice::from_ref(one));
             }
         }

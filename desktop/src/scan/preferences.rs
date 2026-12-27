@@ -17,22 +17,26 @@ use crate::{
     pilot_edit::{self, OpenedContent},
     store::{fsio, gate, witness},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::Read as _,
     path::{Path, PathBuf},
 };
 
 pub const FILE_NAME: &str = "scan-cleanup-settings.json";
+pub const DETECTIONS_FILE_NAME: &str = "scan-detections.json";
 const SCHEMA: u64 = 2;
 /// Schema 1 predates the `ink` alignment: a stored `top-center` was that era's default.
 const PRE_INK_SCHEMA: u64 = 1;
 
 /// The old app's choices per document, under the SHA-256 of its bytes.
 const DOCUMENTS: &str = "documentOverrides";
-const DETECTION: &str = "pageDetection";
+pub(crate) const LEGACY_DETECTION: &str = "pageDetection";
 const MAX_DETECTIONS: usize = 3;
+/// Cap on the separate `scan-detections.json` cache file (three 512 KiB entries plus overhead).
+const MAX_DETECTIONS_BYTES: u64 = 2 * 1024 * 1024;
 /// More than this and the old app refuses the whole file. Only this number makes an entry go, never
 /// its age: a clock that runs ahead once would make every other entry too old.
 const MAX_DOCUMENTS: usize = 50;
@@ -209,6 +213,10 @@ fn decode(bytes: &[u8]) -> Option<Saved> {
 
 pub fn path(profile: &Path) -> PathBuf {
     profile.join(FILE_NAME)
+}
+
+pub fn detections_path(profile: &Path) -> PathBuf {
+    profile.join(DETECTIONS_FILE_NAME)
 }
 
 /// Any read, including a worker carrying choices through Save, can be the first
@@ -745,18 +753,44 @@ pub fn document_choices_differ(a: &Options, b: &Options) -> bool {
         || a.output_mode != b.output_mode
 }
 
-// A detection alone must never count as an edit or displace a reader's choices.
+// A legacy Nightly detection-only entry must never count as a reader's choices on read.
 fn detection_only(entry: &Value) -> bool {
-    entry.get(DETECTION).is_some()
+    entry.get(LEGACY_DETECTION).is_some()
         && entry.as_object().is_some_and(|fields| {
             fields
                 .keys()
-                .all(|key| key == DETECTION || key == "lastUsedAtMs")
+                .all(|key| key == LEGACY_DETECTION || key == "lastUsedAtMs")
         })
 }
 
 fn last_used(entry: &RawValue) -> Option<f64> {
     serde_json::from_str::<Value>(entry.get()).ok()?["lastUsedAtMs"].as_f64()
+}
+
+/// Strips legacy Nightly `pageDetection` fields from `documentOverrides`, dropping entries that
+/// then hold only `lastUsedAtMs` while keeping every real choice and unknown field.
+fn strip_legacy_detections(entries: &mut Unknown) -> bool {
+    let mut changed = false;
+    entries.retain(|_, raw| {
+        if !raw.get().contains(LEGACY_DETECTION) {
+            return true;
+        }
+        let Ok(mut fields) = serde_json::from_str::<Unknown>(raw.get()) else {
+            return true;
+        };
+        if fields.remove(LEGACY_DETECTION).is_none() {
+            return true;
+        }
+        changed = true;
+        if !fields.keys().any(|field| field != "lastUsedAtMs") {
+            return false;
+        }
+        if let Ok(updated) = serde_json::value::to_raw_value(&fields) {
+            *raw = updated;
+        }
+        true
+    });
+    changed
 }
 
 impl Saved {
@@ -778,8 +812,11 @@ impl Saved {
                 Err(_) => return false,
             },
         };
-        let mut entry = self
-            .document_entry(sha256)
+        strip_legacy_detections(&mut entries);
+        let mut entry = entries
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(sha256))
+            .and_then(|(_, raw)| serde_json::from_str::<Value>(raw.get()).ok())
             .and_then(|entry| match entry {
                 Value::Object(entry) => Some(entry),
                 _ => None,
@@ -830,16 +867,9 @@ impl Saved {
             while entries.len() >= MAX_DOCUMENTS {
                 let oldest = entries
                     .iter()
-                    .filter_map(|(key, raw)| {
-                        let entry: Value = serde_json::from_str(raw.get()).ok()?;
-                        Some((
-                            key.clone(),
-                            !detection_only(&entry),
-                            entry["lastUsedAtMs"].as_f64()?,
-                        ))
-                    })
-                    .min_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)));
-                let Some((oldest, _, _)) = oldest else {
+                    .filter_map(|(key, entry)| Some((key.clone(), last_used(entry)?)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                let Some((oldest, _)) = oldest else {
                     return false;
                 };
                 entries.remove(&oldest);
@@ -851,6 +881,23 @@ impl Saved {
         };
         self.other_blocks.insert(DOCUMENTS.into(), block);
         true
+    }
+
+    fn clean_legacy_detections(&mut self) {
+        let Some(block) = self.other_blocks.get(DOCUMENTS) else {
+            return;
+        };
+        if !block.get().contains(LEGACY_DETECTION) {
+            return;
+        }
+        let Ok(mut entries) = serde_json::from_str::<Unknown>(block.get()) else {
+            return;
+        };
+        if strip_legacy_detections(&mut entries)
+            && let Ok(block) = serde_json::value::to_raw_value(&entries)
+        {
+            self.other_blocks.insert(DOCUMENTS.into(), block);
+        }
     }
 
     /// The old app's entry for the document with this SHA-256.
@@ -971,6 +1018,7 @@ impl Saved {
 
 fn save_checked(profile: &Path, saved: &Saved) -> Result<(), fsio::AtomicWriteError> {
     let mut saved = saved.clone();
+    saved.clean_legacy_detections();
     let documents = saved.other_blocks.get(DOCUMENTS);
     if !documents.is_some_and(|block| block.get().starts_with('{')) {
         let empty = RawValue::from_string("{}".to_owned())
@@ -997,75 +1045,78 @@ pub fn update(profile: &Path, options: &Options, now_ms: f64) -> std::io::Result
     save(profile, &saved)
 }
 
-/// One write at a time.
+/// One write at a time for choices, and one for the separate detection cache file.
 static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static DETECTION_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Read cache data without ever quarantining or replacing damaged user settings.
-fn for_detection(profile: &Path) -> Option<Saved> {
-    let file = path(profile);
-    match crate::store::replace::read_recovered(&file, || std::fs::read(&file)).ok()? {
-        Some(bytes) => decode(&bytes),
-        None => Some(Saved::default()),
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DetectionEntry {
+    data: String,
+    last_used_at_ms: f64,
+}
+
+/// Reads the separate detection cache file without ever quarantining, notifying, or writing.
+fn read_detections(profile: &Path) -> BTreeMap<String, DetectionEntry> {
+    let Ok(file) = std::fs::File::open(detections_path(profile)) else {
+        return BTreeMap::new();
+    };
+    let mut bytes = Vec::new();
+    if file
+        .metadata()
+        .ok()
+        .is_none_or(|meta| !meta.is_file() || meta.len() > MAX_DETECTIONS_BYTES)
+        || file
+            .take(MAX_DETECTIONS_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+        || bytes.len() as u64 > MAX_DETECTIONS_BYTES
+    {
+        return BTreeMap::new();
     }
+    let mut entries: BTreeMap<String, DetectionEntry> =
+        serde_json::from_slice(&bytes).unwrap_or_default();
+    entries.retain(|_, entry| entry.last_used_at_ms.is_finite());
+    entries
 }
 
 pub(super) fn detection(profile: &Path, sha256: &str) -> Option<String> {
-    let mut entry = for_detection(profile)?.document_entry(sha256)?;
-    match entry.get_mut(DETECTION)?.take() {
-        Value::String(data) => Some(data),
-        _ => None,
-    }
+    read_detections(profile)
+        .into_iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(sha256))
+        .map(|(_, entry)| entry.data)
 }
 
-/// Store the analysis in the same entry that is forgotten or evicted with this file.
-/// Only the last few analyses survive. Eviction leaves every user choice intact.
+/// Stores the analysis in its own disposable file so choices and cache never share a file,
+/// entry, size budget, or eviction. Only the last few analyses survive.
 pub(super) fn keep_detection(profile: &Path, sha256: &str, data: String) -> Option<()> {
-    let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-    let mut saved = for_detection(profile)?;
-    let mut entries: Unknown = match saved.other_blocks.get(DOCUMENTS) {
-        None => Unknown::new(),
-        Some(block) => serde_json::from_str(block.get()).ok()?,
-    };
-    let key = entries
-        .keys()
-        .find(|k| k.eq_ignore_ascii_case(sha256))
-        .cloned()
-        .unwrap_or_else(|| sha256.to_owned());
-    let mut older = Vec::new();
-    for (other, raw) in &entries {
-        if *other != key && raw.get().contains(DETECTION) {
-            let entry: Value = serde_json::from_str(raw.get()).ok()?;
-            if entry.get(DETECTION).is_some() {
-                older.push((other.clone(), entry["lastUsedAtMs"].as_f64().unwrap_or(0.0)));
-            }
-        }
+    let _held = DETECTION_WRITE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let mut entries = read_detections(profile);
+    entries.retain(|key, _| !key.eq_ignore_ascii_case(sha256));
+    let last_used_at_ms = entries.values().fold(now_ms(), |used, other| {
+        used.max(other.last_used_at_ms + 1.0)
+    });
+    while entries.len() >= MAX_DETECTIONS {
+        let oldest = entries
+            .iter()
+            .min_by(|a, b| a.1.last_used_at_ms.total_cmp(&b.1.last_used_at_ms))?
+            .0
+            .clone();
+        entries.remove(&oldest);
     }
-    older.sort_by(|a, b| b.1.total_cmp(&a.1));
-    for (old, _) in older.into_iter().skip(MAX_DETECTIONS - 1) {
-        let mut entry: Unknown = serde_json::from_str(entries.remove(&old)?.get()).ok()?;
-        entry.remove(DETECTION);
-        if entry.keys().any(|key| key != "lastUsedAtMs") {
-            entries.insert(old, serde_json::value::to_raw_value(&entry).ok()?);
-        }
-    }
-    let mut entry: Unknown = match entries.remove(&key) {
-        Some(raw) => serde_json::from_str(raw.get()).ok()?,
-        None if entries.len() < MAX_DOCUMENTS => Unknown::new(),
-        None => return None,
-    };
-    entry.insert(
-        DETECTION.into(),
-        serde_json::value::to_raw_value(&data).ok()?,
+    entries.insert(
+        sha256.to_ascii_lowercase(),
+        DetectionEntry {
+            data,
+            last_used_at_ms,
+        },
     );
-    entry
-        .entry("lastUsedAtMs".to_owned())
-        .or_insert(serde_json::value::to_raw_value(&now_ms()).ok()?);
-    entries.insert(key, serde_json::value::to_raw_value(&entry).ok()?);
-    saved.other_blocks.insert(
-        DOCUMENTS.into(),
-        serde_json::value::to_raw_value(&entries).ok()?,
-    );
-    save(profile, &saved).ok()
+    let mut bytes = serde_json::to_vec(&entries).ok()?;
+    bytes.push(b'\n');
+    (bytes.len() as u64 <= MAX_DETECTIONS_BYTES)
+        .then(|| fsio::write_atomic(&detections_path(profile), &bytes).ok())?
 }
 
 /// Reads the current profile file, overlays only the changed fields in `patch`, and saves.
@@ -2032,5 +2083,361 @@ mod tests {
         );
         assert!(!blocked_file.exists());
         assert_eq!(std::fs::read(&journal).unwrap(), journal_before);
+    }
+
+    #[test]
+    fn detections_do_not_evict_choices_under_020_eviction_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let choices = Options {
+            layout_mode: LayoutMode::ForceSingle,
+            ..Default::default()
+        };
+        let hash = |n: usize| format!("{n:064x}");
+        let mut saved = Saved::default();
+        for i in 1..=47 {
+            assert!(saved.record_document(&hash(i), &choices, i as f64));
+        }
+        save(profile, &saved).unwrap();
+        for i in 101..=103 {
+            keep_detection(profile, &hash(i), format!("det-{i}")).unwrap();
+        }
+        assert!(detections_path(profile).exists());
+
+        // Apply the exact eviction rule of tag v0.2.0 (desktop/src/scan/preferences.rs:724-734)
+        // when adding a 48th real choice to the on-disk file.
+        let mut file: Value =
+            serde_json::from_slice(&std::fs::read(path(profile)).unwrap()).unwrap();
+        assert!(file.get("pageDetections").is_none());
+        let overrides = file["documentOverrides"].as_object_mut().unwrap();
+        while overrides.len() >= MAX_DOCUMENTS {
+            let oldest = overrides
+                .iter()
+                .filter_map(|(key, entry)| Some((key.clone(), entry["lastUsedAtMs"].as_f64()?)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap()
+                .0;
+            overrides.remove(&oldest);
+        }
+        overrides.insert(
+            hash(48),
+            json!({"layoutMode": "force-single", "lastUsedAtMs": 48.0}),
+        );
+        std::fs::write(path(profile), serde_json::to_vec_pretty(&file).unwrap()).unwrap();
+
+        let reloaded = load(profile, now_ms()).unwrap();
+        for i in 1..=48 {
+            assert_eq!(
+                reloaded.document_options(&hash(i)),
+                Some(choices.clone()),
+                "choice {i} must survive v0.2.0 eviction"
+            );
+        }
+        for i in 101..=103 {
+            assert_eq!(
+                detection(profile, &hash(i)).as_deref(),
+                Some(format!("det-{i}").as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn import_brings_real_choices_for_pdf_with_detection_and_ignores_detections() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        let target = dir.path().join("target");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        let hash = |n: usize| format!("{n:064x}");
+        let ours_choice = Options {
+            layout_mode: LayoutMode::ForceSingle,
+            ..Default::default()
+        };
+        let theirs_choice = Options {
+            layout_mode: LayoutMode::ForceTwoPage,
+            ..Default::default()
+        };
+
+        // Target has 47 real choices plus 3 detections, including one for hash(48).
+        let mut target_saved = Saved::default();
+        for i in 1..=47 {
+            assert!(target_saved.record_document(&hash(i), &ours_choice, i as f64));
+        }
+        save(&target, &target_saved).unwrap();
+        for i in [48, 201, 202] {
+            keep_detection(&target, &hash(i), format!("target-det-{i}")).unwrap();
+        }
+
+        // Source has real choices for hash(48), hash(49), hash(50), plus its own detections.
+        let mut from_saved = Saved::default();
+        for i in 48..=50 {
+            assert!(from_saved.record_document(&hash(i), &theirs_choice, (100 + i) as f64));
+        }
+        save(&from, &from_saved).unwrap();
+        keep_detection(&from, &hash(301), "from-det-301".into()).unwrap();
+
+        let merged = crate::stable_import::merge_profile(&from, &target).unwrap();
+        assert!(merged.any && merged.refused.is_empty());
+
+        let loaded = load(&target, now_ms()).unwrap();
+        for i in 48..=50 {
+            assert_eq!(
+                loaded.document_options(&hash(i)),
+                Some(theirs_choice.clone()),
+                "source choice {i} must be imported"
+            );
+        }
+        assert!(
+            detection(&target, &hash(301)).is_none(),
+            "source detection must not be taken over"
+        );
+        assert_eq!(
+            detection(&target, &hash(48)).as_deref(),
+            Some("target-det-48")
+        );
+    }
+
+    #[test]
+    fn nightly_file_is_cleaned_on_next_write_keeping_all_choices_and_unknown_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let cache_only = format!("{:064x}", 1u32);
+        let mixed = format!("{:064x}", 2u32);
+        let plain = format!("{:064x}", 3u32);
+        let nightly = json!({
+            "schemaVersion": 2,
+            "settings": {"binarization": "wolf"},
+            "documentOverrides": {
+                cache_only.clone(): {"lastUsedAtMs": 100.0, "pageDetection": "drop-me"},
+                mixed.clone(): {
+                    "lastUsedAtMs": 200.0,
+                    "layoutMode": "force-single",
+                    "pageDetection": "strip-me",
+                    "futureField": [1, "keep"]
+                },
+                plain.clone(): {"lastUsedAtMs": 300.0, "outputMode": "grayscale"}
+            }
+        });
+        let before_bytes = serde_json::to_vec_pretty(&nightly).unwrap();
+        std::fs::write(path(profile), &before_bytes).unwrap();
+
+        // A read must never write, and must not treat the cache-only entry as user choices.
+        let read = load(profile, 500.0).unwrap();
+        assert_eq!(read.preferences.binarization, Binarization::Wolf);
+        assert!(read.document_options(&cache_only).is_none());
+        assert_eq!(
+            read.document_options(&mixed).unwrap().layout_mode,
+            LayoutMode::ForceSingle
+        );
+        assert_eq!(
+            read.document_options(&plain).unwrap().output_mode,
+            OutputMode::Grayscale
+        );
+        assert_eq!(std::fs::read(path(profile)).unwrap(), before_bytes);
+
+        // Next write cleans legacy `pageDetection` out of `documentOverrides`.
+        let patch = GeneralPatch {
+            crop: Some(false),
+            ..Default::default()
+        };
+        update_patch(profile, &patch, 600.0).unwrap();
+        let after: Value = serde_json::from_slice(&std::fs::read(path(profile)).unwrap()).unwrap();
+        let overrides = after["documentOverrides"].as_object().unwrap();
+        assert!(
+            !overrides.contains_key(&cache_only),
+            "cache-only Nightly entry must disappear"
+        );
+        assert!(
+            overrides[&mixed].get("pageDetection").is_none(),
+            "pageDetection must be removed from mixed entry"
+        );
+        assert_eq!(overrides[&mixed]["layoutMode"], "force-single");
+        assert_eq!(overrides[&mixed]["futureField"], json!([1, "keep"]));
+        assert_eq!(overrides[&plain]["outputMode"], "grayscale");
+    }
+
+    #[test]
+    fn resetting_choices_keeps_valid_detection() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let file = dir.path().join("book.pdf");
+        std::fs::write(&file, b"sample-pdf-bytes").unwrap();
+        let sha256 = crate::preview_cache::hash_file(&file).unwrap();
+        let other = format!("{:064x}", 99u32);
+
+        let choices = Options {
+            layout_mode: LayoutMode::ForceSingle,
+            ..Default::default()
+        };
+        let mut doc = DocumentWrite {
+            file: FileId::of(&file).unwrap(),
+            path: file.clone(),
+            sha256: Some(sha256.clone()),
+            content: None,
+            options: choices.clone(),
+            base: Some(Options::default()),
+        };
+        write_document(profile, &doc, 10.0).unwrap().unwrap();
+        keep_detection(profile, &sha256, "this-det".into()).unwrap();
+        keep_detection(profile, &other, "other-det".into()).unwrap();
+        assert_eq!(detection(profile, &sha256).as_deref(), Some("this-det"));
+
+        // Resetting back to defaults removes the choices entry but leaves the separate detection
+        // cache intact; the detector's own signatures and content hash decide reuse.
+        doc.base = Some(choices);
+        doc.options = Options::default();
+        write_document(profile, &doc, 20.0).unwrap().unwrap();
+        let text = std::fs::read_to_string(path(profile)).unwrap();
+        assert!(
+            !text.contains(&sha256),
+            "reset choices must leave no documentOverrides entry"
+        );
+        assert_eq!(detection(profile, &sha256).as_deref(), Some("this-det"));
+        assert_eq!(detection(profile, &other).as_deref(), Some("other-det"));
+    }
+
+    #[test]
+    fn damaged_choices_block_stays_byte_for_byte_after_detection() {
+        for damaged in [
+            br#"{"schemaVersion":2,"settings":{"binarization":"wolf"},"documentOverrides":[1,2,3]}"#
+                .as_slice(),
+            br#"{"schemaVersion":2,"settings":{},"documentOverrides":"corrupt"}"#.as_slice(),
+            br#"{"schemaVersion":2,"settings":{},"documentOverrides":null}"#.as_slice(),
+            b"{ torn json",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = dir.path();
+            std::fs::write(path(profile), damaged).unwrap();
+
+            assert!(detection(profile, BOOK).is_none());
+            keep_detection(profile, BOOK, "cached".into()).unwrap();
+            assert_eq!(detection(profile, BOOK).as_deref(), Some("cached"));
+            assert_eq!(
+                std::fs::read(path(profile)).unwrap(),
+                damaged,
+                "detection writes must never touch scan-cleanup-settings.json"
+            );
+            assert!(!take_reset(profile));
+            let entries: Vec<_> = std::fs::read_dir(profile)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                !entries.iter().any(|name| name.contains(".corrupt")),
+                "unexpected quarantine files: {entries:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn damaged_or_oversized_detection_file_is_ignored_and_replaced_on_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let choices = json!({
+            "schemaVersion": 2,
+            "settings": {"binarization": "wolf"},
+            "documentOverrides": {
+                BOOK: {"lastUsedAtMs": 5.0, "layoutMode": "force-single"}
+            }
+        });
+        let choices_before = serde_json::to_vec_pretty(&choices).unwrap();
+        std::fs::write(path(profile), &choices_before).unwrap();
+
+        let oversized = vec![b' '; (MAX_DETECTIONS_BYTES + 16) as usize];
+        let bad_entry = serde_json::to_vec(&json!({BOOK: 123, "bad": {"data": 42}})).unwrap();
+        for damaged in [
+            b"{ torn".as_slice(),
+            br#""corrupt""#,
+            b"[1, 2, 3]",
+            b"null",
+            bad_entry.as_slice(),
+            oversized.as_slice(),
+        ] {
+            std::fs::write(detections_path(profile), damaged).unwrap();
+
+            // Read treats damaged/oversized file as empty, never writes, notifies, or quarantines.
+            assert!(detection(profile, BOOK).is_none());
+            assert_eq!(std::fs::read(detections_path(profile)).unwrap(), damaged);
+            assert_eq!(std::fs::read(path(profile)).unwrap(), choices_before);
+            assert!(!take_reset(profile));
+            let entries: Vec<_> = std::fs::read_dir(profile)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                !entries.iter().any(|name| name.contains(".corrupt")),
+                "damaged detection file must never be quarantined: {entries:?}"
+            );
+
+            // Choices load intact, and the next detection write replaces the damaged cache file
+            // without touching scan-cleanup-settings.json.
+            let loaded = load(profile, 10.0).unwrap();
+            assert_eq!(loaded.preferences.binarization, Binarization::Wolf);
+            assert_eq!(
+                loaded.document_options(BOOK).unwrap().layout_mode,
+                LayoutMode::ForceSingle
+            );
+            keep_detection(profile, BOOK, "fresh".into()).unwrap();
+            assert_eq!(detection(profile, BOOK).as_deref(), Some("fresh"));
+            assert_eq!(std::fs::read(path(profile)).unwrap(), choices_before);
+        }
+    }
+
+    #[test]
+    fn near_four_mib_choices_file_imports_with_detections_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        let target = dir.path().join("target");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        let hash = |n: usize| format!("{n:064x}");
+
+        // Build a valid scan-cleanup-settings.json in `from` just under the 4 MiB import cap
+        // (~3.85 MiB), while detections (~1.5 MiB) would have pushed a shared file well over 4 MiB.
+        let mut overrides = serde_json::Map::new();
+        let pad = "p".repeat(120 * 1024);
+        for i in 1..=32 {
+            overrides.insert(
+                hash(i),
+                json!({
+                    "lastUsedAtMs": i as f64,
+                    "layoutMode": "force-single",
+                    "unknownPayload": pad,
+                }),
+            );
+        }
+        let choices_bytes = serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "settings": {"binarization": "wolf"},
+            "documentOverrides": overrides,
+        }))
+        .unwrap();
+        assert!(
+            choices_bytes.len() > 3_800_000 && choices_bytes.len() < (4 << 20),
+            "expected choices file just under 4 MiB, got {} bytes",
+            choices_bytes.len()
+        );
+        std::fs::write(path(&from), &choices_bytes).unwrap();
+
+        let big_detection = "d".repeat(500 * 1024);
+        for i in 101..=103 {
+            keep_detection(&from, &hash(i), big_detection.clone()).unwrap();
+            keep_detection(&target, &hash(i), big_detection.clone()).unwrap();
+        }
+        let det_len = std::fs::metadata(detections_path(&from)).unwrap().len();
+        assert!(choices_bytes.len() as u64 + det_len > (4 << 20));
+
+        let merged = crate::stable_import::merge_profile(&from, &target).unwrap();
+        assert!(merged.any && merged.refused.is_empty());
+        let loaded = load(&target, now_ms()).unwrap();
+        assert_eq!(loaded.preferences.binarization, Binarization::Wolf);
+        assert_eq!(
+            loaded.document_options(&hash(1)).unwrap().layout_mode,
+            LayoutMode::ForceSingle
+        );
+        assert_eq!(
+            loaded.document_options(&hash(32)).unwrap().layout_mode,
+            LayoutMode::ForceSingle
+        );
     }
 }

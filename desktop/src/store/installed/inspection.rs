@@ -327,23 +327,55 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
         return Ok(());
     }
     external(destination)?;
-    external(&publication::displaced_path(destination))?;
+    let displaced = publication::displaced_path(destination);
+    if !(record.is_owed() && reach::is_known_silent(&displaced)) {
+        external(&displaced)?;
+    }
     external(&replace::journal_path(destination))?;
     replace::inspect_journal(destination)?;
     if let Some(temp) = record.temp.as_deref().map(Path::new) {
-        if temp.parent() != destination.parent()
-            || !temp
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(replace::is_sibling_temp_name)
-        {
+        if !publication::owns_temp(record, temp) {
             return Err(fsio::invalid(
                 "staging file does not belong to this publication",
             ));
         }
-        external(temp)?;
+        if record.is_owed() && !publication::owns_source(record, temp) {
+            if !reach::is_known_silent(temp)
+                && let Err(error) = external(temp)
+            {
+                log::warn!(
+                    "recovery of an earlier version is deferred because its visible name is unavailable: {error}"
+                );
+            }
+        } else if !(record.is_owed() && reach::is_known_silent(temp)) {
+            external(temp)?;
+        }
+    }
+    if let Some((from, _)) = record.kept_from() {
+        let from = Path::new(from);
+        if !publication::owns_source(record, from) {
+            return Err(fsio::invalid(
+                "kept version source does not belong to this publication",
+            ));
+        }
+        if !(record.is_owed() && reach::is_known_silent(from)) {
+            external(from)?;
+        }
     }
     Ok(())
+}
+
+fn pending_paths(manifest: &manifest::Manifest) -> impl Iterator<Item = PathBuf> + '_ {
+    manifest
+        .pending_publish
+        .iter()
+        .chain(manifest.unsettled.iter().flatten())
+        .flat_map(|record| {
+            std::iter::once(Path::new(&record.destination))
+                .chain(publication::owed_files(record).into_iter().flatten())
+        })
+        .filter(|path| path.is_absolute())
+        .map(Path::to_path_buf)
 }
 
 /// The user's files that the document in `dir` belongs to, for a look at their drives before anything
@@ -355,17 +387,12 @@ pub(super) fn destinations(dir: &Path) -> Vec<PathBuf> {
     else {
         return Vec::new();
     };
-    let pending = manifest
-        .pending_publish
-        .iter()
-        .chain(manifest.unsettled.iter().flatten())
-        .map(|record| &record.destination);
     manifest
         .destination
         .iter()
-        .chain(pending)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
+        .chain(pending_paths(&manifest))
         .collect()
 }
 
@@ -382,13 +409,7 @@ fn bytes_needed(root: &Path, id: &str) -> Vec<PathBuf> {
     let Ok(manifest) = manifest else {
         return Vec::new();
     };
-    let mut needed: Vec<PathBuf> = manifest
-        .pending_publish
-        .iter()
-        .chain(manifest.unsettled.iter().flatten())
-        .map(|record| PathBuf::from(&record.destination))
-        .filter(|path| path.is_absolute())
-        .collect();
+    let mut needed: Vec<PathBuf> = pending_paths(&manifest).collect();
     let has_local_copy = manifest.current.is_some() || taken_copy(&dir, &manifest).is_some();
     let needs_protection = manifest.pages_missing() && signed::read(root, id).is_none();
     if (!has_local_copy || needs_protection)
@@ -409,6 +430,36 @@ fn taken_copy(dir: &Path, manifest: &manifest::Manifest) -> Option<PathBuf> {
     (witness::content_of_path(&path, length).ok()? == content).then_some(path)
 }
 
+fn revisions(dir: &Path, manifest: &manifest::Manifest) -> io::Result<()> {
+    let mut files = BTreeMap::<&str, Vec<_>>::new();
+    for revision in manifest
+        .current
+        .iter()
+        .chain(manifest.history.iter().filter_map(|r| r.as_file()))
+    {
+        files.entry(&revision.file).or_default().push(revision);
+    }
+    for (name, revisions) in files {
+        let path = dir.join(name);
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() || revisions.iter().any(|r| meta.len() < r.length) {
+            return Err(fsio::invalid("incomplete working revision"));
+        }
+        // A file-v2 fact describes the destination, not this private file.
+        let mut prefixes: Vec<_> = revisions
+            .iter()
+            .filter_map(|r| {
+                let content = witness::content_fact(r.witness.as_deref()?)?;
+                Some((r.length, content))
+            })
+            .collect();
+        if !witness::matches_prefixes(&path, &mut prefixes)? {
+            return Err(fsio::invalid("working revision content changed"));
+        }
+    }
+    Ok(())
+}
+
 /// Whether the PDF its drafts were made on is still there, as far as size and time tell. Only
 /// `PilotEdit::recover` decides whether they fit another one; when they do not, it leaves the directory as it is.
 /// What needs a drive that does not answer is not judged.
@@ -425,25 +476,7 @@ pub(super) fn document(dir: &Path) -> io::Result<bool> {
         return Ok(true);
     }
     let meanwhile::Adopted { manifest, drafts } = manifest_of(dir)?;
-    for revision in manifest
-        .current
-        .iter()
-        .chain(manifest.history.iter().filter_map(|r| r.as_file()))
-    {
-        let path = dir.join(&revision.file);
-        let meta = path.symlink_metadata()?;
-        if !meta.is_file() || meta.len() < revision.length {
-            return Err(fsio::invalid("incomplete working revision"));
-        }
-        // A longer file can hold the redo prefix or an uncommitted append.
-        // Hash the committed prefix only. A file-v2 fact on a revision
-        // describes its destination and cannot identify this private inode.
-        if let Some(expected) = revision.witness.as_deref().and_then(witness::content_fact)
-            && witness::content_of_path(&path, revision.length)? != expected
-        {
-            return Err(fsio::invalid("working revision content changed"));
-        }
-    }
+    revisions(dir, &manifest)?;
     let destination = manifest.destination.as_deref().map(Path::new);
     if let Some(path) = destination {
         original(path)?;
@@ -673,3 +706,6 @@ pub(super) fn inspect(root: &Path) -> Checked {
     }
     checked
 }
+
+#[cfg(test)]
+mod revision_tests;

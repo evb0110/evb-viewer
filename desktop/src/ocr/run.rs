@@ -273,6 +273,9 @@ pub fn engine_options(
 thread_local! {
     /// The next run started on this thread waits for its cancel before it does anything.
     pub static HOLD_UNTIL_CANCELLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The next run started on this thread finishes immediately with this candidate.
+    pub static NEXT_WRITTEN: std::cell::RefCell<Option<(Candidate, Outline)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 thread_local! {
@@ -299,9 +302,16 @@ pub fn start(
     let run = handle.clone();
     #[cfg(test)]
     let held = HOLD_UNTIL_CANCELLED.take();
+    #[cfg(test)]
+    let written = NEXT_WRITTEN.with(|slot| slot.borrow_mut().take());
     thread::Builder::new()
         .name("evb-ocr".into())
         .spawn(move || {
+            #[cfg(test)]
+            if let Some((candidate, outline)) = written {
+                events(Event::Finished(Finish::Written(candidate, outline)));
+                return;
+            }
             #[cfg(test)]
             while held && !run.cancelled() {
                 thread::sleep(std::time::Duration::from_millis(1));

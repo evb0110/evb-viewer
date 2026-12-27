@@ -9,6 +9,9 @@
 mod preprocess;
 mod raster;
 mod recognize;
+mod suggest;
+pub use suggest::LanguageEvidence;
+pub(crate) use suggest::{inspect as suggest_language, scan as scan_language};
 
 use evb_native_support::{job::Host, NativeError, NativeErrorCode};
 use evb_ocr_policy::{

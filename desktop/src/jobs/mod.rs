@@ -28,8 +28,8 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, Mutex, MutexGuard, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -42,6 +42,8 @@ const MAX_QUEUED_PER_OWNER: usize = 64;
 
 /// Default per-job inactivity timeout (30 minutes, PR-P07 / Stable `jobBroker.ts`).
 pub const DEFAULT_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+const QUEUED_ADMISSION_RECHECK_INTERVAL: Duration = Duration::from_secs(15);
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -215,7 +217,7 @@ pub fn app() -> io::Result<Supervisor> {
     if let Some(supervisor) = APP.get() {
         return Ok(supervisor.clone());
     }
-    let created = Supervisor::new(Config::for_app()?);
+    let created = Supervisor::new_app(Config::for_app()?);
     let supervisor = APP.get_or_init(|| created).clone();
     if let Some(waiting) = ON_APP.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = waiting.send(supervisor.clone());
@@ -299,17 +301,35 @@ pub fn native_process_capacity_for(
     }
 }
 
-/// Current host resource tier from logical cores and physical RAM (`EVB_MEMORY_MIB` aware).
+/// Concurrent `evb-engine` cap combining static RAM policy with live free RAM
+/// (reserving 1 GiB headroom). `Some(0)` yields `1`.
+pub(crate) fn live_native_process_capacity_for(
+    logical_cpus: usize,
+    scheduling_total_bytes: Option<u64>,
+    available_ram_bytes: Option<u64>,
+) -> usize {
+    let base = native_process_capacity_for(logical_cpus, scheduling_total_bytes, None);
+    let Some(avail) = available_ram_bytes else {
+        return base;
+    };
+    let bound = (avail.saturating_sub(GIB) / NATIVE_PROCESS_MEMORY_BUDGET_BYTES).max(1) as usize;
+    base.min(bound).max(1)
+}
+
+/// Static host resource tier from logical cores and physical RAM (`EVB_MEMORY_MIB` aware).
 pub fn host_tier() -> HostTier {
     let host = crate::ledger::resources::Resources::current();
     detect_host_tier(host.cpus, host.scheduling_memory())
 }
 
-/// Engines that may run at once across all windows, bounded by both cores and
-/// physical memory with BASE `resolveMainJobBrokerCapacity` tier caps and floors.
+/// Engines that may run at once across all windows, bounded by static policy and live free RAM.
 pub fn native_process_capacity() -> usize {
     let host = crate::ledger::resources::Resources::current();
-    native_process_capacity_for(host.cpus, host.scheduling_memory(), None)
+    let avail = crate::ledger::resources::memory_override()
+        .is_none()
+        .then(crate::ledger::host_available_memory_or_last)
+        .flatten();
+    live_native_process_capacity_for(host.cpus, host.scheduling_memory(), avail)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -372,6 +392,8 @@ struct Job {
 
 #[derive(Default)]
 struct State {
+    // Quit owns cancellation, but optional reads never occupy a job slot or appear in prompts.
+    probe: Option<Weak<AtomicBool>>,
     next_job: JobId,
     next_attempt: AttemptId,
     jobs: HashMap<JobId, Job>,
@@ -381,10 +403,17 @@ struct State {
     /// Reports dropped because their attempt was stale or stopped.
     stale: u64,
     sleep_changes: Option<futures::channel::mpsc::Sender<()>>,
+    admission_recheck_armed: bool,
+    #[cfg(test)]
+    admission_recheck_ticks: usize,
 }
 
 struct Shared {
     config: Config,
+    dynamic_capacity: bool,
+    recheck_interval: Duration,
+    #[cfg(test)]
+    capacity_override: Option<Arc<std::sync::atomic::AtomicUsize>>,
     engine_identity: String,
     checkpoints: Box<dyn CheckpointStore>,
     state: Mutex<State>,
@@ -400,17 +429,78 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
+    pub(crate) fn probe_language(
+        &self,
+        request: &Weak<AtomicBool>,
+        inputs: &[&Path],
+        job: Value,
+        deadline: Instant,
+    ) -> Option<Value> {
+        let scratch = crate::engine::Scratch::create().ok()?;
+        if !self.admit_probe(request.clone()) {
+            return None;
+        }
+        let cancel = || {
+            request.upgrade().is_none_or(|r| !r.load(Ordering::Relaxed))
+                || Instant::now() >= deadline
+                || self.probe_interrupted()
+        };
+        let result = crate::engine::run_cancellable_typed::<Value>(
+            &self.shared.config.engine,
+            inputs,
+            &scratch,
+            job,
+            &cancel,
+            |_| {},
+        );
+        self.shared.lock().probe = None;
+        self.shared.settled.notify_all();
+        (!cancel()).then_some(result.ok()?.report)
+    }
+
+    /// Optional work never queues or makes a reader's job wait.
+    fn admit_probe(&self, request: Weak<AtomicBool>) -> bool {
+        let mut state = self.shared.lock();
+        if state.closed || state.running != 0 || !state.queue.is_empty() || state.probe.is_some() {
+            return false;
+        }
+        state.probe = Some(request);
+        true
+    }
+
+    pub(crate) fn probe_interrupted(&self) -> bool {
+        let state = self.shared.lock();
+        state.closed || state.running != 0 || !state.queue.is_empty()
+    }
+
     /// A supervisor whose checkpoints are directories under `config.root`.
     pub fn new(config: Config) -> Self {
         let checkpoints = Box::new(DirCheckpoints::new(&config.root));
         Self::with_checkpoints(config, checkpoints)
     }
 
+    fn new_app(config: Config) -> Self {
+        let checkpoints = Box::new(DirCheckpoints::new(&config.root));
+        Self::build(config, checkpoints, true)
+    }
+
     pub fn with_checkpoints(config: Config, checkpoints: Box<dyn CheckpointStore>) -> Self {
+        Self::build(config, checkpoints, false)
+    }
+
+    fn build(
+        config: Config,
+        checkpoints: Box<dyn CheckpointStore>,
+        dynamic_capacity: bool,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
                 engine_identity: checkpoint::engine_identity(&config.engine),
                 config,
+                dynamic_capacity,
+                recheck_interval: QUEUED_ADMISSION_RECHECK_INTERVAL,
+                #[cfg(test)]
+                capacity_override: None,
                 checkpoints,
                 state: Mutex::new(State::default()),
                 settled: Condvar::new(),
@@ -418,6 +508,46 @@ impl Supervisor {
                 report_waiting: (Mutex::new(0), Condvar::new()),
             }),
         }
+    }
+
+    /// Re-evaluates queued jobs once after host memory recovers.
+    pub fn reconsider_queued(&self) {
+        let mut state = self.shared.lock();
+        if !state.closed {
+            self.shared.admit(&mut state);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_capacity_override_and_recheck_for_test(
+        config: Config,
+        capacity: Arc<std::sync::atomic::AtomicUsize>,
+        recheck_interval: Duration,
+    ) -> Self {
+        let checkpoints = Box::new(DirCheckpoints::new(&config.root));
+        Self {
+            shared: Arc::new(Shared {
+                engine_identity: checkpoint::engine_identity(&config.engine),
+                config,
+                dynamic_capacity: true,
+                recheck_interval,
+                capacity_override: Some(capacity),
+                checkpoints,
+                state: Mutex::new(State::default()),
+                settled: Condvar::new(),
+                report_waiting: (Mutex::new(0), Condvar::new()),
+            }),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admission_recheck_armed_for_test(&self) -> bool {
+        self.shared.lock().admission_recheck_armed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admission_recheck_ticks_for_test(&self) -> usize {
+        self.shared.lock().admission_recheck_ticks
     }
 
     /// A completed job restored from the document owns scratch just like a fresh result.
@@ -567,11 +697,15 @@ impl Supervisor {
     pub fn stop_all(&self, keep_checkpoints: bool, deadline: Instant) -> bool {
         let mut state = self.shared.lock();
         state.closed = true;
+        if let Some(request) = state.probe.as_ref().and_then(Weak::upgrade) {
+            request.store(false, Ordering::Relaxed);
+        }
         let ids: Vec<_> = state.jobs.keys().copied().collect();
         for id in ids {
             self.shared.stop(&mut state, id, keep_checkpoints);
         }
-        while state.running > 0 {
+        self.shared.settled.notify_all();
+        while state.running > 0 || state.probe.is_some() {
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 return false;
             };
@@ -816,6 +950,9 @@ impl Shared {
                 job.phase = Phase::Ended;
                 Self::send_to(id, job, Report::Cancelled);
                 state.queue.retain(|queued| *queued != id);
+                if state.queue.is_empty() && state.admission_recheck_armed {
+                    self.settled.notify_all();
+                }
                 true
             }
             Phase::Running => {
@@ -830,10 +967,22 @@ impl Shared {
         }
     }
 
+    fn effective_max_running(&self) -> usize {
+        #[cfg(test)]
+        if let Some(override_cap) = &self.capacity_override {
+            return override_cap.load(Ordering::Relaxed).max(1);
+        }
+        if self.dynamic_capacity {
+            native_process_capacity().max(1)
+        } else {
+            self.config.max_running.max(1)
+        }
+    }
+
     /// Takes the next job that may start: short ones first, and with all places taken only a short
     /// one while no other runs.
     fn next(&self, state: &mut State) -> Option<JobId> {
-        let is_full = state.running >= self.config.max_running.max(1);
+        let is_full = state.running >= self.effective_max_running();
         let runs_short = || {
             state
                 .jobs
@@ -858,7 +1007,7 @@ impl Shared {
         const LEAST_MB: u64 = 512;
         let active_jobs = state.running + 1;
         let mut budget = run_budget(active_jobs);
-        if active_jobs > self.config.max_running.max(1) {
+        if active_jobs > self.effective_max_running() {
             let granted = state.jobs.values().map(|job| job.granted_mb).sum::<u64>();
             let left = budget
                 .memory_mb
@@ -906,8 +1055,56 @@ impl Shared {
                 }
             }
         }
+        if state.queue.is_empty() {
+            if state.admission_recheck_armed {
+                self.settled.notify_all();
+            }
+        } else {
+            self.maybe_arm_admission_recheck(state);
+        }
         if let Some(changes) = &mut state.sleep_changes {
             let _ = changes.try_send(());
+        }
+    }
+
+    fn maybe_arm_admission_recheck(self: &Arc<Self>, state: &mut State) {
+        if !self.dynamic_capacity
+            || state.closed
+            || state.queue.is_empty()
+            || state.admission_recheck_armed
+        {
+            return;
+        }
+        state.admission_recheck_armed = true;
+        let (weak, interval) = (Arc::downgrade(self), self.recheck_interval);
+        let spawned = thread::Builder::new()
+            .name("evb-job-admission".into())
+            .spawn(move || {
+                while let Some(shared) = weak.upgrade() {
+                    let mut state = shared.lock();
+                    if state.closed || state.queue.is_empty() {
+                        state.admission_recheck_armed = false;
+                        return;
+                    }
+                    let (mut state, wait) = shared
+                        .settled
+                        .wait_timeout(state, interval)
+                        .unwrap_or_else(|e| e.into_inner());
+                    if state.closed || state.queue.is_empty() {
+                        state.admission_recheck_armed = false;
+                        return;
+                    }
+                    if wait.timed_out() {
+                        #[cfg(test)]
+                        {
+                            state.admission_recheck_ticks += 1;
+                        }
+                        shared.admit(&mut state);
+                    }
+                }
+            });
+        if spawned.is_err() {
+            state.admission_recheck_armed = false;
         }
     }
 
@@ -1154,6 +1351,18 @@ fn a_folder_for_scratch_that_cannot_be_made_is_told_from_missing_tools() {
 }
 
 #[cfg(test)]
+#[test]
+fn an_unconfirmed_probe_cannot_extend_the_shutdown_deadline() {
+    let supervisor = Supervisor::new(Config::for_app().unwrap());
+    let request = Arc::new(AtomicBool::new(true));
+    assert!(supervisor.admit_probe(Arc::downgrade(&request)));
+    assert!(!supervisor.admit_probe(Weak::new()));
+    assert!(!supervisor.stop_all(true, Instant::now()));
+    assert!(!request.load(Ordering::Relaxed));
+    assert!(!supervisor.admit_probe(Weak::new()));
+}
+
+#[cfg(test)]
 mod capacity_tests {
     use super::*;
 
@@ -1227,5 +1436,35 @@ mod capacity_tests {
         assert_eq!(native_process_capacity_for(0, Some(0), None), 2);
         // Host query always produces a positive bound.
         assert!(native_process_capacity() >= 1);
+    }
+
+    #[test]
+    fn live_capacity_adapts_under_tight_ram_while_host_tier_stays_static() {
+        // 16 GiB 8-core host with 7.5 GiB free keeps full 4-process capacity.
+        let seven_half = (7 * GIB) + (GIB / 2);
+        assert_eq!(
+            live_native_process_capacity_for(8, Some(16 * GIB), Some(seven_half)),
+            4
+        );
+
+        // Under genuine memory pressure (1.5 GiB or 0 free), live process capacity
+        // drops to 1 while static host tier stays High.
+        let one_half = GIB + (GIB / 2);
+        assert_eq!(detect_host_tier(8, Some(16 * GIB)), HostTier::High);
+        assert_eq!(
+            live_native_process_capacity_for(8, Some(16 * GIB), Some(one_half)),
+            1
+        );
+        assert_eq!(
+            live_native_process_capacity_for(8, Some(16 * GIB), Some(0)),
+            1
+        );
+        // Expired / unknown available RAM falls back to static capacity.
+        assert_eq!(live_native_process_capacity_for(8, Some(16 * GIB), None), 4);
+        // Weak 2 GiB host stays at 1 regardless of free RAM.
+        assert_eq!(
+            live_native_process_capacity_for(2, Some(2 * GIB), Some(GIB)),
+            1
+        );
     }
 }

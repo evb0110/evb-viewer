@@ -2223,7 +2223,7 @@ fn a_save_without_a_private_copy_keeps_a_change_no_metadata_shows() {
             "{case}"
         );
         assert_eq!(
-            kept_original.map(|path| std::fs::read(path).unwrap()),
+            kept_original.map(|kept| std::fs::read(&kept.kept).unwrap()),
             foreign.then_some(changed),
             "{case}"
         );
@@ -2615,7 +2615,7 @@ fn a_save_after_a_crash_still_compares_the_bytes() {
             SaveResult::Saved {
                 kept_original: Some(kept),
                 ..
-            } => kept,
+            } => kept.kept,
             saved => panic!("{case}: {saved:?}"),
         };
         assert_eq!(std::fs::read(kept).unwrap(), other, "{case}");
@@ -2794,7 +2794,7 @@ fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
                 else {
                     panic!("{case}: {saved:?}");
                 };
-                assert_eq!(std::fs::read(kept).unwrap(), bytes, "{case}");
+                assert_eq!(std::fs::read(&kept.kept).unwrap(), bytes, "{case}");
                 continue;
             }
             assert!(matches!(saved, SaveResult::Conflict { .. }), "{case}");

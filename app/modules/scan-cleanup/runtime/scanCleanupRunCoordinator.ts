@@ -733,10 +733,16 @@ async function handleTerminalState(state: TScanCleanupJobState) {
                     .filter(([, count]) => count > 0)
                     .map(([fact, count]) => t(`scanCleanup.summaryDetails.${fact}`, { count })),
             ];
-            const omission = state.summary.sourceTextOmission;
-            if (omission && omission.count > 0) {
+            for (const [key, omission] of [
+                ['scanCleanup.sourceTextOmitted', state.summary.sourceTextOmission],
+                ['scanCleanup.annotationsOutsideCrop', state.summary.annotationsOutsideCrop],
+                ['scanCleanup.flatteningSkipped', state.summary.flatteningSkipped],
+            ] as const) {
+                if (!omission) {
+                    continue;
+                }
                 notices.push(
-                    t('scanCleanup.sourceTextOmitted', {
+                    t(key, {
                         count: omission.count,
                         pages:
                             omission.count > omission.pages.length
@@ -754,16 +760,17 @@ async function handleTerminalState(state: TScanCleanupJobState) {
             if (state.summary.sourceLayersReconstructed) {
                 notices.push(t('scanCleanup.sourceLayersReconstructed'));
             }
-            // A completion that lost something stays as long as a failure, so
-            // the reader has time to read what changed.
-            const lostSourceContent = Boolean(
-                state.summary.sourceTextOmission?.count ||
+            // Give the reader time to review affected page numbers.
+            const needsAttention = Boolean(
+                state.summary.flatteningSkipped ||
+                state.summary.sourceTextOmission ||
+                state.summary.annotationsOutsideCrop ||
                 state.summary.accessibilityTagsRemoved ||
                 state.summary.sourceLayersReconstructed,
             );
             terminalDependencies.toast.add({
-                color: lostSourceContent ? 'warning' : 'success',
-                ...(lostSourceContent ? { duration: FAILURE_TOAST_DURATION_MS } : {}),
+                color: needsAttention ? 'warning' : 'success',
+                ...(needsAttention ? { duration: FAILURE_TOAST_DURATION_MS } : {}),
                 title: terminalDependencies.t(state.partial ? 'scanCleanup.completedPartialTitle' : 'scanCleanup.completedTitle'),
                 description: notices.join(' '),
                 actions: [

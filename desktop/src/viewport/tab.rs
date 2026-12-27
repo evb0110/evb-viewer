@@ -224,10 +224,36 @@ pub struct ViewState {
     scan: bool,
 }
 
+impl super::HeldView {
+    pub(super) fn anchor(&self, page_count: usize) -> Anchor {
+        let anchor = self.geometry.top_anchor(self.scroll);
+        let page = if self.continuous {
+            anchor.page
+        } else {
+            self.view_mode.row_bounds(self.page, page_count).0 + anchor.page - 1
+        };
+        Anchor { page, ..anchor }
+    }
+
+    fn apply_to(&self, view: &mut ViewState, page_count: usize) {
+        view.page = self.page;
+        view.zoom = self.zoom;
+        view.rotation = self.rotation;
+        view.continuous = self.continuous;
+        view.view_mode = self.view_mode;
+        view.anchor = Some(self.anchor(page_count));
+    }
+}
+
 impl ViewState {
     #[cfg(test)]
     pub(super) fn page(&self) -> usize {
         self.page
+    }
+
+    #[cfg(test)]
+    pub(super) fn link_destination(&self) -> Anchor {
+        self.anchor.expect("link tab destination")
     }
 
     pub(super) fn go_to(&mut self, anchor: Anchor) {
@@ -336,10 +362,12 @@ pub(crate) fn opening_state(
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceContext {
     pub tabs: usize,
     pub can_split: bool,
+    pub is_split: bool,
+    pub split_menu_open: bool,
     pub moving: bool,
     pub can_maximize_pane: bool,
     pub pane_maximized: bool,
@@ -363,6 +391,10 @@ pub enum TabEvent {
     },
     FileOpened(PathBuf),
     Workspace(Action),
+    /// Toggle the workspace split-view menu anchored to the shared toolbar button.
+    ToggleSplitMenu,
+    /// Open the workspace split-view menu (used when switching directly from another open menu).
+    OpenSplitMenu,
     /// The row chosen from a list the window showed here (`Viewer::show_choices`).
     Chosen(usize),
     /// The protected PDF at this path needs the window for its password question (M18).
@@ -552,8 +584,8 @@ pub(super) struct Tab {
     lost_work: Option<LostWork>,
     silent: Option<Silent>,
     page_seen: usize,
-    /// The reading position the settle debounce last saw (document, page, scroll, zoom).
-    settle_mark: Option<(u64, usize, i64, i64, u64)>,
+    /// The reading position the settle debounce last saw (document, page, scroll, zoom, held).
+    settle_mark: Option<(u64, usize, i64, i64, u64, bool)>,
     /// One-shot debounce timer for the latest reading position change.
     settle_task: Option<Task<()>>,
 }
@@ -807,7 +839,7 @@ impl Viewer {
         if self.document.is_none() || self.tab.cold.is_some() || self.is_eviction_protected(cx) {
             return false;
         }
-        let view = self.capture_view(true);
+        let (view, zoom_scale) = self.persisted_view(true);
         let path = self.shared().map_or_else(
             || self.document.as_ref().expect("checked").grant.path.clone(),
             |shared| shared.read(cx).view_path(),
@@ -827,10 +859,10 @@ impl Viewer {
                 revision: doc.revision.to_string(),
             },
         });
-        let zoom_scale = self.scale(self.viewport);
         let title = self.title(cx);
         let selection = std::mem::take(&mut self.rail.selection);
         self.remember(cx);
+        let page = view.page;
         self.tab.cold = Some(ColdTab {
             path,
             revision: self.document.as_ref().map(|doc| doc.revision.clone()),
@@ -841,7 +873,6 @@ impl Viewer {
             zoom_scale,
             search_source,
         });
-        let page = self.page;
         if let Some(found) = self.found_mut() {
             found.visuals = Default::default();
         }
@@ -1028,8 +1059,12 @@ impl Viewer {
         self.tab.opened_ok
     }
 
-    pub fn set_context(&mut self, context: WorkspaceContext) {
+    pub fn set_context(&mut self, context: WorkspaceContext) -> bool {
+        if self.tab.context == context {
+            return false;
+        }
         self.tab.context = context;
+        true
     }
 
     /// The name the window shows. An open over Start has not happened for the
@@ -1110,6 +1145,70 @@ impl Viewer {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn edit_draft_for_test(
+        &mut self,
+        note: NoteDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_draft(note, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_stroke_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(bounds) = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.text.placement(1))
+            .map(|placed| placed.bounds)
+        else {
+            return false;
+        };
+        let at = bounds.origin + gpui::point(px(40.), px(50.));
+        self.arm(super::editor::Tool::Draw, cx);
+        self.stroke_from(at) && self.stroke_to(at + gpui::point(px(25.), px(30.)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_active_stroke_for_test(&self) -> bool {
+        self.editor.stroke.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn end_stroke_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        self.stroke_end(cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_search_field_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::field::Field> {
+        self.focus_search(window, cx);
+        self.tab
+            .sidebar
+            .as_ref()
+            .and_then(|s| s.query.clone())
+            .expect("search query field")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_dropping_slot_for_test(&self) -> Option<u32> {
+        self.rail.dropping_slot()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rail_thumb_drag_for_test(&mut self, grab: Option<f64>) {
+        self.rail.set_thumb_drag_for_test(grab);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_thumb_drag_for_test(&self) -> Option<f64> {
+        self.rail.thumb_drag_for_test()
+    }
+
     pub fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
         self.editor.note_draft(cx)
     }
@@ -1156,7 +1255,19 @@ impl Viewer {
         if let Some(anchor) = &mut view.anchor {
             anchor.page = place(anchor.page);
         }
-        view.history.follow(&place);
+        view.history.follow(map);
+    }
+
+    fn persisted_view(&self, history: bool) -> (ViewState, f64) {
+        let mut view = self.capture_view(history);
+        let scale = match self.displayed_held_view() {
+            Some(held) => {
+                held.apply_to(&mut view, self.pages().len());
+                held.zoom_scale
+            }
+            None => self.scale(self.viewport),
+        };
+        (view, scale)
     }
 
     pub(super) fn capture_view(&self, history: bool) -> ViewState {
@@ -1247,7 +1358,7 @@ impl Viewer {
         let (path, view) = if let Some(document) = &self.document {
             let path =
                 shared.map_or_else(|| document.grant.path.clone(), SharedDocument::destination);
-            (path, self.capture_view(false))
+            (path, self.persisted_view(false).0)
         } else if let Some(cold) = &self.tab.cold {
             let path = shared.map_or_else(|| cold.path.clone(), SharedDocument::destination);
             (path, cold.view.clone())
@@ -1294,9 +1405,17 @@ impl Viewer {
     }
 
     /// A second view of this document for a split (`linkDocumentView`).
+    /// The new side starts without a side panel and with the whole page width
+    /// in view, leaving the original side unchanged.
     pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
         let mut seed = self.document_seed(false, cx)?;
         seed.note = None;
+        if let Some(view) = seed.view.as_mut() {
+            view.zoom = Zoom::FitWidth;
+            if let Some(sidebar) = view.sidebar.as_mut() {
+                sidebar.0 = false;
+            }
+        }
         Some(seed)
     }
 
@@ -1308,7 +1427,7 @@ impl Viewer {
             generation: Some(self.tab.generation),
             view: Some(ViewState {
                 search: self.search_to_repeat(),
-                ..self.capture_view(history)
+                ..self.persisted_view(history).0
             }),
             note: self.editor.note_draft(cx),
             stand_ins: self.clone_visible_stand_ins(),
@@ -1391,6 +1510,7 @@ impl Viewer {
             };
         };
         let shared = self.shared().map(|shared| shared.read(cx));
+        let (v, zoom_scale) = self.persisted_view(false);
         TabState {
             tab_id: tab.to_owned(),
             pane_id: Some(pane.to_owned()),
@@ -1404,13 +1524,15 @@ impl Viewer {
             requires_save_as_on_first_save: shared.filter(|s| s.requires_save_as).map(|_| true),
             is_djvu: matches!(document.source, super::Source::Djvu(_)),
             was_encrypted: shared.map(|shared| shared.protected),
-            current_page: Some(self.page as u64),
-            zoom: Some(self.scale(self.viewport)),
-            zoom_mode: Some(zoom_mode(self.zoom).to_owned()),
-            continuous_scroll: Some(self.continuous),
-            view_mode: Some(view_mode_str(self.view_mode).to_owned()),
-            view_rotation: Some(self.rotation),
-            anchor: self.geometry.as_ref().map(|_| self.live_anchor()),
+            current_page: Some(v.page as u64),
+            zoom: Some(zoom_scale),
+            zoom_mode: Some(zoom_mode(v.zoom).to_owned()),
+            continuous_scroll: Some(v.continuous),
+            view_mode: Some(view_mode_str(v.view_mode).to_owned()),
+            view_rotation: Some(v.rotation),
+            anchor: v
+                .anchor
+                .filter(|_| self.geometry.is_some() || self.displayed_held_view().is_some()),
             surface_mode: self.scan_open().then(|| "scan-cleanup".to_owned()),
             ..TabState::default()
         }
@@ -1436,7 +1558,7 @@ impl Viewer {
         self.tab._draft_receipt = Some(cx.subscribe(
             &shared,
             |viewer, _, event: &document::DraftReceiptChanged, cx| {
-                viewer.draft_receipt_changed(*event, cx);
+                viewer.draft_receipt_changed(event, cx);
             },
         ));
         self.tab.shared = Some(shared);
@@ -1781,25 +1903,19 @@ impl Viewer {
         }
     }
 
-    /// Handles a durability-only draft receipt without running `shared_changed` or re-projecting
-    /// annotations. Notifies the window only when a new recovery directory needs a checkpoint, a
-    /// recovery warning appeared or cleared, or a lost-work prompt should disappear.
     fn draft_receipt_changed(
         &mut self,
-        event: document::DraftReceiptChanged,
+        event: &document::DraftReceiptChanged,
         cx: &mut Context<Self>,
     ) {
-        let mut changed = event.directory_changed
-            || event.failure_changed
-            || event.proven_changed
-            || (event.stored_changed && (self.controls.confirming_close() || self.save_hangs(cx)));
-        if let Some(shared) = self.shared()
-            && shared.read(cx).directory().is_some()
-            && self.tab.lost_work.take().is_some()
-        {
-            changed = true;
+        let clear = self.tab.lost_work.is_some()
+            && self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).directory().is_some());
+        if clear {
+            self.tab.lost_work = None;
         }
-        if changed {
+        if clear || event.refresh || self.controls.confirming_close() || self.save_hangs(cx) {
             cx.notify();
         }
     }
@@ -1891,10 +2007,7 @@ impl Viewer {
                     match &moved {
                         Ok(Some(map)) => {
                             selection.follow(map);
-                            let place = |page: usize| {
-                                map.locate(page.saturating_sub(1) as u32) as usize + 1
-                            };
-                            viewer.tab.history.follow(&place);
+                            viewer.tab.history.follow(map);
                         }
                         Ok(None) => {}
                         Err(document::Forgotten) => {
@@ -2003,6 +2116,7 @@ impl Viewer {
     pub fn release(&mut self, cx: &mut Context<Self>) {
         self.remember(cx);
         self.close(cx);
+        self.retire_tab_images(cx);
     }
 
     /// Release after confirming every discard in the close request. A
@@ -2019,6 +2133,7 @@ impl Viewer {
             self.discard_open_note(cx);
         }
         self.close_document(discard, cx);
+        self.retire_tab_images(cx);
     }
 
     /// Drops an open note composition whose discard the user already confirmed.
@@ -2081,18 +2196,19 @@ impl Viewer {
         let (Some(path), Some(version)) = (path, version) else {
             return;
         };
+        let (v, zoom_scale) = self.persisted_view(false);
         session::remember_view(
             path,
             &version,
             ReadingView {
-                current_page: self.page,
+                current_page: v.page,
                 page_count: self.pages().len().max(1),
-                zoom: self.scale(self.viewport),
-                zoom_mode: zoom_mode(self.zoom).into(),
-                view_mode: view_mode_str(self.view_mode).into(),
-                continuous_scroll: self.continuous,
-                view_rotation: self.rotation,
-                anchor: Some(self.live_anchor()),
+                zoom: zoom_scale,
+                zoom_mode: zoom_mode(v.zoom).into(),
+                view_mode: view_mode_str(v.view_mode).into(),
+                continuous_scroll: v.continuous,
+                view_rotation: v.rotation,
+                anchor: v.anchor,
             },
             cx,
         );
@@ -2100,6 +2216,34 @@ impl Viewer {
 
     pub(super) fn history_key(&self, cx: &gpui::App) -> Option<u64> {
         self.shared().map(|shared| shared.read(cx).key)
+    }
+
+    pub(super) fn displayed_box(&self, number: usize) -> Option<crate::layout::PageBox> {
+        let mut page = *self.pages().get(number.checked_sub(1)?)?;
+        page.rotation = (page.rotation + self.rotation) % 360;
+        Some(page)
+    }
+
+    pub(super) fn displayed_page(&self) -> usize {
+        self.displayed_held_view().map_or(self.page, |v| v.page)
+    }
+
+    pub(super) fn history_anchor(&self) -> navigation::Position {
+        let (page, sheet) = match self.displayed_held_view() {
+            Some(v) => (v.page, v.anchor(self.pages().len()).page),
+            None => (self.page, self.live_anchor().page),
+        };
+        let point = self.displayed_reading_point(sheet, false);
+        let inside = point.map_or([false; 2], |p| {
+            let bounds = self.pages()[sheet - 1].view_box;
+            [0, 1].map(|i| (bounds[i]..=bounds[i + 2]).contains(&p[i]))
+        });
+        navigation::Position {
+            page,
+            sheet,
+            point,
+            inside,
+        }
     }
 
     /// After each frame: the first resting place of an open, and a settle one second after the reader
@@ -2113,7 +2257,7 @@ impl Viewer {
             return;
         }
         if self.tab.history.needs_rest(key) {
-            let live = self.live_anchor();
+            let live = self.history_anchor();
             self.tab.history.initial(key, live);
         }
         if self.page != self.tab.page_seen {
@@ -2126,6 +2270,7 @@ impl Viewer {
             self.scroll.left.round() as i64,
             self.scroll.top.round() as i64,
             self.scale(self.viewport).to_bits(),
+            self.displayed_held_view().is_some(),
         );
         if self.tab.settle_mark == Some(mark) {
             return;
@@ -2140,7 +2285,7 @@ impl Viewer {
                 if let Some(key) = viewer.history_key(cx)
                     && viewer.geometry.is_some()
                 {
-                    let live = viewer.live_anchor();
+                    let live = viewer.history_anchor();
                     let rows = viewer.navigation_rows();
                     viewer.tab.history.settle(key, live, rows, Distance::Far);
                     viewer.remember(cx);
@@ -2154,7 +2299,7 @@ impl Viewer {
         self.tab.history.can(
             self.history_key(cx),
             step,
-            self.live_anchor().page,
+            self.history_anchor(),
             self.navigation_rows(),
         )
     }
@@ -2164,7 +2309,7 @@ impl Viewer {
         self.tab.history.target(
             self.history_key(cx),
             Step::Back,
-            self.live_anchor().page,
+            self.history_anchor(),
             self.navigation_rows(),
         )
     }
@@ -2181,16 +2326,49 @@ impl Viewer {
         let Some(key) = self.history_key(cx) else {
             return;
         };
-        let live = self.live_anchor();
+        let live = self.history_anchor();
         let rows = self.navigation_rows();
         let Some(target) = self.tab.history.step(key, step, live, rows) else {
             return;
         };
+        self.clear_quiet();
         self.wheel.fence();
-        self.position_anchor(target);
+        let mut anchor = Anchor::page_start(target.sheet);
+        if let (Some(point), Some(page)) = (target.point, self.displayed_box(target.sheet)) {
+            let clamped = [0, 1].map(|i| {
+                if target.inside[i] {
+                    point[i].clamp(page.view_box[i], page.view_box[i + 2])
+                } else {
+                    point[i]
+                }
+            });
+            let [x, y] = crate::pilot_edit::geometry::marker_point(page, clamped);
+            anchor.page_x_fraction = x;
+            anchor.page_y_fraction = y;
+            anchor.viewport_x_fraction = 0.;
+            if clamped != point {
+                // Compare in display space so rotation picks the correct edge.
+                // A clipped trailing edge belongs at the far side of the viewport.
+                let [old_x, old_y] = crate::pilot_edit::geometry::marker_point(page, point);
+                if old_x > x {
+                    anchor.viewport_x_fraction = 1.;
+                }
+                if old_y > y {
+                    anchor.viewport_y_fraction = 1.;
+                }
+            }
+            anchor.affinity = crate::layout::Affinity::Center;
+        }
+        self.position_anchor(
+            super::NavigationTarget {
+                page: target.page,
+                ..anchor.into()
+            },
+            None,
+        );
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
-            "pageY": target.page_y_fraction}),
+            "pageY": anchor.page_y_fraction}),
         );
         cx.notify();
     }
@@ -2235,25 +2413,51 @@ impl Viewer {
     }
 
     pub(super) fn sidebar_jump(&mut self, page: usize, cx: &mut Context<Self>) {
-        self.jump_from_sidebar(page, History::explicit_jump, cx);
-    }
-
-    pub(super) fn jump_from_sidebar(
-        &mut self,
-        page: usize,
-        record: fn(&mut History, u64, Anchor, navigation::Rows),
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(key) = self.history_key(cx) {
-            let live = self.live_anchor();
-            let rows = self.navigation_rows();
-            record(&mut self.tab.history, key, live, rows);
-        }
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.selected = page;
         }
         self.input("sidebar", json!({"page": page}));
-        self.jump(page);
+        self.explicit_jump(page, cx);
+        cx.notify();
+    }
+
+    pub(super) fn search_jump(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.clear_quiet();
+        self.wheel.fence();
+        if let Some(key) = self.history_key(cx) {
+            let live = self.history_anchor();
+            self.tab
+                .history
+                .search_jump(key, live, self.navigation_rows());
+        }
+        if let Some(sidebar) = &mut self.tab.sidebar {
+            sidebar.selected = page;
+        }
+        // Text can still be placed on the held picture from the previous jump.
+        let current_row = self.continuous || self.navigation_rows().same(self.page, page);
+        let local = self.geometry_page(page).saturating_sub(1);
+        let visible = current_row
+            && self.geometry.as_ref().is_some_and(|g| {
+                g.page_rects
+                    .get(local)
+                    .is_some_and(|r| g.visible_area(r, self.scroll, 0.) > 0.)
+            });
+        if !current_row
+            && self
+                .document
+                .as_ref()
+                .and_then(|d| d.text.placement(page))
+                .is_some()
+        {
+            // A → B → A before paint: A still owns the last prepared scroll.
+            self.hold_for_jump(page);
+            self.land(page, |v| {
+                v.geometry = Some(v.layout(v.viewport, v.scale_factor));
+                v.scroll = v.last_scroll;
+            });
+        } else if !visible {
+            self.position_page(page);
+        }
         cx.notify();
     }
 
@@ -2265,12 +2469,10 @@ impl Viewer {
 
     /// A jump to the top of `page` that Back returns from.
     pub(super) fn explicit_jump(&mut self, page: usize, cx: &gpui::App) {
-        if let Some(key) = self.history_key(cx) {
-            let live = self.live_anchor();
-            let rows = self.navigation_rows();
-            self.tab.history.explicit_jump(key, live, rows);
+        let count = self.pages().len();
+        if count > 0 {
+            self.explicit_anchor(Anchor::page_start(page.clamp(1, count)), None, cx);
         }
-        self.jump(page);
     }
 
     /// Number of pages in the open document, or 0 when none is loaded.
@@ -2456,7 +2658,12 @@ impl Viewer {
         }
     }
 
-    fn number_pages_footer(&self, open: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn number_pages_footer(
+        &self,
+        open: bool,
+        column: crate::ui::panel::Column,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let doc = self.document.as_ref()?;
         if !matches!(doc.source, super::Source::Pdf(_)) || doc.pages.is_empty() {
             return None;
@@ -2493,7 +2700,8 @@ impl Viewer {
             .unwrap_or_default();
 
         Some(
-            div()
+            column
+                .element()
                 .id("sidebar-number-pages")
                 .debug_selector(|| "sidebar-number-pages".into())
                 .flex()
@@ -2502,7 +2710,6 @@ impl Viewer {
                 .border_t_1()
                 .border_color(theme.border)
                 .bg(theme.chrome)
-                .px_2()
                 .py_1p5()
                 .gap_1p5()
                 .child(
@@ -2734,6 +2941,7 @@ impl Viewer {
         } else {
             live_px.unwrap_or_else(|| docked_sidebar_width(persisted_width, pane_width, scale))
         };
+        let column = ui::panel::Column::new(effective_width, scale);
         let compact_tabs = effective_width < 460.0;
         let text = sidebar.text.clone();
         let search_label = strings.text("sidebar.search").to_owned();
@@ -2747,8 +2955,8 @@ impl Viewer {
         let pages = (panel == Panel::Pages).then(|| {
             self.sync_sidebar_numbering(window, cx);
             (
-                self.rail_element(cx),
-                self.number_pages_footer(numbering_open, cx),
+                self.rail_element(column, cx),
+                self.number_pages_footer(numbering_open, column, cx),
             )
         });
         let search = (panel == Panel::Search).then(|| {
@@ -2761,7 +2969,7 @@ impl Viewer {
             (
                 query,
                 self.search_step_buttons(cx),
-                self.results_element(ring, window, cx),
+                self.results_element(ring, column, window, cx),
             )
         });
         let notes = (panel == Panel::Annotations).then(|| {
@@ -2770,7 +2978,7 @@ impl Viewer {
         });
         let outline = (panel == Panel::Bookmarks).then(|| {
             self.rail.hide();
-            self.bookmarks_element(cx)
+            self.bookmarks_element(column, cx)
         });
         if panel != Panel::Annotations {
             self.clear_note_bounds();
@@ -2850,9 +3058,10 @@ impl Viewer {
                         .min_h_0()
                         // The list runs the sidebar's width (`DocumentSearchPanel.vue`).
                         .child(
-                            div()
+                            column
+                                .element()
+                                .debug_selector(|| "search-query-column".into())
                                 .flex_none()
-                                .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                                 .py(px(tokens::SPACE_3XL * scale))
                                 .child(search_input),
                         )
@@ -2866,7 +3075,6 @@ impl Viewer {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .px_2()
                         .pb_2()
                         .child(notes),
                 )
@@ -2878,7 +3086,6 @@ impl Viewer {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .px_2()
                         .pb_2()
                         .child(outline),
                 )
@@ -3085,7 +3292,7 @@ pub(super) mod tests {
         viewer.tab._draft_receipt = Some(cx.subscribe(
             &shared,
             |viewer, _, event: &document::DraftReceiptChanged, cx| {
-                viewer.draft_receipt_changed(*event, cx);
+                viewer.draft_receipt_changed(event, cx);
             },
         ));
         let (edits, lease) = {
@@ -3291,7 +3498,14 @@ pub(super) mod tests {
                 reused: false,
                 pixels: vec![200; (width * height * 4) as usize],
             };
-            viewer.reply(id, None, Ok(crate::engine::Reply::Tile(tile)), None, cx);
+            viewer.reply(
+                id,
+                crate::viewport::reader::RequestKind::Tile,
+                None,
+                Ok(crate::engine::Reply::Tile(tile)),
+                None,
+                cx,
+            );
         });
         cx.run_until_parked();
         view.update_in(cx, |viewer, _, cx| {
@@ -4044,8 +4258,13 @@ pub(super) mod tests {
             test_tab("linked", shared, &grant, window, cx)
         });
         let mut note = NoteDraft::new(0, PAGE, [30., 50., 160., 90.], 12.).unwrap();
-        for (text, warning) in [("newest", true), ("newest final", false)] {
-            if !warning {
+        for (text, warning) in [
+            ("newest", true),
+            ("newest final", false),
+            ("another edit", false),
+        ] {
+            let before = cx.read(|cx| view.read(cx).shared_changed_count());
+            if !warning && root.is_file() {
                 fs::remove_file(&root).unwrap();
             }
             note.text = text.into();
@@ -4056,6 +4275,9 @@ pub(super) mod tests {
                 })
             });
             cx.run_until_parked();
+            if text == "another edit" {
+                assert_eq!(cx.read(|cx| view.read(cx).shared_changed_count()), before);
+            }
             cx.update(|_, cx| {
                 view.update(cx, |v, cx| {
                     assert_eq!(v.note_draft(cx).as_ref(), Some(&note));
@@ -5049,6 +5271,195 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn agent_undo_leaves_pending_bookmark_and_rotated_page_alone(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (dir, view, cx) = editable_tab("agent-undo-rename", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                // Inert reader, post-rotation geometry and the corresponding native file entry.
+                viewer.document.as_mut().unwrap().pages[0].rotation = 90;
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.record_rotation_for_test(
+                    viewer.pages(),
+                    crate::history::metadata::Metadata {
+                        bookmarks: Some(vec![json!({"title":"Original","pageIndex":0,"items":[]})]),
+                        ..Default::default()
+                    },
+                );
+                assert!(viewer.commit_edits(edits, cx));
+                assert_eq!(viewer.agent_tab(cx).undo.as_deref(), Some("rotate page 1"));
+                let field = viewer.start_bookmark_rename_for_test(window, cx);
+                field.update(cx, |f, cx| {
+                    f.replace_text_in_range(None, "Pending", window, cx)
+                });
+                assert!(viewer.has_typed_value(cx));
+                let advertised = viewer.agent_tab(cx).undo;
+                let result =
+                    viewer.agent_action("history.undo", &serde_json::Map::new(), false, window, cx);
+                if let Ok(crate::viewport::agent::Run::Done(reply)) = &result {
+                    panic!("Undo reported {reply} with an uncommitted title");
+                }
+                assert!(result.is_err());
+                assert_eq!(advertised, None);
+                assert_eq!(viewer.pages()[0].rotation, 90);
+                assert_eq!(
+                    viewer
+                        .edit_snapshot()
+                        .unwrap()
+                        .1
+                        .metadata()
+                        .bookmarks
+                        .as_ref()
+                        .unwrap()[0]["title"],
+                    "Original"
+                );
+                assert!(viewer.is_typing_bookmark_title());
+                assert_eq!(field.read(cx).text(), "Pending");
+                assert_eq!(
+                    viewer
+                        .edit_snapshot()
+                        .unwrap()
+                        .1
+                        .step_label(false)
+                        .as_deref(),
+                    Some("rotate page 1")
+                );
+            });
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn agent_undo_preserves_pending_note(cx: &mut TestAppContext) {
+        pending_text_undo(
+            cx,
+            NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap(),
+            "agent-undo-note",
+        );
+    }
+
+    #[gpui::test]
+    fn agent_undo_preserves_pending_free_text(cx: &mut TestAppContext) {
+        pending_text_undo(
+            cx,
+            NoteDraft::new(0, PAGE, [20., 80., 200., 120.], 22.).unwrap(),
+            "agent-undo-label",
+        );
+    }
+
+    fn pending_text_undo(cx: &mut TestAppContext, mut draft: NoteDraft, name: &str) {
+        let (dir, view, cx) = editable_tab(name, cx);
+        draft.text = "Pending".into();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                    .unwrap();
+                assert!(viewer.commit_edits(edits, cx));
+                let step = viewer.agent_tab(cx).undo.unwrap();
+                viewer.edit_draft(draft.clone(), window, cx);
+                assert!(viewer.agent_tab(cx).undo.is_none());
+                for dry in [true, false] {
+                    assert!(
+                        viewer
+                            .agent_action("history.undo", &serde_json::Map::new(), dry, window, cx)
+                            .is_err()
+                    );
+                }
+                assert_eq!(viewer.note_draft(cx).unwrap().text, draft.text);
+                assert_eq!(
+                    viewer.edit_snapshot().unwrap().1.step_label(false),
+                    Some(step)
+                );
+            });
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn agent_undo_reports_the_step_from_the_snapshot(cx: &mut TestAppContext) {
+        use crate::viewport::agent::Run;
+        let (linked, cx) = linked(cx, "agent-undo-step");
+        let (view, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.dir.clone())
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.agent_tab(cx).undo.is_none());
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                note.text = "Review".into();
+                edits.accept_sticky(note).unwrap();
+                assert!(viewer.commit_edits(edits, cx));
+                let step = viewer.agent_tab(cx).undo.unwrap();
+                assert!(step.contains("page 1"));
+                let id = "history.undo";
+                let Run::Done(reply) = viewer
+                    .agent_action(id, &serde_json::Map::new(), false, window, cx)
+                    .unwrap()
+                else {
+                    panic!("annotation history should complete synchronously")
+                };
+                assert_eq!(reply["step"], step);
+                assert!(viewer.agent_tab(cx).undo.is_none());
+            });
+        });
+        cx.run_until_parked();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn agent_rotation_previews_and_dispatches_the_same_named_pages(cx: &mut TestAppContext) {
+        let (linked, cx) = linked(cx, "agent-named-rotation");
+        let (view, log, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.log.clone(), linked.dir.clone())
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page = 4;
+                viewer.rail.selection.click(2, toggle());
+                let id = "page_ops.rotate_ccw_selected";
+                let input = json!({"range":"1,3"});
+                let input = input.as_object().unwrap();
+                let preview = viewer.agent_action(id, input, true, window, cx).unwrap();
+                let crate::viewport::agent::Run::Done(reply) = preview else {
+                    panic!("expected preview")
+                };
+                assert_eq!(reply["selectedPages"], json!([1, 3]));
+                assert_eq!(reply["clockwiseDegrees"], 270);
+                let legacy = viewer
+                    .agent_action(id, &serde_json::Map::new(), true, window, cx)
+                    .unwrap();
+                let crate::viewport::agent::Run::Done(reply) = legacy else {
+                    panic!("expected preview")
+                };
+                assert_eq!(reply["selectedPages"], json!([2]));
+                assert!(
+                    viewer
+                        .agent_action(
+                            id,
+                            json!({"pages":[1,1]}).as_object().unwrap(),
+                            false,
+                            window,
+                            cx
+                        )
+                        .is_err()
+                );
+                assert!(operated(&log, "tab-a").is_empty());
+                let _ = viewer.agent_action(id, input, false, window, cx).unwrap();
+                assert_eq!(viewer.page, 4);
+            });
+        });
+        assert_eq!(operated(&log, "tab-a"), [json!([1, 3])]);
+        assert_eq!(selected(&view, cx), [2]);
+        cx.run_until_parked();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn global_rotate_acts_on_the_current_page_and_delete_needs_a_selection(
         cx: &mut TestAppContext,
     ) {
@@ -5945,6 +6356,558 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn held_view_persistence_saves_displayed_on_interactive_hold_and_target_on_turn(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::{HoldKind, tests::deliver_tiles};
+        let (dir, path, viewer, cx) = open_remembering("held-view-persistence", cx);
+        let page = crate::layout::PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let readers = cx.update(|_, cx| cx.global::<session::Session>().readers.clone());
+        // Keep the inert reader alive across close/reopen without launching the real engine.
+        let _keep = readers.inert_pdf_pages(path.clone(), vec![page; 6]);
+        let mut generation = 1000;
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let settle = |cx: &mut gpui::VisualTestContext, generation: &mut u64| {
+            draw(cx);
+            cx.update(|_, cx| viewer.update(cx, |v, _| deliver_tiles(v, generation)));
+            draw(cx);
+        };
+
+        // 1. Interactive zoom hold (FitWidth -> Manual(3.0) on page 2, heavy page tiles pending).
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.continuous = true;
+                v.view_mode = ViewMode::Single;
+                v.rotation = 0;
+                v.zoom = Zoom::FitWidth;
+                v.jump(2);
+                let rect = v.geometry.as_ref().unwrap().page_rects[1];
+                v.scroll.top = rect.top + rect.height * 0.30;
+                cx.notify();
+            });
+        });
+        settle(cx, &mut generation);
+        let (displayed_anchor, displayed_scale) = cx.read(|cx| {
+            let v = viewer.read(cx);
+            assert!(v.last_complete_frame.is_some());
+            (v.live_anchor(), v.scale(v.viewport))
+        });
+
+        // Request a heavy zoom; do not deliver its tiles.
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.zoom_to(Zoom::Manual(3.0), (420.0, 260.0));
+                cx.notify();
+            });
+        });
+        draw(cx);
+        let (closed, cp, seed) = cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                assert!(v.zoom_hold_before().is_some());
+                assert_eq!(v.zoom, Zoom::Manual(3.0));
+                let closed = v.closed_tab_record(cx).expect("closed tab record");
+                let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
+                let seed = v.snapshot(cx).expect("tab transfer seed");
+                v.remember(cx);
+                (closed, cp, seed)
+            })
+        });
+        cx.run_until_parked();
+        let kept = cx
+            .update(|_, cx| kept_view(&path, cx))
+            .expect("remembered view");
+
+        // All four capture paths must store the displayed FitWidth view, not the unseen 3.0x zoom.
+        assert_eq!(closed.view.page, 2);
+        assert_eq!(
+            closed.view.zoom,
+            Zoom::FitWidth,
+            "closed tab must store full displayed Zoom mode"
+        );
+        assert!(
+            (closed.view.anchor.unwrap().page_y_fraction - displayed_anchor.page_y_fraction).abs()
+                < 1e-2,
+            "closed tab anchor {:?} != displayed {displayed_anchor:?}",
+            closed.view.anchor
+        );
+
+        assert_eq!(cp.current_page, Some(2));
+        assert_eq!(cp.zoom_mode.as_deref(), Some("fit-width"));
+        assert!((cp.zoom.unwrap() - displayed_scale).abs() < 1e-3);
+        assert_eq!(ViewState::from_checkpoint(&cp).zoom, Zoom::FitWidth);
+        assert!(
+            (cp.anchor.unwrap().page_y_fraction - displayed_anchor.page_y_fraction).abs() < 1e-2
+        );
+
+        assert_eq!(kept.current_page, 2);
+        assert_eq!(kept.zoom_mode, "fit-width");
+        assert!((kept.zoom - displayed_scale).abs() < 1e-3);
+        assert!(
+            (kept.anchor.unwrap().page_y_fraction - displayed_anchor.page_y_fraction).abs() < 1e-2
+        );
+
+        let transferred = seed.view.expect("transferred view");
+        assert_eq!(transferred.page, 2);
+        assert_eq!(transferred.zoom, Zoom::FitWidth);
+        assert!(
+            (transferred.anchor.unwrap().page_y_fraction - displayed_anchor.page_y_fraction).abs()
+                < 1e-2
+        );
+
+        // Reopen through the real closed-tab restore path and the remembered-view open path.
+        let reopen_bounds =
+            gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(1000.), px(760.)));
+        let reopened_closed = cx.update(|window, cx| {
+            cx.new(|cx| {
+                let mut v = Viewer::new(test_options(), "reopened-closed".into(), window, cx);
+                v.viewport = (1000.0, 760.0);
+                v.open_path_with_view(closed.path.clone(), closed.view.clone(), cx);
+                v
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            reopened_closed.update(cx, |v, cx| {
+                v.commit_open_for_test(cx);
+                let _ = v.prepare(reopen_bounds, 2.0, false, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = reopened_closed.read(cx);
+            assert_eq!(v.page, 2);
+            assert_eq!(v.zoom, Zoom::FitWidth);
+            assert!(
+                (v.live_anchor().page_y_fraction - displayed_anchor.page_y_fraction).abs() < 0.05,
+                "reopened closed tab landed at {:?}, expected {displayed_anchor:?}",
+                v.live_anchor()
+            );
+        });
+
+        let reopened_recent = cx.update(|window, cx| {
+            cx.new(|cx| {
+                let mut v = Viewer::new(test_options(), "reopened-recent".into(), window, cx);
+                v.viewport = (1000.0, 760.0);
+                v.open_path(path.clone(), cx);
+                v
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            reopened_recent.update(cx, |v, cx| {
+                v.commit_open_for_test(cx);
+                let _ = v.prepare(reopen_bounds, 2.0, false, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = reopened_recent.read(cx);
+            assert_eq!(v.page, 2);
+            assert_eq!(v.zoom, Zoom::FitWidth);
+            assert!(
+                (v.live_anchor().page_y_fraction - displayed_anchor.page_y_fraction).abs() < 0.05,
+                "reopened recent file landed at {:?}, expected {displayed_anchor:?}",
+                v.live_anchor()
+            );
+        });
+
+        // 2. Interactive same-page jump hold (HoldKind::Turn(true) at high zoom).
+        settle(cx, &mut generation);
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.zoom = Zoom::Manual(3.0);
+                v.jump(2);
+                let rect = v.geometry.as_ref().unwrap().page_rects[1];
+                v.scroll.top = rect.top + rect.height * 0.10;
+                cx.notify();
+            });
+        });
+        settle(cx, &mut generation);
+        let jump_displayed = cx.read(|cx| viewer.read(cx).live_anchor());
+        assert!(jump_displayed.page_y_fraction < 0.25);
+
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                let target = v.destination_anchor(2, 0.2, 0.85);
+                v.explicit_anchor(target, None, cx);
+                cx.notify();
+            });
+        });
+        draw(cx);
+        let (jump_closed, jump_cp, jump_seed) = cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                assert!(matches!(
+                    v.page_turn_hold.as_ref().map(|h| &h.kind),
+                    Some(HoldKind::Turn(true))
+                ));
+                // live_anchor() itself must stay on the live target for layout/rendering.
+                assert!(
+                    v.live_anchor().page_y_fraction > 0.65,
+                    "live_anchor must keep target scroll, got {:?}",
+                    v.live_anchor()
+                );
+                let closed = v.closed_tab_record(cx).expect("closed tab record");
+                let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
+                let seed = v.snapshot(cx).expect("tab transfer seed");
+                v.remember(cx);
+                (closed, cp, seed)
+            })
+        });
+        cx.run_until_parked();
+        let jump_kept = cx
+            .update(|_, cx| kept_view(&path, cx))
+            .expect("remembered view");
+        for (label, anchor) in [
+            ("closed", jump_closed.view.anchor.unwrap()),
+            ("checkpoint", jump_cp.anchor.unwrap()),
+            ("remember", jump_kept.anchor.unwrap()),
+            ("snapshot", jump_seed.view.unwrap().anchor.unwrap()),
+        ] {
+            assert_eq!(anchor.page, 2, "{label}");
+            assert!(
+                (anchor.page_y_fraction - jump_displayed.page_y_fraction).abs() < 0.05,
+                "{label} stored {anchor:?}, expected displayed {jump_displayed:?}"
+            );
+        }
+
+        // 3. Non-interactive holds (page turn, rotation, layout switch) must store the accepted target.
+        settle(cx, &mut generation);
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.jump(5);
+                cx.notify();
+            });
+        });
+        draw(cx);
+        let (turn_closed, turn_cp, turn_seed) = cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                assert!(matches!(
+                    v.page_turn_hold.as_ref().map(|h| &h.kind),
+                    Some(HoldKind::Turn(false))
+                ));
+                let closed = v.closed_tab_record(cx).unwrap();
+                let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
+                let seed = v.snapshot(cx).unwrap();
+                v.remember(cx);
+                (closed, cp, seed)
+            })
+        });
+        cx.run_until_parked();
+        let turn_kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
+        assert_eq!(turn_closed.view.page, 5);
+        assert_eq!(turn_cp.current_page, Some(5));
+        assert_eq!(turn_kept.current_page, 5);
+        assert_eq!(turn_seed.view.unwrap().page, 5);
+
+        settle(cx, &mut generation);
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.rotate(1);
+                cx.notify();
+            });
+        });
+        draw(cx);
+        let (rot_closed, rot_cp, rot_seed) = cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                assert!(matches!(
+                    v.page_turn_hold.as_ref().map(|h| &h.kind),
+                    Some(HoldKind::Turn(false))
+                ));
+                let closed = v.closed_tab_record(cx).unwrap();
+                let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
+                let seed = v.snapshot(cx).unwrap();
+                v.remember(cx);
+                (closed, cp, seed)
+            })
+        });
+        cx.run_until_parked();
+        let rot_kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
+        assert_eq!(rot_closed.view.rotation, 90);
+        assert_eq!(rot_cp.view_rotation, Some(90));
+        assert_eq!(rot_kept.view_rotation, 90);
+        assert_eq!(rot_seed.view.unwrap().rotation, 90);
+
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.zoom = Zoom::FitWidth;
+                cx.notify();
+            });
+        });
+        settle(cx, &mut generation);
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.set_view_mode(ViewMode::Facing);
+                cx.notify();
+            });
+        });
+        draw(cx);
+        let (layout_closed, layout_cp, layout_seed) = cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                assert!(matches!(
+                    v.page_turn_hold.as_ref().map(|h| &h.kind),
+                    Some(HoldKind::Turn(false))
+                ));
+                let closed = v.closed_tab_record(cx).unwrap();
+                let cp = v.checkpoint_tab("vm-1", "pane-1", cx);
+                let seed = v.snapshot(cx).unwrap();
+                v.remember(cx);
+                (closed, cp, seed)
+            })
+        });
+        cx.run_until_parked();
+        let layout_kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
+        assert_eq!(layout_closed.view.view_mode, ViewMode::Facing);
+        assert_eq!(layout_cp.view_mode.as_deref(), Some("facing"));
+        assert_eq!(layout_kept.view_mode, "facing");
+        assert_eq!(layout_seed.view.unwrap().view_mode, ViewMode::Facing);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn reopen_during_interactive_zoom_or_jump_hold_keeps_wanted_view(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::{HoldKind, tests::deliver_tiles};
+        let (dir, path, viewer, cx) = open_remembering("reopen-during-hold", cx);
+        let page = crate::layout::PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let readers = cx.update(|_, cx| cx.global::<session::Session>().readers.clone());
+        let _keep = readers.inert_pdf_pages(path.clone(), vec![page; 6]);
+        let shared = cx.read(|cx| viewer.read(cx).shared().cloned().unwrap());
+        let mut generation = 2000;
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let settle = |cx: &mut gpui::VisualTestContext, generation: &mut u64| {
+            draw(cx);
+            cx.update(|_, cx| viewer.update(cx, |v, _| deliver_tiles(v, generation)));
+            draw(cx);
+        };
+
+        // 1. Pending zoom (FitWidth -> Manual(3.0)) followed by a Save reopen (Ok(None)):
+        //    reopen must keep the wanted 3.0x zoom, page and scroll, while a split seed
+        //    taken during the hold still chooses the displayed view.
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.continuous = true;
+                v.view_mode = ViewMode::Single;
+                v.rotation = 0;
+                v.zoom = Zoom::FitWidth;
+                v.jump(2);
+                let rect = v.geometry.as_ref().unwrap().page_rects[1];
+                v.scroll.top = rect.top + rect.height * 0.25;
+                cx.notify();
+            });
+        });
+        settle(cx, &mut generation);
+        let zoom_displayed = cx.read(|cx| viewer.read(cx).live_anchor());
+
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.zoom_to(Zoom::Manual(3.0), (420.0, 260.0));
+                cx.notify();
+            });
+        });
+        draw(cx);
+        let (wanted_zoom_scroll, wanted_zoom_anchor, split_during_zoom) = cx.read(|cx| {
+            let v = viewer.read(cx);
+            assert!(v.zoom_hold_before().is_some());
+            assert_eq!(v.zoom, Zoom::Manual(3.0));
+            (
+                v.scroll,
+                v.live_anchor(),
+                v.linked_seed(cx).expect("split seed"),
+            )
+        });
+        assert_eq!(split_during_zoom.view.as_ref().unwrap().page, 2);
+        assert!(
+            (split_during_zoom
+                .view
+                .as_ref()
+                .unwrap()
+                .anchor
+                .unwrap()
+                .page_y_fraction
+                - zoom_displayed.page_y_fraction)
+                .abs()
+                < 1e-2,
+            "split seed must take the displayed anchor during a zoom hold"
+        );
+
+        let cur_gen = cx.read(|cx| viewer.read(cx).shown_generation());
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.reopen(path.clone(), None, cur_gen, Ok(None), cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        cx.read(|cx| {
+            let v = viewer.read(cx);
+            assert!(!v.reopening());
+            assert_eq!(v.page, 2);
+            assert_eq!(
+                v.zoom,
+                Zoom::Manual(3.0),
+                "reopen after Save must preserve the wanted 3.0x zoom"
+            );
+            assert!(
+                (v.scroll.top - wanted_zoom_scroll.top).abs() < 2.0
+                    && (v.scroll.left - wanted_zoom_scroll.left).abs() < 2.0,
+                "reopen scroll {:?} must match wanted {:?}",
+                v.scroll,
+                wanted_zoom_scroll
+            );
+            assert!(
+                (v.live_anchor().page_y_fraction - wanted_zoom_anchor.page_y_fraction).abs() < 0.02,
+                "reopen anchor {:?} must match wanted {:?}",
+                v.live_anchor(),
+                wanted_zoom_anchor
+            );
+        });
+
+        // 2. Pending same-page jump (HoldKind::Turn(true)) followed by a Save reopen and then
+        //    a page-move reopen through SharedDocument::commit_moved -> shared_changed -> reopen.
+        settle(cx, &mut generation);
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.zoom = Zoom::Manual(3.0);
+                v.jump(2);
+                let rect = v.geometry.as_ref().unwrap().page_rects[1];
+                v.scroll.top = rect.top + rect.height * 0.10;
+                cx.notify();
+            });
+        });
+        settle(cx, &mut generation);
+        let jump_displayed = cx.read(|cx| viewer.read(cx).live_anchor());
+        assert!(jump_displayed.page_y_fraction < 0.25);
+
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                let target = v.destination_anchor(2, 0.2, 0.85);
+                v.explicit_anchor(target, None, cx);
+                cx.notify();
+            });
+        });
+        draw(cx);
+        let (wanted_jump_scroll, wanted_jump_anchor, split_during_jump) = cx.read(|cx| {
+            let v = viewer.read(cx);
+            assert!(matches!(
+                v.page_turn_hold.as_ref().map(|h| &h.kind),
+                Some(HoldKind::Turn(true))
+            ));
+            assert!(v.live_anchor().page_y_fraction > 0.65);
+            (
+                v.scroll,
+                v.live_anchor(),
+                v.linked_seed(cx).expect("split seed"),
+            )
+        });
+        assert!(
+            (split_during_jump
+                .view
+                .as_ref()
+                .unwrap()
+                .anchor
+                .unwrap()
+                .page_y_fraction
+                - jump_displayed.page_y_fraction)
+                .abs()
+                < 0.05,
+            "split seed must take the displayed anchor during a same-page jump hold"
+        );
+
+        let cur_gen = cx.read(|cx| viewer.read(cx).shown_generation());
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.reopen(path.clone(), None, cur_gen, Ok(None), cx);
+            });
+        });
+        cx.run_until_parked();
+        draw(cx);
+        cx.read(|cx| {
+            let v = viewer.read(cx);
+            assert!(!v.reopening());
+            assert_eq!(v.page, 2);
+            assert_eq!(v.zoom, Zoom::Manual(3.0));
+            assert!(
+                (v.scroll.top - wanted_jump_scroll.top).abs() < 2.0
+                    && (v.scroll.left - wanted_jump_scroll.left).abs() < 2.0,
+                "save reopen during same-page jump must keep wanted scroll {:?}, got {:?}",
+                wanted_jump_scroll,
+                v.scroll
+            );
+            assert!(
+                (v.live_anchor().page_y_fraction - wanted_jump_anchor.page_y_fraction).abs() < 0.02,
+                "save reopen during same-page jump must keep wanted anchor {:?}, got {:?}",
+                wanted_jump_anchor,
+                v.live_anchor()
+            );
+        });
+
+        // Also test a real SharedDocument page-op reopen while a same-page jump hold is active:
+        // move page 1 to the end so old page 3 becomes page 2, keeping the wanted y~0.85 jump target.
+        settle(cx, &mut generation);
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.jump(3);
+                let rect = v.geometry.as_ref().unwrap().page_rects[2];
+                v.scroll.top = rect.top + rect.height * 0.10;
+                cx.notify();
+            });
+        });
+        settle(cx, &mut generation);
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                let target = v.destination_anchor(3, 0.2, 0.85);
+                v.explicit_anchor(target, None, cx);
+                cx.notify();
+            });
+        });
+        draw(cx);
+        let wanted_moved_anchor = cx.read(|cx| {
+            let v = viewer.read(cx);
+            assert!(matches!(
+                v.page_turn_hold.as_ref().map(|h| &h.kind),
+                Some(HoldKind::Turn(true))
+            ));
+            v.live_anchor()
+        });
+        cx.update(|_, cx| {
+            let moved = crate::history::pages::PageMap::move_pages(6, &[0], 6).unwrap();
+            shared.update(cx, |s, cx| s.commit_moved(moved, cx));
+        });
+        cx.run_until_parked();
+        draw(cx);
+        cx.read(|cx| {
+            let v = viewer.read(cx);
+            assert!(!v.reopening());
+            assert_eq!(v.shown_generation(), shared.read(cx).generation);
+            assert_eq!(v.page, 2, "old page 3 must follow the move to page 2");
+            assert_eq!(v.zoom, Zoom::Manual(3.0));
+            assert!(
+                (v.live_anchor().page_y_fraction - wanted_moved_anchor.page_y_fraction).abs()
+                    < 0.05,
+                "page-op reopen during same-page jump must land at wanted anchor {:?}, got {:?}",
+                wanted_moved_anchor,
+                v.live_anchor()
+            );
+        });
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
     fn sidebar_resize_drag_persists_only_on_release_and_clamps_w34_bounds(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("sidebar-resize", cx);
         cx.simulate_resize(gpui::size(px(1600.0), px(700.0)));
@@ -6498,284 +7461,249 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn draft_receipt_skips_annotation_projection_across_two_panes_while_keeping_warnings_and_checkpoints(
-        cx: &mut TestAppContext,
-    ) {
-        use std::cell::Cell;
-        use std::rc::Rc;
-
-        let dir = crate::store::testing::scratch("draft-receipt-two-panes");
-        let path = dir.join("sample.pdf");
-        fs::write(&path, b"%PDF-1.4\n").unwrap();
-        let grant = Grant::acquire(path.clone()).unwrap();
-        let mut edits = PilotEdit::new(path.clone(), None);
-        edits.import(vec![], "rev-1").unwrap();
-        edits
-            .create(
-                crate::history::annotations::Kind::Note,
-                0,
-                json!({"contents": "Existing note", "rect": [30., 50., 60., 80.]}),
-            )
-            .unwrap();
-
-        install(cx, None, None);
-        let shared = cx.update(|cx| {
-            cx.new(|cx| SharedDocument::new(path.clone(), "rev-1".into(), Some(edits), cx))
-        });
-
-        struct TwoPanes {
-            left: Entity<Viewer>,
-            right: Option<Entity<Viewer>>,
-            _subs: Vec<Subscription>,
-        }
-        impl Render for TwoPanes {
-            fn render(
-                &mut self,
-                _window: &mut Window,
-                _cx: &mut Context<Self>,
-            ) -> impl IntoElement {
-                let mut root = div().size_full().child(self.left.clone());
-                if let Some(right) = &self.right {
-                    root = root.child(right.clone());
-                }
-                root
-            }
-        }
-
-        let left_notifies = Rc::new(Cell::new(0usize));
-        let right_notifies = Rc::new(Cell::new(0usize));
-        let receipts = Rc::new(std::cell::RefCell::new(
-            Vec::<document::DraftReceiptChanged>::new(),
-        ));
-        let ln = left_notifies.clone();
-        let rn = right_notifies.clone();
-        let rc = receipts.clone();
-
-        let (host, vcx) = cx.add_window_view(|window, cx| {
-            let left = cx.new(|cx| test_tab("pane-left", shared.clone(), &grant, window, cx));
-            let right = cx.new(|cx| test_tab("pane-right", shared.clone(), &grant, window, cx));
-            let sub_l = cx.observe(&left, move |_, _, _| ln.set(ln.get() + 1));
-            let sub_r = cx.observe(&right, move |_, _, _| rn.set(rn.get() + 1));
-            let sub_d = cx.subscribe(
-                &shared,
-                move |_, _, event: &document::DraftReceiptChanged, _| {
-                    rc.borrow_mut().push(*event);
-                },
-            );
-            TwoPanes {
-                left,
-                right: Some(right),
-                _subs: vec![sub_l, sub_r, sub_d],
-            }
-        });
-        let (left, right) = vcx.read(|cx| {
+    fn draft_receipts_leave_both_panes_current_without_reprojecting(cx: &mut TestAppContext) {
+        let (host, cx) = linked(cx, "draft-receipts");
+        let (shared, panes, dir) = cx.read(|cx| {
             let host = host.read(cx);
-            (host.left.clone(), host.right.clone().unwrap())
+            (
+                host.shared.clone(),
+                [host.a.clone(), host.b.clone()],
+                host.dir.clone(),
+            )
         });
-
-        // Arm lost_work on left pane so we verify first directory receipt clears it.
-        vcx.update(|_, cx| {
-            left.update(cx, |viewer, _| {
-                viewer.tab.lost_work = Some(LostWork {
-                    directory: "old-lost".into(),
+        let paints = panes.each_ref().map(|view| {
+            let count = std::rc::Rc::new(std::cell::Cell::new(0));
+            let seen = count.clone();
+            let sub = cx.update(|_, cx| cx.observe(view, move |_, _| seen.set(seen.get() + 1)));
+            (count, sub)
+        });
+        let counts = |cx: &gpui::App| panes.each_ref().map(|v| v.read(cx).shared_changed_count());
+        let receipt = |cx: &mut gpui::VisualTestContext, proven, result, projection, refresh| {
+            let before = cx.read(counts);
+            for (count, _) in &paints {
+                count.set(0);
+            }
+            cx.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.deliver_draft_receipt_for_test(proven, result, projection, cx);
+                })
+            });
+            assert_eq!(cx.read(counts), before);
+            for (count, _) in &paints {
+                assert_eq!(count.get() != 0, refresh);
+            }
+        };
+        cx.update(|_, cx| {
+            panes[0].update(cx, |view, _| {
+                view.tab.lost_work = Some(LostWork {
+                    directory: "old".into(),
                     source_ref: None,
                 });
-            });
+            })
         });
+        let stored = || Ok(Some("current".to_owned()));
+        receipt(cx, false, stored(), None, true);
+        assert!(cx.read(|cx| panes[0].read(cx).tab.lost_work.is_none()));
 
-        // 1. First draft receipt creating a new recovery directory notifies both panes
-        //    (so WorkspaceWindow schedules checkpoints) and clears lost_work, with 0 shared_changed.
-        let sc_before = (
-            vcx.read(|cx| left.read(cx).shared_changed_count()),
-            vcx.read(|cx| right.read(cx).shared_changed_count()),
-        );
-        left_notifies.set(0);
-        right_notifies.set(0);
-        vcx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                doc.deliver_draft_receipt_for_test(Ok(Some("dir-1".into())), None, cx);
-            });
-        });
-        assert_eq!(
-            (
-                vcx.read(|cx| left.read(cx).shared_changed_count()),
-                vcx.read(|cx| right.read(cx).shared_changed_count()),
-            ),
-            sc_before,
-            "first draft receipt must not trigger shared_changed / annotation projection"
-        );
-        assert!(
-            left_notifies.get() >= 1 && right_notifies.get() >= 1,
-            "new recovery directory must notify panes so the window checkpoints it"
-        );
-        assert!(
-            vcx.read(|cx| left.read(cx).tab.lost_work.is_none()),
-            "new recovery directory must clear lost_work"
-        );
-
-        // 2. Steady-state keystrokes in a note (directory unchanged) trigger 0 shared_changed,
-        //    0 pane notifications, and preserve rested state on both panes.
-        let mut note = NoteDraft::new(0, PAGE, [30., 50., 160., 90.], 12.).unwrap();
-        note.text = "Hello".into();
-        vcx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                doc.set_note("pane-left", Some(note.clone()), cx)
-            });
-        });
-        let sc_steady = (
-            vcx.read(|cx| left.read(cx).shared_changed_count()),
-            vcx.read(|cx| right.read(cx).shared_changed_count()),
-        );
-        vcx.update(|_, cx| {
-            left.update(cx, |v, _| v.rested = true);
-            right.update(cx, |v, _| v.rested = true);
-        });
-        left_notifies.set(0);
-        right_notifies.set(0);
-        for ch in [' ', 'w', 'o', 'r', 'l', 'd'] {
-            note.text.push(ch);
-            vcx.update(|_, cx| {
+        for undo in [false, true] {
+            cx.update(|_, cx| {
                 shared.update(cx, |doc, cx| {
-                    doc.set_note("pane-left", Some(note.clone()), cx);
-                    doc.deliver_draft_receipt_for_test(Ok(Some("dir-1".into())), None, cx);
-                });
+                    let mut edits = doc.edits.clone().unwrap();
+                    if undo {
+                        assert!(edits.undo());
+                    } else {
+                        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                        note.text = "Review".into();
+                        edits.accept_sticky(note).unwrap();
+                    }
+                    assert!(doc.set_edits("tab-a", edits, cx));
+                })
             });
+            receipt(cx, false, stored(), None, false);
+            for pane in &panes {
+                let edits = cx.read(|cx| pane.read(cx).edit_snapshot().unwrap().1);
+                assert_eq!(edits.live().count(), usize::from(!undo));
+            }
         }
-        assert_eq!(
-            (
-                vcx.read(|cx| left.read(cx).shared_changed_count()),
-                vcx.read(|cx| right.read(cx).shared_changed_count()),
-            ),
-            sc_steady,
-            "steady-state draft receipts must not run shared_changed"
-        );
-        assert_eq!(left_notifies.get(), 0, "no redundant repaint on left pane");
-        assert_eq!(
-            right_notifies.get(),
-            0,
-            "no redundant repaint on right pane"
-        );
-        assert!(vcx.read(|cx| left.read(cx).rested && right.read(cx).rested));
-        assert!(
-            receipts
-                .borrow()
-                .last()
-                .is_some_and(|event| event.stored_changed && !event.proven_changed),
-            "light notification must report stored/not-stored changes of the current drafts"
-        );
+        receipt(cx, true, stored(), None, true);
+        assert!(cx.read(|cx| shared.read(cx).unsaved_work_proven()));
+        receipt(cx, false, Err(Error::new("io", "disk full")), None, true);
+        for pane in &panes {
+            assert!(cx.update(|_, cx| pane.update(cx, |v, cx| v.notice(cx).is_some())));
+        }
+        receipt(cx, false, stored(), None, true);
+        for pane in &panes {
+            assert!(cx.update(|_, cx| pane.update(cx, |v, cx| v.notice(cx).is_none())));
+        }
 
-        // 2b. Proving drafts flips `proven_changed` and notifies durability-dependent UI without
-        //     running `shared_changed`.
-        vcx.update(|_, cx| {
+        let before = cx.read(counts);
+        cx.update(|_, cx| {
             shared.update(cx, |doc, cx| {
-                doc.deliver_draft_receipt_with_proven_for_test(
-                    true,
-                    Ok(Some("dir-1".into())),
-                    None,
-                    cx,
+                let mut projection = doc.edits.as_ref().unwrap().projection();
+                projection.destination = dir.join("moved.pdf");
+                doc.deliver_draft_receipt_for_test(false, stored(), Some(projection), cx);
+            })
+        });
+        assert_eq!(cx.read(counts), before.map(|n| n + 1));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn seal_during_handover_ends_drag_refuses_stroke_and_typing_with_notice_and_reopens(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::editor::Tool;
+        use crate::application::update::{StateSummary, test_support};
+
+        let (dir, view, cx) = editable_tab("seal-handover-ui", cx);
+        cx.update(|_, cx| {
+            test_support::install_mock(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+        });
+        let bounds = page_bounds(&view, cx).unwrap();
+        let at = bounds.origin + gpui::point(px(40.), px(50.));
+
+        // 1. An ink drag in progress holds restart admission (`is_changing` -> `Busy`).
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.arm(Tool::Draw, cx);
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(25.), px(30.)));
+                assert!(viewer.editor.stroke.is_some());
+                assert!(viewer.is_changing());
+                assert_eq!(
+                    viewer.restart_state(cx),
+                    crate::viewport::RestartState::Busy
                 );
+                viewer.cancel_annotation();
             });
+            test_support::set_state(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
         });
-        assert_eq!(
-            (
-                vcx.read(|cx| left.read(cx).shared_changed_count()),
-                vcx.read(|cx| right.read(cx).shared_changed_count()),
-            ),
-            sc_steady
-        );
-        assert!(
-            receipts
-                .borrow()
-                .last()
-                .is_some_and(|event| event.proven_changed),
-            "proving drafts must report proven_changed on DraftReceiptChanged"
-        );
-        assert!(left_notifies.get() >= 1 && right_notifies.get() >= 1);
-        left_notifies.set(0);
-        right_notifies.set(0);
 
-        // 3. Refused draft receipt shows the recovery-protection warning on both panes
-        //    and a subsequent success clears it, still with 0 shared_changed.
-        vcx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                doc.deliver_draft_receipt_for_test(Err(Error::new("io", "disk full")), None, cx);
+        // 2. A refused stroke during Rechecking does NOT stay visible and shows the restarting notice.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(30.), px(45.)));
+                viewer.stroke_end(cx);
             });
         });
-        assert_eq!(
-            (
-                vcx.read(|cx| left.read(cx).shared_changed_count()),
-                vcx.read(|cx| right.read(cx).shared_changed_count()),
-            ),
-            sc_steady
-        );
-        assert!(left_notifies.get() >= 1 && right_notifies.get() >= 1);
-        assert!(vcx.update(|_, cx| left.update(cx, |v, cx| v.notice(cx).is_some())));
-        assert!(vcx.update(|_, cx| right.update(cx, |v, cx| v.notice(cx).is_some())));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.editor.stroke.is_none());
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .live()
+                    .count(),
+                0,
+                "refused stroke must not stay visible in the view"
+            );
+            assert_eq!(
+                viewer
+                    .shared()
+                    .unwrap()
+                    .read(cx)
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .live()
+                    .count(),
+                0,
+                "refused stroke must not be admitted to SharedDocument"
+            );
+        });
 
-        left_notifies.set(0);
-        right_notifies.set(0);
-        vcx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                doc.deliver_draft_receipt_for_test(Ok(Some("dir-1".into())), None, cx);
+        // 3. Reopening on cancel/failure allows opening a note;
+        // sealing again locks typing so refused letters do not appear; reopening unlocks typing & ink.
+        cx.update(|window, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            view.update(cx, |viewer, cx| {
+                viewer.dismiss_update_restart_prompt(window, cx);
+                assert!(viewer.editor.feedback_state().is_none());
+                viewer.arm(Tool::Note, cx);
+                assert!(viewer.note_pointer(at, false, window, cx));
             });
         });
-        assert_eq!(
-            (
-                vcx.read(|cx| left.read(cx).shared_changed_count()),
-                vcx.read(|cx| right.read(cx).shared_changed_count()),
-            ),
-            sc_steady
-        );
-        assert!(left_notifies.get() >= 1 && right_notifies.get() >= 1);
-        assert!(vcx.update(|_, cx| left.update(cx, |v, cx| v.notice(cx).is_none())));
-        assert!(vcx.update(|_, cx| right.update(cx, |v, cx| v.notice(cx).is_none())));
+        cx.run_until_parked();
+        cx.simulate_input("before");
+        cx.update(|_, cx| {
+            test_support::set_state(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" blocked");
+        cx.read(|cx| {
+            let text = view.read(cx).editor.note_draft(cx).unwrap().text;
+            assert_eq!(text, "before", "typed text while sealed must not appear");
+        });
 
-        // 4. Closing one pane while the other stays open delivers cleanly to the survivor.
-        vcx.update(|_, cx| {
-            right.update(cx, |v, cx| v.detach(false, cx));
-            host.update(cx, |h, _| {
-                h.right = None;
-                h._subs.pop();
+        // Reopen again: typing and drawing work normally.
+        cx.update(|window, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            view.update(cx, |viewer, cx| {
+                viewer.dismiss_update_restart_prompt(window, cx);
             });
         });
-        drop(right);
-        left_notifies.set(0);
-        vcx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                doc.deliver_draft_receipt_for_test(Ok(Some("dir-2".into())), None, cx);
+        cx.run_until_parked();
+        cx.simulate_input(" after");
+        cx.read(|cx| {
+            let text = view.read(cx).editor.note_draft(cx).unwrap().text;
+            assert_eq!(text, "before after", "typing must work again after reopen");
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.cancel_note(window, cx);
+                viewer.arm(Tool::Draw, cx);
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(30.), px(45.)));
+                viewer.stroke_end(cx);
             });
         });
-        assert_eq!(
-            vcx.read(|cx| left.read(cx).shared_changed_count()),
-            sc_steady.0
-        );
-        assert!(left_notifies.get() >= 1);
-
-        // 5. A receipt whose projection changes document metadata still runs shared_changed.
-        let changed_meta = crate::pilot_edit::DocumentProjection {
-            destination: dir.join("moved.pdf"),
-            published_destination: true,
-            directory: Some("dir-2".into()),
-            requires_save_as: false,
-            pages_missing: false,
-            working: None,
-            version: Some("v2".into()),
-        };
-        vcx.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                doc.deliver_draft_receipt_for_test(
-                    Ok(Some("dir-2".into())),
-                    Some(changed_meta),
-                    cx,
-                );
-            });
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .live()
+                    .count(),
+                1,
+                "drawing must succeed and stay visible after reopen"
+            );
         });
-        assert_eq!(
-            vcx.read(|cx| left.read(cx).shared_changed_count()),
-            sc_steady.0 + 1,
-            "metadata/working-copy changes must still trigger shared_changed"
-        );
-
         let _ = fs::remove_dir_all(dir);
     }
 }

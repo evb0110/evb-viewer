@@ -138,6 +138,8 @@ impl MatchedSizeDriver {
     }
 }
 
+type PaperFormat = ((i32, i32), (f64, f64));
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MatchedSizeReview {
     pub settled: bool,
@@ -149,6 +151,7 @@ pub struct MatchedSizeReview {
     pub reference_height_points: Option<f64>,
     pub width_driver: Option<MatchedSizeDriver>,
     pub height_driver: Option<MatchedSizeDriver>,
+    pub original_papers: [Option<PaperFormat>; 2],
     pub cropped_margin_scale: Option<f64>,
 }
 
@@ -196,6 +199,17 @@ impl MatchedSizeReview {
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite() && *v > 0.0)
         };
+        let original_papers: [Option<PaperFormat>; 2] = match obj.get("originalPapers") {
+            Some(value) => serde_json::from_value(value.clone()).ok()?,
+            None => Default::default(),
+        };
+        if !original_papers
+            .iter()
+            .flatten()
+            .all(|&(_, (w, h))| w.is_finite() && h.is_finite() && w > 0. && h > 0.)
+        {
+            return None;
+        }
         Some(Self {
             settled,
             entries,
@@ -210,6 +224,7 @@ impl MatchedSizeReview {
             height_driver: obj
                 .get("heightDriver")
                 .and_then(MatchedSizeDriver::from_value),
+            original_papers,
             cropped_margin_scale: positive("croppedMarginScale"),
         })
     }
@@ -234,6 +249,8 @@ pub struct PageRecord {
     pub decision_basis: Option<String>,
     pub text_axis_sideways: bool,
     pub suggested_keep_half: Option<SuggestedKeepHalf>,
+    /// True when detection selected MediaBox over CropBox (`alternateView`).
+    pub alternate_view: bool,
 }
 
 impl PageRecord {
@@ -291,6 +308,7 @@ impl PageRecord {
             decision_basis: value["layoutDecisionBasis"].as_str().map(str::to_owned),
             text_axis_sideways: value["textAxis"]["sideways"].as_bool().unwrap_or(false),
             suggested_keep_half,
+            alternate_view: value["alternateView"] == true,
         })
     }
 
@@ -313,7 +331,7 @@ pub struct Basis {
 
 impl Basis {
     /// Whether both name the same bytes of the document, in its file or in the private copy of it.
-    fn same_bytes(&self, other: &Self) -> bool {
+    pub fn same_bytes(&self, other: &Self) -> bool {
         let opened = |basis: &Self| basis.file_revision.clone().or(basis.copy_of.clone());
         self == other
             || (self.generation == other.generation
@@ -409,6 +427,7 @@ impl Basis {
 fn matched_size_override_signature(page: &PageOverride) -> Value {
     json!({
         "excluded": page.excluded,
+        "placementOverrides": page.placement_overrides,
         "manualContentBoxes": page.manual_content_boxes,
         "marginsMm": page.margins_mm,
         "outputModeOverride": page.output_mode_override,
@@ -429,6 +448,7 @@ pub fn matched_size_signature(options: &Options) -> String {
     json!({
         "detection": options.detection_signature(),
         "marginsMm": options.margins_mm,
+        "pageAlignment": options.page_alignment,
         "matchPageSize": options.match_page_size,
         "outputMode": options.output_mode,
         "skipBlankPages": options.skip_blank_pages,
@@ -481,12 +501,16 @@ impl Records {
             target_width_points: Some(width),
             target_height_points: Some(height),
             cropped_margin_scale,
+            original_papers,
             ..
         }) = self.matched_size_for(&matched_size_signature(options))
         {
             let mut size = json!({"widthPoints": width, "heightPoints": height});
             if let Some(scale) = cropped_margin_scale {
                 size["croppedMarginScale"] = json!(scale);
+            }
+            if original_papers.iter().any(Option::is_some) {
+                size["originalPapers"] = json!(original_papers);
             }
             review["matchedPageSize"] = size;
         }
@@ -924,7 +948,7 @@ pub fn preview_raw(
             format!("scan preview: {what}"),
         ))
     };
-    let (raw, report) = supervisor.run(
+    let (raw, report) = supervisor.run_short(
         Spec {
             owner,
             job: preview_job(request.options, records, request.page, "raw"),
@@ -932,7 +956,6 @@ pub fn preview_raw(
             resumable: false,
         },
         stop,
-        &mut |_, _| {},
     )?;
     let raw = raw.ok_or_else(|| protocol("no original"))?;
     let length = report["preview"]["rawLength"]
@@ -964,7 +987,7 @@ pub fn preview_cleaned(
             format!("scan preview: {what}"),
         ))
     };
-    let (cleaned, report) = supervisor.run(
+    let (cleaned, report) = supervisor.run_short(
         Spec {
             owner,
             job: preview_job_with_detail(
@@ -978,7 +1001,6 @@ pub fn preview_cleaned(
             resumable: false,
         },
         stop,
-        &mut |_, _| {},
     )?;
     let cleaned = cleaned.ok_or_else(|| protocol("no cleaned page"))?;
     let preview = &report["preview"];
@@ -1067,6 +1089,10 @@ pub struct Summary {
     #[serde(default)]
     pub source_text_omission: Option<Omission>,
     #[serde(default)]
+    pub annotations_outside_crop: Option<Omission>,
+    #[serde(default)]
+    pub flattening_skipped: Option<Omission>,
+    #[serde(default)]
     pub accessibility_tags_removed: Option<bool>,
     #[serde(default)]
     pub source_layers_reconstructed: Option<bool>,
@@ -1075,12 +1101,13 @@ pub struct Summary {
 }
 
 impl Summary {
-    /// Whether the cleaned output lost source content (source text, accessibility tags, or compact
-    /// layers) and therefore warrants a warning-level completion notice (PR-S15).
+    /// Whether the cleaned output lost source content (source text, annotations, accessibility tags,
+    /// or compact layers) and therefore warrants a warning-level completion notice (PR-S15).
     pub fn lost_source_content(&self) -> bool {
-        self.source_text_omission
-            .as_ref()
-            .is_some_and(|o| o.count > 0)
+        [&self.source_text_omission, &self.annotations_outside_crop]
+            .into_iter()
+            .flatten()
+            .any(|o| o.count > 0)
             || self.accessibility_tags_removed == Some(true)
             || self.source_layers_reconstructed == Some(true)
     }
@@ -1190,6 +1217,25 @@ pub fn convert(
 mod tests {
     use super::*;
     use crate::store::drill::testing;
+
+    #[test]
+    fn automatic_paper_rejects_invalid_supplied_formats() {
+        use serde_json::json;
+        let accepts = |size: &Value| MatchedSizeReview::from_value(size).is_some();
+        let mut size = json!({"widthPoints":600,"heightPoints":840});
+        assert!(accepts(&size));
+        size["originalPapers"] = json!([[[642, 677], [595.2, 841.92]], null]);
+        assert!(accepts(&size));
+        for bad in [
+            json!([[595.2, 841.92], null]),
+            json!(null),
+            json!([[[642, 677], [0, 842]], null]),
+            json!([null, [[642, 677], [595, -1]]]),
+        ] {
+            size["originalPapers"] = bad;
+            assert!(!accepts(&size), "{size}");
+        }
+    }
 
     fn book(root: &Path) -> Basis {
         let input = root.join("scan.pdf");
@@ -1428,6 +1474,11 @@ mod tests {
                 cutter_ratio: 0.52
             })
         );
+
+        let mut alt = value.clone();
+        alt["alternateView"] = json!(true);
+        assert!(!record.alternate_view);
+        assert!(PageRecord::read(&alt, 3).unwrap().alternate_view);
 
         let review_json = json!({
             "settled": true,

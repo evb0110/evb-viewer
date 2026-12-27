@@ -741,15 +741,29 @@ impl Viewer {
     }
 
     /// The edits after a change in this view: the shared document takes them, and every view shows them.
-    pub(super) fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) {
-        // What the view shows changes: the next settled frame is a new rest.
+    pub(super) fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) -> bool {
+        if let Some(shared) = self.shared().cloned() {
+            if !shared.update(cx, |shared, cx| {
+                shared.set_edits(&self.tab.id, edits.clone(), cx)
+            }) {
+                cx.notify();
+                return false;
+            }
+        } else if crate::application::update::sealed(cx) {
+            cx.notify();
+            return false;
+        }
+        // What the view shows changes: end any held zoom picture unless a live drag anchors it.
+        if self.page_turn_hold.as_ref().is_some_and(|h| h.pressed) {
+            self.last_complete_frame = None;
+        } else {
+            self.clear_page_turn_hold();
+        }
         self.rested = false;
         if let Some(document) = &mut self.document {
-            document.set_edits(edits.clone());
+            document.set_edits(edits);
         }
-        if let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |shared, cx| shared.set_edits(&self.tab.id, edits, cx));
-        }
+        true
     }
 
     pub(super) fn apply_armed_markup(&mut self, cx: &mut Context<Self>) {
@@ -802,7 +816,9 @@ impl Viewer {
         cx.notify();
         match result {
             Ok(id) => {
-                self.commit_edits(edits, cx);
+                if !self.commit_edits(edits, cx) {
+                    return None;
+                }
                 self.document.as_mut().unwrap().text.clear();
                 self.editor.feedback_key("");
                 self.record(json!({"event":"highlight","subtype":subtype}));
@@ -854,8 +870,17 @@ impl Viewer {
         let places = edits.next_places(direction);
         match edits.begin_step(direction, note_open || picture_open) {
             Ok(Step::Done(true)) => {
-                self.drop_missing(&edits);
-                self.commit_edits(edits, cx);
+                if !self.commit_edits(edits, cx) {
+                    return;
+                }
+                if let Some(edits) = self
+                    .document
+                    .as_ref()
+                    .and_then(|d| d.edits.as_ref())
+                    .cloned()
+                {
+                    self.drop_missing(&edits);
+                }
                 self.stepped(redo, cx);
                 if !by_agent {
                     self.tab.changed_places = Some((self.shown_generation(), places));
@@ -1223,7 +1248,9 @@ impl Viewer {
         let paths = stroke.finish();
         match edits.ink(page_index, &paths, color, width, opacity) {
             Ok(id) => {
-                self.commit_edits(edits, cx);
+                if !self.commit_edits(edits, cx) {
+                    return true;
+                }
                 if self.keep_tool_active(Tool::Draw, cx) {
                     self.editor.select(None);
                 } else {
@@ -1823,13 +1850,25 @@ impl Viewer {
                            result: Result<(PilotEdit, Option<u64>), Error>,
                            window: &mut Window,
                            cx: &mut Context<Self>| {
-            if !keep_open {
-                field.update(cx, |field, cx| field.finish_commit(result.is_ok(), cx));
-            }
             match result {
                 Ok((edits, next_key)) => {
+                    let committed_entity =
+                        keep_open.then(|| edits.get(&note_id).cloned()).flatten();
+                    if !viewer.commit_edits(edits, cx) {
+                        if !keep_open {
+                            field.update(cx, |field, cx| field.finish_commit(false, cx));
+                            if !sharing && !crate::application::update::sealed(cx) {
+                                window.focus(&field.focus_handle(cx), cx);
+                            }
+                        }
+                        viewer.settle_close(false, cx);
+                        cx.notify();
+                        return;
+                    }
+                    if !keep_open {
+                        field.update(cx, |field, cx| field.finish_commit(true, cx));
+                    }
                     if keep_open {
-                        let committed_entity = edits.get(&note_id).cloned();
                         if let Some(draft) = &mut viewer.editor.draft
                             && draft.field.entity_id() == field_id
                         {
@@ -1839,7 +1878,6 @@ impl Viewer {
                                 draft.note.sync_committed(entity, &committed_style);
                             }
                         }
-                        viewer.commit_edits(edits, cx);
                         viewer.hide_edited_label();
                         viewer.sync_note(cx);
                         viewer.editor.feedback_key("");
@@ -1847,7 +1885,6 @@ impl Viewer {
                             run(viewer, window, cx);
                         }
                     } else {
-                        viewer.commit_edits(edits, cx);
                         viewer.editor.draft = None;
                         let keep_selected = !sticky_note || markup_comment;
                         if !keep_selected && viewer.editor.selected() == Some(note_id.as_str()) {
@@ -1868,6 +1905,9 @@ impl Viewer {
                     }
                 }
                 Err(error) => {
+                    if !keep_open {
+                        field.update(cx, |field, cx| field.finish_commit(false, cx));
+                    }
                     viewer
                         .editor
                         .feedback_error("errors.annotation.draftKept", &error);
@@ -2045,7 +2085,7 @@ impl Viewer {
         let mut failed = None;
         // A copy that was chosen and could not begin still needs a decision, also when the document is busy.
         let is_kept = match error.code.as_str() {
-            "unprotected" | "unchanged" => false,
+            "unprotected" | "unchanged" | "restarting" => false,
             "busy" => matches!(intent, SaveKind::SaveAs | SaveKind::NewCopy),
             _ => true,
         };
@@ -2075,6 +2115,7 @@ impl Viewer {
 
     fn save_notice(error: &Error, unsaved: bool) -> NoticeText {
         let key = match error.code.as_str() {
+            "restarting" => "updates.restartingStatus",
             "online-only" => "errors.file.onlineOnly",
             "file-read-only" => "errors.save.fileReadOnly",
             "permission-denied" => "errors.save.permissionDenied",
@@ -2267,6 +2308,15 @@ impl Viewer {
         receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
+        if crate::application::update::sealed(cx) {
+            if let Some(receipt) = receipt {
+                receipt.finish(Err(
+                    "EVB Viewer is restarting to install an update. Nothing was saved.".into(),
+                ));
+            }
+            self.settle_close(false, cx);
+            return;
+        }
         if self.editor.busy() {
             self.settle_close(false, cx);
             return;
@@ -2386,6 +2436,14 @@ impl Viewer {
 
     /// Save As into a folder that the reader picks, under a name that no other Save can still change.
     pub(super) fn save_new_copy(&mut self, receipt: Option<SaveReceipt>, cx: &mut Context<Self>) {
+        if crate::application::update::sealed(cx) {
+            if let Some(receipt) = receipt {
+                receipt.finish(Err(
+                    "EVB Viewer is restarting to install an update. Nothing was saved.".into(),
+                ));
+            }
+            return self.settle_close(false, cx);
+        }
         if self.editor.busy() || self.shared().is_none() {
             return self.settle_close(false, cx);
         }

@@ -6,12 +6,16 @@ use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub struct Warnings {
+    flattening_skipped: BTreeSet<usize>,
     fitted: BTreeSet<usize>,
     scaled: BTreeSet<usize>,
 }
 
 impl Warnings {
     pub fn record(&mut self, summary: &mut Summary, n: usize, leaf: &Value) -> Result<()> {
+        if leaf["flatteningSkipped"] == true {
+            self.flattening_skipped.insert(n);
+        }
         if leaf["scaledRaster"] == true {
             self.scaled.insert(n);
         }
@@ -92,6 +96,12 @@ impl Warnings {
         Ok(())
     }
     pub fn finish(self, summary: &mut Summary) {
+        if !self.flattening_skipped.is_empty() {
+            summary.flattening_skipped = Some(json!({
+                "count": self.flattening_skipped.len(),
+                "pages": self.flattening_skipped.iter().take(20).collect::<Vec<_>>(),
+            }));
+        }
         if !self.scaled.is_empty() {
             let count = self.scaled.len();
             let pages = describe(&self.scaled);

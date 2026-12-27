@@ -187,6 +187,7 @@ pub fn view_of(handle: WorkspaceHandle, cx: &App) -> Result<(WorkspaceView, Read
             file_name: state.file_name,
             path: state.path,
             kind,
+            undo: state.undo,
             dirty: state.dirty,
             saving: state.saving,
             opening: state.opening,
@@ -241,6 +242,18 @@ pub(crate) fn ended(
     Ok(envelope(id, tab, value, after.as_ref()))
 }
 
+const RESTARTING: &str = "EVB Viewer is restarting to install an update. Nothing was changed.";
+
+fn command_mutates(command: &Command) -> bool {
+    match command {
+        Command::Save { .. } => true,
+        Command::ActivateTab { .. } | Command::GoToPage { .. } => false,
+        Command::Action {
+            id, dry_run, edits, ..
+        } => !dry_run && (*edits || !PASSIVE.contains(&id.as_str())),
+    }
+}
+
 /// Runs `command`, or answers `None` while a Save of the document lands: a change waits for it as the
 /// user's next change does. The user agreed to the removals in `confirmed`.
 fn run(
@@ -251,6 +264,9 @@ fn run(
     confirmed: &[(u64, u32)],
     cx: &mut App,
 ) -> Result<Option<(Outcome, Option<Follow>)>, Failure> {
+    if crate::application::update::sealed(cx) && command_mutates(&command) {
+        return Err(RESTARTING.into());
+    }
     let handle = target(window, cx)?;
     let (view, _) = view_of(handle, cx)?;
     let id = command
@@ -403,7 +419,7 @@ fn run(
         Command::GoToPage { page, .. } => {
             let moved = viewer.update(cx, |v, cx| v.agent_go_to_page(page, cx));
             if !moved {
-                return Err(format!("Page {page} is not in tab {id}.").into());
+                return Err(format!("Cannot show page {page} in tab {id}. Check the page number and close Scan Cleanup.").into());
             }
             Ok((
                 Outcome {

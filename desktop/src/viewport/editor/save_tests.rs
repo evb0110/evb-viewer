@@ -4988,3 +4988,183 @@ fn a_chosen_copy_refused_by_a_busy_document_is_told_and_stays_unresolved(
     assert!(!dir.join("copy.pdf").exists());
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// A note commit whose shared admission is refused while sealed must keep the draft open with its
+/// text, selection, and local field undo intact, and settle any waiting close as refused; undo and
+/// bookmark callers must not mutate UI state when `commit_edits` refuses.
+#[gpui::test]
+fn refused_note_commit_keeps_draft_and_settles_close_and_callers_stay_clean(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::update::{StateSummary, test_support};
+    use crate::viewport::TabEvent;
+    use crate::workspace::close::{Changes, Scope};
+    use gpui::Focusable as _;
+    use std::{cell::RefCell, rc::Rc};
+
+    let (dir, view, cx) = editable_tab("seal-refused-commit", cx);
+    let cancelled = Rc::new(RefCell::new(Vec::<Scope>::new()));
+    let seen = cancelled.clone();
+    cx.update(|_, cx| {
+        test_support::install_mock(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        cx.subscribe(&view, move |_, event: &TabEvent, _| {
+            if let TabEvent::Cancelled(scope) = event {
+                seen.borrow_mut().push(*scope);
+            }
+        })
+        .detach();
+    });
+
+    // 1. Open a sticky note draft, build local undo history + selection, attach a waiting close,
+    // seal editing, and commit the note.
+    let field = cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let note = NoteDraft::sticky(0, PAGE, [40., 120.], "#ffd400").unwrap();
+            viewer.edit_draft(note, window, cx);
+            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            field.update(cx, |f, cx| {
+                f.set_text("First", window, cx);
+                f.end_undo_step();
+                f.set_text("First second", window, cx);
+                f.select_range_for_test(0, 5, window, cx);
+            });
+            viewer.controls.closing = Some((Scope::Tab, Changes::default()));
+            field
+        })
+    });
+    cx.update(|window, cx| {
+        test_support::set_state(
+            StateSummary::Rechecking {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        view.update(cx, |viewer, cx| {
+            viewer.finish_note(super::FinishNote::Commit, window, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(
+            viewer.editor.draft.is_some(),
+            "refused note commit must keep draft open"
+        );
+        assert_eq!(field.read(cx).text(), "First second");
+        assert_eq!(field.read(cx).caret(), (0, 5));
+        assert!(
+            viewer.controls.closing.is_none(),
+            "waiting close must be settled on refusal"
+        );
+        assert_eq!(
+            cancelled.borrow().as_slice(),
+            &[Scope::Tab],
+            "waiting close must receive refused/cancelled event"
+        );
+    });
+
+    // Reopen and prove local field undo survived the refused commit.
+    cx.update(|window, cx| {
+        test_support::set_state(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        window.focus(&field.focus_handle(cx), cx);
+        window.dispatch_action(Box::new(crate::field::Undo), cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            field.read(cx).text(),
+            "First",
+            "local field undo must remain intact after refused commit"
+        );
+    });
+
+    // 2. Undo caller must not record changed_places / jump view when commit_edits refuses.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.cancel_note(window, cx);
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                .unwrap();
+            assert!(viewer.commit_edits(edits, cx));
+            viewer.tab.changed_places = None;
+        });
+        test_support::set_state(
+            StateSummary::Rechecking {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        view.update(cx, |viewer, cx| {
+            viewer.history(false, cx);
+            assert_eq!(
+                viewer.edit_snapshot().unwrap().1.live().count(),
+                1,
+                "refused undo must keep annotation"
+            );
+            assert!(
+                viewer.tab.changed_places.is_none(),
+                "refused undo must not schedule view jump"
+            );
+        });
+    });
+
+    // 3. Bookmark outline caller must return false without mutating outline selection on refusal.
+    cx.update(|_, cx| {
+        test_support::set_state(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            let mut next = edits.metadata().clone();
+            next.bookmarks = Some(Vec::new());
+            edits.set_metadata(next).unwrap();
+            assert!(viewer.commit_edits(edits, cx));
+        });
+        test_support::set_state(
+            StateSummary::Rechecking {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            let mut next = edits.metadata().clone();
+            next.bookmarks = Some(vec![serde_json::json!({
+                "title": "Blocked",
+                "pageNumber": 1,
+                "items": []
+            })]);
+            edits.set_metadata(next).unwrap();
+            assert!(!viewer.commit_edits(edits, cx));
+            assert!(
+                viewer
+                    .edit_snapshot()
+                    .unwrap()
+                    .1
+                    .metadata()
+                    .bookmarks
+                    .as_ref()
+                    .unwrap()
+                    .is_empty(),
+                "refused bookmark commit must leave bookmarks empty"
+            );
+        });
+    });
+
+    fs::remove_dir_all(dir).unwrap();
+}

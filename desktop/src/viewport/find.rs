@@ -15,7 +15,6 @@ use super::{Source, Viewer, results::Row};
 use crate::ui::ControlStates as _;
 use crate::{
     field::Field,
-    layout::{Affinity, Anchor},
     search::{self, Event, Hit, Offset, Query, Request, Search},
     selection::layer::{Mark, Phrase},
     shell::{
@@ -2228,6 +2227,12 @@ pub(super) struct Found {
     pub(super) truncated: bool,
     /// What the index could not take, known once the index answers.
     pub(super) coverage: Option<search::Coverage>,
+    /// Measured line counts in the current result window. Zero means not yet drawn.
+    pub(super) excerpt_lines: Vec<u8>,
+    /// First visible row, its content position and the scroll offset at layout.
+    pub(super) top_row: Cell<Option<(Row, f32, f32)>>,
+    /// Offset requested by a match jump, until the destination has been measured.
+    pub(super) match_offset: Cell<Option<f32>>,
     /// The texts that are painted cut short: hovering one shows it whole.
     pub(super) cut: std::collections::HashSet<String>,
     /// Known once a non-provisional window reaches the end. Keep the count
@@ -2247,8 +2252,8 @@ pub(super) struct Found {
     quiet: bool,
     /// The shown results are provisional matches of this generation.
     provisional: bool,
-    /// Pages whose matches are folded away; every other page is open.
-    pub(super) folded: std::collections::BTreeSet<u32>,
+    /// Page disclosure preference and overrides for these results.
+    pub(super) folded: super::results::Folds,
     /// The page header the list's keyboard cursor is on, rather than on the
     /// current match.
     pub(super) header: Option<u32>,
@@ -2695,6 +2700,9 @@ impl Viewer {
             visuals: Default::default(),
             truncated: false,
             coverage: None,
+            excerpt_lines: Vec::new(),
+            top_row: Cell::default(),
+            match_offset: Cell::default(),
             cut: Default::default(),
             total: None,
             current: None,
@@ -2708,7 +2716,9 @@ impl Viewer {
             reveal: false,
             quiet: false,
             provisional: false,
-            folded: Default::default(),
+            folded: super::results::Folds::new(
+                self.found().is_some_and(|found| found.folded.collapsed),
+            ),
             header: None,
             wrapped: None,
         };
@@ -2807,6 +2817,9 @@ impl Viewer {
                 found.searching = provisional;
                 found.truncated = window.truncated;
                 found.coverage = window.coverage;
+                found.excerpt_lines.clear();
+                found.top_row.set(None);
+                found.match_offset.set(None);
                 found.results = window.results;
                 found.visuals = visuals.unwrap_or_default();
                 if !provisional && !found.truncated {
@@ -2918,8 +2931,7 @@ impl Viewer {
         found.quiet = false;
         found.header = None;
         found.wrapped = None;
-        found.folded.remove(&hit_page);
-        self.wheel.fence();
+        found.folded.set(hit_page, false);
         // The painted match moved: the next rest reports it.
         self.rested = false;
         self.reveal_rows(|row, _| row == Row::Hit(index));
@@ -2927,9 +2939,7 @@ impl Viewer {
             json!({"event": "search-current", "index": index, "ordinal": ordinal,
             "page": page}),
         );
-        if page != self.page || !self.continuous {
-            self.jump_from_sidebar(page, crate::workspace::navigation::History::search_jump, cx);
-        }
+        self.search_jump(page, cx);
         cx.notify();
     }
 
@@ -3039,6 +3049,9 @@ impl Viewer {
             visuals: Default::default(),
             truncated: false,
             coverage: None,
+            excerpt_lines: Vec::new(),
+            top_row: Cell::default(),
+            match_offset: Cell::default(),
             cut: Default::default(),
             total: None,
             current: None,
@@ -3130,37 +3143,7 @@ impl Viewer {
         {
             return false;
         }
-        let mut moved = false;
-        if let Some((fraction, [x0, top, x1, bottom])) = located {
-            let (area_left, area_top) = (f64::from(self.origin.0), f64::from(self.origin.1));
-            let number = self.geometry_page(page);
-            let geometry = self.layout(self.viewport, self.scale_factor);
-            let mut scroll = self.scroll;
-            if top < area_top || bottom > area_top + self.viewport.1 {
-                let anchor = Anchor {
-                    page: number,
-                    page_x_fraction: 0.5,
-                    page_y_fraction: fraction,
-                    viewport_x_fraction: 0.5,
-                    viewport_y_fraction: 0.4,
-                    affinity: Affinity::Center,
-                    row_gap_fraction: None,
-                    pointer_y: None,
-                };
-                scroll.top = geometry.scroll_for_anchor(&anchor, None).top;
-                scroll.slack.y = 0.0;
-            }
-            // The match's place in the content, which scrolling leaves alone.
-            let across = [x0, x1].map(|x| x - area_left + self.scroll.left);
-            scroll = geometry.reveal_across(scroll, number, across);
-            if scroll != self.scroll {
-                moved = true;
-                self.hold_for_jump(page);
-                self.scroll = scroll;
-                self.geometry = Some(geometry);
-                self.rested = false;
-            }
-        }
+        let moved = located.is_some_and(|hit| self.reveal_hit(page, hit));
         self.record(json!({"event": "search-revealed", "page": page,
             "located": located.is_some()}));
         if let Some(found) = self.found_mut() {
@@ -3198,7 +3181,7 @@ impl Viewer {
         // The list has document-wide ends. Unlike Next/Previous, arrows
         // stop there, but the engine's window boundary is not an end.
         let earlier = !found.cancelled && found.results[0].match_index > 0;
-        let (rows, _) = super::results::rows(&found.results, &found.folded);
+        let (rows, _) = super::results::rows(&found.results, &found.folded, &found.excerpt_lines);
         let at = rows.iter().position(|&(row, _)| match (found.header, row) {
             (Some(page), Row::Page { page: p, .. }) => p == page,
             (None, Row::Hit(i)) => i == index,
@@ -3371,6 +3354,7 @@ impl Viewer {
     pub(super) fn results_element(
         &mut self,
         ring: bool,
+        column: crate::ui::panel::Column,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -3407,8 +3391,7 @@ impl Viewer {
             .flex_row()
             .items_center()
             .gap(px(crate::ui::tokens::SPACE_3XS * scale))
-            .px(px(crate::ui::tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-            .pb(px(crate::ui::tokens::SPACE_3XL * scale));
+            .flex_none();
         for (index, (id, key, glyph)) in options.into_iter().enumerate() {
             let on = flags[index];
             let label = strings.text(key).to_owned();
@@ -3522,10 +3505,9 @@ impl Viewer {
             });
         let entity = cx.entity();
         controls = controls
-            .child(div().flex_1())
             .child(run_button)
             .on_children_prepainted(move |bounds, _, cx| {
-                let ids = ["search-case", "search-word", "search-regex", "", action_id];
+                let ids = ["search-case", "search-word", "search-regex", action_id];
                 entity.update(cx, |viewer, _| {
                     for (id, bounds) in ids.into_iter().zip(bounds) {
                         viewer.sidebar_bounds.insert(id, bounds);
@@ -3534,9 +3516,9 @@ impl Viewer {
             });
         let scope = self.search_scope_control(cx);
         let body = if in_all {
-            self.all_search_results(ring, cx)
+            self.all_search_results(ring, column, cx)
         } else {
-            self.search_results(ring, window, cx)
+            self.search_results(ring, column, window, cx)
         };
         Some(
             div()
@@ -3544,8 +3526,7 @@ impl Viewer {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(controls)
-                .child(scope)
+                .child(column.toolbar(&theme).child(controls).child(scope))
                 .children(body)
                 .into_any_element(),
         )

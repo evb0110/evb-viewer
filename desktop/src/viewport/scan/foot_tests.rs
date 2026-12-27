@@ -76,6 +76,7 @@ fn record(page: u32, odd: bool) -> PageRecord {
         decision_basis: None,
         text_axis_sideways: false,
         suggested_keep_half: None,
+        alternate_view: false,
     }
 }
 
@@ -357,6 +358,246 @@ fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn scan_filter_starts_at_first_finding_and_omits_clean_pages(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-filter", PAGES, cx);
+    checked(&view, &dir, cx, &[3, 5]);
+    click(cx, "scan-page-filter-1");
+    cx.read(|cx| assert_eq!(view.read(cx).scan.page, 3));
+    cx.read(|cx| assert_eq!(view.read(cx).scan.rail.displayed_pages, [3, 5]));
+    click(cx, "icon-button:scan-last");
+    cx.read(|cx| {
+        let scan = &view.read(cx).scan;
+        assert_eq!(scan.page, PAGES as u32);
+        assert!(!scan.rail.needs_review_only);
+        assert_eq!(scan.rail.displayed_pages.len(), PAGES);
+    });
+    click(cx, "scan-page-filter-1");
+    click(cx, "icon-button:scan-first");
+    cx.read(|cx| {
+        let scan = &view.read(cx).scan;
+        assert_eq!(scan.page, 1);
+        assert_eq!(scan.rail.displayed_pages.len(), PAGES);
+    });
+    click(cx, "scan-page-filter-1");
+    click(cx, "scan-page-number");
+    cx.simulate_keystrokes("up enter");
+    draw(cx);
+    cx.read(|cx| {
+        let scan = &view.read(cx).scan;
+        assert_eq!(scan.page, 4);
+        assert!(!scan.rail.needs_review_only);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn scan_filter_keeps_resolved_selection_until_plain_click(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-filter-resolved", PAGES, cx);
+    checked(&view, &dir, cx, &[2, 4]);
+    click(cx, "scan-page-filter-1");
+    scan(&view, cx, |review, generation| {
+        review.edit(|o| o.edit_page(2, |p| p.layout_override = PageLayout::Single));
+        let serial = review.begin(basis(generation), PAGES as u32).serial;
+        let updated = records(&dir, review, generation, &[2, 4]);
+        assert!(review.settle(serial, Ok(updated)));
+    });
+    draw(cx);
+    cx.read(|cx| {
+        let scan = &view.read(cx).scan;
+        assert_eq!(scan.rail.displayed_pages, [2, 4]);
+        assert_eq!(scan.page, 2);
+        assert_eq!(scan.selected.iter().copied().collect::<Vec<_>>(), [2]);
+    });
+    // The warning button inside the label handles its own click.
+    let warning = cx
+        .debug_bounds("icon-button:scan-page-attention-4")
+        .unwrap();
+    cx.simulate_click(
+        warning.center(),
+        Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+    draw(cx);
+    let margin = |cx: &mut VisualTestContext, mm| {
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.scan_edit_scope(|p| p.margins_mm = Some(Margins::all(mm)), cx);
+            })
+        });
+        draw(cx);
+    };
+    margin(cx, 12.);
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert_eq!(v.scan_scope_pages(), [2, 4]);
+        assert_eq!(v.scan.rail.displayed_pages, [2, 4]);
+        assert_eq!(v.scan.scope, EditScope::Selected);
+    });
+    let row = cx.debug_bounds("scan-row-label-4").unwrap();
+    cx.simulate_click(
+        row.center() - gpui::point(px(40.), px(0.)),
+        Modifiers::none(),
+    );
+    draw(cx);
+    margin(cx, 17.);
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert_eq!(v.scan.rail.displayed_pages, [4]);
+        assert_eq!(v.scan_scope_pages(), [4]);
+        let options = v.scan_options(cx);
+        assert_eq!(options.page(2).margins_mm, Some(Margins::all(12.)));
+        assert_eq!(options.page(4).margins_mm, Some(Margins::all(17.)));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn scan_filter_waits_for_current_alignment_measurement(cx: &mut TestAppContext) {
+    use crate::scan::job::{
+        MatchedSizeEntry, MatchedSizeReview, SizeReviewAxes, SizeReviewRole, matched_size_signature,
+    };
+    let (dir, view, cx) = open("scan-filter-measure", PAGES, cx);
+    checked(&view, &dir, cx, &[]);
+    scan(&view, cx, |r, generation| {
+        r.record_matched_size_review(
+            generation,
+            matched_size_signature(&r.options),
+            MatchedSizeReview {
+                settled: true,
+                total_count: 1,
+                entries: vec![MatchedSizeEntry {
+                    page: 2,
+                    half: Half::Full,
+                    role: SizeReviewRole::FittedToCanvas,
+                    axes: SizeReviewAxes::Both,
+                    width_points: 500.,
+                    height_points: 750.,
+                }],
+                ..Default::default()
+            },
+        );
+    });
+    click(cx, "scan-page-filter-1");
+    cx.read(|cx| assert_eq!(view.read(cx).scan.page, 2));
+    scan(&view, cx, |r, generation| {
+        r.edit(|o| o.page_alignment = Alignment::Center);
+        assert!(!r.has_settled_matched_size(generation));
+    });
+    cx.read(|cx| {
+        let rail = &view.read(cx).scan.rail;
+        assert!(rail.needs_review_only);
+        assert_eq!(rail.displayed_pages, [2]);
+    });
+    scan(&view, cx, |r, generation| {
+        r.record_matched_size_review(
+            generation,
+            matched_size_signature(&r.options),
+            MatchedSizeReview {
+                settled: true,
+                ..Default::default()
+            },
+        );
+    });
+    cx.read(|cx| assert!(!view.read(cx).scan.rail.needs_review_only));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn review_keys_preserve_later_page_and_cleanup_scope(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-filter-keys", PAGES, cx);
+    checked(&view, &dir, cx, &[3, 5]);
+    click(cx, "scan-page-filter-1");
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan_select_page(
+                5,
+                Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+                cx,
+            );
+        })
+    });
+    draw(cx);
+    for key in ["space", "enter", "left", "right"] {
+        cx.simulate_keystrokes(key);
+        draw(cx);
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.scan.page, 5, "{key}");
+            assert_eq!(v.scan.scope, EditScope::Selected);
+            assert_eq!(v.scan_scope_pages(), [3, 5]);
+            assert_eq!(v.scan.rail.needs_review_only, key != "left");
+        });
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn entering_review_keeps_a_flagged_leader(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-filter-later", PAGES, cx);
+    checked(&view, &dir, cx, &[3, 5]);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.scan_page_to(5, cx)));
+    draw(cx);
+    click(cx, "scan-page-filter-0");
+    cx.simulate_keystrokes("right");
+    draw(cx);
+    cx.read(|cx| {
+        let scan = &view.read(cx).scan;
+        assert!(scan.rail.needs_review_only);
+        assert_eq!(scan.page, 5);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn scan_picture_areas_leave_the_stage_in_place(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-picture-areas", PAGES, cx);
+    checked(&view, &dir, cx, &[]);
+    preview(&view, cx);
+    click(cx, "scan-preview-view-mode-0");
+    let stage = cx.debug_bounds("scan-preview-stage").unwrap();
+    let sheet = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan.image.unwrap());
+    let fit = sheet(cx);
+    click(cx, "icon-button:scan-preview-zone-toggle");
+    assert_eq!(cx.debug_bounds("scan-preview-stage"), Some(stage));
+    assert_eq!(sheet(cx), fit);
+    let bar = cx.debug_bounds("scan-zone-controls").unwrap();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: stage.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(400.))),
+        touch_phase: gpui::TouchPhase::Moved,
+        ..Default::default()
+    });
+    draw(cx);
+    assert!(sheet(cx).top() > bar.bottom());
+    assert_eq!(sheet(cx).size, fit.size);
+    for dy in [12., -12.] {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: stage.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            modifiers: Modifiers {
+                platform: true,
+                ..Default::default()
+            },
+            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        });
+        draw(cx);
+        if dy > 0. {
+            assert!(sheet(cx).size.height > fit.size.height);
+        }
+    }
+    click(cx, "icon-button:scan-zone-close");
+    assert!((sheet(cx).top() - fit.top()).abs() < px(0.01));
+    assert!((sheet(cx).size.height - fit.size.height).abs() < px(0.01));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn findings_and_failures_lead_somewhere(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("foot-findings", PAGES, cx);
     checked(&view, &dir, cx, &[3, 5]);
@@ -382,6 +623,18 @@ fn a_failed_check_offers_retry_and_a_failed_cleanup_can_be_dismissed(cx: &mut Te
     // The document has no edit state, so the retry forgets the failure and starts no engine.
     click(cx, "scan-retry");
     assert!(!shown(cx, "scan-check-failed"));
+
+    cx.simulate_accessibility_activation();
+    scan(&view, cx, |review, _| {
+        review.set_ran(RunEnd::Failed(
+            "scanCleanup.errors.io",
+            Some("Page 3".into()),
+        ));
+    });
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("(Page 3)"));
+    click(cx, "icon-button:scan-dismiss-error");
+    assert!(!shown(cx, "scan-run-failed"));
 
     // Without edit state the press is refused, and the reason stands in the top bar.
     click(cx, "scan-cleanup");
@@ -528,6 +781,7 @@ fn preview(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
             };
             let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: viewer.scan_options(cx).engine_settings().to_string(),
@@ -921,6 +1175,7 @@ fn opening_shows_original_and_auto_switches_once_when_settled(cx: &mut TestAppCo
             };
             let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: viewer.scan_options(cx).engine_settings().to_string(),
@@ -1016,6 +1271,7 @@ fn stage_controls_float_below_fitted_page_without_covering_print(cx: &mut TestAp
         .debug_bounds("scan-stage-controls")
         .expect("floating stage controls");
     let cleaned = cx.debug_bounds("scan-cleaned").expect("cleaned page");
+    assert!(!shown(cx, "scan-crop-legend"));
     let stage = cx.debug_bounds("scan-preview-stage").expect("stage");
     assert!(
         controls.left() >= stage.left()
@@ -1030,6 +1286,7 @@ fn stage_controls_float_below_fitted_page_without_covering_print(cx: &mut TestAp
 
     click(cx, "scan-preview-view-mode-0");
     let original = cx.debug_bounds("scan-original").expect("original page");
+    assert!(shown(cx, "scan-crop-legend"));
     let controls = cx.debug_bounds("scan-stage-controls").unwrap();
     assert!(
         original.bottom() <= controls.top() + px(1.),
@@ -1096,7 +1353,12 @@ fn tab_order_follows_back_switch_button_rail_stage_panel(cx: &mut TestAppContext
         .iter()
         .position(|l| l.contains("Zoom in") || l.contains("Fit"))
         .unwrap_or_else(|| panic!("missing stage control in tab order: {order:#?}"));
-    let panel = pos("All pages");
+    let filter = pos("All pages · 6");
+    let panel = order
+        .iter()
+        .position(|label| label == "All pages")
+        .expect("settings scope");
+    assert!(button < filter && filter < stage, "{order:#?}");
 
     assert!(
         back < switch && switch < button && button < rail && rail < stage && stage < panel,
@@ -1534,6 +1796,7 @@ fn scan_one_row_screenshots() {
                     decision_basis: None,
                     text_axis_sideways: false,
                     suggested_keep_half: None,
+                    alternate_view: false,
                 })
                 .collect(),
         )
@@ -1550,6 +1813,7 @@ fn scan_one_row_screenshots() {
 
     let make_rendered = |options: &Options, generation: u64, records_ptr: usize| {
         Arc::new(Rendered {
+            source: None,
             key: Key {
                 page: 1,
                 settings: options.engine_settings().to_string(),
@@ -2742,6 +3006,7 @@ fn auto_switch_requires_exact_current_key_settled_matched_size_and_stays_origina
             let generation = viewer.shared().unwrap().read(cx).generation;
             let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: viewer.scan_options(cx).engine_settings().to_string(),
@@ -2810,6 +3075,7 @@ fn auto_switch_requires_exact_current_key_settled_matched_size_and_stays_origina
                 .map_or(0, |r| Arc::as_ptr(r) as usize);
             let picture = preview::image_of(image::RgbaImage::new(200, 300), 0);
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: old_settings.clone(),
@@ -3148,7 +3414,7 @@ fn retry_is_idempotent_and_dismiss_only_clears_its_own_failure(cx: &mut TestAppC
     draw(cx);
     scan(&view, cx, |review, _| {
         review.detecting = None;
-        review.set_ran(RunEnd::Failed("scanCleanup.errors.io"));
+        review.set_ran(RunEnd::Failed("scanCleanup.errors.io", None));
     });
     click(cx, "scan-error-trigger");
     assert!(shown(cx, "scan-dismiss-error"));
@@ -3161,7 +3427,8 @@ fn retry_is_idempotent_and_dismiss_only_clears_its_own_failure(cx: &mut TestAppC
     cx.update(|_, cx| {
         let shared = view.read(cx).shared().unwrap().clone();
         shared.update(cx, |doc, _| {
-            doc.scan.set_ran(RunEnd::Failed("scanCleanup.errors.io"));
+            doc.scan
+                .set_ran(RunEnd::Failed("scanCleanup.errors.io", None));
         });
     });
     cx.update(|window, cx| {
@@ -3173,7 +3440,7 @@ fn retry_is_idempotent_and_dismiss_only_clears_its_own_failure(cx: &mut TestAppC
     draw(cx);
     assert_eq!(
         review(&view, cx, |r| r.ran.clone()),
-        Some(RunEnd::Failed("scanCleanup.errors.io")),
+        Some(RunEnd::Failed("scanCleanup.errors.io", None)),
         "stale Dismiss must not clear a newer run's failure"
     );
     assert!(shown(cx, "scan-error-trigger"));
@@ -3708,7 +3975,7 @@ fn disappearing_compact_popovers_close_transfer_focus_and_view_menu_supports_arr
     cx.simulate_resize(size(px(460.), px(720.)));
     draw(cx);
     scan(&view, cx, |review, _| {
-        review.set_ran(RunEnd::Failed("scanCleanup.errors.io"));
+        review.set_ran(RunEnd::Failed("scanCleanup.errors.io", None));
     });
     cx.update(|window, cx| {
         let trigger = view

@@ -1119,6 +1119,19 @@ pub(crate) fn accepting(cx: &App) -> bool {
         .is_none_or(Owner::accepts_mutations)
 }
 
+/// True once preservation has settled and the update handoff is running
+/// (`Rechecking`) or exiting (`Exiting`). Document, page, review, scan, and
+/// inline-field edits are refused while sealed and reopen automatically as
+/// soon as `Rechecking` ends without exiting.
+pub(crate) fn sealed(cx: &App) -> bool {
+    cx.try_global::<Owner>().is_some_and(|owner| {
+        matches!(
+            owner.summary(),
+            StateSummary::Rechecking { .. } | StateSummary::Exiting { .. }
+        )
+    })
+}
+
 pub(crate) fn progress(cx: &App) -> Option<Option<u8>> {
     let owner = cx.try_global::<Owner>()?;
     match owner.summary() {
@@ -2579,7 +2592,14 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 owner.download_failed = false;
                 owner.last_error = None;
                 owner.clear_toast();
+                let mut clear_restart = false;
                 if let Source::Mock(mock) = &mut owner.source {
+                    clear_restart = matches!(
+                        mock.state,
+                        StateSummary::Preserving { .. }
+                            | StateSummary::Held { .. }
+                            | StateSummary::Rechecking { .. }
+                    );
                     mock.state = match &mock.state {
                         StateSummary::Preserving { version }
                         | StateSummary::Held { version, .. } => StateSummary::Ready {
@@ -2587,6 +2607,9 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                         },
                         _ => StateSummary::Idle,
                     };
+                }
+                if clear_restart {
+                    session::clear_update_restart(cx);
                 }
             }
         }
@@ -2827,7 +2850,7 @@ fn begin_install(cx: &mut App) {
 }
 
 fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &mut App) {
-    let settled = written && workspace_settled(cx);
+    let settled = written && workspace_settled(cx) && !session::is_changing(cx);
     let refusal = cx.global::<Settings>().refusal_unsaved();
     let result = settled.then_some(()).ok_or_else(|| {
         let reason = if refusal {
@@ -2863,6 +2886,8 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
             session::present_restart_held(cx);
         }
         InstallStep::Recheck(job) => {
+            session::close_updates_dialog(cx);
+            session::seal_for_update_restart(cx);
             cx.global_mut::<Owner>().check_origin = Origin::Manual;
             let (tx, mut rx) = mpsc::unbounded();
             job.when_cancel_changes(move || {

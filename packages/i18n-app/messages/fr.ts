@@ -132,6 +132,9 @@ export default {
         zones: {
             toggle: 'Modifier les zones d’image et de remplissage',
             toggleHint: 'Dessinez et modifiez des zones d’image ou de remplissage d’arrière-plan propres à chaque page.',
+            areas: 'Zones d’image',
+            drawArea: 'Tracez un rectangle autour de l’image ou de la zone à remplir.',
+            switchPage: 'Passer cette page en texte noir et blanc avec images en couleur',
             controlsLabel: 'Outils des zones manuelles',
             editorLabel:
                 'Éditeur de zones manuelles. Faites glisser sur la page pour dessiner une zone, ou appuyez sur Entrée pour en ajouter une au centre.',
@@ -373,6 +376,7 @@ export default {
             comparisonHint: 'Comparer la page originale et la page nettoyée (maintenez C enfoncée)',
             original: 'Original',
             cleaned: 'Nettoyé',
+            cropLegend: 'La zone grise sera retirée',
             zoomControls: 'Zoom de l’aperçu',
             zoomIn: 'Zoom avant',
             zoomOut: 'Zoom arrière',
@@ -437,7 +441,7 @@ export default {
         rasterNotice:
             'Le mode couleur préserve les couleurs du scan ; les niveaux de gris les convertissent en gris. Les pages sont enregistrées sous forme d’images à la résolution source détectée (150–600 DPI).',
         lossNotice:
-            'Le texte source et les annotations sont conservés sur les pages nettoyées. Une page dont la courbure est corrigée ou qui est autrement déformée ne garde que son image : un traitement qui déformerait une page annotée s’arrête donc. Désactivez la correction de la courbure de la page ou activez « Images d’origine » pour les conserver. Les formulaires, les pièces jointes et les dessins vectoriels ne sont pas repris.',
+            'Le texte source et les annotations sont conservés sur les pages nettoyées. Pour préserver la position des annotations, la correction automatique de la courbure ignore les pages annotées. Les pages corrigées ne conservent que leur image. Les formulaires, les pièces jointes et les dessins vectoriels ne sont pas repris.',
         imageOnly: 'Les pages sont reconstruites en images.',
         details: 'Détails',
         cleanUp: 'Nettoyer',
@@ -594,6 +598,7 @@ export default {
             cleanupQueued: 'Nettoyage en attente',
             cleanupQueuedHint: 'Le nettoyage est en attente et commencera à la fin de l’analyse.',
             rechecked: '{count} revérifiées',
+            etaWaiting: 'En attente de progression…',
             etaSeconds: 'environ {seconds} s restantes',
             etaMinutes: 'environ {minutes} min restantes',
             elapsed: '{time} écoulé',
@@ -622,6 +627,10 @@ export default {
         },
         sourceTextOmitted:
             'Le texte source a été omis dans les résultats de {count} page(s) source : {pages}. La recherche et la copie sont indisponibles sur les pages de sortie concernées. Lancez l’OCR du PDF nettoyé pour rétablir la recherche de texte.',
+        flatteningSkipped:
+            'Pour préserver la position des annotations, la courbure de ces pages sources ({count}) n’a pas été corrigée : {pages}.',
+        annotationsOutsideCrop:
+            'Les annotations de {count} page(s) source se trouvent entièrement ou partiellement hors du résultat recadré : {pages}.',
         sourceTextOmittedMorePages: '{pages} et {remaining} autres',
         accessibilityTagsRemoved:
             'Les balises d’accessibilité ont été supprimées, car les pages nettoyées ne correspondent plus à la structure d’origine du document.',
@@ -747,6 +756,11 @@ export default {
         openSettings: 'Paramètres de l’assistant',
         instanceDisabled: 'Cette instance est désactivée dans les paramètres.',
         instanceMissing: 'Sélectionnez ou configurez une instance de fournisseur dans les paramètres.',
+        chooseProvider: 'Qui doit répondre ?',
+        chooseProviderPrivacy: 'Le texte du document est envoyé au fournisseur que vous choisissez.',
+        noProvidersEnabled: 'Aucun fournisseur d’assistant n’est activé.',
+        noProvidersInstalled: 'Aucun fournisseur d’assistant n’est installé sur cet ordinateur.',
+        choiceSessionOnly: 'Ce choix ne s’applique qu’à cette session car les préférences n’ont pas pu être enregistrées.',
         signInRequired: 'Connectez-vous à cette instance pour envoyer un message.',
         preparingImages: 'Préparation des images…',
         sending: 'Envoi…',
@@ -1021,6 +1035,13 @@ export default {
     tabs: {
         moving: 'Déplacement de l’onglet…',
         splitView: 'Diviser la vue',
+        splitSideBySide: 'Côte à côte',
+        splitOneAboveAnother: 'L’un au-dessus de l’autre',
+        switchToOneAboveAnother: 'Passer l’un au-dessus de l’autre',
+        switchToSideBySide: 'Passer côte à côte',
+        openOnOtherSide: 'Ouvrir de l’autre côté',
+        closeThisSide: 'Fermer ce côté',
+        closeThisSideNote: 'Ses onglets restent ouverts',
         anotherView: 'Autre vue de ce PDF',
         moveOpenTab: 'Déplacer un onglet ouvert',
         joinPanes: 'Réunir tous les volets',
@@ -1089,6 +1110,7 @@ export default {
         singleShort: 'Unique',
         facingShort: 'Double',
         facingFirstShort: '1re',
+        memoryLimited: 'Mémoire insuffisante pour ce niveau de zoom. La vue actuelle est conservée.',
     },
     textReview: {
         title: 'Révision du texte',
@@ -1411,6 +1433,11 @@ export default {
             makePrimaryAria: 'Définir comme principale : {language}',
             multiLanguageNote:
                 'La langue principale guide la mise en page et l’ordre de lecture. Chaque système d’écriture supplémentaire demande une passe de reconnaissance en plus.',
+            suggested: '{language} · suggestion',
+            looksLike: 'Ce texte semble en {language}.',
+            useLanguage: 'Utiliser {language}',
+            suggestionDetail: 'Suggestion basée sur le texte de 2 pages',
+            uncertain: '{language} · à vérifier',
             inventoryLoading: 'Vérification…',
             inventoryUnavailable: 'La disponibilité des données linguistiques est inconnue. Réessayez avant de lancer l’OCR.',
             downloadAndStart: 'Télécharger et démarrer l’OCR',
@@ -1489,6 +1516,7 @@ export default {
         complete: 'OCR terminé. La recherche dans le PDF est maintenant possible.',
         partialComplete: 'OCR terminé avec des avertissements',
         existingTextKept: 'Pages ayant conservé leur texte existant : {count}',
+        emptyPages: 'Pages vides : {pages}',
         noTextPagesOne: 'Aucun texte trouvé sur la page {page}.',
         noTextPagesMany: 'Aucun texte trouvé sur {count} pages : {pages}.',
         noTextPagesMore: 'Aucun texte trouvé sur {count} pages : {pages} et {more} autres.',
@@ -2183,6 +2211,8 @@ export default {
         wrappedToFirst: 'Reprise au premier résultat',
         wrappedToLast: 'Reprise au dernier résultat',
         page: 'Page {page}',
+        collapseAll: 'Tout réduire',
+        expandAll: 'Tout développer',
         pageWithCount: plural({
             one: 'Page {page} ({count} correspondance)',
             other: 'Page {page} ({count} correspondances)',
@@ -2888,6 +2918,8 @@ export default {
                 'Une version antérieure de ce PDF a été conservée à côté sous le nom {path}. Si ce PDF est le bon, vous pouvez supprimer {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
             unclearVersionKept:
                 'Une version antérieure de ce PDF, ou d’un autre dont le nom ne diffère que par les majuscules, a été conservée sous le nom {path}. Comparez les fichiers avant de supprimer {path}. Cet avis revient à chaque ouverture de l’un des deux PDF jusqu’à ce que vous le fermiez.',
+            unverifiedVersionKept:
+                'Un fichier se trouve à l’emplacement {path}, où une version antérieure de ce PDF devait être conservée, mais EVB Viewer n’a pas pu vérifier qu’il s’agit bien de cette version. Comparez les deux fichiers avant d’agir. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
             browserStorageTitle: 'Le stockage du navegador est indisponible',
             browserStorageDescription: '« {name} » est ouvert en mémoire, mais ne réapparaîtra pas après rechargement.',
             xfaFormUnsupportedTitle: 'Formulaire XFA non pris en charge',

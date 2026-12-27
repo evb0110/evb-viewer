@@ -133,6 +133,9 @@ export default {
         zones: {
             toggle: 'Bild- und Füllbereiche bearbeiten',
             toggleHint: 'Seitenspezifische Bild- oder Hintergrundfüllbereiche zeichnen und bearbeiten.',
+            areas: 'Bildbereiche',
+            drawArea: 'Ein Rechteck um das Bild oder die zu füllende Fläche ziehen.',
+            switchPage: 'Diese Seite auf Schwarzweißtext mit Farbbildern umstellen',
             controlsLabel: 'Werkzeuge für manuelle Bereiche',
             editorLabel:
                 'Editor für manuelle Bereiche. Ziehen Sie auf der Seite, um einen Bereich zu zeichnen, oder drücken Sie die Eingabetaste, um einen in der Mitte hinzuzufügen.',
@@ -376,6 +379,7 @@ export default {
             comparisonHint: 'Original und bereinigte Seite vergleichen (C gedrückt halten)',
             original: 'Original',
             cleaned: 'Bereinigt',
+            cropLegend: 'Grau wird abgeschnitten',
             zoomControls: 'Vorschaumaßstab',
             zoomIn: 'Vergrößern',
             zoomOut: 'Verkleinern',
@@ -439,7 +443,7 @@ export default {
         rasterNotice:
             'Farbe erhält die Farben des Scans; Graustufen wandeln ihn in Grau um. Die Seiten werden als Bilder mit der erkannten Quellauflösung (150–600 DPI) gespeichert.',
         lossNotice:
-            'Quelltext und Anmerkungen bleiben auf den bereinigten Seiten erhalten. Eine Seite, deren Krümmung korrigiert oder die anders umgeformt wird, behält nur ihr Bild; ein Lauf, der eine Seite mit Anmerkungen umformen würde, bricht daher ab. Schalten Sie die Korrektur der Seitenkrümmung aus oder „Originalbilder“ ein, um sie zu behalten. Formulare, Anhänge und Vektorgrafiken werden nicht übernommen.',
+            'Quelltext und Anmerkungen bleiben auf den bereinigten Seiten erhalten. Damit Anmerkungen an ihrer Position bleiben, wird die Seitenkrümmung auf Seiten mit Anmerkungen nicht automatisch korrigiert. Auf korrigierten Seiten bleibt nur das Bild erhalten. Formulare, Anhänge und Vektorgrafiken werden nicht übernommen.',
         imageOnly: 'Seiten werden als Bilder neu aufgebaut.',
         details: 'Details',
         cleanUp: 'Bereinigen',
@@ -601,6 +605,7 @@ export default {
             cleanupQueued: 'Bereinigung eingeplant',
             cleanupQueuedHint: 'Die Bereinigung ist eingeplant und beginnt, sobald die Analyse abgeschlossen ist.',
             rechecked: '{count} erneut geprüft',
+            etaWaiting: 'Warten auf Fortschritt…',
             etaSeconds: 'noch etwa {seconds} s',
             etaMinutes: 'noch etwa {minutes} min',
             elapsed: '{time} vergangen',
@@ -629,6 +634,9 @@ export default {
         },
         sourceTextOmitted:
             'Der Quelltext wurde bei der Ausgabe von {count} Quellseite(n) weggelassen: {pages}. Auf den betroffenen Ausgabeseiten sind Textsuche und Kopieren nicht verfügbar. Führen Sie OCR für das bereinigte PDF aus, um durchsuchbaren Text wiederherzustellen.',
+        flatteningSkipped: 'Zum Schutz der Anmerkungen wurde die Krümmung auf folgenden Quellseiten ({count}) nicht korrigiert: {pages}.',
+        annotationsOutsideCrop:
+            'Anmerkungen auf {count} Quellseite(n) liegen ganz oder teilweise außerhalb der zugeschnittenen Ausgabe: {pages}.',
         sourceTextOmittedMorePages: '{pages} und {remaining} weitere',
         accessibilityTagsRemoved:
             'Barrierefreiheits-Tags wurden entfernt, weil die bereinigten Seiten nicht mehr zur ursprünglichen Dokumentstruktur passen.',
@@ -754,6 +762,11 @@ export default {
         openSettings: 'Assistent-Einstellungen',
         instanceDisabled: 'Diese Instanz ist in den Einstellungen deaktiviert.',
         instanceMissing: 'Wählen oder konfigurieren Sie eine Anbieterinstanz in den Einstellungen.',
+        chooseProvider: 'Wer soll antworten?',
+        chooseProviderPrivacy: 'Dokumenttext wird an den gewählten Anbieter gesendet.',
+        noProvidersEnabled: 'Kein Assistent-Anbieter ist aktiviert.',
+        noProvidersInstalled: 'Auf diesem Computer ist kein Assistent-Anbieter installiert.',
+        choiceSessionOnly: 'Diese Auswahl gilt nur für diese Sitzung, da die Einstellungen nicht gespeichert werden konnten.',
         signInRequired: 'Melden Sie sich bei dieser Instanz an, um eine Nachricht zu senden.',
         preparingImages: 'Bilder werden vorbereitet…',
         sending: 'Wird gesendet…',
@@ -1026,6 +1039,13 @@ export default {
     tabs: {
         moving: 'Tab wird verschoben…',
         splitView: 'Ansicht teilen',
+        splitSideBySide: 'Nebeneinander',
+        splitOneAboveAnother: 'Übereinander',
+        switchToOneAboveAnother: 'Übereinander anordnen',
+        switchToSideBySide: 'Nebeneinander anordnen',
+        openOnOtherSide: 'Auf der anderen Seite öffnen',
+        closeThisSide: 'Diese Seite schließen',
+        closeThisSideNote: 'Die Tabs bleiben offen',
         anotherView: 'Weitere Ansicht dieses PDFs',
         moveOpenTab: 'Offenen Tab verschieben',
         joinPanes: 'Alle Bereiche vereinen',
@@ -1092,6 +1112,7 @@ export default {
         singleShort: 'Einzel',
         facingShort: 'Doppel',
         facingFirstShort: '1.',
+        memoryLimited: 'Nicht genügend Arbeitsspeicher für diese Zoomstufe. Die aktuelle Ansicht bleibt erhalten.',
     },
     textReview: {
         title: 'Textprüfung',
@@ -1414,6 +1435,11 @@ export default {
             makePrimaryAria: 'Als primär festlegen: {language}',
             multiLanguageNote:
                 'Die primäre Sprache bestimmt Layout und Lesereihenfolge. Jedes weitere Schriftsystem erfordert einen zusätzlichen Erkennungsdurchlauf.',
+            suggested: '{language} · Vorschlag',
+            looksLike: 'Das sieht nach {language} aus.',
+            useLanguage: '{language} verwenden',
+            suggestionDetail: 'Anhand des Textes von 2 Seiten vorgeschlagen',
+            uncertain: '{language} · bitte prüfen',
             inventoryLoading: 'Pakete prüfen…',
             inventoryUnavailable: 'Die Verfügbarkeit der Sprachdaten ist unbekannt. Versuchen Sie es vor dem OCR-Start erneut.',
             downloadAndStart: 'Herunterladen und OCR starten',
@@ -1491,6 +1517,7 @@ export default {
         complete: 'OCR abgeschlossen. Das PDF ist jetzt durchsuchbar.',
         partialComplete: 'OCR mit Warnungen abgeschlossen',
         existingTextKept: 'Seiten, die ihren vorhandenen Text behalten haben: {count}',
+        emptyPages: 'Leere Seiten: {pages}',
         noTextPagesOne: 'Auf Seite {page} wurde kein Text gefunden.',
         noTextPagesMany: 'Auf {count} Seiten wurde kein Text gefunden: {pages}.',
         noTextPagesMore: 'Auf {count} Seiten wurde kein Text gefunden: {pages} und {more} weitere.',
@@ -2191,6 +2218,8 @@ export default {
         wrappedToFirst: 'Weiter beim ersten Ergebnis',
         wrappedToLast: 'Weiter beim letzten Ergebnis',
         page: 'Seite {page}',
+        collapseAll: 'Alle einklappen',
+        expandAll: 'Alle ausklappen',
         pageWithCount: plural({
             one: 'Seite {page} ({count} Treffer)',
             other: 'Seite {page} ({count} Treffer)',
@@ -2900,6 +2929,8 @@ export default {
                 'Eine frühere Fassung dieses PDFs wurde daneben als {path} aufbewahrt. Ist dieses PDF richtig, können Sie {path} löschen. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
             unclearVersionKept:
                 'Eine frühere Fassung dieses PDFs oder eines PDFs, dessen Name sich nur in der Groß- und Kleinschreibung unterscheidet, wurde als {path} aufbewahrt. Vergleichen Sie die Dateien, bevor Sie {path} löschen. Dieser Hinweis erscheint bei jedem Öffnen eines der beiden PDFs erneut, bis Sie ihn schließen.',
+            unverifiedVersionKept:
+                'Unter {path} befindet sich eine Datei an der Stelle, an der eine frühere Fassung dieses PDFs aufbewahrt werden sollte, aber EVB Viewer konnte nicht prüfen, ob es diese Fassung ist. Vergleichen Sie die beiden Dateien, bevor Sie etwas unternehmen. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
             browserStorageTitle: 'Browserspeicher ist nicht verfügbar',
             browserStorageDescription: '„{name}“ ist im Arbeitsspeicher geöffnet, erscheint nach dem Neuladen aber nicht wieder.',
             xfaFormUnsupportedTitle: 'XFA-Formular nicht unterstützt',

@@ -215,6 +215,7 @@ impl Viewer {
         if let Some(draft) = &self.editor.draft
             && !draft.note.sticky_note()
             && !draft.field.read(cx).is_composing()
+            && !crate::application::update::sealed(cx)
             && self.accepts_input()
             && !self.is_style_editing(window, cx)
             && !self.controls.menu_open(cx)

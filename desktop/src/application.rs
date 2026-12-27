@@ -73,10 +73,11 @@ pub(crate) fn take_panic(profile: &Path) -> bool {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub(crate) enum Activation {
-    Urls(Vec<String>),
+    Open(#[serde(with = "instance::files")] Vec<PathBuf>),
     /// Files for the Combine list.
     Combine {
-        combine: Vec<String>,
+        #[serde(with = "instance::files")]
+        combine: Vec<PathBuf>,
     },
     OverLimit {
         attempted: u32,
@@ -647,6 +648,13 @@ fn submit_external(paths: Vec<PathBuf>, cx: &mut App) {
 fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) {
     update::set_empty_start(false, cx);
     update::interrupt_install(cx);
+    if update::sealed(cx) {
+        crate::app_log::info(&format!(
+            "combine activation refused: update handoff already committed ({} file(s))",
+            paths.len()
+        ));
+        return;
+    }
     let paths = distinct(paths);
     if paths.len() > MAX_FILES {
         report_limit(paths.len(), true, cx);
@@ -680,6 +688,13 @@ fn submit_with(
     // Do not acknowledge a forwarded open only to quit before presenting it.
     update::set_empty_start(false, cx);
     update::interrupt_install(cx);
+    if update::sealed(cx) {
+        crate::app_log::info(&format!(
+            "activation refused: update handoff already committed ({} file(s))",
+            paths.len()
+        ));
+        return false;
+    }
     let workspace = cx.global_mut::<Workspace>();
     workspace.ahead.opening(&paths);
     let last = match workspace
@@ -1111,15 +1126,10 @@ pub(crate) fn stay_awake_for_jobs(
 /// front window at once; file requests wait until they settle so an already-open file raises only
 /// its own window, and a failed open raises the window showing its error.
 pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
-    let files = |urls: Vec<String>| -> Vec<PathBuf> {
-        urls.iter()
-            .map(|item| file_url(item).unwrap_or_default())
-            .collect()
-    };
     let paths = match event {
-        Activation::Urls(urls) => files(urls),
+        Activation::Open(paths) => paths,
         Activation::Combine { combine } => {
-            submit_to_combine(files(combine), cx);
+            submit_to_combine(combine, cx);
             return true;
         }
         Activation::OverLimit { attempted } => {
@@ -1177,6 +1187,9 @@ pub fn run(
     let takes_over_next = crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable;
     let installed_profile = owner.as_ref().and_then(|owner| owner.installed_profile());
     let mut chosen = installed_profile.map(crate::store::installed::Chosen::find);
+    if let Some(profile) = &profile {
+        crate::store::kept_notices::begin(profile);
+    }
     // Before the first step on a file of the user, which is one of the takeover below.
     if matches!(chosen, Some(Ok(_))) {
         crate::store::Store::begin_name_locks()?;
@@ -1235,7 +1248,8 @@ pub fn run(
     let app = gpui_platform::application().with_assets(crate::ui::Assets);
     let reopen = tx.clone();
     app.on_open_urls(move |urls| {
-        let _ = tx.unbounded_send(Activation::Urls(urls));
+        let paths = urls.iter().filter_map(|url| file_url(url)).collect();
+        let _ = tx.unbounded_send(Activation::Open(paths));
     });
     app.on_reopen(move |_| {
         let _ = reopen.unbounded_send(Activation::Reopen);
@@ -1261,6 +1275,7 @@ pub fn run(
         }
         // M14: windows, tabs, checkpoints and restore. Diagnostic runs keep no session.
         session::install(profile, store, recent, options.clone(), window_size, cx);
+        session::start_memory_pressure_watcher(cx);
         if diagnostic {
             session::log_folders(cx);
         }
@@ -1496,10 +1511,10 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let Activation::Urls(urls) = rx.try_recv().unwrap() else {
+        let Activation::Open(mut paths) = rx.try_recv().unwrap() else {
             panic!("missing forwarded files");
         };
-        let received = file_url(&urls[0]).unwrap();
+        let received = paths.remove(0);
         assert_eq!(received, bad);
         assert_eq!(probe(received).err().unwrap().code, "invalid-source");
         drop(owner);

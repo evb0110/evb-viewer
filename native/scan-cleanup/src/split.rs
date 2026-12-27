@@ -22,6 +22,10 @@ pub(crate) const SPLIT_ANALYSIS_DPI: f64 = 150.0;
 const MAX_EVIDENCE_DISAGREEMENT: f64 = 0.04;
 const MAX_OFFCUT_WIDTH_FRACTION: f64 = 0.30;
 const EMPTY_OFFCUT_SCORE: f64 = 0.95;
+/// Most the background's tone may differ between the two sides of a leaf.
+const BACKGROUND_TONE_TOLERANCE: f64 = 6.0;
+/// Least the leaf's paper must differ from the background it lies on.
+const BACKGROUND_MIN_CONTRAST: f64 = 12.0;
 const MAX_UNANCHORED_OFFCUT_WIDTH_FRACTION: f64 = 0.18;
 const MIN_CUTTER_ANGLE_DEGREES: f64 = -7.0;
 const MAX_CUTTER_ANGLE_DEGREES: f64 = 7.0;
@@ -468,6 +472,17 @@ pub struct SplitDiagnostics {
     pub abstained: bool,
 }
 
+/// Physical fold observed on the sheet even when an operator places the
+/// divider elsewhere. Kept separate from `diagnostics.fold_band` (which
+/// belongs to `cutter_x` and shapes leaf edges) so moving the divider never
+/// truncates a leaf at the automatic fold while source cleanup still knows
+/// where the spine lies.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PhysicalFold {
+    pub cutter_x: f64,
+    pub fold_band: FoldBand,
+}
+
 #[derive(Clone, Debug)]
 pub struct SplitResult {
     pub classification: LayoutClassification,
@@ -484,6 +499,8 @@ pub struct SplitResult {
     /// On a whole-sheet fallback only: the one leaf that holds content when a
     /// clean cut was verified and the other leaf is empty paper.
     pub suggested_keep_half: Option<KeepHalfSuggestion>,
+    /// Physical fold observed behind an explicit divider override.
+    pub(crate) physical_fold: Option<PhysicalFold>,
 }
 
 impl SplitResult {
@@ -498,7 +515,11 @@ impl SplitResult {
     ) {
         let band = self
             .cutter_x
-            .filter(|_| self.classification == LayoutClassification::TwoPageSpread)
+            .filter(|&cutter| {
+                self.classification == LayoutClassification::TwoPageSpread
+                    && self.decision_basis != LayoutDecisionBasis::CohortReconciled
+                    && self.diagnostics.fold_band.needs_raw_remeasurement(cutter)
+            })
             .and_then(|cutter| gutter_shadow_band(gray, cutter));
         if let Some((left, right)) = band {
             self.diagnostics.fold_band = FoldBand::measured(left, right);
@@ -511,6 +532,16 @@ impl SplitResult {
                 ),
                 None => vec![page_polygon(0.0, output_width as f64, output_height)],
             };
+        }
+        if let Some(physical) = &mut self.physical_fold {
+            if physical
+                .fold_band
+                .needs_raw_remeasurement(physical.cutter_x)
+            {
+                if let Some((left, right)) = gutter_shadow_band(gray, physical.cutter_x) {
+                    physical.fold_band = FoldBand::measured(left, right);
+                }
+            }
         }
     }
 
@@ -812,6 +843,7 @@ pub fn detect_split(
         None,
         None,
         false,
+        true,
     )
 }
 
@@ -837,6 +869,7 @@ pub(crate) fn detect_split_at_analysis_level_with_threshold(
         Some(threshold),
         document_prior,
         facing_pair,
+        true,
     )
 }
 
@@ -850,6 +883,7 @@ pub(crate) fn detect_split_at_analysis_level_with_raw(
     threshold: u8,
     document_prior: Option<DocumentPrior>,
     facing_pair: bool,
+    observe_physical_fold: bool,
 ) -> SplitResult {
     detect_split_impl(
         gray,
@@ -861,6 +895,7 @@ pub(crate) fn detect_split_at_analysis_level_with_raw(
         Some(threshold),
         document_prior,
         facing_pair,
+        observe_physical_fold,
     )
 }
 
@@ -875,6 +910,7 @@ fn detect_split_impl(
     threshold: Option<u8>,
     document_prior: Option<DocumentPrior>,
     facing_pair: bool,
+    observe_physical_fold: bool,
 ) -> SplitResult {
     // A cutter needs at least one pixel on each side; a narrower raster has
     // no legal cutter position, and the clamp below would panic on min > max.
@@ -910,6 +946,41 @@ fn detect_split_impl(
         } else {
             FoldBand::unmeasured(FoldBandUnmeasuredReason::NotApplicable)
         };
+        // Observe the sheet's physical fold separately from the operator's cut.
+        // Leaf edges still follow `cutter` and its cut-local `fold_band`, while
+        // `diagnostics` and `physical_fold` keep the spine facts for cleanup.
+        let (diagnostics, physical_fold) = if observe_physical_fold
+            && matches!(
+                mode,
+                LayoutMode::Auto
+                    | LayoutMode::TwoPage
+                    | LayoutMode::KeepLeft
+                    | LayoutMode::KeepRight
+            ) {
+            let observed = detect_split_impl(
+                gray,
+                raw_gray,
+                dpi,
+                LayoutMode::Auto,
+                None,
+                already_bounded,
+                threshold,
+                document_prior,
+                facing_pair,
+                false,
+            );
+            if observed.classification == LayoutClassification::TwoPageSpread {
+                let physical_fold = observed.cutter_x.map(|observed_cutter| PhysicalFold {
+                    cutter_x: observed_cutter,
+                    fold_band: observed.diagnostics.fold_band,
+                });
+                (observed.diagnostics, physical_fold)
+            } else {
+                (SplitDiagnostics::default(), None)
+            }
+        } else {
+            (SplitDiagnostics::default(), None)
+        };
         let mut result = split_at(
             gray.width(),
             gray.height(),
@@ -917,9 +988,10 @@ fn detect_split_impl(
             fold_band,
             classification,
             1.0,
-            SplitDiagnostics::default(),
+            diagnostics,
         );
         result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+        result.physical_fold = physical_fold;
         return result;
     }
     let forced_two_page = matches!(mode, LayoutMode::TwoPage);
@@ -1065,6 +1137,7 @@ fn detect_split_impl(
     if let Some(result) = offcut_decision(
         gray,
         &analysis,
+        &spine_gray,
         offcut_whitespace,
         physical_spine,
         &mut diagnostics,
@@ -1594,6 +1667,7 @@ fn fold_band_without_measurement(diagnostics: &SplitDiagnostics) -> FoldBand {
 fn offcut_decision(
     original: &GrayImage,
     analysis: &AnalysisImage<'_>,
+    raw_gray: &GrayImage,
     whitespace: Option<Candidate>,
     physical_spine: Option<SoftGutterCandidate>,
     diagnostics: &mut SplitDiagnostics,
@@ -1621,6 +1695,11 @@ fn offcut_decision(
     let position = fold.x / analysis.gray.width().max(1) as f64;
     let discarded_fraction = position.min(1.0 - position);
     if discarded_fraction >= MAX_OFFCUT_WIDTH_FRACTION || fold.vertical_coverage < 0.52 {
+        return None;
+    }
+
+    if strip_is_background(raw_gray, fold.x) {
+        diagnostics.abstained = true;
         return None;
     }
 
@@ -1717,6 +1796,40 @@ fn offcut_decision(
         evidence_product,
         *diagnostics,
     ))
+}
+
+/// Whether the strip beyond `boundary_x` is what the leaf lies on rather than
+/// more paper: the same tone also shows beyond the leaf's opposite side, and
+/// the leaf between them has another one. The boundary is then the leaf's own
+/// edge. The test reads both sides alike, so turning the sheet cannot change it.
+/// It needs the raw tones: evening out the light brings leaf and background
+/// together.
+fn strip_is_background(gray: &GrayImage, boundary_x: f64) -> bool {
+    let width = gray.width();
+    let cutter = clamp_cutter(width, boundary_x);
+    let strip = cutter.min(width - cutter);
+    let median = |columns: std::ops::Range<usize>| {
+        let mut tones = [0usize; 256];
+        for y in 0..gray.height() {
+            for &tone in &gray.row(y)[columns.clone()] {
+                tones[usize::from(tone)] += 1;
+            }
+        }
+        let half = tones.iter().sum::<usize>() / 2;
+        let mut seen = 0;
+        tones
+            .iter()
+            .position(|&count| {
+                seen += count;
+                seen > half
+            })
+            .unwrap_or(0) as f64
+    };
+    let (left, right) = (median(0..strip), median(width - strip..width));
+    let leaf = median(strip..width - strip);
+    (left - right).abs() <= BACKGROUND_TONE_TOLERANCE
+        && (left - leaf).abs() >= BACKGROUND_MIN_CONTRAST
+        && (right - leaf).abs() >= BACKGROUND_MIN_CONTRAST
 }
 
 /// Find a physical boundary in either outer strip without requiring a white
@@ -4571,6 +4684,7 @@ fn single(
         decision_basis: LayoutDecisionBasis::LocalEvidence,
         cohort_conflict: None,
         suggested_keep_half: None,
+        physical_fold: None,
     }
 }
 
@@ -4600,6 +4714,7 @@ fn split_at(
         decision_basis: LayoutDecisionBasis::LocalEvidence,
         cohort_conflict: None,
         suggested_keep_half: None,
+        physical_fold: None,
     }
 }
 

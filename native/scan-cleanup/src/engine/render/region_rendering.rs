@@ -173,6 +173,8 @@ pub(crate) fn render_detail_page(
     tile_options.manual_content_boxes = Default::default();
     tile_options.automatic_skew_degrees = Default::default();
     tile_options.automatic_content_boxes = Default::default();
+    tile_options.size_voting_content_boxes = Default::default();
+    tile_options.annotation_rects = Default::default();
     tile_options.manual_zones = Default::default();
     // The tile has already replayed illumination above. Preserve the base
     // leaf's optional B&W contrast decision without normalizing again or
@@ -1115,8 +1117,10 @@ fn assemble_region_result(
 
 struct OutputProcessingInput<'a> {
     faint_strokes: Option<BinaryImage>,
+    rendered_faint_writing: Option<BinaryImage>,
     rendered_gray: GrayImage,
     rendered_source_gray: Option<GrayImage>,
+    spread_source: &'a GrayImage,
     rendered_color: Option<RgbImage>,
     rendered_picture_mask: Option<BinaryImage>,
     rendered_chroma_picture_mask: Option<BinaryImage>,
@@ -1124,6 +1128,7 @@ struct OutputProcessingInput<'a> {
     rendered_text_mask: Option<BinaryImage>,
     rendered_trusted_foreground_mask: Option<BinaryImage>,
     rendered_acquisition_edge_mask: Option<BinaryImage>,
+    rendered_manual_picture_mask: Option<BinaryImage>,
     rendered_manual_protected_mask: Option<BinaryImage>,
     rendered_tone_alpha: Option<GrayImage>,
     canonical_routing_sample: &'a GrayImage,
@@ -1162,6 +1167,7 @@ struct OutputProcessingInput<'a> {
     canonical_leaf_source: &'a GrayImage,
     canonical_routing_dpi: f64,
     content_present: bool,
+    kind: blankness_policy::LeafKind,
     force_clean_blank: bool,
     normalized_width: usize,
     normalized_height: usize,
@@ -1171,8 +1177,10 @@ struct OutputProcessingInput<'a> {
 }
 
 struct OutputModeProcessingInput<'a> {
+    kind: blankness_policy::LeafKind,
     rendered_gray: GrayImage,
     rendered_source_gray: Option<GrayImage>,
+    spread_source: &'a GrayImage,
     rendered_color: Option<RgbImage>,
     rendered_picture_mask: Option<BinaryImage>,
     rendered_chroma_picture_mask: Option<BinaryImage>,
@@ -1180,7 +1188,9 @@ struct OutputModeProcessingInput<'a> {
     rendered_text_mask: Option<BinaryImage>,
     rendered_trusted_foreground_mask: Option<BinaryImage>,
     rendered_acquisition_edge_mask: Option<BinaryImage>,
+    rendered_manual_picture_mask: Option<BinaryImage>,
     rendered_manual_protected_mask: Option<BinaryImage>,
+    rendered_faint_writing: Option<BinaryImage>,
     canonical_routing_sample: &'a GrayImage,
     options: &'a CleanupOptions,
     resolved_output_mode: ResolvedOutputMode,
@@ -1229,8 +1239,10 @@ struct OutputModeProcessingOutput {
 
 fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProcessingOutput {
     let OutputModeProcessingInput {
+        kind,
         rendered_gray,
         rendered_source_gray,
+        spread_source,
         rendered_color,
         rendered_picture_mask,
         rendered_chroma_picture_mask,
@@ -1238,7 +1250,9 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
+        rendered_faint_writing,
         canonical_routing_sample,
         options,
         resolved_output_mode,
@@ -1281,7 +1295,24 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
         binarization_diagnostics,
         despeckle_fallback,
         mixed_layers,
-    ) = if fail_closed_blank {
+    ) = if let (
+        blankness_policy::LeafKind::Sparse(paper),
+        ResolvedOutputMode::Bw | ResolvedOutputMode::Grayscale,
+    ) = (kind, resolved_output_mode)
+    {
+        let mut gray = rendered_source_gray.unwrap_or(rendered_gray);
+        if let Some(level) = paper {
+            for value in gray.data_mut() {
+                // Lift the paper most. Keep a little more density on pencil
+                // edges, with a continuous ramp and no foreground cutoff.
+                let depth = level.saturating_sub(*value);
+                let lift = (255 - level).saturating_sub((depth / 4).min(4));
+                *value = value.saturating_add(lift);
+            }
+        }
+        emitted_output_mode = OutputMode::Grayscale;
+        (CleanupRaster::Gray(gray), None, None, None, false, None)
+    } else if fail_closed_blank {
         let emit_bilevel_blank = matches!(
             resolved_output_mode,
             ResolvedOutputMode::Bw | ResolvedOutputMode::Mixed
@@ -1323,6 +1354,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     rendered_gray,
                     rendered_source_gray: rendered_source_gray
                         .expect(SOURCE_GRAY_FOR_BILEVEL_MODES),
+                    spread_source,
                     canonical_routing_sample,
                     options,
                     spread_plan,
@@ -1332,6 +1364,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     rendered_text_vicinity_mask: rendered_text_vicinity_mask.as_ref(),
                     rendered_trusted_foreground_mask: rendered_trusted_foreground_mask.as_ref(),
                     rendered_acquisition_edge_mask: rendered_acquisition_edge_mask.as_ref(),
+                    rendered_manual_picture_mask: rendered_manual_picture_mask.as_ref(),
                     rendered_manual_protected_mask: rendered_manual_protected_mask.as_ref(),
                     ink_ownership_mask: ink_ownership_mask.as_ref(),
                     normalized_width,
@@ -1376,6 +1409,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     rendered_gray,
                     rendered_source_gray: rendered_source_gray
                         .expect(SOURCE_GRAY_FOR_BILEVEL_MODES),
+                    spread_source,
                     rendered_color: &rendered_color,
                     rendered_picture_mask: &rendered_picture_mask,
                     rendered_chroma_picture_mask: &rendered_chroma_picture_mask,
@@ -1383,6 +1417,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                     rendered_text_mask: &rendered_text_mask,
                     rendered_trusted_foreground_mask: &rendered_trusted_foreground_mask,
                     rendered_acquisition_edge_mask: rendered_acquisition_edge_mask.as_ref(),
+                    rendered_manual_picture_mask: rendered_manual_picture_mask.as_ref(),
                     rendered_manual_protected_mask: rendered_manual_protected_mask.as_ref(),
                     canonical_routing_sample,
                     options,
@@ -1425,9 +1460,12 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
                 // Running `whiten_unmarked_paper` without a picture mask punches pure-white
                 // holes into bright photo highlights (sky, clouds, sunlit surfaces).
                 if resolved_output_mode == ResolvedOutputMode::Grayscale && analyze_layout {
-                    super::paper_cleanup::whiten_unmarked_paper(
+                    super::paper_cleanup::whiten_unmarked_paper_protected(
                         &mut rendered_gray,
                         rendered_picture_mask.as_ref(),
+                        rendered_faint_writing.as_ref(),
+                        rendered_manual_picture_mask.as_ref(),
+                        rendered_acquisition_edge_mask.as_ref(),
                         calibration,
                         options.dpi,
                     );
@@ -1467,9 +1505,12 @@ fn process_region_output(
     input: OutputProcessingInput<'_>,
 ) -> Result<RegionSemanticOutput, super::AnalysisError> {
     let OutputProcessingInput {
+        kind,
         faint_strokes,
+        rendered_faint_writing,
         rendered_gray,
         rendered_source_gray,
+        spread_source,
         rendered_color,
         rendered_picture_mask,
         rendered_chroma_picture_mask,
@@ -1477,6 +1518,7 @@ fn process_region_output(
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
         rendered_tone_alpha,
         canonical_routing_sample,
@@ -1541,6 +1583,19 @@ fn process_region_output(
         canonical_routing_dpi,
         force_clean_blank,
         content_present,
+        // Continuous-tone detail already carries the finished base tones,
+        // including white on blank leaves. A crop cannot vote again.
+        leaf_manual_override: (!analyze_layout
+            && matches!(
+                resolved_output_mode,
+                ResolvedOutputMode::Grayscale | ResolvedOutputMode::Color
+            ))
+            || matches!(kind, blankness_policy::LeafKind::Sparse(_))
+            || options.has_leaf_manual_override(
+                half,
+                region,
+                (normalized_width, normalized_height),
+            ),
         options,
         manual_protected_mask: rendered_manual_protected_mask.as_ref(),
         rendered_picture_mask,
@@ -1564,9 +1619,11 @@ fn process_region_output(
         ink_consistency_diagnostics,
         conservation_warnings,
     } = process_output_mode(OutputModeProcessingInput {
+        kind,
         rendered_source_ownership,
         rendered_gray,
         rendered_source_gray,
+        spread_source,
         rendered_color,
         rendered_picture_mask,
         rendered_chroma_picture_mask,
@@ -1574,7 +1631,9 @@ fn process_region_output(
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
+        rendered_faint_writing,
         canonical_routing_sample,
         options,
         resolved_output_mode,
@@ -1998,6 +2057,7 @@ fn detect_region_content(
     // paper texture into false content. Manual content/picture/fill zones have
     // already vetoed this verdict in prepare_analysis_page.
     let force_clean_blank = source_effectively_blank;
+    let page_size = (normalized.width(), normalized.height());
     let detected = if force_clean_blank {
         CachedContentDetection {
             detected_content: None,
@@ -2011,7 +2071,12 @@ fn detect_region_content(
         let top = manual.y.clamp(0.0, working_height.saturating_sub(1) as f64);
         let right = manual.right().clamp(left + 1.0, working_width as f64);
         let bottom = manual.bottom().clamp(top + 1.0, working_height as f64);
-        let source_content = Rect::new(left, top, right - left, bottom - top);
+        let source_content = options.content_over_annotations(
+            half,
+            region,
+            page_size,
+            Rect::new(left, top, right - left, bottom - top),
+        );
         let deskewed_content = transform_rect_bounds(source_content, local_deskew_forward);
         let output_content = if let Some(model) = &dewarp_model {
             map_rect_bounds(deskewed_content, |point| {
@@ -2081,7 +2146,12 @@ fn detect_region_content(
             let top = source.y.clamp(0.0, working_height.saturating_sub(1) as f64);
             let right = source.right().clamp(left + 1.0, working_width as f64);
             let bottom = source.bottom().clamp(top + 1.0, working_height as f64);
-            Some(Rect::new(left, top, right - left, bottom - top))
+            Some(options.content_over_annotations(
+                half,
+                region,
+                page_size,
+                Rect::new(left, top, right - left, bottom - top),
+            ))
         });
         let detected_content = match (dewarp_model.as_ref(), source_content_box) {
             (None, Some(source)) => Some(transform_rect_bounds(source, local_deskew_forward)),
@@ -2632,6 +2702,7 @@ struct MaskPreparationOutput {
     rendered_text_mask: Option<BinaryImage>,
     rendered_trusted_foreground_mask: Option<BinaryImage>,
     rendered_acquisition_edge_mask: Option<BinaryImage>,
+    rendered_manual_picture_mask: Option<BinaryImage>,
     rendered_manual_protected_mask: Option<BinaryImage>,
 }
 
@@ -4202,33 +4273,26 @@ fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutpu
         )
     });
     let rendered_acquisition_edge_mask = (!options.ocr_mode
-        && output_mode_uses_source_gray(options.output_mode))
-    .then(|| {
-        acquisition_edge_mask
-            .filter(|mask| mask.count_black() > 0)
+        && (output_mode_uses_source_gray(options.output_mode)
+            || options.output_mode == OutputMode::Grayscale))
+        .then(|| {
+            acquisition_edge_mask
+                .filter(|mask| mask.count_black() > 0)
+                .map(|mask| {
+                    render_auxiliary_mask(
+                        mask,
+                        normalized,
+                        render_plan,
+                        rendered_width,
+                        rendered_height,
+                    )
+                })
+        })
+        .flatten()
+        .filter(|mask| mask.count_black() > 0);
+    let rendered_manual_picture_mask =
+        manual_picture_crop_authority(options, normalized.width(), normalized.height())
             .map(|mask| {
-                render_auxiliary_mask(
-                    mask,
-                    normalized,
-                    render_plan,
-                    rendered_width,
-                    rendered_height,
-                )
-            })
-    })
-    .flatten()
-    .filter(|mask| mask.count_black() > 0);
-    let rendered_manual_protected_mask = rendered_acquisition_edge_mask.as_ref().and_then(|_| {
-        let manual_picture =
-            manual_picture_crop_authority(options, normalized.width(), normalized.height());
-        let manual_content =
-            options.resolved_manual_content_for(half, normalized.width(), normalized.height());
-        if manual_picture.is_none() && manual_content.is_none() {
-            return None;
-        }
-        let mut protected = manual_picture.map_or_else(
-            || BinaryImage::new(rendered_width, rendered_height),
-            |mask| {
                 render_auxiliary_mask(
                     &mask,
                     normalized,
@@ -4236,25 +4300,35 @@ fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutpu
                     rendered_width,
                     rendered_height,
                 )
-            },
-        );
-        if let Some(manual) = manual_content {
-            let source_manual = Rect::new(
-                region.x + manual.x.clamp(0.0, region.width),
-                region.y + manual.y.clamp(0.0, region.height),
-                manual.width.clamp(0.0, region.width),
-                manual.height.clamp(0.0, region.height),
-            );
-            let manual_box_mask = render_binary_mask_from_source_rect(
-                render_plan,
-                rendered_width,
-                rendered_height,
-                source_manual,
-            );
-            protected = protected.or(&manual_box_mask);
+            })
+            .filter(|mask| mask.count_black() > 0);
+    let rendered_manual_protected_mask = {
+        let manual_content =
+            options.resolved_manual_content_for(half, normalized.width(), normalized.height());
+        match (rendered_manual_picture_mask.as_ref(), manual_content) {
+            (None, None) => None,
+            (Some(picture), None) => Some(picture.clone()),
+            (picture, Some(manual)) => {
+                let source_manual = Rect::new(
+                    region.x + manual.x.clamp(0.0, region.width),
+                    region.y + manual.y.clamp(0.0, region.height),
+                    manual.width.clamp(0.0, region.width),
+                    manual.height.clamp(0.0, region.height),
+                );
+                let manual_box_mask = render_binary_mask_from_source_rect(
+                    render_plan,
+                    rendered_width,
+                    rendered_height,
+                    source_manual,
+                );
+                let protected = match picture {
+                    Some(pic) => pic.or(&manual_box_mask),
+                    None => manual_box_mask,
+                };
+                (protected.count_black() > 0).then_some(protected)
+            }
         }
-        (protected.count_black() > 0).then_some(protected)
-    });
+    };
     if mixed {
         partition_mixed_picture_mask(
             &mut rendered_picture_mask,
@@ -4276,6 +4350,7 @@ fn prepare_region_masks(input: MaskPreparationInput<'_>) -> MaskPreparationOutpu
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
     }
 }
@@ -4301,6 +4376,7 @@ fn render_binary_mask_from_source_rect(
 struct BilevelProcessingInput<'a> {
     rendered_gray: GrayImage,
     rendered_source_gray: GrayImage,
+    spread_source: &'a GrayImage,
     canonical_routing_sample: &'a GrayImage,
     options: &'a CleanupOptions,
     spread_plan: Option<&'a SpreadBinarizationPlan>,
@@ -4310,6 +4386,7 @@ struct BilevelProcessingInput<'a> {
     rendered_text_vicinity_mask: Option<&'a BinaryImage>,
     rendered_trusted_foreground_mask: Option<&'a BinaryImage>,
     rendered_acquisition_edge_mask: Option<&'a BinaryImage>,
+    rendered_manual_picture_mask: Option<&'a BinaryImage>,
     rendered_manual_protected_mask: Option<&'a BinaryImage>,
     ink_ownership_mask: Option<&'a BinaryImage>,
     normalized_width: usize,
@@ -4389,6 +4466,7 @@ fn collapsed_grayscale_output(input: CollapsedGrayscaleInput<'_>) -> GrayImage {
 struct TrustedBilevelInput<'a> {
     trusted_foreground: &'a BinaryImage,
     rendered_source_gray: GrayImage,
+    spread_source: &'a GrayImage,
     rendered_picture_mask: Option<&'a BinaryImage>,
     rendered_text_mask: Option<&'a BinaryImage>,
     rendered_text_vicinity_mask: Option<&'a BinaryImage>,
@@ -4416,6 +4494,7 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
     let TrustedBilevelInput {
         trusted_foreground,
         rendered_source_gray,
+        spread_source,
         rendered_picture_mask,
         rendered_text_mask,
         rendered_text_vicinity_mask,
@@ -4451,6 +4530,7 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
             text_vicinity_mask: rendered_text_vicinity_mask,
             acquisition_edge_mask: rendered_acquisition_edge_mask,
             manual_protected_mask: rendered_manual_protected_mask,
+            spread_source: Some(spread_source),
             half,
             split,
             region,
@@ -4502,6 +4582,7 @@ fn process_trusted_bilevel_output(input: TrustedBilevelInput<'_>) -> BilevelProc
             text_vicinity_mask: rendered_text_vicinity_mask,
             acquisition_edge_mask: rendered_acquisition_edge_mask,
             manual_protected_mask: rendered_manual_protected_mask,
+            spread_source: Some(spread_source),
             half,
             split,
             region,
@@ -4532,6 +4613,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     let BilevelProcessingInput {
         rendered_gray,
         mut rendered_source_gray,
+        spread_source,
         canonical_routing_sample,
         options,
         spread_plan,
@@ -4541,6 +4623,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         rendered_text_vicinity_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
         ink_ownership_mask,
         source_page_index,
@@ -4561,7 +4644,13 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     let mut emitted_output_mode = options.output_mode;
     let detected_dark_background_mask = options
         .ocr_mode
-        .then(|| dark_background_ocr_mask(&rendered_source_gray))
+        .then(|| {
+            if options.ocr_polarity_only {
+                crate::bw::dark_background_ocr_polarity_mask(&rendered_source_gray, options.dpi)
+            } else {
+                dark_background_ocr_mask(&rendered_source_gray)
+            }
+        })
         .flatten();
     if options.ocr_polarity_only {
         // `preprocessing=off` still needs a raster Tesseract can read. This
@@ -4681,6 +4770,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         Some(&mut raw_paper_reference),
         rendered_text_mask,
         rendered_text_vicinity_mask,
+        rendered_manual_picture_mask,
         options.dpi,
         matches!(
             binarization_mode,
@@ -4712,6 +4802,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         text_vicinity_mask: rendered_text_vicinity_mask,
         acquisition_edge_mask: rendered_acquisition_edge_mask,
         manual_protected_mask: rendered_manual_protected_mask,
+        spread_source: Some(spread_source),
         half,
         split,
         region,
@@ -4824,6 +4915,7 @@ fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessin
     }) {
         let BilevelProcessingInput {
             rendered_source_gray,
+            spread_source,
             canonical_routing_sample,
             options,
             spread_plan,
@@ -4854,6 +4946,7 @@ fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessin
         process_trusted_bilevel_output(TrustedBilevelInput {
             trusted_foreground,
             rendered_source_gray,
+            spread_source,
             rendered_picture_mask,
             rendered_text_mask,
             rendered_text_vicinity_mask,
@@ -4884,6 +4977,7 @@ fn process_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelProcessin
 struct MixedProcessingInput<'a> {
     rendered_gray: GrayImage,
     rendered_source_gray: GrayImage,
+    spread_source: &'a GrayImage,
     rendered_color: &'a Option<RgbImage>,
     rendered_picture_mask: &'a Option<BinaryImage>,
     rendered_chroma_picture_mask: &'a Option<BinaryImage>,
@@ -4891,6 +4985,7 @@ struct MixedProcessingInput<'a> {
     rendered_text_mask: &'a Option<BinaryImage>,
     rendered_trusted_foreground_mask: &'a Option<BinaryImage>,
     rendered_acquisition_edge_mask: Option<&'a BinaryImage>,
+    rendered_manual_picture_mask: Option<&'a BinaryImage>,
     rendered_manual_protected_mask: Option<&'a BinaryImage>,
     canonical_routing_sample: &'a GrayImage,
     options: &'a CleanupOptions,
@@ -4932,11 +5027,13 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
     let MixedProcessingInput {
         rendered_gray,
         rendered_source_gray,
+        spread_source,
         rendered_picture_mask,
         rendered_text_vicinity_mask,
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
         canonical_routing_sample,
         options,
@@ -5011,6 +5108,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         Some(&mut raw_paper_reference),
         rendered_text_mask.as_ref(),
         rendered_text_vicinity_mask.as_ref(),
+        rendered_manual_picture_mask,
         options.dpi,
         matches!(
             mode,
@@ -5041,6 +5139,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         text_vicinity_mask: rendered_text_vicinity_mask.as_ref(),
         acquisition_edge_mask: rendered_acquisition_edge_mask,
         manual_protected_mask: rendered_manual_protected_mask,
+        spread_source: Some(spread_source),
         half,
         split,
         region,
@@ -5105,6 +5204,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
     let MixedProcessingInput {
         rendered_gray,
         rendered_source_gray,
+        spread_source,
         rendered_color,
         rendered_picture_mask,
         rendered_chroma_picture_mask,
@@ -5112,6 +5212,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
         canonical_routing_sample,
         options,
@@ -5238,6 +5339,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             Some(&mut raw_paper_reference),
             rendered_text_mask.as_ref(),
             rendered_text_vicinity_mask.as_ref(),
+            rendered_manual_picture_mask,
             options.dpi,
             matches!(
                 diagnostics.route,
@@ -5278,6 +5380,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             text_vicinity_mask: rendered_text_vicinity_mask.as_ref(),
             acquisition_edge_mask: rendered_acquisition_edge_mask,
             manual_protected_mask: rendered_manual_protected_mask,
+            spread_source: Some(spread_source),
             half,
             split,
             region,
@@ -5486,6 +5589,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         timings,
     } = input;
     render_policy.check_canceled()?;
+    let source_faint_writing = faint_stroke_masks[0];
     let working_width = region.width.round().max(1.0) as usize;
     let working_height = region.height.round().max(1.0) as usize;
     let region_preparation = region_preparation::prepare(region_preparation::Input {
@@ -5547,7 +5651,24 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         timings,
     })?;
     render_policy.check_canceled()?;
-    let detected = detect_region_content(ContentDetectionInput {
+    use blankness_policy::LeafKind;
+    let kind = if options.has_leaf_manual_override(
+        half,
+        region,
+        (normalized.width(), normalized.height()),
+    ) || preserve_confirmed_photo_tones
+        || !render_policy.analyze_layout
+        || options.ocr_mode
+    {
+        LeafKind::Ordinary
+    } else {
+        blankness_policy::leaf_kind(
+            canonical_leaf_source,
+            canonical_routing_dpi,
+            source_effectively_blank,
+        )
+    };
+    let mut detected = detect_region_content(ContentDetectionInput {
         content_analysis: &content_analysis,
         content_acquisition_mask: content_acquisition_mask.as_ref(),
         source_acquisition_mask: acquisition_edge_mask,
@@ -5573,7 +5694,13 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         timings,
     })?;
     render_policy.check_canceled()?;
+    // Preserve the measured source bounds for diagnostics. They must
+    // neither crop a sparse leaf nor establish a matched content size.
+    if matches!(kind, LeafKind::Sparse(_)) {
+        detected.detected_content = None;
+    }
     let enlarge_bilevel = render_policy.enlarge_bilevel
+        && !matches!(kind, LeafKind::Sparse(_))
         && resolved_output_mode == ResolvedOutputMode::Bw
         && dewarp_model.is_none()
         && !options.ocr_polarity_only
@@ -5590,6 +5717,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         && (source_effectively_blank || !has_pale_tonal_structure(canonical_leaf_source));
     let mut render_leaf = |enlarge_bilevel: bool| {
         render_leaf_output(LeafRenderInput {
+            kind,
             detected: detected.clone(),
             source,
             routing_source,
@@ -5601,6 +5729,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
             calibration,
             color_source,
             faint_core,
+            faint_writing: source_faint_writing,
             source_picture_mask,
             halftone_zone_mask,
             spatial_tone_mask,
@@ -5649,6 +5778,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
 }
 
 struct LeafRenderInput<'a, 'p> {
+    kind: blankness_policy::LeafKind,
     detected: CachedContentDetection,
     source: &'a GrayImage,
     routing_source: &'a GrayImage,
@@ -5660,6 +5790,7 @@ struct LeafRenderInput<'a, 'p> {
     calibration: PageCalibration,
     color_source: Option<&'a RgbImage>,
     faint_core: Option<&'a BinaryImage>,
+    faint_writing: Option<&'a BinaryImage>,
     source_picture_mask: Option<&'a BinaryImage>,
     halftone_zone_mask: Option<&'a BinaryImage>,
     spatial_tone_mask: Option<&'a BinaryImage>,
@@ -5704,6 +5835,7 @@ fn render_leaf_output(
     input: LeafRenderInput<'_, '_>,
 ) -> Result<(RegionSemanticOutput, bool), super::AnalysisError> {
     let LeafRenderInput {
+        kind,
         detected,
         source,
         routing_source,
@@ -5715,6 +5847,7 @@ fn render_leaf_output(
         calibration,
         color_source,
         faint_core,
+        faint_writing,
         source_picture_mask,
         halftone_zone_mask,
         spatial_tone_mask,
@@ -5816,7 +5949,13 @@ fn render_leaf_output(
         inverse_transform,
         dewarp_mapping,
     } = prepare_render_planes(RasterPlaneInput {
-        normalized,
+        normalized: if matches!(kind, blankness_policy::LeafKind::Sparse(None))
+            && resolved_output_mode == ResolvedOutputMode::Grayscale
+        {
+            routing_source
+        } else {
+            normalized
+        },
         routing_source,
         routing_paper_reference,
         color_source,
@@ -5858,6 +5997,7 @@ fn render_leaf_output(
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
     } = prepare_region_masks(MaskPreparationInput {
         normalized,
@@ -5928,12 +6068,30 @@ fn render_leaf_output(
         })
         .map(|point| point.x)
         .filter(|x| x.is_finite());
+    let rendered_faint_writing = (resolved_output_mode == ResolvedOutputMode::Grayscale
+        && render_policy.analyze_layout)
+        .then(|| {
+            faint_writing.map(|mask| {
+                render_auxiliary_mask(
+                    mask,
+                    normalized,
+                    &render_plan,
+                    rendered_width,
+                    rendered_height,
+                )
+            })
+        })
+        .flatten()
+        .filter(|mask| mask.count_black() > 0);
     let output = process_region_output(OutputProcessingInput {
+        kind,
         rendered_source_ownership: rendered_source_ownership.as_ref(),
         content_present: content.content.is_some(),
         faint_strokes,
+        rendered_faint_writing,
         rendered_gray,
         rendered_source_gray,
+        spread_source: routing_source,
         rendered_color,
         rendered_picture_mask,
         rendered_chroma_picture_mask,
@@ -5941,6 +6099,7 @@ fn render_leaf_output(
         rendered_text_mask,
         rendered_trusted_foreground_mask,
         rendered_acquisition_edge_mask,
+        rendered_manual_picture_mask,
         rendered_manual_protected_mask,
         rendered_tone_alpha,
         canonical_routing_sample,

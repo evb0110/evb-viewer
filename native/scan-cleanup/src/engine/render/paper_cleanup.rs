@@ -8,6 +8,12 @@ use scan_primitives::morphology::reconstruct_binary;
 
 /// Ink contrast against nearby paper, excluding slow paper gradients.
 const MARK_CONTRAST: u8 = 24;
+/// Minimum depth below page paper for stroke-scale faint pencil marks that
+/// show clear contrast on both sides of the stroke.
+const FAINT_MARK_CONTRAST: u8 = 14;
+/// Opposed two-sided stroke contrast (sum of both sides) required for a faint
+/// mark below `MARK_CONTRAST`, rejecting monotonic binding shadows and clouds.
+const FAINT_OPPOSED_CONTRAST: u8 = 20;
 /// Strong solid ink also survives without nearby paper.
 const SOLID_MARK_CONTRAST: u8 = 64;
 /// Dark pages have no light paper to clean.
@@ -151,9 +157,164 @@ pub(crate) fn paint_owned_as_paper(
     }
 }
 
+/// Retain printed dot ruling only with independently repeated spacing on both axes.
+fn periodic_speck_labels(
+    gray: &GrayImage,
+    components: &ComponentMap,
+    speck_area: usize,
+    tolerance: usize,
+) -> Vec<bool> {
+    #[derive(Clone, Copy)]
+    struct Dot {
+        label: usize,
+        x: usize,
+        y: usize,
+        width: usize,
+        height: usize,
+        area: usize,
+        tone: u8,
+    }
+    fn comparable(a: &Dot, b: &Dot, tolerance: usize) -> bool {
+        a.width.abs_diff(b.width) <= tolerance
+            && a.height.abs_diff(b.height) <= tolerance
+            && a.area.max(b.area) <= a.area.min(b.area).saturating_mul(4)
+            && a.tone.abs_diff(b.tone) <= MARK_CONTRAST
+    }
+    fn axis_support(dots: &[Dot], tolerance: usize, vertical: bool) -> Vec<(u32, u32)> {
+        // Two shifted bands tolerate small centre jitter at a band boundary.
+        let mut support = Vec::new();
+        let band = 4 * tolerance + 1;
+        let coords = |dot: &Dot| {
+            if vertical {
+                (dot.y, dot.x)
+            } else {
+                (dot.x, dot.y)
+            }
+        };
+        let mut ordered = dots.to_vec();
+        for shift in [0, 2 * tolerance + 1] {
+            ordered.sort_unstable_by_key(|dot| {
+                let (along, cross) = coords(dot);
+                ((cross + shift) / band, along, dot.label)
+            });
+            // A single dust speck between printed dots must not split the row.
+            // Try triples with at most one skipped candidate.
+            for i in 0..ordered.len().saturating_sub(2) {
+                for (j, k) in [(i + 1, i + 2), (i + 1, i + 3), (i + 2, i + 3)] {
+                    let Some(c) = ordered.get(k) else {
+                        continue;
+                    };
+                    let (a, b) = (&ordered[i], &ordered[j]);
+                    let (ax, ay) = coords(a);
+                    let (bx, by) = coords(b);
+                    let (cx, cy) = coords(c);
+                    if (ay + shift) / band != (by + shift) / band
+                        || (ay + shift) / band != (cy + shift) / band
+                        || ay.max(by).max(cy) - ay.min(by).min(cy) > 2 * tolerance
+                        || !comparable(a, b, tolerance)
+                        || !comparable(b, c, tolerance)
+                        || !comparable(a, c, tolerance)
+                    {
+                        continue;
+                    }
+                    let d1 = bx.saturating_sub(ax);
+                    let d2 = cx.saturating_sub(bx);
+                    if d1 <= 2 * tolerance || d2 <= 2 * tolerance || d1.abs_diff(d2) > 4 * tolerance
+                    {
+                        continue;
+                    }
+                    let pitch = (d1 + d2) / 2;
+                    // ComponentMap dimensions and labels are u32.
+                    support.extend([a, b, c].map(|dot| (dot.label as u32, pitch as u32)));
+                }
+            }
+        }
+        support.sort_unstable();
+        support.dedup();
+        support
+    }
+    let slots = components.components().len() + 1;
+    let tolerance = tolerance.max(1);
+    let mut dots: Vec<_> = components
+        .components()
+        .iter()
+        .filter_map(|component| {
+            let width = component.right - component.left + 1;
+            let height = component.bottom - component.top + 1;
+            if component.area > speck_area
+                || width > 2 * height
+                || height > 2 * width
+                || 2 * component.area < width * height
+            {
+                return None;
+            }
+            let x = (component.left + component.right) / 2;
+            let y = (component.top + component.bottom) / 2;
+            Some(Dot {
+                label: component.label as usize,
+                x,
+                y,
+                width,
+                height,
+                area: component.area,
+                tone: gray.get(x, y),
+            })
+        })
+        .collect();
+    if dots.len() < 9 {
+        return Vec::new();
+    }
+    let intersect = |dots: &[Dot]| {
+        let h = axis_support(dots, tolerance, false);
+        let v = axis_support(dots, tolerance, true);
+        let mut joined = vec![false; slots];
+        let mut at = 0;
+        let pitch_tolerance = (2 * tolerance) as u32;
+        for (label, pitch) in h {
+            while let Some(&(other, p)) = v.get(at) {
+                if other < label || (other == label && p.saturating_add(pitch_tolerance) < pitch) {
+                    at += 1;
+                } else {
+                    break;
+                }
+            }
+            if v.get(at)
+                .is_some_and(|&(other, p)| other == label && p.abs_diff(pitch) <= pitch_tolerance)
+            {
+                joined[label as usize] = true;
+            }
+        }
+        joined
+    };
+    let joined = intersect(&dots);
+    dots.retain(|dot| joined[dot.label]);
+    if dots.len() < 9 {
+        return Vec::new();
+    }
+    // Refine the census so a lone cross cannot corroborate its centre.
+    let joined = intersect(&dots);
+    if joined.iter().filter(|&&keep| keep).count() < 9 {
+        return Vec::new();
+    }
+    joined
+}
+
+#[cfg(test)]
 pub(crate) fn whiten_unmarked_paper(
     gray: &mut GrayImage,
     picture: Option<&BinaryImage>,
+    calibration: PageCalibration,
+    dpi: f64,
+) {
+    whiten_unmarked_paper_protected(gray, picture, None, None, None, calibration, dpi);
+}
+
+pub(crate) fn whiten_unmarked_paper_protected(
+    gray: &mut GrayImage,
+    picture: Option<&BinaryImage>,
+    faint_writing: Option<&BinaryImage>,
+    manual_protected: Option<&BinaryImage>,
+    acquisition_edge: Option<&BinaryImage>,
     calibration: PageCalibration,
     dpi: f64,
 ) {
@@ -187,11 +348,10 @@ pub(crate) fn whiten_unmarked_paper(
                 .saturating_sub(value)
                 .saturating_mul(2)
         };
+        let opposed = opposed_contrast(paper_radius, 0).max(opposed_contrast(0, paper_radius));
         paper.get(x, y).saturating_sub(value) >= MARK_CONTRAST
             || depth >= SOLID_MARK_CONTRAST
-            || (depth >= MARK_CONTRAST
-                && opposed_contrast(paper_radius, 0).max(opposed_contrast(0, paper_radius))
-                    >= MARK_CONTRAST)
+            || (depth >= FAINT_MARK_CONTRAST && opposed >= FAINT_OPPOSED_CONTRAST)
     });
     drop(paper);
     let speck_area = (stroke * stroke).round().max(4.0) as usize;
@@ -223,20 +383,64 @@ pub(crate) fn whiten_unmarked_paper(
             speck_area_per_group[group_of[component.label as usize]] += component.area;
         }
     }
-    let kept = components.retain(|component| {
+    let keep_ordinary = |component: &scan_primitives::Component| {
         let label = component.label as usize;
         component.area > speck_area
             || speck_area_per_group[group_of[label]] > speck_area
             || touches_near_large[label]
+    };
+    let ruled_dots = if components
+        .components()
+        .iter()
+        .any(|component| !keep_ordinary(component))
+    {
+        periodic_speck_labels(
+            gray,
+            &components,
+            speck_area,
+            scale.round().max(1.) as usize,
+        )
+    } else {
+        Vec::new()
+    };
+    let kept = components.retain(|component| {
+        keep_ordinary(component)
+            || ruled_dots
+                .get(component.label as usize)
+                .copied()
+                .unwrap_or(false)
     });
     // Follow admitted ink through its core, including filled interiors.
     let cores = BinaryImage::from_fn_parallel(width, height, |x, y| {
         kept.get(x, y) || page_paper.saturating_sub(gray.get(x, y)) >= MARK_CONTRAST
     });
-    let strip = scanner_strip(&marks, stroke);
+    let mut strip = scanner_strip(&marks, stroke);
+    if let Some(acquisition_edge) = acquisition_edge {
+        strip = strip.or(acquisition_edge);
+    }
+    // A picture component that extends into the page interior beyond the edge
+    // strip is a bleed-to-edge plate, not an edge-confined scanner shadow.
+    if let Some(picture_mask) = picture {
+        if strip.count_black() > 0 {
+            let interior_picture = reconstruct_binary(&picture_mask.subtract(&strip), picture_mask);
+            strip = strip.subtract(&interior_picture);
+        }
+    }
+    if let Some(faint_writing) = faint_writing {
+        strip = strip.subtract(faint_writing);
+    }
+    if let Some(manual_protected) = manual_protected {
+        strip = strip.subtract(manual_protected);
+    }
     let kept = reconstruct_binary(&kept, &cores).subtract(&strip);
     let halo = ((x_height / 2.0).round() as usize).max(2);
-    let keep = dilate(&kept, halo, halo);
+    let mut keep = dilate(&kept, halo, halo);
+    if let Some(faint_writing) = faint_writing {
+        keep = keep.or(&dilate(faint_writing, halo, halo));
+    }
+    if let Some(manual_protected) = manual_protected {
+        keep = keep.or(manual_protected);
+    }
     whiten_unkept(gray, &keep, picture, &strip);
 }
 

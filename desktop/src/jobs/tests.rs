@@ -400,6 +400,143 @@ fn long_jobs_stay(supervisor: &Supervisor, ids: [JobId; 2]) -> bool {
     ids.map(phase) == [Some(Phase::Running), Some(Phase::Queued)]
 }
 
+#[test]
+fn quit_reaps_optional_ocr_without_counting_it_as_a_job() {
+    for kind in ["ocr-language", "ocr-scan-language"] {
+        let fixture = Fixture::new(kind);
+        let pid_file = fixture.pid_file("ignored");
+        crate::test_exec::write_script(
+            &fixture.engine,
+            &format!(
+                "#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n",
+                pid_file.display()
+            ),
+        );
+        let supervisor = fixture.supervisor(1);
+        let worker = supervisor.clone();
+        let request = Arc::new(AtomicBool::new(true));
+        let pending = Arc::downgrade(&request);
+        let task = thread::spawn(move || {
+            worker.probe_language(
+                &pending,
+                &[],
+                json!({"kind":kind,"options":[2,3]}),
+                Instant::now() + Duration::from_secs(30),
+            )
+        });
+        let pid = read_pid(&pid_file);
+        assert!(supervisor.active_jobs().is_empty());
+        assert_eq!(supervisor.running(), 0);
+        let clean = supervisor.stop_all(true, Instant::now() + shutdown::Clocks::BASE.step);
+        let survived = alive(pid);
+        request.store(false, Ordering::Relaxed);
+        assert!(task.join().unwrap().is_none());
+        assert!(clean && !survived, "{kind} was not reaped by shutdown");
+    }
+}
+
+#[test]
+fn optional_text_and_scan_share_one_slot() {
+    let fixture = Fixture::new("one-optional");
+    let supervisor = fixture.supervisor(1);
+    let request = Arc::new(AtomicBool::new(true));
+    assert!(supervisor.admit_probe(Arc::downgrade(&request)));
+    for kind in ["ocr-language", "ocr-scan-language"] {
+        let pid = fixture.pid_file(kind);
+        let job = json!({"kind":kind,"options":{"pidFile":pid}});
+        let other = Arc::new(AtomicBool::new(true));
+        assert!(
+            supervisor
+                .probe_language(
+                    &Arc::downgrade(&other),
+                    &[],
+                    job,
+                    Instant::now() + Duration::from_secs(5)
+                )
+                .is_none()
+        );
+        assert!(!pid.exists());
+    }
+}
+
+fn failed_probe_exit(reader_failure: bool) {
+    use crate::engine::watch;
+    let fixture = Fixture::new(if reader_failure {
+        "no-reader"
+    } else {
+        "late-reap"
+    });
+    crate::test_exec::write_script(&fixture.engine, "#!/bin/sh\nexec sleep 60\n");
+    let supervisor = fixture.supervisor(1);
+    let request = Arc::new(AtomicBool::new(true));
+    watch::FAIL_READER.set(reader_failure);
+    watch::FAIL_KILL.set(true);
+    let result = supervisor.probe_language(
+        &Arc::downgrade(&request),
+        &[],
+        json!({"kind":"ocr-scan-language","options":[2,3]}),
+        Instant::now() + Duration::from_secs(1),
+    );
+    let pid = watch::FAILED_PID.take();
+    assert_ne!(pid, 0);
+    // SAFETY: waitpid checks only our child and WNOHANG never blocks. If the
+    // probe returned with a live child, clean it up before failing the test.
+    let status = unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), libc::WNOHANG) };
+    if status == 0 {
+        // SAFETY: waitpid established ownership and no other reaper is running.
+        unsafe {
+            libc::kill(pid as i32, libc::SIGKILL);
+            libc::waitpid(pid as i32, std::ptr::null_mut(), 0);
+        }
+    }
+    assert_eq!(status, -1, "child survived failed termination");
+    assert_eq!(
+        io::Error::last_os_error().raw_os_error(),
+        Some(libc::ECHILD)
+    );
+    assert!(result.is_none());
+    assert!(
+        supervisor.stop_all(true, Instant::now()),
+        "reaped child still registered"
+    );
+}
+
+#[test]
+fn a_probe_recovers_after_an_unconfirmed_exit() {
+    failed_probe_exit(false);
+}
+
+#[test]
+fn reader_creation_failure_keeps_ownership_until_exit() {
+    failed_probe_exit(true);
+}
+
+#[test]
+fn a_probe_never_queues_or_blocks_a_real_job() {
+    let fixture = Fixture::new("ocr-probe");
+    let supervisor = fixture.supervisor(1);
+    let request = Arc::new(AtomicBool::new(true));
+    let pending = Arc::downgrade(&request);
+    let worker = supervisor.clone();
+    let pid_file = fixture.pid_file("scan");
+    let job = json!({"kind":"ocr-scan-language","options":{"pidFile":pid_file,"delayMs":60000}});
+    let task = thread::spawn(move || {
+        worker.probe_language(&pending, &[], job, Instant::now() + Duration::from_secs(30))
+    });
+    let pid = read_pid(&pid_file);
+    assert!(!supervisor.admit_probe(Weak::new()));
+    let (tx, rx) = mpsc::channel();
+    supervisor
+        .submit(spec(1, json!({"steps":10000,"delayMs":5}), false), tx)
+        .unwrap();
+    while !matches!(next(&rx).report, Report::Started { .. }) {}
+    assert!(supervisor.probe_interrupted());
+    assert!(task.join().unwrap().is_none());
+    assert!(!alive(pid));
+    assert!(!supervisor.admit_probe(Weak::new()));
+    assert!(supervisor.stop_all(false, Instant::now() + Duration::from_secs(20)));
+}
+
 /// A Save waits for this read, and a long job can take hours.
 #[test]
 fn the_annotations_a_save_needs_are_read_while_a_long_job_has_the_only_place() {
@@ -975,4 +1112,99 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
         "power management is best-effort"
     );
     assert!(supervisor.forget(eid));
+}
+
+#[test]
+fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fixture = Fixture::new("queued-recheck");
+    let capacity = Arc::new(AtomicUsize::new(1));
+    let supervisor = Supervisor::new_with_capacity_override_and_recheck_for_test(
+        Config {
+            engine: fixture.engine.clone(),
+            root: fixture.root.clone(),
+            max_running: 1,
+            inactivity_timeout: DEFAULT_INACTIVITY_TIMEOUT,
+        },
+        capacity.clone(),
+        Duration::from_millis(25),
+    );
+
+    let gate1_path = fixture.pid_file("gate-1");
+    let gate1 = fs::File::create(&gate1_path).unwrap();
+    gate1.lock().unwrap();
+    let gate2_path = fixture.pid_file("gate-2");
+    let gate2 = fs::File::create(&gate2_path).unwrap();
+    gate2.lock().unwrap();
+
+    // Job 1 starts immediately; with an empty queue the supervisor must NOT arm
+    // any background admission recheck.
+    let (tx1, rx1) = mpsc::channel();
+    let mut job1 = spec(1, json!({"holdUntilReleased": gate1_path}), false);
+    job1.job["kind"] = json!("images-to-pdf");
+    let id1 = supervisor.submit(job1, tx1).unwrap();
+    assert!(matches!(next(&rx1).report, Report::Started { .. }));
+    assert!(!supervisor.admission_recheck_armed_for_test());
+    assert_eq!(supervisor.admission_recheck_ticks_for_test(), 0);
+
+    // Moderate pressure (e.g. 1.5 GiB free on 16 GiB host -> live cap 1, above
+    // the 512 MiB raster-pressure threshold so no raster event occurs):
+    // submitting a second long job queues it and arms the supervisor's recheck.
+    let (tx2, rx2) = mpsc::channel();
+    let mut job2 = spec(2, json!({"holdUntilReleased": gate2_path}), false);
+    job2.job["kind"] = json!("images-to-pdf");
+    let id2 = supervisor.submit(job2, tx2).unwrap();
+    assert_eq!(supervisor.running(), 1);
+    assert!(supervisor.admission_recheck_armed_for_test());
+    assert!(
+        supervisor
+            .active_jobs()
+            .iter()
+            .any(|j| j.id == id2 && j.phase == Phase::Queued),
+        "second long job must wait in queue while capacity is 1"
+    );
+
+    // Memory recovers -> capacity grows to 2 -> supervisor's own recheck starts
+    // job 2 automatically without waiting for job 1 or any raster-pressure event.
+    capacity.store(2, Ordering::SeqCst);
+    assert!(matches!(next(&rx2).report, Report::Started { .. }));
+    assert_eq!(supervisor.running(), 2);
+
+    // Once the queue is empty, the recheck thread stops cleanly (zero idle polling).
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while supervisor.admission_recheck_armed_for_test() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !supervisor.admission_recheck_armed_for_test(),
+        "admission recheck must stop as soon as the queue empties"
+    );
+    assert!(supervisor.admission_recheck_ticks_for_test() >= 1);
+
+    // Cancelling a waiting queued job must also disarm the recheck cleanly.
+    capacity.store(1, Ordering::SeqCst);
+    let (tx3, rx3) = mpsc::channel();
+    let mut job3 = spec(3, json!({"holdUntilReleased": gate2_path}), false);
+    job3.job["kind"] = json!("optimize");
+    let id3 = supervisor.submit(job3, tx3).unwrap();
+    assert!(supervisor.admission_recheck_armed_for_test());
+    assert!(supervisor.cancel(id3));
+    assert!(matches!(next(&rx3).report, Report::Cancelled));
+    let cancel_deadline = Instant::now() + Duration::from_secs(2);
+    while supervisor.admission_recheck_armed_for_test() && Instant::now() < cancel_deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !supervisor.admission_recheck_armed_for_test(),
+        "cancelling the last queued job must stop the admission recheck"
+    );
+
+    drop(gate1);
+    drop(gate2);
+    assert!(matches!(ending(&rx1).report, Report::Completed { .. }));
+    assert!(matches!(ending(&rx2).report, Report::Completed { .. }));
+    assert!(supervisor.forget(id1));
+    assert!(supervisor.forget(id2));
+    assert!(supervisor.forget(id3));
 }

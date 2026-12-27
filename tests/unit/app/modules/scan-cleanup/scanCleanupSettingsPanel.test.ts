@@ -196,6 +196,29 @@ afterEach(async () => {
 });
 
 describe('SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA', () => {
+    it('rejects malformed paper slots, cohort keys and dimensions', () => {
+        for (const originalPapers of [
+            [null],
+            [null, null, null],
+            [
+                [
+                    [642.5, 677],
+                    [595.2, 841.92],
+                ],
+                null,
+            ],
+            [
+                null,
+                [
+                    [642, 677],
+                    [595.2, 0],
+                ],
+            ],
+        ]) {
+            expect(v.is(SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA, { ...createMatchedSizeReview(), originalPapers })).toBe(false);
+        }
+    });
+
     it('parses widthDriver and heightDriver cleanly', () => {
         const parsed = v.parse(SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA, {
             identity: BaseIdentity,

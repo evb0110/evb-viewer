@@ -15,6 +15,11 @@ export const SCAN_CLEANUP_MATCHED_SIZE_REVIEW_MAX_ENTRIES = 64;
 export const SCAN_CLEANUP_MATCHED_SIZE_MATERIAL_RATIO = 1.2;
 
 const positivePoints = v.pipe(v.number(), v.finite(), v.minValue(Number.MIN_VALUE), v.maxValue(Number.MAX_SAFE_INTEGER));
+// Each native paper format pairs its signed i32 cohort key with its size in points.
+const cohortIndex = v.pipe(v.number(), v.integer(), v.minValue(-2_147_483_648), v.maxValue(2_147_483_647));
+const originalPaper = v.nullable(
+    v.strictTuple([v.strictTuple([cohortIndex, cohortIndex]), v.strictTuple([positivePoints, positivePoints])]),
+);
 const count = v.pipe(v.number(), v.finite(), v.integer(), v.minValue(0), v.maxValue(Number.MAX_SAFE_INTEGER));
 const boundedText = v.pipe(
     v.string(),
@@ -81,6 +86,7 @@ export const SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA = v.pipe(
         settled: v.boolean(),
         targetWidthPoints: positivePoints,
         targetHeightPoints: positivePoints,
+        originalPapers: v.optional(v.strictTuple([originalPaper, originalPaper])),
         referenceWidthPoints: v.optional(positivePoints),
         referenceHeightPoints: v.optional(positivePoints),
         widthDriver: v.optional(SCAN_CLEANUP_MATCHED_SIZE_DRIVER_SCHEMA),

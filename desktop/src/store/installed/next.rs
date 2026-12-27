@@ -52,7 +52,7 @@ const RESERVE: u64 = 64 << 20;
 const PREVIEWS: &str = "preview-cache";
 /// What Next keeps for itself: locks, marks of one run and caches. Whatever is at the top of its
 /// profile and neither here nor carried over may be the user's, so it is left and named.
-pub(super) const OWN: [&str; 17] = [
+pub(super) const OWN: [&str; 18] = [
     LOCK,
     "native-instance",
     HANDOVER_FILE,
@@ -67,6 +67,7 @@ pub(super) const OWN: [&str; 17] = [
     "native-combine-missed",
     "native-combine-missed.lock",
     PREVIEWS,
+    crate::scan::preferences::DETECTIONS_FILE_NAME,
     crate::crash_report::DIR,
     // EVB Viewer has its own address and token, and writes its own extension for Pi.
     "agent-mcp/bearer-token",

@@ -101,15 +101,10 @@ pub struct ScanProgressChanged;
 
 impl gpui::EventEmitter<ScanProgressChanged> for SharedDocument {}
 
-/// A draft persistence receipt settled without changing visible edits, document bytes, or
-/// publication metadata. Views update lost-work prompts, recovery-protection warnings, and
-/// checkpoints without re-running `Viewer::shared_changed` or re-projecting annotations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A receipt updates protection, never the annotations shown in a pane.
+/// Close and stalled-save prompts also depend on ordinary writes completing.
 pub struct DraftReceiptChanged {
-    pub directory_changed: bool,
-    pub failure_changed: bool,
-    pub stored_changed: bool,
-    pub proven_changed: bool,
+    pub refresh: bool,
 }
 
 impl gpui::EventEmitter<DraftReceiptChanged> for SharedDocument {}
@@ -204,12 +199,17 @@ pub struct SharedDocument {
     pub review: crate::ocr::review::Drafts,
     /// A review's corrections are being written.
     pub correcting: bool,
+    pub(super) correction: Option<(u64, files::Cancel)>,
+    pub(super) correction_seq: u64,
     /// The scan cleanup review and its detection (M21).
     pub scan: Review,
+    pub(super) scan_run: Option<files::Cancel>,
     /// Throttles scan progress notifications so rapid per-page updates do not force full-window repaints.
     scan_progress: scan::ProgressThrottle,
     /// A page operation runs (M18): editing, Save and OCR wait.
     pub paging: bool,
+    pub(super) paging_work: Option<files::Cancel>,
+    keep_copy: Option<files::Cancel>,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18), and
     /// what Scan Cleanup choices that arrive later need to follow them.
     moves: Vec<(u64, std::sync::Arc<PageMap>, Carried)>,
@@ -392,9 +392,14 @@ impl SharedDocument {
             ocr: Default::default(),
             search: Default::default(),
             correcting: false,
+            correction: None,
+            correction_seq: 0,
             scan: Review::of_file(on_disk),
+            scan_run: None,
             scan_progress: Default::default(),
             paging: false,
+            paging_work: None,
+            keep_copy: None,
             moves: Vec::new(),
             forgotten: 0,
             agent_step: None,
@@ -404,8 +409,16 @@ impl SharedDocument {
     }
 
     /// The place of work on this document's own store: what hangs in the folder of its file does not hold it.
-    fn lane(&self) -> PathBuf {
-        PathBuf::from(format!("document-{}/store", self.key))
+    fn lane(&self) -> files::Lane {
+        files::Lane::Local(PathBuf::from(format!("document-{}/store", self.key)))
+    }
+
+    pub(super) fn work_lane(&self, local: bool) -> files::Lane {
+        if local {
+            self.lane()
+        } else {
+            files::Lane::Folder(self.destination())
+        }
     }
 
     /// Whether a Save has run for so long that its drive may never answer. A Quit can leave it behind once
@@ -894,6 +907,12 @@ impl SharedDocument {
         if self.views == 0 {
             self.cancel_import(cx);
             self.ocr.cancel();
+            self.cancel_correction(cx);
+            self.cancel_paging(cx);
+            self.stop_scan_run(cx);
+            if self.keep_copy.as_ref().is_some_and(files::Cancel::cancel) {
+                self.keep_copy = None;
+            }
             self.scan.stop_all();
             self.search.clear();
             self.flush_scan_preferences_sync(cx);
@@ -961,6 +980,7 @@ impl SharedDocument {
         // revision's directory, lease, or flush acknowledgement.
         self.drafts.reset();
         self.generation += 1;
+        self.ocr.revised();
         self.scan.expire_queued_run(self.generation);
         if let (Some(offer), Some(edits)) = (&mut self.scan.ocr_offer, &self.edits) {
             offer.revised(edits.file_revision(), map);
@@ -968,7 +988,15 @@ impl SharedDocument {
     }
 
     /// Replaces the history after a change made in one view; every view projects it.
-    pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) {
+    pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) -> bool {
+        if crate::application::update::sealed(cx) {
+            session::log(
+                serde_json::json!({"event": "edit-held", "reason": "update-restart"}),
+                cx,
+            );
+            cx.notify();
+            return false;
+        }
         // Editing waits while a page operation runs; its result replaces the live state.
         if self.paging {
             session::log(
@@ -976,7 +1004,7 @@ impl SharedDocument {
                 cx,
             );
             cx.notify();
-            return;
+            return false;
         }
         // Commit an admitted composition and its edit in one draft write.
         self.notes.remove(tab);
@@ -1016,6 +1044,7 @@ impl SharedDocument {
             self.refresh_previews(cx);
         }
         cx.notify();
+        true
     }
 
     /// One shaping worker for the current shared history, not one per linked
@@ -1067,6 +1096,9 @@ impl SharedDocument {
     /// including a view in another window, cannot erase a different draft.
     pub fn set_note(&mut self, tab: &str, note: Option<NoteDraft>, cx: &mut Context<Self>) {
         let note = note.filter(NoteDraft::worth_recovering);
+        if note.is_some() && crate::application::update::sealed(cx) {
+            return;
+        }
         if self.notes.get(tab) == note.as_ref() {
             return;
         }
@@ -1094,6 +1126,9 @@ impl SharedDocument {
         generation: u64,
         cx: &mut Context<Self>,
     ) -> Result<std::sync::Arc<()>, Error> {
+        if crate::application::update::sealed(cx) {
+            return Err(Error::new("busy", "updates.restartingStatus"));
+        }
         self.current(generation)?;
         if self.paging {
             return Err(Error::new(
@@ -1126,6 +1161,9 @@ impl SharedDocument {
         placed: Option<Annotation>,
         cx: &mut Context<Self>,
     ) {
+        if placed.is_some() && crate::application::update::sealed(cx) {
+            return;
+        }
         let weak = std::sync::Arc::downgrade(lease);
         let Some(index) = self
             .pictures
@@ -1171,6 +1209,9 @@ impl SharedDocument {
         author: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<PilotEdit, Error> {
+        if crate::application::update::sealed(cx) {
+            return Err(Error::new("busy", "updates.restartingStatus"));
+        }
         if self.paging {
             return Err(Error::new(
                 "busy",
@@ -1251,10 +1292,14 @@ impl SharedDocument {
         base: &std::sync::Arc<crate::ocr::review::Draft>,
         change: impl FnOnce(&mut crate::ocr::review::Draft),
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        if crate::application::update::sealed(cx) {
+            return false;
+        }
         self.review.edit_shared(page, base, change);
         self.persist_drafts(cx);
         cx.notify();
+        true
     }
 
     /// Work the crash checkpoint keeps, including drafts that a PDF Save cannot apply.
@@ -1354,43 +1399,14 @@ impl SharedDocument {
         self.flush_drafts(cx)
     }
 
-    /// Whether `stored` matches the document's live unsaved state without cloning notes or pictures.
-    fn stored_matches_current(&self, stored: &Drafting) -> bool {
-        let Some(edits) = self.edits.as_ref() else {
-            return false;
-        };
-        stored.generation == edits.generation()
-            && stored.review == self.review.pending()
-            && stored.removed_by_agent == self.agent_removed_count()
-            && stored.notes == self.notes
-            && self.placed_pictures().eq(stored.pictures.iter())
-    }
-
-    /// `(current_drafts_stored, unsaved_work_proven)` computed once by reference without cloning.
-    fn draft_durability(&self) -> (bool, bool) {
-        if self.drafts.writing {
-            return (false, false);
-        }
-        let matches = self
-            .drafts
-            .stored
-            .as_ref()
-            .is_some_and(|stored| self.stored_matches_current(stored));
-        (
-            !self.drafts.partial && matches,
-            self.drafts.proven && matches,
-        )
-    }
-
-    /// Whether the current unsaved work (edits, notes, pictures, assistant removals) matches what
-    /// is stored on disk in the drafts directory (or beside an active Save).
-    pub fn current_drafts_stored(&self) -> bool {
-        self.draft_durability().0
-    }
-
     /// Whether the next start brings back exactly this unsaved work, as `prove_drafts` found it.
     pub fn unsaved_work_proven(&self) -> bool {
-        self.draft_durability().1
+        self.drafts.proven
+            && !self.drafts.writing
+            && self
+                .edits
+                .as_ref()
+                .is_some_and(|edits| self.drafts.stored.as_ref() == Some(&self.drafting(edits)))
     }
 
     /// Answers the waiting flushes once no draft write runs or waits for a Save to settle.
@@ -1447,12 +1463,7 @@ impl SharedDocument {
         let prove = std::mem::take(&mut self.drafts.prove);
         if stored && !prove {
             if self.drafts.failure.take().is_some() {
-                cx.emit(DraftReceiptChanged {
-                    directory_changed: false,
-                    failure_changed: true,
-                    stored_changed: false,
-                    proven_changed: false,
-                });
+                cx.emit(DraftReceiptChanged { refresh: true });
             }
             return;
         }
@@ -1521,12 +1532,7 @@ impl SharedDocument {
         let Some(queued) = self.drafts.queued.take_if(|queued| queued.number <= state) else {
             return;
         };
-        let (prev_stored, prev_proven) = self.draft_durability();
-        let prev_failure = self
-            .drafts
-            .failure
-            .as_ref()
-            .map(|error| (error.code.clone(), error.message.clone()));
+        let refresh = self.drafts.failure.as_ref() != result.as_ref().err();
         match result {
             Err(error) => self.draft_refused(error, cx),
             Ok(()) => {
@@ -1536,21 +1542,7 @@ impl SharedDocument {
                 self.drafts.retry = None;
             }
         }
-        let (stored, proven) = self.draft_durability();
-        let failure_changed = self
-            .drafts
-            .failure
-            .as_ref()
-            .map(|error| (error.code.as_str(), error.message.as_str()))
-            != prev_failure
-                .as_ref()
-                .map(|(code, message)| (code.as_str(), message.as_str()));
-        cx.emit(DraftReceiptChanged {
-            directory_changed: false,
-            failure_changed,
-            stored_changed: stored != prev_stored,
-            proven_changed: proven != prev_proven,
-        });
+        cx.emit(DraftReceiptChanged { refresh });
     }
 
     /// The disk does not have the newest unsaved work. The reader is told, and it is tried again.
@@ -1588,20 +1580,15 @@ impl SharedDocument {
         if !std::sync::Weak::ptr_eq(&permit, &std::sync::Arc::downgrade(&self.drafts.permit)) {
             return;
         }
-        let prev_directory = self.directory.clone();
-        let (prev_stored, prev_proven) = self.draft_durability();
-        let prev_failure = self
-            .drafts
-            .failure
-            .as_ref()
-            .map(|error| (error.code.clone(), error.message.clone()));
-        let prev_meta = (
-            self.destination.clone(),
-            self.published_destination,
-            self.requires_save_as,
-            self.pages_missing,
-            self.version.clone(),
-        );
+        let previous_directory = self.directory.clone();
+        let previous_failure = self.drafts.failure.clone();
+        let metadata_changed = projection.as_ref().is_some_and(|next| {
+            self.destination != next.destination
+                || self.published_destination != next.published_destination
+                || self.requires_save_as != next.requires_save_as
+                || self.pages_missing != next.pages_missing
+                || self.version != next.version
+        });
         self.drafts.writing = false;
         self.drafts.proven = proven && result.is_ok();
         let switched_working = projection
@@ -1611,6 +1598,7 @@ impl SharedDocument {
             // The document moved to a working copy (for example after the opened file moved or
             // changed): every view must reopen it without discarding this settled draft receipt.
             self.generation += 1;
+            self.ocr.revised();
             self.scan.expire_queued_run(self.generation);
         }
         match result {
@@ -1619,10 +1607,21 @@ impl SharedDocument {
                 self.drafts.stored = Some(wanted);
                 self.drafts.failure = None;
                 self.drafts.retry = None;
-                if let Some(edits) = self.edits.clone() {
-                    files::run_detached(self.lane(), cx.background_executor(), move || {
-                        edits.keep_copy()
-                    });
+                if self.keep_copy.is_none()
+                    && let Some(edits) = self.edits.clone()
+                {
+                    let (cancel, task) =
+                        files::run(self.destination(), cx.background_executor(), move || {
+                            edits.keep_copy()
+                        })
+                        .cancellable();
+                    self.keep_copy = Some(cancel);
+                    cx.spawn(async move |this, cx| {
+                        if task.await.is_some() {
+                            let _ = this.update(cx, |document, _| document.keep_copy = None);
+                        }
+                    })
+                    .detach();
                 }
             }
             Err(error) => self.draft_refused(error, cx),
@@ -1631,33 +1630,14 @@ impl SharedDocument {
             self.write_drafts(cx);
         }
         self.settle_flushes();
-        let meta_changed = switched_working
-            || self.destination != prev_meta.0
-            || self.published_destination != prev_meta.1
-            || self.requires_save_as != prev_meta.2
-            || self.pages_missing != prev_meta.3
-            || self.version != prev_meta.4;
-        if meta_changed {
+        if switched_working || metadata_changed {
             cx.notify();
         } else {
-            let directory_changed = self.directory != prev_directory;
-            let (stored, proven) = self.draft_durability();
-            let failure_changed = self
-                .drafts
-                .failure
-                .as_ref()
-                .map(|error| (error.code.as_str(), error.message.as_str()))
-                != prev_failure
-                    .as_ref()
-                    .map(|(code, message)| (code.as_str(), message.as_str()));
-            // The directory may be new, stored/proven durability may have changed, or a recovery
-            // warning may have changed: views notify the window for checkpoints and toasts without
-            // re-projecting annotations.
+            // The first directory needs a window checkpoint, even without an edit.
             cx.emit(DraftReceiptChanged {
-                directory_changed,
-                failure_changed,
-                stored_changed: stored != prev_stored,
-                proven_changed: proven != prev_proven,
+                refresh: self.directory != previous_directory
+                    || self.drafts.failure != previous_failure
+                    || proven,
             });
         }
     }
@@ -1665,23 +1645,13 @@ impl SharedDocument {
     #[cfg(test)]
     pub(crate) fn deliver_draft_receipt_for_test(
         &mut self,
-        result: Result<Option<String>, Error>,
-        projection: Option<DocumentProjection>,
-        cx: &mut Context<Self>,
-    ) {
-        self.deliver_draft_receipt_with_proven_for_test(false, result, projection, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn deliver_draft_receipt_with_proven_for_test(
-        &mut self,
         proven: bool,
         result: Result<Option<String>, Error>,
         projection: Option<DocumentProjection>,
         cx: &mut Context<Self>,
     ) {
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
-        let wanted = self.drafting(self.edits.as_ref().expect("edits"));
+        let wanted = self.drafting(self.edits.as_ref().unwrap());
         self.drafts.writing = true;
         self.settle_draft_receipt(permit, wanted, proven, result, projection, cx);
     }
@@ -1695,10 +1665,23 @@ impl SharedDocument {
         pages: std::sync::Arc<[crate::layout::PageBox]>,
         cx: &mut Context<Self>,
     ) -> Option<Result<SaveTicket, Error>> {
+        let record = |status: &'static str, cx: &Context<Self>| {
+            crate::app_log::interaction(|| crate::app_log::Event::SaveRequest {
+                doc: cx.entity_id().as_u64(),
+                status,
+                save_as: matches!(intent.kind(), SaveKind::SaveAs | SaveKind::NewCopy),
+            });
+        };
         if self.saving {
+            record("saving", cx);
             return None;
         }
+        if crate::application::update::sealed(cx) {
+            record("restart", cx);
+            return Some(Err(Error::new("restarting", "updates.restartingStatus")));
+        }
         if self.has_open_picture() {
+            record("picture", cx);
             return Some(Err(Error::new(
                 "busy",
                 "Finish or cancel the picture being placed first.",
@@ -1713,6 +1696,7 @@ impl SharedDocument {
             FailedSave::Save | FailedSave::Repair => false,
         };
         if self.asks_before_save(copy, cx) {
+            record("protection", cx);
             return Some(Err(Error::new(
                 "unprotected",
                 "Saving removes this PDF's password protection.",
@@ -1730,6 +1714,7 @@ impl SharedDocument {
             self.import(cx);
         }
         if unreadable {
+            record("unreadable", cx);
             return Some(Err(Error::new(
                 "busy",
                 "Existing annotations could not be read from this PDF.",
@@ -1737,6 +1722,7 @@ impl SharedDocument {
             .with_reason(crate::engine::UserReason::AnnotationsUnreadable)));
         }
         if unread || self.importing.is_some() {
+            record("reading", cx);
             return Some(Err(Error::new(
                 "busy",
                 "Finish reading the annotations before saving.",
@@ -1744,6 +1730,7 @@ impl SharedDocument {
             .with_reason(crate::engine::UserReason::SaveReadingAnnotations)));
         }
         if self.ocr.applying() || self.correcting || self.paging {
+            record("busy", cx);
             return Some(Err(Error::new(
                 "busy",
                 "OCR is applying its result. Save again in a moment.",
@@ -1763,7 +1750,11 @@ impl SharedDocument {
             && cx
                 .try_global::<crate::shell::settings::Settings>()
                 .is_some_and(|settings| settings.active.optimize_pdf_on_save_as);
-        let ticket = self.edits.as_mut()?.begin_save_with_options(
+        let Some(edits) = self.edits.as_mut() else {
+            record("no-edits", cx);
+            return None;
+        };
+        let ticket = edits.begin_save_with_options(
             save_as,
             expected,
             revision,
@@ -1771,6 +1762,7 @@ impl SharedDocument {
             matches!(intent, FailedSave::Repair),
             optimize_lossless,
         );
+        record(if ticket.is_ok() { "started" } else { "refused" }, cx);
         self.saving = ticket.is_ok();
         if self.saving {
             self.saving_since = std::time::Instant::now();
@@ -1880,6 +1872,17 @@ impl SharedDocument {
         }
         session::remember_kept_originals(kept_originals, cx);
         session::add_unsaved_copy_notices(left_out, cx);
+        crate::app_log::interaction(|| crate::app_log::Event::SaveFinished {
+            doc: cx.entity_id().as_u64(),
+            save_as,
+            outcome: match &result {
+                Ok(crate::pilot_edit::Saved::Done) => "saved",
+                Ok(_) => "warning",
+                Err(_) => "failed",
+            },
+            dirty: self.dirty(),
+            metadata_waits: self.saved_without_waiting,
+        });
         cx.notify();
         result
     }

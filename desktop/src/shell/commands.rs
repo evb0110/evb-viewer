@@ -228,7 +228,7 @@ pub enum Action {
     Quit,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub enum Origin {
     Toolbar,
     StatusBar,
@@ -2571,7 +2571,7 @@ mod tests {
             ("text-select", "ph:cursor-text"),
             ("quick-note", Reader(QuickNote).descriptor().2),
             ("toolbar-annotate", "ph:pen-nib"),
-            ("toolbar-scan-ocr", "ph:scan"),
+            ("toolbar-scan-ocr", crate::shell::icons::SCAN_TEXT),
             ("fullscreen", Reader(Fullscreen).descriptor().2),
             ("toggle-assistant", Action::ToggleAssistant.descriptor().2),
             ("settings", Reader(Settings).descriptor().2),

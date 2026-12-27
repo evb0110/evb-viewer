@@ -9,11 +9,10 @@
 use super::{
     Source, Viewer,
     find::resolve,
-    results::{self, GUTTER, OVERSCAN},
+    results::{self, OVERSCAN},
     tab::Panel,
 };
 use crate::{
-    layout::{Affinity, Anchor},
     search::{self, Event, Hit, Offset, Query, Request, Search},
     selection::layer::Mark,
     shell::{
@@ -25,7 +24,7 @@ use crate::{
     ui::{
         self, ControlStates as _, SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _,
     },
-    workspace::{document::SharedDocument, navigation::History, session},
+    workspace::{document::SharedDocument, session},
 };
 use futures::StreamExt;
 use gpui::{
@@ -1783,11 +1782,8 @@ impl Viewer {
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.all_reveal = true;
         }
-        self.wheel.fence();
         self.rested = false;
-        if page != self.page || !self.continuous {
-            self.jump_from_sidebar(page, History::search_jump, cx);
-        }
+        self.search_jump(page, cx);
         self.reveal_current_all_row(cx);
         cx.notify();
     }
@@ -2397,36 +2393,7 @@ impl Viewer {
         let Some((page, located)) = located_or_wait else {
             return false;
         };
-        let mut moved = false;
-        if let Some((fraction, [x0, top, x1, bottom])) = located {
-            let (area_left, area_top) = (f64::from(self.origin.0), f64::from(self.origin.1));
-            let number = self.geometry_page(page);
-            let geometry = self.layout(self.viewport, self.scale_factor);
-            let mut scroll = self.scroll;
-            if top < area_top || bottom > area_top + self.viewport.1 {
-                let anchor = Anchor {
-                    page: number,
-                    page_x_fraction: 0.5,
-                    page_y_fraction: fraction,
-                    viewport_x_fraction: 0.5,
-                    viewport_y_fraction: 0.4,
-                    affinity: Affinity::Center,
-                    row_gap_fraction: None,
-                    pointer_y: None,
-                };
-                scroll.top = geometry.scroll_for_anchor(&anchor, None).top;
-                scroll.slack.y = 0.0;
-            }
-            let across = [x0, x1].map(|x| x - area_left + self.scroll.left);
-            scroll = geometry.reveal_across(scroll, number, across);
-            if scroll != self.scroll {
-                moved = true;
-                self.hold_for_jump(page);
-                self.scroll = scroll;
-                self.geometry = Some(geometry);
-                self.rested = false;
-            }
-        }
+        let moved = located.is_some_and(|hit| self.reveal_hit(page, hit));
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.all_reveal = false;
         }
@@ -2437,9 +2404,7 @@ impl Viewer {
     /// Scope switcher ("This document" / "All open") rendered beneath the search options row.
     pub(super) fn search_scope_control(&self, cx: &mut Context<Self>) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
-        let scale = active.scale();
         let scope = self.search_scope();
         let entity = cx.entity();
         let segmented = SegmentedControl::new(
@@ -2462,13 +2427,8 @@ impl Viewer {
                 }
             });
         });
-        div()
-            .flex_none()
-            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-            .pb(px(tokens::SPACE_6XL * scale))
-            .border_b_1()
-            .border_color(theme.border)
-            .child(segmented)
+        crate::ui::panel::control(segmented)
+            .max_w_full()
             .into_any_element()
     }
 
@@ -2476,6 +2436,7 @@ impl Viewer {
     pub(super) fn all_search_results(
         &self,
         ring: bool,
+        column: crate::ui::panel::Column,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let active = &cx.global::<Settings>().active;
@@ -2490,7 +2451,14 @@ impl Viewer {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(results::empty_state(icon, title, description, theme, scale))
+                    .child(results::empty_state(
+                        icon,
+                        title,
+                        description,
+                        theme,
+                        scale,
+                        column,
+                    ))
                     .into_any_element(),
             )
         };
@@ -2768,21 +2736,13 @@ impl Viewer {
             .min_h_0()
             .on_key_down(cx.listener(Self::list_key))
             .child(
-                div()
-                    .id("search-results-rows")
-                    .debug_selector(|| "search-results-rows".into())
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&handle)
-                    .px(px(GUTTER))
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(px(total * scale))
-                            .children(built),
-                    ),
+                crate::ui::panel::list("search-results-rows", &handle).child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(total * scale))
+                        .children(built),
+                ),
             )
             .into_any_element()
     }
@@ -2954,53 +2914,49 @@ impl Viewer {
             .sidebar
             .as_ref()
             .map(|sidebar| sidebar.focuses.list.clone());
-        div()
-            .id(("search-all-hit", flat_pos))
-            .debug_selector(move || format!("search-all-hit-{doc_idx}-{hit_idx}"))
-            .role(Role::ListItem)
-            .aria_label(format!("{doc_title}, {page}, {match_label}: {excerpt}"))
-            .aria_selected(current)
-            .aria_position_in_set(flat_pos)
-            .when(cursor, |row| row.aria_active_descendant())
-            .size_full()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .gap(px(tokens::SPACE_SM * scale))
-            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-            .py(px(tokens::SPACE_2XL * scale))
-            .rounded(px(tokens::CONTROL_RADIUS))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .control_states(theme.bar, current)
-            .when(cursor && ring, |row| row.border_color(theme.primary))
-            .map(ui::navigation_cursor)
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(tokens::TEXT_SIZE_META * scale))
-                    .line_height(px(16. * scale))
-                    .text_color(if current { theme.primary } else { theme.muted })
-                    .child(subtitle),
-            )
-            .child(all_preview_element(
-                &hit.excerpt,
-                highlight,
-                theme,
-                scale,
-                all_entity.clone(),
-                flat_pos,
-                excerpt_cut,
-            ))
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                if let Some(focus) = &list_focus {
-                    window.focus(focus, cx);
-                }
-            })
-            .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                viewer.select_all_hit(doc_key, hit_idx, false, cx);
-            }))
-            .into_any_element()
+        crate::ui::panel::row(
+            ("search-all-hit", flat_pos),
+            &theme,
+            current,
+            cursor && ring,
+        )
+        .debug_selector(move || format!("search-all-hit-{doc_idx}-{hit_idx}"))
+        .role(Role::ListItem)
+        .aria_label(format!("{doc_title}, {page}, {match_label}: {excerpt}"))
+        .aria_selected(current)
+        .aria_position_in_set(flat_pos)
+        .when(cursor, |row| row.aria_active_descendant())
+        .flex_col()
+        .gap(px(tokens::SPACE_SM * scale))
+        .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+        .py(px(tokens::SPACE_2XL * scale))
+        .map(ui::navigation_cursor)
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(tokens::TEXT_SIZE_META * scale))
+                .line_height(px(16. * scale))
+                .text_color(if current { theme.primary } else { theme.muted })
+                .child(subtitle),
+        )
+        .child(all_preview_element(
+            &hit.excerpt,
+            highlight,
+            theme,
+            scale,
+            all_entity.clone(),
+            flat_pos,
+            excerpt_cut,
+        ))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            if let Some(focus) = &list_focus {
+                window.focus(focus, cx);
+            }
+        })
+        .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
+            viewer.select_all_hit(doc_key, hit_idx, false, cx);
+        }))
+        .into_any_element()
     }
 
     fn all_error_row(
