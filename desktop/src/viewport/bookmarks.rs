@@ -197,57 +197,32 @@ struct Row {
 struct PageIndex {
     /// Every path's page index in the full tree (including collapsed descendants).
     pages_by_path: BTreeMap<Path, Option<u64>>,
-    /// Sorted unique page indices present in the outline.
-    sorted_pages: Vec<u64>,
-    /// Winning bookmark path per page index (shallowest, or latest at equal depth).
     winner_by_page: BTreeMap<u64, Path>,
 }
 
 impl PageIndex {
+    // Last wins at equal depth. A child cannot displace its section.
+    fn rank(page: u64, path: &[usize]) -> (u64, std::cmp::Reverse<usize>) {
+        (page, std::cmp::Reverse(path.len()))
+    }
+
     fn build(items: &[Value]) -> Self {
-        fn walk(
-            items: &[Value],
-            prefix: &mut Path,
-            pages_by_path: &mut BTreeMap<Path, Option<u64>>,
-            winners: &mut BTreeMap<u64, (Path, usize)>,
-        ) {
-            let depth = prefix.len();
-            for (index, item) in items.iter().enumerate() {
-                prefix.push(index);
-                let page = item["pageIndex"].as_u64();
-                pages_by_path.insert(prefix.clone(), page);
-                if let Some(page) = page {
-                    // Nearest preceding page wins; later equal-page candidates win unless
-                    // a child inherits the page of the parent that names the section.
-                    let replace = match winners.get(&page) {
-                        None => true,
-                        Some((_, existing_depth)) => depth <= *existing_depth,
-                    };
-                    if replace {
-                        winners.insert(page, (prefix.clone(), depth));
-                    }
-                }
-                if let Some(kids) = item["items"].as_array()
-                    && !kids.is_empty()
-                {
-                    walk(kids, prefix, pages_by_path, winners);
-                }
-                prefix.pop();
+        let mut entries = Vec::new();
+        walk_entries(items, &mut Vec::new(), &mut entries);
+        let mut index = Self::default();
+        for (path, item) in entries {
+            let page = item["pageIndex"].as_u64();
+            if let Some(page) = page
+                && index
+                    .winner_by_page
+                    .get(&page)
+                    .is_none_or(|old| Self::rank(page, &path) >= Self::rank(page, old))
+            {
+                index.winner_by_page.insert(page, path.clone());
             }
+            index.pages_by_path.insert(path, page);
         }
-        let mut pages_by_path = BTreeMap::new();
-        let mut winners = BTreeMap::new();
-        walk(items, &mut Vec::new(), &mut pages_by_path, &mut winners);
-        let sorted_pages: Vec<u64> = winners.keys().copied().collect();
-        let winner_by_page = winners
-            .into_iter()
-            .map(|(page, (path, _))| (page, path))
-            .collect();
-        Self {
-            pages_by_path,
-            sorted_pages,
-            winner_by_page,
-        }
+        index
     }
 
     fn resolve_active(&self, current_page_one_based: usize, sticky: Option<&Path>) -> Option<Path> {
@@ -257,13 +232,10 @@ impl PageIndex {
         {
             return Some(active.clone());
         }
-        let pos = match self.sorted_pages.binary_search(&page_index) {
-            Ok(i) => i,
-            Err(0) => return None,
-            Err(i) => i - 1,
-        };
-        let page = self.sorted_pages[pos];
-        self.winner_by_page.get(&page).cloned()
+        self.winner_by_page
+            .range(..=page_index)
+            .next_back()
+            .map(|(_, path)| path.clone())
     }
 
     fn active_path_set(
@@ -271,20 +243,24 @@ impl PageIndex {
         current_page_one_based: usize,
         sticky: Option<&Path>,
     ) -> BTreeSet<Path> {
-        let mut set = BTreeSet::new();
-        if let Some(active) = self.resolve_active(current_page_one_based, sticky) {
-            for len in 1..=active.len() {
-                set.insert(active[..len].to_vec());
-            }
-        }
-        set
+        path_set(self.resolve_active(current_page_one_based, sticky))
     }
+}
+
+fn path_set(active: Option<Path>) -> BTreeSet<Path> {
+    let mut set = BTreeSet::new();
+    if let Some(active) = active {
+        set.extend(ancestors(&active));
+        set.insert(active);
+    }
+    set
 }
 
 /// Cached flattened rows and tree fingerprint for one `(document_id, revision)` snapshot.
 struct OutlineCache {
     source_key: (u64, u64),
-    tree: Vec<Value>,
+    tree: BookmarkTree,
+    initial: (usize, BTreeSet<Path>),
     /// Every entry with children.
     parents: BTreeSet<Path>,
     /// Inputs to the closed branch set and any spliced pending new bookmark, not the highlighted row.
@@ -954,23 +930,38 @@ fn ancestors(path: &[usize]) -> impl Iterator<Item = Path> + '_ {
     (1..path.len()).map(|len| path[..len].to_vec())
 }
 
-/// Collects every path in `items` that has at least one child.
-fn all_parent_paths(items: &[Value]) -> BTreeSet<Path> {
-    fn walk(items: &[Value], prefix: &mut Path, out: &mut BTreeSet<Path>) {
-        for (index, item) in items.iter().enumerate() {
-            prefix.push(index);
-            if let Some(kids) = item["items"].as_array()
-                && !kids.is_empty()
-            {
-                out.insert(prefix.clone());
-                walk(kids, prefix, out);
+/// The panel already visits every parent when its tree changes. Keep its current
+/// branch open during the first frame, before the worker returns the full index.
+fn panel_paths(
+    items: &[Value],
+    page: usize,
+    sticky: Option<&Path>,
+) -> (BTreeSet<Path>, BTreeSet<Path>) {
+    let mut entries = Vec::new();
+    walk_entries(items, &mut Vec::new(), &mut entries);
+    let mut parents = BTreeSet::new();
+    let mut best = None;
+    let target = page.saturating_sub(1) as u64;
+    for (path, item) in entries {
+        if item["items"]
+            .as_array()
+            .is_some_and(|kids| !kids.is_empty())
+        {
+            parents.insert(path.clone());
+        }
+        if page > 0
+            && let Some(at) = item["pageIndex"].as_u64().filter(|at| *at <= target)
+        {
+            let rank = (
+                at == target && sticky == Some(&path),
+                PageIndex::rank(at, &path),
+            );
+            if best.as_ref().is_none_or(|(old, _)| rank >= *old) {
+                best = Some((rank, path));
             }
-            prefix.pop();
         }
     }
-    let mut out = BTreeSet::new();
-    walk(items, &mut Vec::new(), &mut out);
-    out
+    (parents, path_set(best.map(|(_, path)| path)))
 }
 
 /// An entry's colour as `#rrggbb`, as Stable's `normalizeBookmarkColor` reads it. Black is
@@ -1465,87 +1456,115 @@ fn text(cx: &gpui::App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
-enum OutlineSource<'a> {
-    /// Editable PDF outline (when `items` is `Some`).
-    Pdf {
-        key: (u64, u64),
-        items: Option<&'a [Value]>,
-        ready: bool,
-    },
-    /// Read-only DjVu outline (SB-B3); `None` when outline failed to load.
-    Djvu {
-        key: (u64, u64),
-        items: Option<&'a [Value]>,
-    },
-    None,
+#[derive(Clone)]
+enum BookmarkTree {
+    Pdf(Arc<crate::history::metadata::Metadata>),
+    Djvu(Arc<Vec<Value>>),
+}
+
+impl std::ops::Deref for BookmarkTree {
+    type Target = [Value];
+    fn deref(&self) -> &[Value] {
+        match self {
+            Self::Pdf(data) => data.bookmarks.as_deref().unwrap_or_default(),
+            Self::Djvu(items) => items,
+        }
+    }
+}
+
+fn follow_active(old: &[Value], new: &[Value], path: &[usize]) -> Option<Path> {
+    relocate_identity(new, &capture_identity(old, path)?)
 }
 
 /// Shared by the panel and the scroll badge, including before a sidebar exists.
 #[derive(Default)]
 pub(super) struct ReadingPlace {
-    source: Option<(u64, u64)>,
-    index: PageIndex,
+    source: Option<BookmarkTree>,
+    index: Option<Arc<PageIndex>>,
+    // Replacing this task cancels delivery of an obsolete index.
+    building: Option<Task<()>>,
+    // A closed panel still has paths from its previous snapshot.
+    relocated: Option<Path>,
     page: usize,
     sticky: Option<Path>,
     paths: BTreeSet<Path>,
     title: Option<SharedString>,
 }
 
-impl super::Document {
-    fn outline_source(&self) -> OutlineSource<'_> {
-        match &self.source {
-            Source::Djvu(view) => OutlineSource::Djvu {
-                key: (self.id, 0),
-                items: view.outline.as_deref().map(Vec::as_slice),
-            },
+impl Viewer {
+    fn bookmark_tree(&self) -> Option<BookmarkTree> {
+        let doc = self.document.as_ref()?;
+        match &doc.source {
+            Source::Djvu(view) => Some(BookmarkTree::Djvu(view.outline.clone()?)),
             Source::Pdf(_) => {
-                let Some(edits) = self.edits.as_ref() else {
-                    return OutlineSource::Pdf {
-                        key: (self.id, 0),
-                        items: None,
-                        ready: false,
-                    };
-                };
-                OutlineSource::Pdf {
-                    key: (self.id, edits.generation()),
-                    items: edits.metadata().bookmarks.as_deref(),
-                    ready: edits.ready(),
-                }
+                let data = doc.edits.as_ref()?.metadata_snapshot();
+                data.bookmarks.as_ref()?;
+                Some(BookmarkTree::Pdf(data))
             }
         }
     }
-}
 
-impl Viewer {
-    fn outline_source(&self) -> OutlineSource<'_> {
-        self.document
+    pub(super) fn prepare_chapter(&mut self, cx: &mut Context<Self>) {
+        let Some(tree) = self.bookmark_tree() else {
+            self.reading = ReadingPlace::default();
+            return;
+        };
+        let place = &mut self.reading;
+        if place
+            .source
             .as_ref()
-            .map_or(OutlineSource::None, super::Document::outline_source)
+            .is_some_and(|old| std::ptr::eq(&**old, &*tree))
+        {
+            return;
+        }
+        let previous = place.source.replace(tree.clone()).zip(place.index.take());
+        let active = self.tab.sidebar.as_ref().and_then(|s| {
+            Some((
+                s.outline.cache.as_ref()?.tree.clone(),
+                s.outline.active.clone()?,
+            ))
+        });
+        let work = cx.background_executor().spawn(async move {
+            let index = previous
+                .filter(|(old, _)| **old == *tree)
+                .map_or_else(|| Arc::new(PageIndex::build(&tree)), |(_, index)| index);
+            let relocated = active.and_then(|(old, path)| follow_active(&old, &tree, &path));
+            (index, relocated)
+        });
+        place.building = Some(cx.spawn(async move |this, cx| {
+            let (index, relocated) = work.await;
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.reading.index = Some(index);
+                viewer.reading.relocated = relocated;
+                viewer.reading.page = 0;
+                cx.notify();
+            });
+        }));
     }
 
     fn reading_place(&mut self) -> Option<&ReadingPlace> {
-        let (key, items) = match self.document.as_ref()?.outline_source() {
-            OutlineSource::Djvu { key, items } | OutlineSource::Pdf { key, items, .. } => {
-                (key, items?)
-            }
-            OutlineSource::None => return None,
-        };
-        let outline = self.tab.sidebar.as_ref().map(|s| &s.outline);
-        let sticky = outline.and_then(|o| o.active.as_ref());
+        let tree = self.bookmark_tree()?;
         let place = &mut self.reading;
-        let changed = place.source != Some(key);
-        if changed {
-            place.index = PageIndex::build(items);
-            place.source = Some(key);
+        let index = place.index.as_ref()?;
+        if !std::ptr::eq(&**place.source.as_ref()?, &*tree) {
+            return None;
         }
-        if changed || place.page != self.page || place.sticky.as_ref() != sticky {
+        let sticky = self.tab.sidebar.as_ref().and_then(|s| {
+            let active = s.outline.active.as_ref()?;
+            if std::ptr::eq(&*s.outline.cache.as_ref()?.tree, &*tree) {
+                Some(active)
+            } else {
+                place.relocated.as_ref()
+            }
+        });
+        if place.page != self.page || place.sticky.as_ref() != sticky {
             place.page = self.page;
             place.sticky = sticky.cloned();
-            place.paths = place.index.active_path_set(self.page, sticky);
+            place.paths = index.active_path_set(self.page, sticky);
             place.title = place
                 .paths
                 .last()
-                .and_then(|path| entry_at(items, path))
+                .and_then(|path| entry_at(&tree, path))
                 .and_then(|item| item["title"].as_str())
                 .map(str::trim)
                 .filter(|text| !text.is_empty())
@@ -1574,44 +1593,34 @@ impl Viewer {
     /// Reconciles the outline cache and state against the current document revision.
     /// Returns `(visible_rows, active_path_set, is_djvu)` when the outline is available.
     fn sync_outline(&mut self) -> Option<(Arc<Vec<Row>>, BTreeSet<Path>, bool)> {
-        let (source_key, is_djvu, owned_items) =
-            match self.outline_source() {
-                OutlineSource::Djvu {
-                    key,
-                    items: Some(items),
-                } => {
-                    let needs_rebuild = self.tab.sidebar.as_ref().is_none_or(|s| {
-                        s.outline.cache.as_ref().is_none_or(|c| c.source_key != key)
-                    });
-                    (key, true, needs_rebuild.then(|| items.to_vec()))
-                }
-                OutlineSource::Pdf {
-                    key,
-                    items: Some(items),
-                    ..
-                } => {
-                    let needs_rebuild = self.tab.sidebar.as_ref().is_none_or(|s| {
-                        s.outline.cache.as_ref().is_none_or(|c| c.source_key != key)
-                    });
-                    (key, false, needs_rebuild.then(|| items.to_vec()))
-                }
-                OutlineSource::Djvu { items: None, .. }
-                | OutlineSource::Pdf { items: None, .. }
-                | OutlineSource::None => {
-                    if let Some(outline) = self.outline()
-                        && outline.rename.is_none()
-                    {
-                        outline.cache = None;
-                    }
-                    return None;
-                }
-            };
-
+        let Some(items) = self.bookmark_tree() else {
+            if let Some(outline) = self.outline()
+                && outline.rename.is_none()
+            {
+                outline.cache = None;
+            }
+            return None;
+        };
+        let is_djvu = matches!(items, BookmarkTree::Djvu(_));
+        let doc = self.document.as_ref()?;
+        let source_key = (
+            doc.id,
+            if is_djvu {
+                0
+            } else {
+                doc.edits.as_ref()?.generation()
+            },
+        );
         let page = self.page;
         let outline = self.outline()?;
-        if let Some(items) = owned_items {
+        if outline
+            .cache
+            .as_ref()
+            .is_none_or(|c| c.source_key != source_key)
+        {
             let previous_tree = outline.cache.as_ref().map(|c| &c.tree);
-            let tree_changed = previous_tree.is_some_and(|prev| prev != &items);
+            let tree_changed = previous_tree
+                .is_some_and(|prev| !std::ptr::eq(&**prev, &*items) && **prev != *items);
             let doc_changed = outline
                 .cache
                 .as_ref()
@@ -1638,6 +1647,10 @@ impl Viewer {
                 // External outline edit (Undo/Redo, linked view, or agent MCP): the selection
                 // and a pending rename stay with their bookmarks (SB-B6, §7 C7).
                 if let Some(cache) = outline.cache.as_ref() {
+                    outline.active = outline
+                        .active
+                        .as_ref()
+                        .and_then(|path| follow_active(&cache.tree, &items, path));
                     follow_selection(&mut outline.selection, &cache.tree, &items);
                     outline.marked = outline.marked.take().and_then(|(page, path)| {
                         let mut mark = Selection::single(Some(path));
@@ -1679,7 +1692,7 @@ impl Viewer {
                                 {
                                     *placement = placement.relocated(new_anchor);
                                     *anchor_id = next_anchor;
-                                    let mut preview = items.clone();
+                                    let mut preview = items.to_vec();
                                     if let Some(new_path) = placement
                                         .apply(&mut preview, entry.clone())
                                         .and_then(|outcome| outcome.selected)
@@ -1703,37 +1716,40 @@ impl Viewer {
                         outline.selection = Selection::default();
                     }
                 }
-                // Keep only opened paths that still name a parent node in the new tree, plus
-                // ancestors of any active inline rename (including a pending child under a leaf).
-                let valid_parents = all_parent_paths(&items);
-                outline.expanded.retain(|path| valid_parents.contains(path));
-                if let Some(rename) = &outline.rename {
-                    outline.expanded.extend(ancestors(&rename.path));
-                }
-                if outline
-                    .active
-                    .as_ref()
-                    .is_some_and(|p| entry_at(&items, p).is_none())
-                {
-                    outline.active = None;
-                }
             }
 
             if tree_changed || outline.cache.is_none() || doc_changed {
+                let (parents, current) = panel_paths(&items, page, outline.active.as_ref());
+                if tree_changed && !was_local {
+                    outline.expanded.retain(|path| parents.contains(path));
+                    // A pending child can turn a leaf into a parent.
+                    if let Some(rename) = &outline.rename {
+                        outline.expanded.extend(ancestors(&rename.path));
+                    }
+                }
                 outline.cache = Some(OutlineCache {
                     source_key,
-                    parents: all_parent_paths(&items),
+                    parents,
+                    initial: (page, current),
                     tree: items,
                     shown_for: Default::default(),
                     rows: Default::default(),
                 });
             } else if let Some(cache) = outline.cache.as_mut() {
                 // Only non-bookmark edits (e.g. annotations) bumped the generation: keep state.
+                cache.tree = items;
                 cache.source_key = source_key;
             }
         }
 
-        let active_paths = self.reading_place()?.paths.clone();
+        let active_paths = self
+            .reading_place()
+            .map(|p| p.paths.clone())
+            .or_else(|| {
+                let (at, paths) = &self.outline()?.cache.as_ref()?.initial;
+                (*at == page).then(|| paths.clone())
+            })
+            .unwrap_or_default();
         let outline = self.outline()?;
         outline.marked.take_if(|(on, _)| *on != page);
         if outline.rename.is_none() {
@@ -1773,14 +1789,14 @@ impl Viewer {
         if pending_changed || cache.rows.is_empty() || cache.shown_for != shown_for {
             let (display, expanded, current, _) = &shown_for;
             let pending_tree = pending_new.and_then(|(_, placement, entry)| {
-                let mut tree = cache.tree.clone();
+                let mut tree = cache.tree.to_vec();
                 placement.apply(&mut tree, entry)?;
-                let parents = all_parent_paths(&tree);
+                let parents = panel_paths(&tree, 0, None).0;
                 Some((tree, parents))
             });
             let (tree, parents) = match &pending_tree {
                 Some((tree, parents)) => (tree.as_slice(), parents),
-                None => (cache.tree.as_slice(), &cache.parents),
+                None => (&*cache.tree, &cache.parents),
             };
             let collapsed: BTreeSet<_> = parents
                 .iter()
@@ -1973,14 +1989,10 @@ impl Viewer {
     }
 
     fn current_outline_source_key(&self) -> Option<(u64, u64)> {
-        match self.outline_source() {
-            OutlineSource::Pdf {
-                key,
-                items: Some(_),
-                ..
-            } => Some(key),
-            _ => None,
-        }
+        let doc = self.document.as_ref()?;
+        let edits = doc.edits.as_ref()?;
+        (matches!(doc.source, Source::Pdf(_)) && edits.metadata().bookmarks.is_some())
+            .then_some((doc.id, edits.generation()))
     }
 
     /// PDF XYZ names the left and top edges of the window, even after a view turn.
@@ -2148,7 +2160,7 @@ impl Viewer {
             .as_ref()
             .and_then(|s| s.outline.cache.as_ref())
             .and_then(|cache| {
-                let mut preview = cache.tree.clone();
+                let mut preview = cache.tree.to_vec();
                 let outcome = placement.apply(&mut preview, entry.clone())?;
                 let new_path = outcome.selected?;
                 let anchor = match &placement {
@@ -2307,7 +2319,10 @@ impl Viewer {
 
     fn bookmark_projection_current(&self, cx: &gpui::App) -> bool {
         let Some((_, generation)) = self.current_outline_source_key() else {
-            return matches!(self.outline_source(), OutlineSource::Djvu { .. });
+            return self
+                .document
+                .as_ref()
+                .is_some_and(|doc| matches!(doc.source, Source::Djvu(_)));
         };
         self.shared()
             .and_then(|s| s.read(cx).edits.as_ref())
@@ -2664,7 +2679,7 @@ impl Viewer {
                     NewBookmarkPlacement::Child,
                 );
                 let Some(inserted) = next
-                    .apply(&mut cache.tree.clone(), entry.clone())
+                    .apply(&mut cache.tree.to_vec(), entry.clone())
                     .and_then(|edit| edit.selected)
                 else {
                     return;
@@ -3611,6 +3626,7 @@ impl Viewer {
         column: crate::ui::panel::Column,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.prepare_chapter(cx);
         let row_height = BOOKMARK_ROW_HEIGHT * cx.global::<Settings>().active.scale();
         if let Some(outline) = self.outline() {
             outline.row_height = row_height;
@@ -3631,6 +3647,7 @@ impl Viewer {
         // A manual scroll owns the list until the reader changes page again.
         let page = self.page;
         if let Some((shown, paths, _)) = &synced
+            && !paths.is_empty()
             && let Some(outline) = self.outline()
             && outline.followed_page.replace(page) != Some(page)
             && outline.rename.is_none()
@@ -3678,10 +3695,10 @@ impl Viewer {
             self.shown_generation(),
         );
         let Some((shown, active_paths, is_djvu)) = synced else {
-            let unavailable = matches!(
-                self.outline_source(),
-                OutlineSource::Pdf { ready: true, .. } | OutlineSource::Djvu { items: None, .. }
-            ) || self
+            let unavailable = self.document.as_ref().is_some_and(|doc| match &doc.source {
+                Source::Pdf(_) => doc.edits.as_ref().is_some_and(|edits| edits.ready()),
+                Source::Djvu(view) => view.outline.is_none(),
+            }) || self
                 .shared()
                 .is_some_and(|shared| shared.read(cx).annotations_unreadable());
             if unavailable {
@@ -4984,7 +5001,7 @@ mod tests {
         let shown = rows(&items, &BTreeSet::new());
         assert_eq!(shown.len(), 10_000);
         let index = PageIndex::build(&items);
-        assert_eq!(index.sorted_pages.len(), 500);
+        assert_eq!(index.winner_by_page.len(), 500);
         assert_eq!(index.resolve_active(250, None), Some(vec![9749]));
     }
 
@@ -5480,6 +5497,73 @@ mod tests {
         });
         cx.run_until_parked();
         (dir, view, cx)
+    }
+
+    #[gpui::test]
+    fn active_chapter_survives_a_linked_same_page_reorder(cx: &mut gpui::TestAppContext) {
+        let a = new_entry("A", 0);
+        let b = new_entry("B", 0);
+        let (dir, view, cx) = outline_tab("same-page", vec![a.clone(), b.clone()], cx);
+        view.update(cx, |v, cx| {
+            let rows = v.sync_outline().unwrap().0;
+            v.go_to_bookmark(&rows[0], cx);
+            assert_eq!(v.reading_title().as_deref(), Some("A"));
+        });
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        shared.update(cx, |doc, cx| {
+            doc.edits
+                .as_mut()
+                .unwrap()
+                .import_metadata(crate::history::metadata::Metadata {
+                    bookmarks: Some(vec![b, a, new_entry("C", 0)]),
+                    ..Default::default()
+                });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            let (_, paths, _) = v.sync_outline().unwrap();
+            assert_eq!(v.reading_title().as_deref(), Some("A"));
+            assert_eq!(paths.last(), Some(&vec![1]));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn closed_chapter_follows_the_entry_until_it_becomes_ambiguous(cx: &mut gpui::TestAppContext) {
+        let a = new_entry("A", 0);
+        let b = new_entry("B", 0);
+        let (dir, view, cx) = outline_tab("closed-chapter", vec![a.clone(), b.clone()], cx);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let rows = v.sync_outline().unwrap().0;
+                v.go_to_bookmark(&rows[0], cx);
+                v.toggle_sidebar(window, cx);
+            })
+        });
+        let shared = cx.read(|cx| view.read(cx).shared().unwrap().clone());
+        for (items, expected) in [
+            (vec![b.clone(), a.clone(), new_entry("C", 0)], "A"),
+            (vec![a.clone(), a, b], "B"),
+        ] {
+            shared.update(cx, |doc, cx| {
+                doc.edits
+                    .as_mut()
+                    .unwrap()
+                    .import_metadata(crate::history::metadata::Metadata {
+                        bookmarks: Some(items),
+                        ..Default::default()
+                    });
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.update(cx, |v, cx| v.prepare_chapter(cx));
+            cx.run_until_parked();
+            view.update(cx, |v, _| {
+                assert_eq!(v.reading_title().as_deref(), Some(expected))
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
