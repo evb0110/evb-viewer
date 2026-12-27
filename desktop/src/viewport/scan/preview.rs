@@ -603,6 +603,7 @@ impl Rendered {
             .collect();
         Self {
             key,
+            edition: None,
             original,
             turned,
             rotation,
@@ -942,6 +943,9 @@ impl Viewer {
             .as_ref()
             .is_some_and(|prev| prev != &next);
         if replaced {
+            self.scan_drop_gestures();
+            self.scan.clear_detail();
+            self.scan.preview_cache = super::LruCache::new();
             let _ = self.scan_clear_loading_original();
         } else if let Some(held) = self.scan.preview_ui.loading_original.as_mut() {
             if held.key.generation != next.generation {
@@ -1146,7 +1150,7 @@ impl Viewer {
         let probe = crate::tiles::TileKey {
             document: doc.id,
             revision: doc.revision.clone(),
-            appearance: doc.appearance,
+            appearance: doc.appearance_on(page),
             page,
             rotation,
             scale: 0,
@@ -1155,7 +1159,7 @@ impl Viewer {
         };
         doc.tiles
             .whole_page_stand_in(&probe)
-            .filter(|(key, _)| key.revision == probe.revision)
+            .filter(|(key, _)| key.revision == probe.revision && key.appearance == probe.appearance)
             .map(|(_, img)| img.clone())
     }
 
@@ -1173,7 +1177,9 @@ impl Viewer {
     pub(super) fn scan_current_preview(&self, cx: &gpui::App) -> Option<&Rendered> {
         let generation = self.shared().map(|shared| shared.read(cx).generation);
         self.scan.shown_rendered().map(Arc::as_ref).filter(|shown| {
-            shown.key.page == self.scan.page && Some(shown.key.generation) == generation
+            shown.key.page == self.scan.page
+                && Some(shown.key.generation) == generation
+                && shown.edition == self.scan.preview_ui.latest_raw_edition
         })
     }
 
@@ -1529,6 +1535,24 @@ impl Viewer {
             .preview_cache
             .retain(|k| k.generation == generation);
 
+        // A request for another page can discover a replacement file before it
+        // finishes. Returning to the previous page must not satisfy the request
+        // from that file's retained answer, even if its settings are identical.
+        if self
+            .scan
+            .preview
+            .shown_entry()
+            .is_some_and(|((key, _), answer)| {
+                key.page == self.scan.page
+                    && answer.error.is_none()
+                    && answer
+                        .rendered
+                        .as_ref()
+                        .is_some_and(|r| r.edition != self.scan.preview_ui.latest_raw_edition)
+            })
+        {
+            self.scan.preview.forget();
+        }
         if self.scan.preview.shown_entry().is_some_and(|((k, _), s)| {
             k.page == self.scan.page
                 && k.generation == generation
@@ -1653,6 +1677,7 @@ impl Viewer {
                 match rendered {
                     Ok((raw, turned, rotation, cleaned)) => {
                         let _ = viewer.scan_clear_loading_original();
+                        let edition = RawEdition::from_raw_key(&raw_key);
                         viewer.scan_store_raw(raw_key, raw, &turned, rotation);
                         let limit = viewer.ledger.policy().cpu_bytes / 2;
                         if let Some(size_review) = cleaned.matched_size_review {
@@ -1678,14 +1703,16 @@ impl Viewer {
                         viewer.record(json!({"event": "scan-preview", "page": page,
                             "outputs": outputs, "detected": cleaned.detected,
                             "reusedRaw": reused_raw}));
-                        let built = Arc::new(Rendered::from_turned_parts(
+                        let mut built = Rendered::from_turned_parts(
                             key.clone(),
                             turned,
                             rotation,
                             &cleaned.page_metadata,
                             cleaned.outputs,
                             cleaned.detected,
-                        ));
+                        );
+                        built.edition = Some(edition);
+                        let built = Arc::new(built);
                         viewer.scan.preview_cache.insert(
                             key.clone(),
                             built.clone(),
@@ -2443,18 +2470,11 @@ impl Viewer {
 
     /// The source page while detection still has to find out how it is cut: faded, with a word
     /// about it, so it does not pass for a cleaned page.
-    fn scan_detecting_stage(
-        &self,
-        theme: &Theme,
-        shown: &Rendered,
-        text: String,
-        scale: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn scan_detecting_stage(&self, shown: &Rendered, cx: &mut Context<Self>) -> AnyElement {
         let entity = cx.entity();
         let image = shown.original.clone();
         let (width, height) = (shown.turned.0 as f32, shown.turned.1 as f32);
-        let (zoom, pan, veil) = (self.scan.zoom, self.scan.pan, theme.page.opacity(0.6));
+        let (zoom, pan) = (self.scan.zoom, self.scan.pan);
         div()
             .id("scan-detecting")
             .debug_selector(|| "scan-detecting".into())
@@ -2482,40 +2502,9 @@ impl Viewer {
                         paint_paper(window, fitted, zoom);
                         let _ =
                             window.paint_image(fitted, fitted, Default::default(), image, 0, false);
-                        window.paint_quad(gpui::fill(fitted, veil));
                     },
                 )
                 .size_full(),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .id("scan-detecting-message")
-                            .message(Voice::Status, text.clone())
-                            .flex()
-                            .items_center()
-                            .gap(px(tokens::SPACE_5XL * scale))
-                            .px(px(tokens::SPACE_9XL * scale))
-                            .py(px(tokens::SPACE_5XL * scale))
-                            .rounded(px(tokens::RADIUS_MD))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.chrome)
-                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                            .text_color(theme.text)
-                            .child(crate::ui::motion::icon(
-                                "ph:circle-notch",
-                                px(tokens::ICON_SIZE_XS * scale),
-                                theme.primary,
-                            ))
-                            .child(text),
-                    ),
             )
             .into_any_element()
     }
@@ -2536,14 +2525,7 @@ impl Viewer {
         let field_border: Hsla = rgba(palette.field_border).into();
         let page = self.scan.page;
         let generation = self.shared().map(|shared| shared.read(cx).generation);
-        let current = self.scan_current_preview(cx);
-        let shown = current.or_else(|| {
-            self.scan
-                .shown_rendered()
-                .map(Arc::as_ref)
-                .filter(|s| Some(s.key.generation) == generation)
-        });
-        let shown_matches_page = current.is_some();
+        let shown = self.scan_current_preview(cx);
         let options = self.scan_options(cx);
         let own = options.page(page);
         let running = self.scan_run_in_progress(cx);
@@ -2569,6 +2551,18 @@ impl Viewer {
             &[("page", page.to_string())],
         );
 
+        let checking = awaits_detection
+            || (shown.is_none()
+                && current_error.is_none()
+                && self.shared().is_some_and(|shared| {
+                    let doc = shared.read(cx);
+                    doc.scan.detecting.is_some()
+                        && doc
+                            .scan
+                            .current(doc.generation)
+                            .and_then(|r| r.page(page))
+                            .is_none()
+                }));
         let stage_controls = self.scan_stage_controls(theme, &options, running, cx);
         let stage_bottom_pad = (tokens::CONTROL_HEIGHT_SM + 20.0) * scale;
         let zone_bar = (self.scan.zone_editing && !options.preserve_original_quality)
@@ -2589,9 +2583,7 @@ impl Viewer {
                         .and_then(|records| records.page(page))
                         .is_some_and(|record| record.blank())
                 });
-            let empty_message = if !shown_matches_page {
-                None
-            } else if !showing_original && own.excluded {
+            let empty_message = if !showing_original && own.excluded {
                 Some(strings.text("scanCleanup.preview.excluded").to_owned())
             } else if !showing_original && is_blank_skipped && shown.outputs.is_empty() {
                 Some(strings.text("scanCleanup.preview.blankSkipped").to_owned())
@@ -2613,7 +2605,7 @@ impl Viewer {
                     .child(msg)
                     .into_any_element()
             } else if awaits_detection && !showing_original {
-                self.scan_detecting_stage(theme, shown, detecting_text.clone(), scale, cx)
+                self.scan_detecting_stage(shown, cx)
             } else if showing_original {
                 let original_label = fill(
                     strings.text("scanCleanup.preview.originalAlt"),
@@ -2669,7 +2661,7 @@ impl Viewer {
                         .map_or(fallback, zone_drag_area)
                 };
                 let mut zones_paint: Vec<ZoneOverlay> = Vec::new();
-                if rotation_matches {
+                if rotation_matches && !awaits_detection {
                     for (idx, zone) in own.manual_zones.picture.iter().enumerate() {
                         if zone.polygon.rotation_degrees != shown.rotation {
                             continue;
@@ -2732,8 +2724,7 @@ impl Viewer {
                         });
                     }
                 }
-                let show_original_boxes = shown_matches_page
-                    && rotation_matches
+                let show_original_boxes = rotation_matches
                     && !awaits_detection
                     && self.scan_original_boxes_shown(&options);
                 let (original_image, (orig_w, orig_h)) = (shown.original.clone(), shown.turned);
@@ -2951,8 +2942,7 @@ impl Viewer {
                 }
 
                 let cleaned_label = labels.join(" / ");
-                let margin_guide = shown_matches_page
-                    && self.scan_geometry_matches(&own, cx)
+                let margin_guide = self.scan_geometry_matches(&own, cx)
                     && options.crop
                     && !options.preserve_original_quality
                     && !self.scan.zone_editing
@@ -3188,8 +3178,7 @@ impl Viewer {
                     .into_any_element()
             };
 
-            // Provisional matched-size notice only when the user is looking at Cleaned before
-            // whole-document detection settles. Never echo "Checking page N" over Original.
+            // Provisional matched-size notice only on Cleaned before detection settles.
             let caption_text = (!showing_original
                 && !awaits_detection
                 && !shown.detected
@@ -3494,6 +3483,7 @@ impl Viewer {
         } else {
             // Hold a sharp stand-in (or paint clean paper only if none is sharp for its own
             // painted geometry) until the engine's own original or cleaned preview arrives.
+            let boxes = self.scan_loading_boxes(&options, &own, cx);
             let (paper_w, paper_h) = self.scan_loading_paper_size(own.rotation_degrees);
             let original_label = fill(
                 strings.text("scanCleanup.preview.originalAlt"),
@@ -3533,6 +3523,13 @@ impl Viewer {
                                 .child(
                                     canvas(
                                         move |bounds, window, cx| {
+                                            let over = Stage {
+                                                hitbox: window.insert_hitbox(
+                                                    bounds,
+                                                    gpui::HitboxBehavior::Normal,
+                                                ),
+                                                held: true,
+                                            };
                                             let scale_factor = window.scale_factor();
                                             entity_orig.update(cx, |viewer, cx| {
                                                 let held = viewer
@@ -3588,7 +3585,7 @@ impl Viewer {
                                                     .scan_measure_fit(bounds, unzoomed, fit_h, cx);
                                                 viewer.scan.preview_ui.stage_scale_factor =
                                                     scale_factor;
-                                                viewer.scan.image = Some(fitted);
+                                                viewer.scan.image = None;
                                                 viewer.scan.output_bounds.clear();
                                                 #[cfg(test)]
                                                 {
@@ -3610,10 +3607,10 @@ impl Viewer {
                                                             ),
                                                         });
                                                 }
-                                                (fitted, paint_image)
+                                                (fitted, paint_image, over)
                                             })
                                         },
-                                        move |_, (fitted, image), window, _| {
+                                        move |_, (fitted, image, over), window, cx| {
                                             paint_paper(window, fitted, zoom);
                                             if let Some(image) = image {
                                                 let _ = window.paint_image(
@@ -3623,6 +3620,16 @@ impl Viewer {
                                                     image,
                                                     0,
                                                     false,
+                                                );
+                                                paint_original_overlays(
+                                                    window,
+                                                    cx,
+                                                    &over,
+                                                    fitted,
+                                                    Some(&boxes),
+                                                    None,
+                                                    &[],
+                                                    overlay_colors,
                                                 );
                                             }
                                         },
@@ -3663,6 +3670,24 @@ impl Viewer {
                     .child(stage_body),
             )
             .children(size_banner)
+            .when(checking || shown.is_none(), |el| {
+                let text = if checking {
+                    detecting_text
+                } else {
+                    page.to_string()
+                };
+                el.child(
+                    div()
+                        .id("scan-detecting-message")
+                        .message(Voice::Status, text.clone())
+                        .absolute()
+                        .top(px(stage_top_pad))
+                        .left(px(tokens::SPACE_9XL * scale))
+                        .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                        .text_color(theme.muted)
+                        .child(text),
+                )
+            })
             .child(stage_controls);
 
         div()
@@ -3841,6 +3866,74 @@ mod loading_original_tests {
     }
 
     #[gpui::test]
+    fn pending_page_turn_paints_only_the_selected_original_or_paper(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-turn-frame", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let sheet = viewer.document.as_ref().unwrap().pages[0];
+                viewer.document.as_mut().unwrap().pages = vec![sheet; 300];
+                viewer.toggle_scan(window, cx);
+                let key = Key {
+                    page: 1,
+                    generation: viewer.shared().unwrap().read(cx).generation,
+                    settings: viewer.scan_options(cx).engine_settings().to_string(),
+                    records: 0,
+                };
+                viewer
+                    .scan
+                    .set_shown_rendered(Arc::new(Rendered::from_turned_parts(
+                        key,
+                        image_of(image::RgbaImage::new(400, 500), 0),
+                        0,
+                        &json!({}),
+                        Vec::new(),
+                        true,
+                    )));
+            });
+        });
+        for mode in [PreviewViewMode::Original, PreviewViewMode::Cleaned] {
+            let far = if mode == PreviewViewMode::Original {
+                250
+            } else {
+                150
+            };
+            for page in [far, 2].into_iter().chain(3..=22).chain([2]) {
+                let expected = cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.scan.preview_view_mode = mode;
+                        viewer.scan.preview_ui.last_painted_loading = None;
+                        if page == far || page == 2 {
+                            viewer.scan_select_page(page, Default::default(), cx);
+                        } else {
+                            let down = gpui::KeyDownEvent {
+                                keystroke: gpui::Keystroke::parse("pagedown").unwrap(),
+                                is_held: true,
+                                prefer_character_input: false,
+                            };
+                            assert!(viewer.scan_key(&down, window, cx));
+                        }
+                        (page == far)
+                            .then(|| seed_whole_page_tile(viewer, page, 1600, 2000, false, 47))
+                    })
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.read(|cx| {
+                    let viewer = view.read(cx);
+                    assert_eq!(viewer.scan.page, page);
+                    assert!(viewer.scan.handles.is_empty());
+                    assert!(viewer.scan.image.is_none());
+                    assert_eq!(
+                        assert_last_frame_not_stretched(viewer, "turn"),
+                        expected.as_ref().map(|image| Arc::as_ptr(image) as usize)
+                    );
+                });
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn opening_scan_keeps_sharp_original_after_reader_tile_eviction_until_cleaned_and_releases_on_leave(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3902,6 +3995,7 @@ mod loading_original_tests {
                 let settings = viewer.scan_options(cx).engine_settings().to_string();
                 let cleaned_img = image_of(image::RgbaImage::new(1600, 2000), 0);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    edition: None,
                     key: Key {
                         page: 1,
                         settings,
@@ -4183,6 +4277,39 @@ mod loading_original_tests {
         });
         cx.notify();
         records
+    }
+
+    #[gpui::test]
+    fn loading_outline_uses_only_the_chosen_pages_measured_turn(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-loading-box", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                settle_page1_detection(viewer, &dir, "rev-1", job::Layout::Single, None, false, cx);
+                let mut options = viewer.scan_options(cx);
+                options.crop = true;
+                let mut own = options.page(1);
+                own.manual_content_boxes.set(
+                    Half::Full,
+                    Some(crate::scan::settings::Rect {
+                        rotation_degrees: 0,
+                        x_normalized: 0.125,
+                        y_normalized: 0.25,
+                        width_normalized: 0.75,
+                        height_normalized: 0.5,
+                    }),
+                );
+                let boxes = viewer.scan_loading_boxes(&options, &own, cx);
+                assert_eq!(boxes.len(), 1);
+                assert_eq!(boxes[0].area.x, 0.125);
+                own.rotation_degrees = 90;
+                assert!(viewer.scan_loading_boxes(&options, &own, cx).is_empty());
+                viewer.scan_page_to(2, cx);
+                own.rotation_degrees = 0;
+                assert!(viewer.scan_loading_boxes(&options, &own, cx).is_empty());
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

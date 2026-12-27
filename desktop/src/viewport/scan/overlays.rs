@@ -1266,28 +1266,105 @@ impl Viewer {
         {
             return Some(drag.now);
         }
-        let placed = |rect: &Rect| {
+        self.scan_crop_area(page, shown.rotation, output.half, output.region)
+            .or_else(|| output.content.map(|area| area.clamped_to(output.region)))
+    }
+
+    fn scan_crop_area(
+        &self,
+        page: &PageOverride,
+        turn: u16,
+        half: Half,
+        region: Area,
+    ) -> Option<Area> {
+        let rect = page
+            .manual_content_boxes
+            .get(half)
+            .filter(|r| r.rotation_degrees == turn)
+            .or_else(|| {
+                self.scan
+                    .measured
+                    .as_ref()
+                    .filter(|(rotation, _)| *rotation == turn)
+                    .and_then(|(_, boxes)| boxes.get(half))
+            })?;
+        Some(
             Area {
-                x: output.region.x + rect.x_normalized,
-                y: output.region.y + rect.y_normalized,
+                x: region.x + rect.x_normalized,
+                y: region.y + rect.y_normalized,
                 w: rect.width_normalized,
                 h: rect.height_normalized,
             }
-            .clamped_to(output.region)
-        };
-        let measured = self
-            .scan
-            .measured
-            .as_ref()
-            .filter(|(rotation, _)| *rotation == shown.rotation)
-            .and_then(|(_, boxes)| boxes.get(output.half));
-        match page.manual_content_boxes.get(output.half) {
-            Some(rect) if rect.rotation_degrees == shown.rotation => Some(placed(rect)),
-            // A preview rendered with a manual box reports that box; the records keep the measured one.
-            _ => measured
-                .map(placed)
-                .or_else(|| output.content.map(|area| area.clamped_to(output.region))),
+            .clamped_to(region),
+        )
+    }
+
+    /// Only use already measured geometry. Never guess the seam or remap a box
+    /// across a changed split while the engine is preparing the actual outputs.
+    pub(super) fn scan_loading_boxes(
+        &self,
+        options: &Options,
+        own: &PageOverride,
+        cx: &App,
+    ) -> Vec<BoxOverlay> {
+        use crate::scan::settings::LayoutMode;
+        if !self.scan_original_boxes_shown(options) || own.manual_split.is_some() {
+            return Vec::new();
         }
+        let Some(record) = self
+            .scan_page_record(cx)
+            .filter(|r| r.rotation == own.rotation_degrees)
+        else {
+            return Vec::new();
+        };
+        let mut boxes = Vec::new();
+        let mut add = |half, region| {
+            if let Some(area) = self.scan_crop_area(own, record.rotation, half, region) {
+                boxes.push(BoxOverlay {
+                    region,
+                    area,
+                    manual: own.manual_content_boxes.get(half).is_some(),
+                    dragging: false,
+                    focused: false,
+                });
+            }
+        };
+        match record.layout {
+            Layout::Single
+                if matches!(own.layout_override, PageLayout::Auto | PageLayout::Single)
+                    && options.layout_mode != LayoutMode::ForceTwoPage =>
+            {
+                add(Half::Full, Area::PAGE)
+            }
+            Layout::Spread
+                if own.layout_override != PageLayout::Single
+                    && options.layout_mode != LayoutMode::ForceSingle =>
+            {
+                if let Some(cut) = record.cut.filter(|x| *x > 0. && *x < 1.) {
+                    if own.layout_override != PageLayout::KeepRight {
+                        add(
+                            Half::Left,
+                            Area {
+                                w: cut,
+                                ..Area::PAGE
+                            },
+                        );
+                    }
+                    if own.layout_override != PageLayout::KeepLeft {
+                        add(
+                            Half::Right,
+                            Area {
+                                x: cut,
+                                w: 1. - cut,
+                                ..Area::PAGE
+                            },
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+        boxes
     }
 
     /// Retained pictures remain visible while the requested layout is rendered.
