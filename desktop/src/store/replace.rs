@@ -7,7 +7,7 @@
 //! naming the backup and witnesses of both files; recovery reads it before anything treats a missing
 //! destination as new (section 10.2, power loss row).
 
-use super::{access, drill, fsio, witness};
+use super::{access, drill, fsio, reach, witness};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -202,6 +202,15 @@ pub fn journal_path(destination: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn remove_journal_file(path: &Path) -> io::Result<()> {
+    let _step = reach::step(path);
+    fsio::retry_windows(|| fs::remove_file(path))
+}
+
+fn remove_journal(destination: &Path) -> io::Result<()> {
+    remove_journal_file(&journal_path(destination))
+}
+
 struct Journal {
     backup: PathBuf,
     destination: Snapshot,
@@ -304,19 +313,30 @@ pub(super) fn inspect_journal(destination: &Path) -> io::Result<()> {
 }
 
 fn write_journal(destination: &Path, value: &Value) -> io::Result<()> {
+    use std::io::Write;
+
     let path = journal_path(destination);
     let temp = sibling_temp(&path);
+    super::reach::still_wanted()?;
+    let mut bytes = serde_json::to_vec(value)?;
+    bytes.push(b'\n');
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
     let written = (|| {
-        let mut bytes = serde_json::to_vec(value)?;
-        bytes.push(b'\n');
-        fs::write(&temp, bytes)?;
-        fsync_path(&temp);
-        fsio::retry_windows(|| fs::rename(&temp, &path))?;
+        file.write_all(&bytes)?;
+        fsio::sync_file(&file)?;
+        drop(file);
+        {
+            let _step = reach::step(&path);
+            fsio::retry_windows(|| fs::rename(&temp, &path))?;
+        }
         fsio::sync_parent(&path);
         Ok(())
     })();
     if written.is_err() {
-        let _ = fs::remove_file(&temp);
+        let _ = remove_journal_file(&temp);
     }
     written
 }
@@ -393,10 +413,14 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
                     return Ok(());
                 }
                 attempt += 1;
+                drill::point("journal-backup-checked")?;
+                // The looks above can have waited for the drive.
+                reach::still_wanted()?;
+                let _step = reach::step(&journal.backup);
                 fs::remove_file(&journal.backup)
             })?;
         }
-        fsio::retry_windows(|| fs::remove_file(journal_path(destination)))?;
+        remove_journal(destination)?;
         return Ok(true);
     }
     if backup_state != PathState::File {
@@ -408,11 +432,11 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
     assert_matches(&journal.backup, &journal.destination, content_only)?;
     fsio::move_to_missing(&journal.backup, destination, false)?;
     assert_matches(destination, &journal.destination, content_only)?;
-    fsio::retry_windows(|| fs::remove_file(journal_path(destination)))?;
+    remove_journal(destination)?;
     Ok(true)
 }
 
-/// Runs `read`, and if `path` is missing settles a present replacement journal before reading once
+/// Runs `read`, and if `path`, one of our own files, is missing settles a present replacement journal before reading once
 /// more. A journal that cannot be settled returns an `ErrorKind::Other` error so callers treat the
 /// file as unreadable, never as missing or damaged content. Files that are not missing are
 /// untouched.
@@ -423,7 +447,8 @@ pub fn read_recovered<T>(
     match read() {
         Ok(value) => Ok(Some(value)),
         Err(error) if fsio::is_missing(&error) => {
-            if !recover(path).map_err(io::Error::other)? {
+            let recovered = super::gate::write().and_then(|_write| recover(path));
+            if !recovered.map_err(io::Error::other)? {
                 return Ok(None);
             }
             match read() {
@@ -480,6 +505,14 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
         ) else {
             return Exchange::Refused;
         };
+        #[cfg(target_vendor = "apple")]
+        if !evb_updater::macos::can_swap(destination) {
+            return Exchange::Refused;
+        }
+        // The looks above can have waited for the drive.
+        if super::reach::still_wanted().is_err() {
+            return Exchange::Refused;
+        }
         let _ = drill::point("s4-swap");
         #[cfg(target_os = "linux")]
         // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
@@ -492,10 +525,6 @@ pub(crate) fn exchange(temp: &Path, destination: &Path) -> Exchange {
                 libc::RENAME_EXCHANGE,
             )
         };
-        #[cfg(target_vendor = "apple")]
-        if !evb_updater::macos::can_swap(destination) {
-            return Exchange::Refused;
-        }
         #[cfg(target_vendor = "apple")]
         // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
         let _ = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) };
@@ -546,6 +575,9 @@ pub enum Target<'a> {
     Missing,
     /// As `Missing`, and only on a volume that itself refuses to replace a file.
     New,
+    /// As `New`, for a name that no earlier step can have used. Nothing is recovered there: what stands beside it
+    /// is of one that found the new file.
+    Fresh,
     BackUp(&'a Path),
 }
 
@@ -597,7 +629,7 @@ pub fn atomic_replace(
 ) -> io::Result<Replaced> {
     fsio::assert_no_symlink(temp)?;
     fsio::assert_no_symlink(destination)?;
-    if cfg!(windows) {
+    if cfg!(windows) && !matches!(target, Target::Fresh) {
         recover(destination)?;
     }
     let mut kept = prepare(temp, destination, &target)?;
@@ -618,13 +650,13 @@ pub fn atomic_replace(
         Ok(Replaced { lost_rights, stamp })
     };
     if matches!(target, Target::Missing) {
-        match fsio::move_to_missing(temp, destination, false) {
+        match fsio::move_to_new(temp, destination) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(changed()),
             result => result?,
         }
         return installed(lost_rights);
     }
-    if matches!(target, Target::New) {
+    if matches!(target, Target::New | Target::Fresh) {
         if let Err(error) = fsio::create_from(temp, destination) {
             log::warn!("The volume did not create the file: {error}");
             return Err(changed());
@@ -668,7 +700,13 @@ pub fn atomic_replace(
             fsio::sync_parent(destination);
             return Ok(Replaced { lost_rights, stamp });
         }
-        retry_before_displacement(|| fs::rename(destination, backup), assert_current)?;
+        retry_before_displacement(
+            || {
+                drill::point("s4-displace")?;
+                fs::rename(destination, backup)
+            },
+            assert_current,
+        )?;
         fsync_path(backup);
         drill::point("s4-displaced")?;
         (_, lost_rights) = follow(backup, temp)?;
@@ -726,7 +764,7 @@ fn journaled_replace(
     if let Err(promotion) = promoted {
         match (inspect(&backup), inspect(destination)) {
             (PathState::Missing, PathState::File) => {
-                let _ = fs::remove_file(journal_path(destination));
+                let _ = remove_journal(destination);
             }
             (PathState::Unsafe, _) | (_, PathState::Unsafe) => {}
             _ => {
@@ -749,8 +787,9 @@ fn journaled_replace(
         )));
     }
     fsio::sync_parent(destination);
-    if fsio::remove(&backup).is_ok() {
-        let _ = fs::remove_file(journal_path(destination));
+    if fsio::remove_on_drive(&backup).is_ok() {
+        // Never a folder that took the name.
+        let _ = remove_journal(destination);
     }
     Ok(())
 }
@@ -845,5 +884,38 @@ mod tests {
                 expected
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod journal_tests {
+    use super::*;
+    use crate::store::drill::testing as hooks;
+
+    #[test]
+    fn write_journal_keeps_an_existing_temp_file_and_cleans_its_own() {
+        let dir = crate::store::testing::scratch("journal-temp-collision");
+        let dest = dir.join("Book.pdf");
+        let journal = journal_path(&dest);
+        fsio::FIXED_HEX.set(Some(0xaa));
+        let temp = sibling_temp(&journal);
+        fs::write(&temp, b"stranger-journal-temp").unwrap();
+        let err = write_journal(&dest, &json!({"version": 1})).unwrap_err();
+        fsio::FIXED_HEX.set(None);
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&temp).unwrap(), b"stranger-journal-temp");
+        assert!(!journal.exists());
+
+        fs::remove_file(&temp).unwrap();
+        fsio::FIXED_HEX.set(Some(0xbb));
+        let own_temp = sibling_temp(&journal);
+        hooks::on("full-sync", || Err(io::Error::other(drill::Forced)));
+        let err = write_journal(&dest, &json!({"version": 1}));
+        hooks::clear();
+        fsio::FIXED_HEX.set(None);
+        assert!(err.is_err());
+        assert!(!own_temp.exists());
+        assert!(!journal.exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

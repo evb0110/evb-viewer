@@ -7,7 +7,9 @@
 //! UTF-16 range of that item's string it came from. Highlights use that map.
 //!
 //! `tests/fixtures/search-text.json` holds pages read by the engine and the
-//! text the TypeScript produced for each of them.
+//! text the TypeScript produced for each of them. Two things differ on purpose:
+//! a word may change its font ([`same_word`]), and a line's last hyphen stays
+//! known ([`BROKEN_LINE`]).
 use serde::Deserialize;
 use std::collections::HashMap;
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
@@ -301,34 +303,72 @@ fn adjacent(previous: &Positioned, previous_text: &str, current: &Positioned) ->
 /// logical letters painted by one glyph. Use its painted advance, not its
 /// string length, to decide whether the next item belongs to the same word.
 fn touches_replacement(previous: &Positioned, current: &Positioned) -> bool {
-    if previous.line_after || (previous.dir == Direction::Ttb) != (current.dir == Direction::Ttb) {
-        return false;
-    }
-    let (Some([a, b, c, d, px, py]), Some([.., cx, cy])) = (previous.transform, current.transform)
-    else {
-        return false;
-    };
-    let vertical = previous.dir == Direction::Ttb;
-    let Some(advance) = (if vertical {
-        previous.height
-    } else {
-        previous.width
-    }) else {
-        return false;
-    };
-    let scale = a.hypot(b);
-    let em = if vertical { scale } else { c.hypot(d) };
-    if !scale.is_finite() || !em.is_finite() || scale <= f64::EPSILON || em <= f64::EPSILON {
-        return false;
-    }
-    let (x, y) = if vertical { (b, -a) } else { (a, b) };
-    let gap = (cx - px - x / scale * advance).hypot(cy - py - y / scale * advance);
     let tolerance = if ends_with_mark(&previous.text) {
         0.75
     } else {
         0.2
     };
-    gap <= 0.75_f64.max(em * tolerance)
+    !previous.line_after
+        && gap(previous, current).is_some_and(|(gap, em)| gap <= 0.75_f64.max(em * tolerance))
+}
+
+/// Whether `current` goes on with the word `previous` began. A word may change
+/// its font, size or colour in the middle, so only the place on the page counts.
+/// The engine writes a space of its own from about a tenth of an em.
+fn same_word(previous: &Positioned, current: &Positioned) -> bool {
+    if previous.line_after || previous.dir != current.dir {
+        return false;
+    }
+    let mirrored = previous.logical_rtl();
+    if mirrored != current.logical_rtl() {
+        return false;
+    }
+    // Pieces of a right-to-left word follow each other leftwards. The place of
+    // an unmirrored one is its left end, so the new piece has to end there.
+    let (first, second) = if previous.dir == Direction::Rtl && !mirrored {
+        (current, previous)
+    } else {
+        (previous, current)
+    };
+    // A sideways caption can start right at the end of a horizontal line.
+    let (Some([a, b, ..]), Some([x, y, c, d, ..])) = (first.transform, second.transform) else {
+        return false;
+    };
+    if a * x + b * y < 0.995 * a.hypot(b) * x.hypot(y) {
+        return false;
+    }
+    let em = if second.dir == Direction::Ttb {
+        x.hypot(y)
+    } else {
+        c.hypot(d)
+    };
+    gap(first, second).is_some_and(|(gap, first_em)| gap <= 0.1 * first_em.min(em))
+}
+
+/// How far `current` starts from where `previous` ends on its line, and the em
+/// of `previous`.
+fn gap(previous: &Positioned, current: &Positioned) -> Option<(f64, f64)> {
+    if (previous.dir == Direction::Ttb) != (current.dir == Direction::Ttb) {
+        return None;
+    }
+    let (Some([a, b, c, d, px, py]), Some([.., cx, cy])) = (previous.transform, current.transform)
+    else {
+        return None;
+    };
+    let vertical = previous.dir == Direction::Ttb;
+    let advance = (if vertical {
+        previous.height
+    } else {
+        previous.width
+    })?;
+    let scale = a.hypot(b);
+    let em = if vertical { scale } else { c.hypot(d) };
+    if !scale.is_finite() || !em.is_finite() || scale <= f64::EPSILON || em <= f64::EPSILON {
+        return None;
+    }
+    let (x, y) = if vertical { (b, -a) } else { (a, b) };
+    let gap = (cx - px - x / scale * advance).hypot(cy - py - y / scale * advance);
+    Some((gap, em))
 }
 
 /// `isPdfMarkAdvanceSpace`.
@@ -427,6 +467,7 @@ fn merge(items: Vec<Positioned>, restored: Vec<String>) -> Vec<Positioned> {
                     && current.geometry()
                     && item.geometry()
                     && adjacent(current, &current.text, &item)
+                    || same_word(current, &item)
             })
         {
             current.text.push_str(&text);
@@ -593,48 +634,54 @@ impl Serializer {
     }
 }
 
-/// `SEARCH_LINE_HYPHENATION`: `\u00AD|-[\p{Zs}\t]*(?:\r\n?|\n)[\p{Zs}\t]*`,
-/// as UTF-16 ranges of `text` to remove.
-fn hyphenation(text: &str) -> Vec<(usize, usize)> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut units = Vec::with_capacity(chars.len() + 1);
-    let mut at = 0;
-    for c in &chars {
-        units.push(at);
-        at += c.len_utf16();
-    }
-    units.push(at);
+/// Stands where a hyphen ended a line. Whether that hyphen belongs to the word
+/// ("COVID-/19") or only broke it ("exam-/ple") cannot be seen, so the engine
+/// finds both readings. Soft hyphens of the page itself are left out.
+pub const BROKEN_LINE: char = '\u{ad}';
+
+/// `text` for the eye: the halves of a word broken at a line's end joined.
+pub fn joined(text: &str) -> String {
+    text.replace(BROKEN_LINE, "")
+}
+
+/// Joins broken lines, `SEARCH_LINE_HYPHENATION` of the predecessor:
+/// A soft hyphen also consumes a following line break. Only a hard hyphen leaves
+/// [`BROKEN_LINE`]. Returns the UTF-16 units and the offset each comes from.
+fn join_lines(text: &str) -> (Vec<u16>, Vec<usize>) {
     let gap = |c: char| c == '\t' || space_separator(c);
-    let mut removed = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '\u{ad}' {
-            removed.push((units[i], units[i + 1]));
-            i += 1;
+    let mut units = Vec::with_capacity(text.len());
+    let mut origins = Vec::with_capacity(text.len());
+    let mut at = 0;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let after = &rest[c.len_utf8()..];
+        let next = if matches!(c, '-' | '\u{ad}') {
+            let line = after.trim_start_matches(gap);
+            line.strip_prefix("\r\n")
+                .or_else(|| line.strip_prefix(['\r', '\n']))
+                .map(|next| next.trim_start_matches(gap))
+        } else {
+            None
+        };
+        if let Some(next) = next {
+            if c == '-' {
+                units.push(BROKEN_LINE as u16);
+                origins.push(at);
+            }
+            at += utf16_len(&rest[..rest.len() - next.len()]);
+            rest = next;
             continue;
         }
-        if chars[i] == '-' {
-            let mut j = i + 1;
-            while j < chars.len() && gap(chars[j]) {
-                j += 1;
-            }
-            let newline = match chars.get(j) {
-                Some('\r') if chars.get(j + 1) == Some(&'\n') => Some(j + 2),
-                Some('\r' | '\n') => Some(j + 1),
-                _ => None,
-            };
-            if let Some(mut k) = newline {
-                while k < chars.len() && gap(chars[k]) {
-                    k += 1;
-                }
-                removed.push((units[i], units[k]));
-                i = k;
-                continue;
+        if c != '\u{ad}' {
+            for (i, unit) in c.encode_utf16(&mut [0; 2]).iter().enumerate() {
+                units.push(*unit);
+                origins.push(at + i);
             }
         }
-        i += 1;
+        at += c.len_utf16();
+        rest = after;
     }
-    removed
+    (units, origins)
 }
 
 /// `collapseRepeatedPdfSearchPageText` with every copy taken as in place,
@@ -676,20 +723,11 @@ fn assemble(items: &[Positioned], entries: &[Entry]) -> Mapped {
     for item in items {
         serializer.append(item);
     }
-    let removed = hyphenation(&serializer.raw);
-    let mut units: Vec<u16> = Vec::with_capacity(serializer.sources.len());
-    let mut sources = Vec::with_capacity(serializer.sources.len());
-    let mut span = 0;
-    for (offset, unit) in serializer.raw.encode_utf16().enumerate() {
-        while span < removed.len() && removed[span].1 <= offset {
-            span += 1;
-        }
-        if span < removed.len() && removed[span].0 <= offset {
-            continue;
-        }
-        units.push(unit);
-        sources.push(serializer.sources[offset]);
-    }
+    let (mut units, origins) = join_lines(&serializer.raw);
+    let mut sources: Vec<Source> = origins
+        .into_iter()
+        .map(|offset| serializer.sources[offset])
+        .collect();
     // Equal words are not evidence of a second layer. Match the source
     // ranges and placements of all the items, not just the first line.
     let kept = repeated_length(&units, |segment| {
@@ -793,18 +831,7 @@ pub fn ocr_lines_text<'a>(lines: impl Iterator<Item = &'a str>) -> String {
 
 /// `normalizeSearchablePageText` of text read as one item.
 pub fn normalize(text: &str) -> String {
-    let removed = hyphenation(text);
-    let mut units = Vec::new();
-    let mut span = 0;
-    for (offset, unit) in text.encode_utf16().enumerate() {
-        while span < removed.len() && removed[span].1 <= offset {
-            span += 1;
-        }
-        if span < removed.len() && removed[span].0 <= offset {
-            continue;
-        }
-        units.push(unit);
-    }
+    let (mut units, _) = join_lines(text);
     units.truncate(collapse_repeated(&units));
     String::from_utf16_lossy(&units)
 }
@@ -900,14 +927,8 @@ pub fn djvu_character_text(
 pub fn djvu_search_text(raw: &str, spans: &[(usize, usize)]) -> (String, Vec<(usize, usize)>) {
     // Hyphenation and repeated layers move later offsets; DjVu highlights
     // map zones by their spans in the joined text.
-    let removed = hyphenation(raw);
-    let shift = |offset: usize| -> usize {
-        offset
-            - removed
-                .iter()
-                .map(|&(s, e)| e.min(offset).saturating_sub(s))
-                .sum::<usize>()
-    };
+    let (_, origins) = join_lines(raw);
+    let shift = |offset: usize| origins.partition_point(|&origin| origin < offset);
     let text = normalize(raw);
     let total = utf16_len(&text);
     let spans = spans

@@ -255,17 +255,22 @@ function createOptions() {
             totalAvailableResults: 1,
             truncated: false,
         })),
-        readDocumentPages: vi.fn(async ({ tab, options }: IAgentDocumentTextOperationInput<IAgentDocumentPageReadOptions>) => ({
-            tabId: tab.tabId,
-            pageCount: 25,
-            pages: options.pages.map((page) => ({
-                page,
-                hasText: true,
-                textLength: 12,
-                truncated: false,
-                text: `Page ${page} text`,
-            })),
-        })),
+        readDocumentPages: vi.fn(
+            async ({
+                tab,
+                options,
+            }: IAgentDocumentTextOperationInput<IAgentDocumentPageReadOptions>): Promise<Record<string, unknown>> => ({
+                tabId: tab.tabId,
+                pageCount: 25,
+                pages: options.pages.map((page) => ({
+                    page,
+                    hasText: true,
+                    textLength: 12,
+                    truncated: false,
+                    text: `Page ${page} text`,
+                })),
+            }),
+        ),
     };
 }
 
@@ -1969,5 +1974,60 @@ describe('bookmark and destructive writes in YOLO mode', () => {
             expect(text).toContain('document.read_opening_page');
             expect(text).toContain('document.set_opening_page');
         }
+    });
+
+    it('rejects page resource reads when page text is unavailable while allowing genuinely blank pages', async () => {
+        const options = createOptions();
+        options.readDocumentPages.mockResolvedValueOnce({
+            tabId: 'tab-1',
+            pageCount: 25,
+            pages: [
+                {
+                    page: 1,
+                    hasText: false,
+                    textUnavailable: true,
+                    textLength: 0,
+                    truncated: false,
+                    text: '',
+                },
+            ],
+        });
+
+        const unavailable = await request(options, 'resources/read', {
+            uri: 'evb://document/tab-1/page/1',
+        });
+        expect(unavailable).toMatchObject({
+            error: {
+                code: -32603,
+                message: 'Page 1 text could not be read.',
+            },
+        });
+
+        options.readDocumentPages.mockResolvedValueOnce({
+            tabId: 'tab-1',
+            pageCount: 25,
+            pages: [
+                {
+                    page: 2,
+                    hasText: false,
+                    textLength: 0,
+                    truncated: false,
+                    text: '',
+                },
+            ],
+        });
+
+        const blank = await request(options, 'resources/read', {
+            uri: 'evb://document/tab-1/page/2',
+        });
+        expect(blank?.result).toMatchObject({
+            contents: [
+                {
+                    uri: 'evb://document/tab-1/page/2',
+                    mimeType: 'text/plain',
+                    text: '',
+                },
+            ],
+        });
     });
 });

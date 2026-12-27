@@ -4,19 +4,34 @@
 mod label;
 mod note;
 #[cfg(test)]
+thread_local! {
+    static CHOICE_GATE: std::cell::RefCell<Option<futures::channel::oneshot::Receiver<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn take_choice_gate() -> Option<futures::channel::oneshot::Receiver<()>> {
+    CHOICE_GATE.with(|cell| cell.borrow_mut().take())
+}
+
+#[cfg(test)]
 mod save_tests;
 use super::{Document, Error, PageBox, PilotEdit, Viewer, controls::AfterOcr};
 use crate::{
     field::Field,
+    jobs::files,
     pilot_edit::{AnnotationEdit, NoteDraft, StepTicket},
     shell::{
         catalog::{Command, NoticeText},
-        commands::Action,
+        commands::{Action, Origin},
         settings::{PreferenceEdit, Settings},
         theme::Theme,
     },
     store::witness::{self, file_witness, is_approved},
-    workspace::{close::Job, document::FailedSave},
+    workspace::{
+        close::Job,
+        document::{FailedSave, SaveFailure, SaveKind},
+    },
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
 use label::Label;
@@ -63,9 +78,9 @@ pub(super) enum Tool {
     Squiggly,
     /// A FreeText label.
     Text,
-    /// Freehand ink; stays armed for the next stroke.
+    /// Freehand ink.
     Draw,
-    /// A shape drawn by dragging; stays armed for the next one.
+    /// A shape drawn by dragging.
     Shape(super::figures::Figure),
 }
 
@@ -207,6 +222,23 @@ pub(super) const SWATCHES: [&str; 9] = [
     "#ec4899",
 ];
 
+/// The text key of the name of an offered colour: a swatch above or a bookmark preset.
+/// Any other colour has no name and is shown by its code.
+pub(super) fn color_name(hex: &str) -> Option<&'static str> {
+    Some(match hex {
+        "#111827" | "#1f2937" => "annotationProperties.picker.colors.black",
+        "#ef4444" | "#b91c1c" => "annotationProperties.picker.colors.red",
+        "#f59e0b" | "#c2410c" => "annotationProperties.picker.colors.orange",
+        "#ffd400" => "annotationProperties.picker.colors.yellow",
+        "#22c55e" | "#047857" => "annotationProperties.picker.colors.green",
+        "#06b6d4" => "annotationProperties.picker.colors.cyan",
+        "#3b82f6" | "#1d4ed8" => "annotationProperties.picker.colors.blue",
+        "#8b5cf6" | "#7c3aed" => "annotationProperties.picker.colors.purple",
+        "#ec4899" => "annotationProperties.picker.colors.pink",
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BusyKind {
     /// A Save / Save As publish is running on a worker (`SharedDocument::saving` is true).
@@ -242,6 +274,17 @@ impl Drop for SaveReceipt {
     }
 }
 
+/// How often a pen touched a page in this run of the app. Never stored: after a restart, or without
+/// a tablet, Pen tablet mode takes no tool from the mouse.
+#[derive(Clone, Copy, Default, PartialEq, PartialOrd)]
+struct PenTouches(u64);
+
+impl gpui::Global for PenTouches {}
+
+fn pen_touches(cx: &gpui::App) -> PenTouches {
+    cx.try_global().copied().unwrap_or_default()
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) pending_agent_save: Option<SaveReceipt>,
@@ -249,9 +292,17 @@ pub(super) struct Editor {
     pub(super) style_numbers: Vec<super::styles::StyleNumberField>,
     pub(super) color_popover: Option<gpui::Entity<crate::ui::Popover>>,
     pub(super) fill_popover: Option<gpui::Entity<crate::ui::Popover>>,
+    pub(super) color_trigger_focus: Option<gpui::FocusHandle>,
+    pub(super) fill_trigger_focus: Option<gpui::FocusHandle>,
     pub(super) style_entry: Option<super::styles::StyleEntry>,
     pub(super) tool: Option<Tool>,
-    pub(super) annotation_select: bool,
+    /// The Hand was on when the tool was armed; it comes back when the tool ends, or the picture
+    /// placed after it.
+    pub(super) hand_before: bool,
+    /// The pen touches counted when the mouse last chose a tool (`Viewer::tool_for`).
+    mouse_chose_at: PenTouches,
+    /// The mouse or the pen, whichever last moved over the window.
+    in_hand: evb_pointer::Source,
     /// The device that started the current annotation gesture.
     pub(super) pointer: evb_pointer::Source,
     pub(super) pen_hover: Option<(Point<Pixels>, evb_pointer::Source)>,
@@ -270,6 +321,10 @@ pub(super) struct Editor {
     busy: Option<BusyKind>,
     notice: Option<NoticeText>,
     notice_warning: bool,
+    /// The failed Save that `notice` tells of.
+    failed: Option<SaveFailure>,
+    /// The last choice in this view where a copy goes (`SharedDocument::admit_copy`).
+    copy_choice: Option<u64>,
     /// The last Save from this view left out recovered metadata. Its notice stands beside `notice`,
     /// which tells how that Save went otherwise.
     pub(super) recovered_left: bool,
@@ -279,7 +334,6 @@ pub(super) struct Editor {
     pub(super) selected: Vec<String>,
     /// A pointer carrying the selected annotation.
     pub(super) carry: Option<super::annotations::Carry>,
-    pub(super) carry_scroll: Option<super::annotations::CarryScroll>,
     /// Stable's `PdfNoteTooltip` hover/focus state for sticky-note markers.
     pub(super) note_tooltip: note::NoteTooltip,
     #[cfg(test)]
@@ -287,15 +341,29 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub(super) fn annotation_button(&self) -> Option<gpui::MouseButton> {
+        if let Some(eraser) = &self.eraser {
+            return Some(eraser.button);
+        }
+        (self.drawing() || self.carry.is_some()).then_some(gpui::MouseButton::Left)
+    }
+
+    /// Only the initiating device can report capture loss with a buttonless move.
+    pub(super) fn foreign_annotation_event(
+        &self,
+        source: evb_pointer::Source,
+        button: Option<gpui::MouseButton>,
+    ) -> bool {
+        self.annotation_button().is_some_and(|held| {
+            source != self.pointer || button.is_some_and(|button| button != held)
+        })
+    }
+
     pub(super) fn pen_down(&self) -> bool {
         matches!(
             self.pointer,
             evb_pointer::Source::Pen | evb_pointer::Source::Eraser
-        ) && (self.eraser.is_some()
-            || self.stroke.is_some()
-            || self.sketch.is_some()
-            || self.placing.is_some()
-            || self.carry.is_some())
+        ) && self.annotation_button().is_some()
     }
 
     pub(super) fn composing(&self) -> bool {
@@ -331,7 +399,7 @@ impl Editor {
     pub(super) fn disarm(&mut self) {
         if !self.busy() {
             self.tool = None;
-            self.annotation_select = false;
+            self.hand_before = false;
             self.feedback_key("");
         }
     }
@@ -339,7 +407,6 @@ impl Editor {
     pub(super) fn select(&mut self, id: Option<String>) {
         if id.is_none() {
             self.carry = None;
-            self.carry_scroll = None;
         }
         self.selected.clear();
         self.selected.extend(id);
@@ -376,6 +443,7 @@ impl Editor {
         self.notice = (!key.is_empty()).then_some(NoticeText::Key(key));
         self.detail = None;
         self.notice_warning = false;
+        self.failed = None;
     }
     pub(super) fn feedback_key_with_detail(&mut self, key: &'static str, detail: String) {
         self.feedback_notice(NoticeText::Key(key), Some(detail), false);
@@ -412,6 +480,18 @@ impl Editor {
         self.notice = Some(notice);
         self.detail = detail.filter(|s| !s.trim().is_empty());
         self.notice_warning = persistent_warning;
+        self.failed = None;
+    }
+
+    /// Whether the notice tells of a copy that could not be made.
+    pub(super) fn is_copy_refused(&self) -> bool {
+        (self.failed).is_some_and(|failed| failed.kind == SaveKind::NewCopy)
+    }
+
+    /// A freehand stroke is being drawn. The wheel and a pinch leave the page still under it; a figure or a text
+    /// box follows a scroll, so it can reach past the window.
+    pub(super) fn inking(&self) -> bool {
+        self.stroke.is_some()
     }
 
     /// A tool is dragging out a stroke, a figure or a text box.
@@ -553,15 +633,20 @@ impl Viewer {
         )
     }
 
+    pub(super) fn editor_busy(&self, cx: &gpui::App) -> bool {
+        self.editor.busy() || self.shared().is_some_and(|shared| shared.read(cx).saving)
+    }
+
     pub(super) fn current_color<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a str> {
         if let Some(note) = self.editor.label_draft() {
             return note.label_field("color")?.as_str();
         }
-        if let Some(note) = self.editor.sticky_draft() {
-            return note.annotation().fields.get("color")?.as_str();
+        if let Some(draft) = &self.editor.draft {
+            return draft.note.annotation().fields.get("color")?.as_str();
         }
-        if self.editor.tool.is_some() || self.editor.selected.is_empty() {
-            return Some(match self.editor.tool {
+        let tool = self.tool_in_hand(cx);
+        if tool.is_some() || self.editor.selected.is_empty() {
+            return Some(match tool {
                 Some(tool) => self.tool_style(tool.action(), cx).0,
                 None => &cx.global::<Settings>().active.default_annotation_color,
             });
@@ -581,76 +666,105 @@ impl Viewer {
     }
 
     /// Recolour this selection, set the armed tool's colour, or set the default for unarmed markup.
-    pub(super) fn pick_color(&mut self, color: &str, cx: &mut Context<Self>) {
-        if self.editor.sticky_draft().is_some() {
-            self.recolor_sticky_draft(color, cx);
-            return;
+    /// Returns whether the colour change was accepted.
+    pub(super) fn pick_color(&mut self, color: &str, cx: &mut Context<Self>) -> bool {
+        if self.editor.composing_sticky_note() {
+            return self.recolor_sticky_draft(color, cx);
         }
-        if self.editor.composing() {
-            self.restyle_label("color", json!(color), cx);
-            return;
+        if self.editor.label_draft().is_some() {
+            return self.restyle_label("color", json!(color), cx);
         }
-        if self.editor.busy() {
-            return;
+        if self.editor_busy(cx) {
+            return false;
         }
-        if self.editor.tool.is_none() && self.editor.selected().is_some() {
-            let Some((_, mut edits)) = self.edit_snapshot() else {
-                return;
-            };
-            match edits.change_selection(
-                self.editor
-                    .selected
-                    .iter()
-                    .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
-            ) {
-                Ok(true) => {
-                    self.commit_edits(edits, cx);
-                    self.record(json!({"event":"annotation-recolored","color":color}));
-                }
-                Ok(false) => {}
-                Err(error) => self
-                    .editor
-                    .feedback_error("errors.annotation.update", &error),
-            }
-        } else {
-            match self.editor.tool {
-                Some(tool) => {
-                    let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
-                    match tool {
-                        Tool::Note => styles.note_color = color.into(),
-                        Tool::Highlight => styles.highlight_color = Some(color.into()),
-                        Tool::Underline => styles.underline_color = Some(color.into()),
-                        Tool::StrikeOut => styles.strikethrough_color = Some(color.into()),
-                        Tool::Squiggly => styles.squiggly_color = Some(color.into()),
-                        Tool::Text => styles.text_color = color.into(),
-                        Tool::Draw => styles.ink_color = Some(color.into()),
-                        Tool::Shape(_) => styles.shape_color = Some(color.into()),
+        let tool = self.tool_in_hand(cx);
+        if tool.is_none() && self.editor.selected().is_some() {
+            return self.recolor_annotations(&self.editor.selected.clone(), color, cx);
+        }
+        match tool {
+            Some(tool) => {
+                let mut styles = cx.global::<Settings>().active.annotation_styles.clone();
+                match tool {
+                    Tool::Note => styles.note_color = color.into(),
+                    Tool::Highlight => styles.highlight_color = Some(color.into()),
+                    Tool::Underline => styles.underline_color = Some(color.into()),
+                    Tool::StrikeOut => styles.strikethrough_color = Some(color.into()),
+                    Tool::Squiggly => styles.squiggly_color = Some(color.into()),
+                    Tool::Text => styles.text_color = color.into(),
+                    Tool::Draw | Tool::Shape(_) => {
+                        styles.ink_color = Some(color.into());
+                        styles.shape_color = Some(color.into());
                     }
-                    Settings::set_annotation_styles(styles, cx);
                 }
-                None => Settings::set_preference(
-                    PreferenceEdit::DefaultAnnotationColor(color.into()),
-                    cx,
-                ),
+                Settings::set_annotation_styles(styles, cx);
+            }
+            None => {
+                Settings::set_preference(PreferenceEdit::DefaultAnnotationColor(color.into()), cx)
             }
         }
         cx.notify();
+        true
+    }
+
+    /// Recolour the given annotations, whichever tool is armed.
+    /// Returns whether the colour change was accepted.
+    pub(super) fn recolor_annotations(
+        &mut self,
+        ids: &[String],
+        color: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.editor_busy(cx) {
+            return false;
+        }
+        let Some((_, mut edits)) = self.edit_snapshot() else {
+            return false;
+        };
+        let applied = match edits.change_selection(
+            ids.iter()
+                .map(|id| (id.as_str(), AnnotationEdit::Color(color))),
+        ) {
+            Ok(true) => {
+                self.commit_edits(edits, cx);
+                self.record(json!({"event":"annotation-recolored","color":color}));
+                true
+            }
+            Ok(false) => false,
+            Err(error) => {
+                self.editor
+                    .feedback_error("errors.annotation.update", &error);
+                false
+            }
+        };
+        cx.notify();
+        applied
     }
 
     /// The edits after a change in this view: the shared document takes them, and every view shows them.
-    pub(super) fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) {
+    pub(super) fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) -> bool {
+        if let Some(shared) = self.shared().cloned() {
+            if !shared.update(cx, |shared, cx| {
+                shared.set_edits(&self.tab.id, edits.clone(), cx)
+            }) {
+                cx.notify();
+                return false;
+            }
+        } else if crate::application::update::sealed(cx) {
+            cx.notify();
+            return false;
+        }
         // What the view shows changes: the next settled frame is a new rest.
         self.rested = false;
         if let Some(document) = &mut self.document {
-            document.set_edits(edits.clone());
+            document.set_edits(edits);
         }
-        if let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |shared, cx| shared.set_edits(&self.tab.id, edits, cx));
-        }
+        true
     }
 
     pub(super) fn apply_armed_markup(&mut self, cx: &mut Context<Self>) {
-        if let Some(tool) = self.editor.tool.filter(|tool| tool.markup())
+        if let Some(tool) = self
+            .tool_for(self.editor.pointer, cx)
+            .filter(|tool| tool.markup())
             && self
                 .document
                 .as_ref()
@@ -658,8 +772,7 @@ impl Viewer {
             && self.mark_selection(tool.action(), cx).is_some()
             && !self.keep_tool_active(tool, cx)
         {
-            self.editor.disarm();
-            self.editor.annotation_select = true;
+            self.end_tool();
         }
     }
 
@@ -698,7 +811,9 @@ impl Viewer {
         cx.notify();
         match result {
             Ok(id) => {
-                self.commit_edits(edits, cx);
+                if !self.commit_edits(edits, cx) {
+                    return None;
+                }
                 self.document.as_mut().unwrap().text.clear();
                 self.editor.feedback_key("");
                 self.record(json!({"event":"highlight","subtype":subtype}));
@@ -718,15 +833,15 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        self.step_history(redo, true, None, cx);
+        self.step_history(redo, false, None, cx);
     }
 
-    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`. `shown`: the reader asked
-    /// for it here, so this view goes to what it changed.
+    /// One Undo or Redo, for which the reader agreed to stop the OCR run `stops`.
+    /// Only a reader step takes the view to what changed.
     pub(super) fn step_history(
         &mut self,
         redo: bool,
-        shown: bool,
+        by_agent: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
@@ -750,10 +865,19 @@ impl Viewer {
         let places = edits.next_places(direction);
         match edits.begin_step(direction, note_open || picture_open) {
             Ok(Step::Done(true)) => {
-                self.drop_missing(&edits);
-                self.commit_edits(edits, cx);
+                if !self.commit_edits(edits, cx) {
+                    return;
+                }
+                if let Some(edits) = self
+                    .document
+                    .as_ref()
+                    .and_then(|d| d.edits.as_ref())
+                    .cloned()
+                {
+                    self.drop_missing(&edits);
+                }
                 self.stepped(redo, cx);
-                if shown {
+                if !by_agent {
                     self.tab.changed_places = Some((self.shown_generation(), places));
                     self.show_changed_places(cx);
                 }
@@ -764,13 +888,13 @@ impl Viewer {
                 self.ask_after_ocr(
                     AfterOcr::Step {
                         redo,
-                        shown,
+                        by_agent,
                         ticket,
                     },
                     cx,
                 );
             }
-            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, shown, stops, cx),
+            Ok(Step::File(ticket)) => self.run_step(*ticket, redo, by_agent, stops, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
                 self.editor.feedback_key("errors.annotation.finishPicture");
             }
@@ -785,14 +909,20 @@ impl Viewer {
         &mut self,
         ticket: StepTicket,
         redo: bool,
-        shown: bool,
+        by_agent: bool,
         stops: Option<Job>,
         cx: &mut Context<Self>,
     ) {
         let Some(shared) = self.shared().cloned() else {
             return self.step_failed(&StepTicket::busy());
         };
-        let task = match shared.update(cx, |shared, cx| shared.run_step(ticket, cx)) {
+        let task = match shared.update(cx, |shared, cx| {
+            shared.run_step(
+                ticket,
+                by_agent.then(crate::pilot_edit::Commit::default),
+                cx,
+            )
+        }) {
             Ok(task) => task,
             Err(error) => return self.step_failed(&error),
         };
@@ -814,7 +944,7 @@ impl Viewer {
                     Ok(()) => {
                         let generation = shared.read(cx).generation;
                         if let Some(edits) = shared.read(cx).edits.clone() {
-                            if shown {
+                            if !by_agent {
                                 // This view reads the new bytes first.
                                 viewer.tab.changed_places =
                                     Some((generation, edits.stepped_places()));
@@ -876,20 +1006,128 @@ impl Viewer {
             || (cx.global::<Settings>().active.annotation_keep_active && tool != Tool::Note)
     }
 
-    /// Arms `tool` for the next press on a page, or disarms it when it is armed.
+    pub(super) fn can_toggle_keep_tool_active(&self, cx: &gpui::App) -> bool {
+        !self.keep_every_tool(cx) && self.tool_in_hand(cx) != Some(Tool::Note)
+    }
+
+    pub(super) fn set_keep_tool_active(&mut self, enabled: bool, cx: &mut Context<Self>) -> bool {
+        if !self.can_toggle_keep_tool_active(cx) {
+            return false;
+        }
+        Settings::set_preference(PreferenceEdit::AnnotationKeepActive(enabled), cx);
+        self.record(json!({
+            "event": "annotation-keep-active",
+            "enabled": enabled,
+        }));
+        cx.notify();
+        true
+    }
+
+    /// The tool a press of `source` on a page uses. The press, the cursor and the marked button all
+    /// ask here. In Pen tablet mode the mouse leaves the tool to a pen that has touched a page, until
+    /// a tool is chosen again without the pen.
+    pub(super) fn tool_for(&self, source: evb_pointer::Source, cx: &gpui::App) -> Option<Tool> {
+        self.editor.tool.filter(|_| {
+            source != evb_pointer::Source::Mouse
+                || !cx.global::<Settings>().active.pen_tablet_mode
+                || pen_touches(cx) <= self.editor.mouse_chose_at
+        })
+    }
+
+    pub(super) fn tool_in_hand(&self, cx: &gpui::App) -> Option<Tool> {
+        self.tool_for(self.editor.in_hand, cx)
+    }
+
+    /// The mouse or a pen moved or pressed. A palm or finger changes nothing.
+    pub(super) fn take_in_hand(&mut self, source: evb_pointer::Source, cx: &mut Context<Self>) {
+        if source != evb_pointer::Source::Touch
+            && source != self.editor.in_hand
+            && !self.editor.foreign_annotation_event(source, None)
+        {
+            self.editor.in_hand = source;
+            if self.tool_in_hand(cx).is_some() {
+                self.retire_form_notice();
+            }
+            cx.notify();
+        }
+    }
+
+    /// A pen touched a page: from now on it has the tools.
+    pub(super) fn pen_touched(&mut self, cx: &mut Context<Self>) {
+        let PenTouches(count) = pen_touches(cx);
+        cx.set_global(PenTouches(count + 1));
+        cx.notify();
+    }
+
+    /// The tool or Zoom to Area is done: the pointer that was on before comes back, the Hand or
+    /// Text selection. With something selected the reader goes on with that, so Text selection
+    /// stays, and a picture being placed keeps it until `clear_picture`. Whatever takes the presses on the page next calls this first: only one does at a time.
+    pub(super) fn end_tool(&mut self) {
+        self.retire_form_notice();
+        self.drag = None;
+        self.area_armed = false;
+        if self.editor.busy() {
+            return;
+        }
+        let hand_before = self.editor.hand_before;
+        let placing = self.editor.image.is_some();
+        if self.editor.tool.is_some() {
+            self.hand = hand_before && self.editor.selected.is_empty() && !placing;
+        }
+        self.editor.disarm();
+        self.editor.hand_before = hand_before && placing;
+    }
+
+    /// The reader chose the Hand or Text selection.
+    pub(super) fn choose_pointer(&mut self, hand: bool, cx: &mut Context<Self>) {
+        self.cancel_capture(cx);
+        self.end_tool();
+        self.editor.hand_before = false;
+        self.hand = hand;
+        if hand && let Some(doc) = &mut self.document {
+            doc.text.clear();
+        }
+        cx.notify();
+    }
+
+    /// Zooms to the next area dragged on a page, or calls that off.
+    pub(super) fn toggle_area(&mut self, cx: &mut Context<Self>) {
+        let on = !self.area_armed;
+        if on && self.editor.tool.is_some() && self.editor.busy() {
+            return;
+        }
+        self.end_tool();
+        self.area_armed = on;
+        cx.notify();
+    }
+
+    /// Arms `tool` for the next press on a page, or ends it when its button is marked as on.
     pub(super) fn arm(&mut self, tool: Tool, cx: &mut Context<Self>) {
         if self.editor.busy() || !self.can_annotate() {
             return;
         }
-        self.hand = false;
+        self.cancel_capture(cx);
+        self.retire_form_notice();
         self.drag = None;
         self.area_armed = false;
-        let toggle_off = self.editor.tool == Some(tool);
-        self.editor.disarm();
-        self.editor.annotation_select = toggle_off;
-        if !toggle_off {
+        // A shortcut can arrive while the last pointer to move was the pen.
+        let source = evb_pointer::current().source;
+        self.take_in_hand(source, cx);
+        if self.tool_for(source, cx) == Some(tool) {
+            self.end_tool();
+        } else {
+            let hand_before = match self.editor.tool {
+                Some(_) => self.editor.hand_before,
+                None => self.hand || self.editor.hand_before,
+            };
+            self.editor.disarm();
+            self.hand = false;
             self.editor.tool = Some(tool);
+            self.editor.hand_before = hand_before;
             self.editor.select(None);
+            if source == evb_pointer::Source::Mouse {
+                self.editor.mouse_chose_at = pen_touches(cx);
+            }
         }
         self.record(json!({"event":"tool","tool":format!("{:?}", self.editor.tool)}));
         cx.notify();
@@ -925,7 +1163,6 @@ impl Viewer {
         self.suppress_note_tooltip(&note_id, cx);
         self.hide_edited_label();
         self.editor.carry = None;
-        self.editor.carry_scroll = None;
         self.editor.feedback_key("");
         self.record(json!({"event":"note-edit","page":page}));
         cx.notify();
@@ -1005,8 +1242,17 @@ impl Viewer {
         let page_index = stroke.page_index;
         let paths = stroke.finish();
         match edits.ink(page_index, &paths, color, width, opacity) {
-            Ok(_) => {
-                self.commit_edits(edits, cx);
+            Ok(id) => {
+                if !self.commit_edits(edits, cx) {
+                    return true;
+                }
+                if self.keep_tool_active(Tool::Draw, cx) {
+                    self.editor.select(None);
+                } else {
+                    self.editor.tool = None;
+                    self.editor.hand_before = false;
+                    self.editor.select(Some(id));
+                }
                 self.record(json!({"event":"ink-added","page":page_index + 1,
                     "points":paths.iter().map(Vec::len).sum::<usize>(),"paths":paths.len()}));
             }
@@ -1116,8 +1362,12 @@ impl Viewer {
         if let Some(tool) = self.editor.tool
             && !self.keep_tool_active(tool, cx)
         {
-            self.editor.tool = None;
-            self.editor.annotation_select = true;
+            if tool == Tool::Note {
+                self.end_tool();
+            } else {
+                // The new text box is selected, to be moved and resized.
+                self.editor.tool = None;
+            }
         }
         let note = match placed {
             Ok(note) => note.authored(Settings::author_name(cx)),
@@ -1213,7 +1463,6 @@ impl Viewer {
                 self.editor.select(None);
             }
             self.editor.carry = None;
-            self.editor.carry_scroll = None;
             if !draft.note.sticky_note()
                 && let Some(doc) = &mut self.document
             {
@@ -1349,9 +1598,14 @@ impl Viewer {
         !self.has_unsaved_note(cx)
     }
 
-    /// Escape cancels an inline label. The floating note window keeps changed text.
+    /// Escape closes the text box or the note window and keeps what was written there. A text box
+    /// left without text closes as it was before.
     pub(super) fn escape_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.editing_label().is_some() {
+        let emptied = self
+            .editor
+            .note_draft(cx)
+            .is_some_and(|note| !note.sticky_note() && note.text.trim().is_empty());
+        if emptied {
             self.cancel_note(window, cx);
         } else {
             self.finish_note(FinishNote::Leave, window, cx);
@@ -1373,16 +1627,21 @@ impl Viewer {
         &mut self,
         scope: crate::workspace::close::Scope,
         changes: crate::workspace::close::Changes,
+        saving: super::controls::Saving,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use super::controls::Saving;
         self.controls.closing = Some((scope, changes));
-        self.after_note(window, cx, |viewer, window, cx| {
+        if matches!(saving, Saving::SaveAs | Saving::NewCopy(_)) {
+            self.disarm_save_retry(cx);
+        }
+        self.after_note(window, cx, move |viewer, window, cx| {
             if viewer
                 .shared()
                 .is_some_and(|shared| shared.read(cx).dirty())
             {
-                viewer.save_for_close(window, cx);
+                viewer.save_guarded(saving, window, cx);
             } else {
                 viewer.settle_close(true, cx);
             }
@@ -1441,7 +1700,6 @@ impl Viewer {
                 self.editor.select(None);
             }
             self.editor.carry = None;
-            self.editor.carry_scroll = None;
             if !draft.note.sticky_note()
                 && let Some(doc) = &mut self.document
             {
@@ -1521,7 +1779,6 @@ impl Viewer {
             return;
         }
         self.editor.carry = None;
-        self.editor.carry_scroll = None;
         let Some((doc, edits)) = self
             .document
             .as_ref()
@@ -1588,13 +1845,25 @@ impl Viewer {
                            result: Result<(PilotEdit, Option<u64>), Error>,
                            window: &mut Window,
                            cx: &mut Context<Self>| {
-            if !keep_open {
-                field.update(cx, |field, cx| field.finish_commit(result.is_ok(), cx));
-            }
             match result {
                 Ok((edits, next_key)) => {
+                    let committed_entity =
+                        keep_open.then(|| edits.get(&note_id).cloned()).flatten();
+                    if !viewer.commit_edits(edits, cx) {
+                        if !keep_open {
+                            field.update(cx, |field, cx| field.finish_commit(false, cx));
+                            if !sharing && !crate::application::update::sealed(cx) {
+                                window.focus(&field.focus_handle(cx), cx);
+                            }
+                        }
+                        viewer.settle_close(false, cx);
+                        cx.notify();
+                        return;
+                    }
+                    if !keep_open {
+                        field.update(cx, |field, cx| field.finish_commit(true, cx));
+                    }
                     if keep_open {
-                        let committed_entity = edits.get(&note_id).cloned();
                         if let Some(draft) = &mut viewer.editor.draft
                             && draft.field.entity_id() == field_id
                         {
@@ -1604,7 +1873,6 @@ impl Viewer {
                                 draft.note.sync_committed(entity, &committed_style);
                             }
                         }
-                        viewer.commit_edits(edits, cx);
                         viewer.hide_edited_label();
                         viewer.sync_note(cx);
                         viewer.editor.feedback_key("");
@@ -1612,7 +1880,6 @@ impl Viewer {
                             run(viewer, window, cx);
                         }
                     } else {
-                        viewer.commit_edits(edits, cx);
                         viewer.editor.draft = None;
                         let keep_selected = !sticky_note || markup_comment;
                         if !keep_selected && viewer.editor.selected() == Some(note_id.as_str()) {
@@ -1633,6 +1900,9 @@ impl Viewer {
                     }
                 }
                 Err(error) => {
+                    if !keep_open {
+                        field.update(cx, |field, cx| field.finish_commit(false, cx));
+                    }
                     viewer
                         .editor
                         .feedback_error("errors.annotation.draftKept", &error);
@@ -1721,6 +1991,24 @@ impl Viewer {
         }
     }
 
+    /// As `publish` leaves the view while its Save runs. `closing`: the reader chose Save in the question of
+    /// that close.
+    #[cfg(test)]
+    pub(crate) fn wait_for_save_for_test(
+        &mut self,
+        closing: Option<crate::workspace::close::Scope>,
+    ) {
+        self.editor.busy = Some(BusyKind::Saving);
+        self.controls.closing = closing.map(|scope| (scope, Default::default()));
+    }
+
+    /// The reader types: the open note's field has the text, and the document hears of it.
+    #[cfg(test)]
+    pub(crate) fn type_note_for_test(&mut self, note: NoteDraft, cx: &mut Context<Self>) {
+        self.editor.restore_note(note, cx);
+        self.sync_note(cx);
+    }
+
     #[cfg(test)]
     pub(crate) fn editor_notice_for_test(&self) -> String {
         self.editor.notice_json().to_string()
@@ -1766,7 +2054,9 @@ impl Viewer {
             let shared = shared.read(cx);
             let edits = shared.edits.as_ref();
             (
-                shared.failed_save == Some(FailedSave::Repair),
+                shared
+                    .failed_save
+                    .is_some_and(|failure| failure.kind == SaveKind::Repair),
                 edits.is_some_and(PilotEdit::unplaced),
             )
         });
@@ -1783,26 +2073,50 @@ impl Viewer {
 
     #[cfg(test)]
     fn save_refused(&mut self, error: Error, cx: &mut Context<Self>) {
-        self.save_refused_intent(error, FailedSave::Save, cx);
+        self.save_refused_intent(error, SaveKind::Save, cx);
     }
 
-    fn save_refused_intent(&mut self, error: Error, intent: FailedSave, cx: &mut Context<Self>) {
-        self.settle_close(false, cx);
-        self.record(json!({"event":"save-refused","code":error.code}));
-        if !matches!(error.code.as_str(), "unprotected" | "busy" | "unchanged")
-            && let Some(shared) = self.shared().cloned()
-        {
+    fn save_refused_intent(&mut self, error: Error, intent: SaveKind, cx: &mut Context<Self>) {
+        let mut failed = None;
+        // A copy that was chosen and could not begin still needs a decision, also when the document is busy.
+        let is_kept = match error.code.as_str() {
+            "unprotected" | "unchanged" | "restarting" => false,
+            "busy" => matches!(intent, SaveKind::SaveAs | SaveKind::NewCopy),
+            _ => true,
+        };
+        if is_kept && let Some(shared) = self.shared().cloned() {
+            let owner = self.document.as_ref().map(|doc| (cx.entity_id(), doc.id));
             shared.update(cx, |shared, cx| {
-                shared.failed_save = Some(intent);
-                cx.notify();
+                shared.refuse_save(intent, owner, cx);
+                failed = shared.failed_save;
             });
         }
-        let detail = format!("[{}] {}", error.code, error.message);
-        crate::app_log::error(&format!("save refused: {detail}"));
+        self.show_save_failure(&error, failed, cx);
+    }
+
+    /// `failed`: the attempt that the notice tells of, which its Retry repeats.
+    fn show_save_failure(
+        &mut self,
+        error: &Error,
+        failed: Option<SaveFailure>,
+        cx: &mut Context<Self>,
+    ) {
+        self.settle_close(false, cx);
+        self.record(json!({"event":"save-refused","code":error.code}));
+        let notice = Self::save_notice(error, self.has_open_edits(cx));
+        self.editor.feedback_refused(notice, error);
+        self.editor.failed = failed;
+    }
+
+    fn save_notice(error: &Error, unsaved: bool) -> NoticeText {
         let key = match error.code.as_str() {
+            "restarting" => "updates.restartingStatus",
+            "online-only" => "errors.file.onlineOnly",
             "file-read-only" => "errors.save.fileReadOnly",
             "permission-denied" => "errors.save.permissionDenied",
             "file-busy" => "errors.save.fileBusy",
+            "drive-silent" => "errors.save.driveSilent",
+            "choice-timed-out" => "errors.save.choiceTimedOut",
             "conflict" => "errors.save.originalChanged",
             "working-copy-missing" => "errors.save.workingCopyMissing",
             "too-large" => "errors.save.tooLargeForEdit",
@@ -1824,8 +2138,22 @@ impl Viewer {
             "busy" => "errors.save.applyingOperation",
             _ => "errors.save.otherFailure",
         };
-        let notice = NoticeText::from_error(&error, key).for_save(self.has_open_edits(cx));
-        self.editor.feedback_refused(notice, &error);
+        NoticeText::from_error(error, key).for_save(unsaved)
+    }
+
+    /// The initiating tab can have been replaced while the document was saving.
+    fn detached_save_error(
+        error: &Error,
+        document: &crate::workspace::document::SharedDocument,
+        cx: &mut gpui::App,
+    ) {
+        let path = document.destination();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let notice = Self::save_notice(error, document.unsaved())
+            .render(&cx.global::<Settings>().active.strings);
+        let notice = format!("\u{2068}{name}\u{2069} · {notice}");
+        crate::app_log::error(&format!("save refused: {error}"));
+        cx.defer(move |cx| crate::workspace::session::add_lasting_notice(notice, cx));
     }
 
     /// Whether this document has work, in this view or another one, that its file lacks.
@@ -1842,6 +2170,47 @@ impl Viewer {
         self.editor.feedback_notice(notice, Some(detail), false);
     }
 
+    /// The document on view and the failed attempt that its notice tells of.
+    pub(super) fn told_failure(&self) -> (Option<u64>, Option<SaveFailure>) {
+        (self.document.as_ref().map(|doc| doc.id), self.editor.failed)
+    }
+
+    /// What this view's notice tells of, once more. A new name is asked for again. A folder too, but only while no
+    /// view has saved or been refused since. Only a Save writes the document's own file, and only while no view
+    /// has asked for a name since either.
+    pub(super) fn save_again(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let target = self.document.as_ref().map(|doc| doc.id);
+        let failed = self.editor.failed;
+        let is_last = (self.shared()).is_some_and(|it| it.read(cx).failed_save == failed);
+        let (command, origin) = match failed.map(|failed| failed.kind) {
+            Some(SaveKind::NewCopy) => return self.ask_new_copy(window, cx),
+            Some(SaveKind::SaveAs) => (Command::SaveAs, Origin::Toolbar),
+            // As the status bar, which repeats this very attempt and compares it again before it writes.
+            Some(SaveKind::Save | SaveKind::Repair) if is_last => {
+                (Command::Save, Origin::StatusBar)
+            }
+            _ => {
+                self.editor.feedback_key("");
+                return cx.notify();
+            }
+        };
+        self.dispatch(Action::Reader(command), origin, target, window, cx);
+    }
+
+    /// The `Save a copy` of a notice, in place of the attempt it tells of. Like a Save As it takes an open note
+    /// along and asks what a Save As asks, and its chooser ends the authority of earlier retries. When a view has
+    /// saved or been refused since, also while it waits for the note or an answer, it asks for no folder.
+    pub(super) fn ask_new_copy(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let saving = super::controls::Saving::NewCopy(self.editor.failed);
+        if !saving.current(self, cx) {
+            self.editor.feedback_key("");
+            return cx.notify();
+        }
+        self.keep_note_open_then(window, cx, |viewer, window, cx| {
+            viewer.save_guarded(saving, window, cx);
+        });
+    }
+
     /// The `save-as` command: a destination from the picker, which proposes the current name, a copy's
     /// name for a protected PDF, or another one beside a damaged original that must stay.
     pub(super) fn save_as_with_receipt(
@@ -1852,14 +2221,97 @@ impl Viewer {
         self.pick_save_as(None, receipt, cx);
     }
 
+    pub(super) fn disarm_save_retry(&self, cx: &mut Context<Self>) {
+        if let Some(shared) = self.shared() {
+            shared.update(cx, |shared, cx| shared.disarm_retry(cx));
+        }
+    }
+
+    /// The chooser of this document failed when its tab showed another one already.
+    fn detached_choice_error(
+        shared: &Entity<crate::workspace::document::SharedDocument>,
+        kind: SaveKind,
+        chooser: u64,
+        error: &Error,
+        receipt: Option<SaveReceipt>,
+        cx: &mut gpui::AsyncApp,
+    ) {
+        shared.update(cx, |document, cx| {
+            if document.is_newest_chooser(chooser) {
+                document.refuse_save(kind, None, cx);
+            }
+            Self::detached_save_error(error, document, cx);
+        });
+        if let Some(receipt) = receipt {
+            receipt.finish(Err(error.to_string()));
+        }
+    }
+
+    /// Whether a view of this document has chosen another place for a copy since this one did.
+    fn is_older_copy(&self, cx: &Context<Self>) -> bool {
+        let chosen = self.editor.copy_choice.zip(self.shared());
+        chosen.is_some_and(|(serial, shared)| !shared.read(cx).is_newest_copy(serial))
+    }
+
+    /// Its drive or a question took so long that a newer choice came first. What that one says stays.
+    fn drop_older_copy(&mut self, receipt: Option<SaveReceipt>, cx: &mut Context<Self>) {
+        if let Some(receipt) = receipt {
+            receipt.finish(Err("Another copy was chosen since.".into()));
+        }
+        self.record(json!({"event":"save-refused","code":"older-copy"}));
+        self.settle_close(false, cx);
+        self.editor.feedback_key("errors.save.documentChanged");
+        cx.notify();
+    }
+
+    fn choice_failed(
+        &mut self,
+        chooser: u64,
+        kind: SaveKind,
+        error: Error,
+        receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(receipt) = receipt {
+            receipt.finish(Err(error.to_string()));
+        }
+        let is_newest = self
+            .shared()
+            .is_some_and(|shared| shared.read(cx).is_newest_chooser(chooser));
+        if is_newest {
+            self.save_refused_intent(error, kind, cx);
+        } else {
+            self.show_save_failure(&error, None, cx);
+        }
+    }
+
+    fn save_as_choice_failed(
+        &mut self,
+        chooser: u64,
+        error: Error,
+        receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        self.choice_failed(chooser, SaveKind::SaveAs, error, receipt, cx);
+    }
+
     /// `changed`: a file that was no longer the approved one. If the reader picks it again, its content is the
     /// approved version: on some volumes the time of the last change moves by itself, and would ask for ever.
     fn pick_save_as(
         &mut self,
         changed: Option<std::path::PathBuf>,
-        mut receipt: Option<SaveReceipt>,
+        receipt: Option<SaveReceipt>,
         cx: &mut Context<Self>,
     ) {
+        if crate::application::update::sealed(cx) {
+            if let Some(receipt) = receipt {
+                receipt.finish(Err(
+                    "EVB Viewer is restarting to install an update. Nothing was saved.".into(),
+                ));
+            }
+            self.settle_close(false, cx);
+            return;
+        }
         if self.editor.busy() {
             self.settle_close(false, cx);
             return;
@@ -1872,6 +2324,25 @@ impl Viewer {
         let directory = crate::output::folder(&source);
         let name = shared.read(cx).save_as_name();
         let destination = cx.prompt_for_new_path(&directory, name.as_deref());
+        self.pick_save_as_from(destination, changed, receipt, cx);
+    }
+
+    fn pick_save_as_from(
+        &mut self,
+        destination: futures::channel::oneshot::Receiver<gpui::Result<Option<std::path::PathBuf>>>,
+        changed: Option<std::path::PathBuf>,
+        mut receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.busy() {
+            self.settle_close(false, cx);
+            return;
+        }
+        let Some(shared) = self.shared().cloned() else {
+            self.settle_close(false, cx);
+            return;
+        };
+        let mut chooser = shared.update(cx, |document, cx| document.open_chooser(cx));
         self.editor.busy = Some(BusyKind::Picker);
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
@@ -1880,44 +2351,67 @@ impl Viewer {
                 .await
                 .map_err(|e| Error::new("dialog", e))
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
+            let closed = std::time::SystemTime::now();
+            let picked = choice.as_ref().ok().cloned().flatten();
+            let serial = picked.is_some().then(|| {
+                shared.update(cx, |document, cx| {
+                    let serial = document.admit_copy(cx);
+                    chooser = document.current_chooser();
+                    serial
+                })
+            });
             let choice = match choice {
-                Ok(Some(path)) => Ok(Some(
-                    cx.background_executor()
-                        .spawn(async move {
-                            let version = if changed.as_ref() == Some(&path) {
-                                file_witness(&path, true)
-                            } else {
-                                witness::choice(&path)
-                            };
-                            (path, version)
-                        })
-                        .await,
-                )),
+                Ok(Some(path)) => {
+                    #[cfg(test)]
+                    if let Some(gate) = take_choice_gate() {
+                        let _ = gate.await;
+                    }
+                    files::run(path.clone(), cx.background_executor(), move || {
+                        #[cfg(test)]
+                        crate::store::drill::point("chooser-closed").unwrap();
+                        look_at_choice(path, changed, closed)
+                    })
+                    .await
+                }
                 Ok(None) => Ok(None),
                 Err(error) => Err(error),
             };
+            if !this
+                .read_with(cx, |viewer, _| viewer.shared() == Some(&shared))
+                .unwrap_or(false)
+            {
+                if let Err(error) = choice {
+                    let receipt = receipt.take();
+                    Self::detached_choice_error(
+                        &shared,
+                        SaveKind::SaveAs,
+                        chooser,
+                        &error,
+                        receipt,
+                        cx,
+                    );
+                }
+                return;
+            }
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
-                if viewer.shared() != Some(&shared) {
-                    viewer.settle_close(false, cx);
-                    cx.notify();
-                    return;
+                if serial.is_some() {
+                    viewer.editor.copy_choice = serial;
                 }
+                let is_newest = shared.read(cx).is_newest_chooser(chooser);
                 match choice {
-                    Ok(Some((path, version))) => match version {
-                        Ok(fact) => viewer.publish_with_receipt(
-                            FailedSave::SaveAs { path, fact },
-                            receipt.take(),
-                            cx,
-                        ),
-                        Err(error) => {
-                            if let Some(receipt) = receipt.take() {
-                                receipt.finish(Err(error.to_string()));
-                            }
-                            viewer.save_refused_intent(error.into(), FailedSave::Save, cx)
-                        }
-                    },
+                    Err(_) if serial.is_some() && viewer.is_older_copy(cx) => {
+                        viewer.drop_older_copy(receipt.take(), cx)
+                    }
+                    Ok(Some(intent)) => viewer.publish_with_receipt(intent, receipt.take(), cx),
+                    Err(error) if !is_newest => {
+                        viewer.save_as_choice_failed(chooser, error, receipt.take(), cx);
+                    }
+                    Err(error) if error.code == "conflict" => {
+                        viewer.save_refused_intent(error, SaveKind::SaveAs, cx);
+                        viewer.pick_save_as(picked, receipt.take(), cx);
+                    }
                     Ok(None) => {
                         if let Some(receipt) = receipt.take() {
                             receipt.finish(Err("Save As cancelled.".into()));
@@ -1926,12 +2420,7 @@ impl Viewer {
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
-                    Err(error) => {
-                        if let Some(receipt) = receipt.take() {
-                            receipt.finish(Err(error.to_string()));
-                        }
-                        viewer.save_refused_intent(error, FailedSave::Save, cx);
-                    }
+                    Err(error) => viewer.save_as_choice_failed(chooser, error, receipt.take(), cx),
                 }
                 cx.notify();
             });
@@ -1940,9 +2429,111 @@ impl Viewer {
         cx.notify();
     }
 
-    #[cfg(test)]
-    pub(super) fn publish(&mut self, intent: FailedSave, cx: &mut Context<Self>) {
-        self.publish_with_receipt(intent, None, cx);
+    /// Save As into a folder that the reader picks, under a name that no other Save can still change.
+    pub(super) fn save_new_copy(&mut self, receipt: Option<SaveReceipt>, cx: &mut Context<Self>) {
+        if crate::application::update::sealed(cx) {
+            if let Some(receipt) = receipt {
+                receipt.finish(Err(
+                    "EVB Viewer is restarting to install an update. Nothing was saved.".into(),
+                ));
+            }
+            return self.settle_close(false, cx);
+        }
+        if self.editor.busy() || self.shared().is_none() {
+            return self.settle_close(false, cx);
+        }
+        let folder = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        self.save_new_copy_from(folder, receipt, cx);
+    }
+
+    fn save_new_copy_from(
+        &mut self,
+        folder: futures::channel::oneshot::Receiver<gpui::Result<Option<Vec<std::path::PathBuf>>>>,
+        mut receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.busy() {
+            return self.settle_close(false, cx);
+        }
+        let Some(shared) = self.shared().cloned() else {
+            return self.settle_close(false, cx);
+        };
+        let chooser = shared.update(cx, |document, cx| document.open_chooser(cx));
+        let name = {
+            let shared = shared.read(cx);
+            shared.save_as_name().or_else(|| {
+                let file = shared.destination();
+                Some(file.file_name()?.to_string_lossy().into_owned())
+            })
+        };
+        let name = name.unwrap_or_else(|| "document.pdf".into());
+        self.editor.busy = Some(BusyKind::Picker);
+        self.sync_loading_delays(cx);
+        cx.spawn(async move |this, cx| {
+            let folder = match folder.await {
+                Ok(Ok(chosen)) => Ok(chosen.and_then(|mut folders| folders.pop())),
+                Ok(Err(error)) => Err(Error::new("dialog", error)),
+                Err(error) => Err(Error::new("dialog", error)),
+            };
+            if !this
+                .read_with(cx, |viewer, _| viewer.shared() == Some(&shared))
+                .unwrap_or(false)
+            {
+                if let Err(error) = folder {
+                    let receipt = receipt.take();
+                    Self::detached_choice_error(
+                        &shared,
+                        SaveKind::NewCopy,
+                        chooser,
+                        &error,
+                        receipt,
+                        cx,
+                    );
+                }
+                return;
+            }
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.editor.busy = None;
+                viewer.sync_loading_delays(cx);
+                viewer.new_copy_folder_chosen(chooser, folder, name, receipt.take(), cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn new_copy_folder_chosen(
+        &mut self,
+        chooser: u64,
+        folder: Result<Option<std::path::PathBuf>, Error>,
+        name: String,
+        receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        match folder {
+            Ok(Some(folder)) => {
+                self.editor.copy_choice = self
+                    .shared()
+                    .cloned()
+                    .map(|shared| shared.update(cx, |document, cx| document.admit_copy(cx)));
+                self.publish_with_receipt(FailedSave::NewCopy(folder.join(name)), receipt, cx)
+            }
+            // The refusal stays, with its way out.
+            Ok(None) => {
+                if let Some(receipt) = receipt {
+                    receipt.finish(Err("Save As cancelled.".into()));
+                }
+                self.settle_close(false, cx);
+            }
+            // Still a copy: Retry asks for its folder again and never writes the document's own file.
+            Err(error) => self.choice_failed(chooser, SaveKind::NewCopy, error, receipt, cx),
+        }
     }
 
     /// Saves on a worker through the shared document: the edits are frozen here, and the Save settles
@@ -1963,12 +2554,14 @@ impl Viewer {
             return;
         };
         let repair = matches!(intent, FailedSave::Repair);
-        let save_as = matches!(intent, FailedSave::SaveAs { .. });
+        let save_as = intent.chosen().is_some();
+        if save_as && self.is_older_copy(cx) {
+            return self.drop_older_copy(receipt.take(), cx);
+        }
         if !repair && !save_as && !shared.read(cx).dirty() {
             if shared.read(cx).save_failed() {
                 shared.update(cx, |shared, cx| {
-                    shared.failed_save = None;
-                    cx.notify();
+                    shared.clear_save_failure(cx);
                 });
             }
             self.editor.feedback_key("");
@@ -1997,15 +2590,21 @@ impl Viewer {
         };
         #[cfg(test)]
         {
-            self.editor.last_publish_target = Some(match &intent {
-                FailedSave::SaveAs { path, .. } => Some(path.clone()),
-                _ => None,
-            });
+            self.editor.last_publish_target = Some(intent.chosen().map(std::path::Path::to_owned));
         }
         let ticket = shared.update(cx, |shared, cx| {
             shared.begin_save(intent.clone(), revision, pages, cx)
         });
         let ticket = match ticket {
+            None if save_as => {
+                let error = Error::new("busy", "Another Save of this document runs.");
+                if let Some(receipt) = receipt.take() {
+                    receipt.finish(Err(error.to_string()));
+                }
+                self.save_refused_intent(error, intent.kind(), cx);
+                cx.notify();
+                return;
+            }
             None => {
                 // Another view's Save runs: this close does not wait on it.
                 self.settle_close(false, cx);
@@ -2023,7 +2622,7 @@ impl Viewer {
                 if let Some(receipt) = receipt.take() {
                     receipt.finish(Err(error.to_string()));
                 }
-                self.save_refused_intent(error, intent, cx);
+                self.save_refused_intent(error, intent.kind(), cx);
                 cx.notify();
                 return;
             }
@@ -2032,14 +2631,73 @@ impl Viewer {
         self.editor.busy = Some(BusyKind::Saving);
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
-        let work = cx.background_executor().spawn(async move { ticket.run() });
+        // Never behind other work on a drive that does not answer: Save As to another one is the way out.
+        let work = files::run_apart(cx.background_executor(), move || ticket.run());
+        let slow = shared.downgrade();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(crate::workspace::document::LONG_SAVE)
+                .await;
+            // Its views say so from now on (`notice_toasts`).
+            let _ = slow.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let done = work.await;
-            let (result, partial, later, own) = shared.update(cx, |shared, cx| {
-                let result = shared.finish_save(done, cx);
-                let partial = shared.saved_without_waiting();
-                (result, partial, shared.unsaved(), shared.destination())
-            });
+            // Settle once on the document. Only a live view of this document may
+            // continue a request by asking the reader for another destination.
+            let (result, partial, later, own, attached, repick, changed, failed) =
+                shared.update(cx, |document, cx| {
+                    let result = document.finish_save(done, cx);
+                    let attached = this
+                        .upgrade()
+                        .filter(|view| view.read(cx).shared() == Some(&shared));
+                    let mut repick = false;
+                    // Asked only of a real conflict, once this Save is settled for everybody else.
+                    let mut changed = None;
+                    if let Err(error) = &result {
+                        if let Some(view) = &attached {
+                            // What a newer choice has found keeps its owner and its Retry, and nothing opens a
+                            // chooser when the reader has gone on.
+                            if !document.was_overtaken() {
+                                if let Some(failure) = &mut document.failed_save {
+                                    failure.owner = view
+                                        .read(cx)
+                                        .document
+                                        .as_ref()
+                                        .map(|doc| (view.entity_id(), doc.id));
+                                }
+                                if error.code == "conflict"
+                                    && let FailedSave::SaveAs { path, fact } = &intent
+                                {
+                                    changed = Some((path.clone(), fact.clone()));
+                                } else if error.code == "save-as" && !save_as {
+                                    document.failed_save = None;
+                                    repick = true;
+                                }
+                            }
+                        } else {
+                            Self::detached_save_error(error, document, cx);
+                        }
+                        if !repick
+                            && changed.is_none()
+                            && let Some(receipt) = receipt.take()
+                        {
+                            receipt.finish(Err(error.to_string()));
+                        }
+                    }
+                    let failed = document.failed_save.filter(|_| !document.was_overtaken());
+                    (
+                        result,
+                        document.saved_without_waiting(),
+                        document.unsaved(),
+                        document.destination(),
+                        attached,
+                        repick,
+                        changed,
+                        failed,
+                    )
+                });
             if result.is_ok()
                 && let Some(receipt) = receipt.take()
             {
@@ -2052,18 +2710,18 @@ impl Viewer {
                 };
                 let place = match &intent {
                     FailedSave::SaveAs { path, .. } => path,
-                    FailedSave::Save | FailedSave::Repair => &own,
+                    FailedSave::Save | FailedSave::Repair | FailedSave::NewCopy(_) => &own,
                 };
                 let place = json!({"savedPath": place.to_string_lossy()});
                 receipt.finish(Ok(super::agent::completed(place, end)));
             }
-            let _ = this.update(cx, |viewer, cx| {
-                viewer.editor.busy = None;
-                viewer.sync_loading_delays(cx);
+            let Some(view) = attached else { return };
+            view.update(cx, |viewer, cx| {
                 if viewer.shared() != Some(&shared) {
-                    viewer.settle_close(false, cx);
                     return;
                 }
+                viewer.editor.busy = None;
+                viewer.sync_loading_delays(cx);
                 let page = viewer.page;
                 match result {
                     Ok(saved) => {
@@ -2116,28 +2774,15 @@ impl Viewer {
                         }
                         viewer.settle_close(true, cx);
                     }
-                    Err(error)
-                        if error.code == "conflict"
-                            && let FailedSave::SaveAs { path, fact } = &intent
-                            && is_approved(path, fact.as_deref()).is_ok_and(|same| !same) =>
-                    {
-                        let changed = path.clone();
-                        viewer.save_refused_intent(error, FailedSave::Save, cx);
-                        viewer.pick_save_as(Some(changed), receipt.take(), cx);
-                    }
-                    Err(error) if error.code == "save-as" && !save_as => {
-                        shared.update(cx, |shared, cx| {
-                            shared.failed_save = None;
-                            cx.notify();
-                        });
-                        viewer.record(json!({"event":"save-refused","code":error.code}));
-                        viewer.save_as_with_receipt(receipt.take(), cx);
-                    }
                     Err(error) => {
-                        if let Some(receipt) = receipt.take() {
-                            receipt.finish(Err(error.to_string()));
+                        if repick {
+                            viewer.pick_save_as(None, receipt.take(), cx);
+                        } else {
+                            viewer.show_save_failure(&error, failed, cx);
                         }
-                        viewer.save_refused_intent(error, intent, cx);
+                        if let Some((path, fact)) = changed {
+                            viewer.ask_name_if_taken(path, fact, error, receipt.take(), cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -2146,4 +2791,101 @@ impl Viewer {
         .detach();
         cx.notify();
     }
+}
+
+impl Viewer {
+    /// After a Save As that met a conflict: when another file took the name since the reader chose it, asks for the
+    /// name again, unless the reader has gone on meanwhile. The refusal stays on view either way.
+    fn ask_name_if_taken(
+        &mut self,
+        path: std::path::PathBuf,
+        fact: Option<String>,
+        error: Error,
+        receipt: Option<SaveReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(shared) = self.shared().cloned() else {
+            return;
+        };
+        let told = self.told_failure();
+        let chooser = shared.read(cx).current_chooser();
+        let asked = path.clone();
+        let work = files::run_apart(cx.background_executor(), move || {
+            is_name_taken_since(asked, fact)
+        });
+        cx.spawn(async move |this, cx| {
+            let is_taken = work.await;
+            let mut receipt = receipt;
+            let _ = this.update(cx, |viewer, cx| {
+                let is_last = viewer.shared() == Some(&shared)
+                    && viewer.told_failure() == told
+                    && shared.read(cx).failed_save == told.1
+                    && shared.read(cx).is_newest_chooser(chooser);
+                if is_taken && is_last && !viewer.editor.busy() {
+                    viewer.pick_save_as(Some(path), receipt.take(), cx);
+                }
+            });
+            if let Some(receipt) = receipt {
+                receipt.finish(Err(error.to_string()));
+            }
+        })
+        .detach();
+    }
+}
+
+/// The Save As to `path`, which the chooser gave when it `closed`, with the version there that it replaces. A drive
+/// that delivers has as long as it needs. A check that does not finish in time refuses the choice, so the tab can close.
+fn look_at_choice(
+    path: std::path::PathBuf,
+    changed: Option<std::path::PathBuf>,
+    closed: std::time::SystemTime,
+) -> Result<Option<FailedSave>, Error> {
+    use crate::store::reach;
+    let asked = path.clone();
+    let look = move || {
+        let version = if changed.as_ref() == Some(&path) {
+            file_witness(&path, true)
+        } else {
+            witness::choice(&path)
+        };
+        // Asks the drive once more, so not on the window thread.
+        let fact = version.map_err(|error| classify_save_as_choice_error(&path, error))?;
+        // The question of the system was not about this file, so the chooser asks again.
+        if fact.is_some() && witness::came_since(&path, closed) {
+            return Err(Error::new("conflict", crate::store::replace::changed()));
+        }
+        Ok(Some(FailedSave::SaveAs { path, fact }))
+    };
+    reach::while_it_delivers(&asked, reach::patience_for(&asked), look).unwrap_or_else(|| {
+        Err(Error::new(
+            "choice-timed-out",
+            "The check did not finish in time.",
+        ))
+    })
+}
+
+/// Whether another file took the name since the reader chose it. `false` where the drive does not tell in time:
+/// the conflict stays and offers Save As.
+fn is_name_taken_since(path: std::path::PathBuf, fact: Option<String>) -> bool {
+    use crate::store::reach;
+    #[cfg(test)]
+    crate::store::drill::point("save-as-compared").unwrap();
+    let asked = path.clone();
+    let is_taken = reach::within(&asked, reach::BRIEF, move || {
+        is_approved(&path, fact.as_deref()).is_ok_and(|same| !same)
+    });
+    is_taken.unwrap_or(false)
+}
+
+fn classify_save_as_choice_error(path: &std::path::Path, error: std::io::Error) -> Error {
+    let code = match crate::pilot_edit::write_error_code(&error) {
+        "publication" | "drive-silent"
+            if crate::application::online::is_online_only_failure(path, &error) =>
+        {
+            "online-only"
+        }
+        "publication" => "io",
+        code => code,
+    };
+    Error::new(code, error)
 }

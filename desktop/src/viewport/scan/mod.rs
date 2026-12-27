@@ -12,27 +12,21 @@
 //! A preview shows the choices it was rendered with; while a newer one renders the older stays,
 //! marked as updating, and a preview of other choices, bytes or detection never replaces a newer one.
 use super::Viewer;
-use crate::shell::status::{Message as _, Voice};
-use crate::ui::ControlStates as _;
 use crate::{
     ocr::session::fill,
     scan::{
-        job::{Layout, Summary},
+        job::Summary,
         settings::{
             Alignment, Half, LayoutMode, Options, OutputMode, PageLayout, PageOverride,
             PictureZoneLayer, Rect,
         },
     },
-    shell::{
-        settings::Settings,
-        theme::{KeyboardControl as _, Theme},
-    },
-    ui::{self, Kept, tokens},
+    shell::{settings::Settings, theme::Theme},
+    ui::{self, Kept},
 };
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Role, SharedString, Window, div,
-    prelude::*, px, svg,
+    AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, KeyUpEvent, Pixels, Point,
+    RenderImage, Role, SharedString, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
@@ -46,10 +40,92 @@ mod overlays;
 mod preview;
 mod rail;
 
+#[cfg(test)]
+mod deactivation_tests;
+
 use controls::NARROW_SETTINGS_HEIGHT;
 use overlays::nudge_alignment;
 use preview::{NARROW_PREVIEW_HEIGHT, PREVIEW_ZOOM_FIT, step_preview_zoom};
 use rail::{PAGE_LIST_DEFAULT, PAGE_LIST_MAX, PAGE_LIST_MIN, ScanRail};
+
+/// Selected 1-based page set with a monotonic revision counter so the top toolbar can detect
+/// selection changes in O(1) without scanning the set on every frame.
+mod selection {
+    use std::{collections::BTreeSet, ops::Deref};
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub(super) struct SelectedPages {
+        pages: BTreeSet<u32>,
+        revision: u64,
+    }
+
+    impl SelectedPages {
+        pub(super) fn from_page(page: u32) -> Self {
+            Self {
+                pages: BTreeSet::from([page]),
+                revision: 1,
+            }
+        }
+
+        pub(super) fn revision(&self) -> u64 {
+            self.revision
+        }
+
+        pub(super) fn replace(&mut self, pages: BTreeSet<u32>) {
+            if self.pages != pages {
+                self.pages = pages;
+                self.revision = self.revision.wrapping_add(1);
+            }
+        }
+
+        pub(super) fn clear(&mut self) {
+            if !self.pages.is_empty() {
+                self.pages.clear();
+                self.revision = self.revision.wrapping_add(1);
+            }
+        }
+
+        pub(super) fn insert(&mut self, page: u32) -> bool {
+            let changed = self.pages.insert(page);
+            if changed {
+                self.revision = self.revision.wrapping_add(1);
+            }
+            changed
+        }
+
+        pub(super) fn remove(&mut self, page: &u32) -> bool {
+            let changed = self.pages.remove(page);
+            if changed {
+                self.revision = self.revision.wrapping_add(1);
+            }
+            changed
+        }
+
+        pub(super) fn retain(&mut self, f: impl FnMut(&u32) -> bool) {
+            let before = self.pages.len();
+            self.pages.retain(f);
+            if self.pages.len() != before {
+                self.revision = self.revision.wrapping_add(1);
+            }
+        }
+    }
+
+    impl Deref for SelectedPages {
+        type Target = BTreeSet<u32>;
+
+        fn deref(&self) -> &Self::Target {
+            &self.pages
+        }
+    }
+
+    impl PartialEq<BTreeSet<u32>> for SelectedPages {
+        fn eq(&self, other: &BTreeSet<u32>) -> bool {
+            self.pages == *other
+        }
+    }
+}
+
+use selection::SelectedPages;
 
 /// Under Stable's 40rem the settings go below the preview, beside an 8rem page
 /// column, and the two keep its 16rem and 12rem heights.
@@ -152,6 +228,9 @@ pub(super) struct RawKey {
     pub(super) high_dpi: bool,
     pub(super) records: usize,
 }
+
+pub(super) type TurnedOriginals = Vec<(u16, Arc<RenderImage>)>;
+pub(super) type RawCandidates = (Option<Arc<RenderImage>>, TurnedOriginals);
 
 /// Identifies a high-DPI detail tile render over a retained base preview (PR-S12).
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -326,10 +405,11 @@ pub(super) struct ZoneDrag {
 }
 
 /// Which preview stage view is active (`PreviewShell.vue` `viewMode`).
+/// Opens on Original so the user sees the scan immediately without a placeholder or jump.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) enum PreviewViewMode {
-    #[default]
     Cleaned,
+    #[default]
     Original,
 }
 
@@ -352,6 +432,8 @@ pub(super) struct Workspace {
     page: u32,
     /// Active preview mode (`Cleaned` vs `Original`) and temporary Hold-C original peek.
     preview_view_mode: PreviewViewMode,
+    /// One-shot auto-switch from Original to Cleaned once the opened page settles.
+    auto_switch_to_cleaned: bool,
     compare_original_held: bool,
     /// Whether the manual zone editor bar/overlay is toggled on.
     zone_editing: bool,
@@ -359,6 +441,7 @@ pub(super) struct Workspace {
     margin_boundary_visible: bool,
     /// Active Settings panel tab (`Document` vs `Page`).
     settings_tab: SettingsTab,
+    settings_reset_shown: bool,
     /// Whether all four document/page margin inputs stay linked.
     margins_linked: bool,
     /// Whether the `Advanced` disclosure on the Document tab is expanded.
@@ -371,7 +454,7 @@ pub(super) struct Workspace {
     /// Settings-panel-private GPUI control entities owned by `controls.rs`.
     controls_ui: Option<controls::ScanControlsUi>,
     /// Selected 1-based page numbers for multi-page bulk editing (PR-S06).
-    selected: BTreeSet<u32>,
+    selected: SelectedPages,
     /// Anchor page for Shift+click range selection.
     anchor: Option<u32>,
     /// Active scope for per-page controls.
@@ -381,8 +464,9 @@ pub(super) struct Workspace {
     /// Monotonic retry counter so clicking Retry asks `Kept` for a fresh render
     /// while keeping the previously rendered frame painted.
     preview_retry: u64,
-    /// Per-page raw original cache keyed by file edition and sampling policy (PR-S13, R2.4, R24.1).
-    raw_cache: LruCache<RawKey, Arc<RenderImage>>,
+    /// Per-page raw and turned original cache keyed by `(file edition + sampling policy, rotation degrees)`
+    /// so every settings variant of a rotated page shares one turned `Arc<RenderImage>` (PR-S13, R2.4, R24.1, R24.2).
+    raw_cache: LruCache<(RawKey, u16), Arc<RenderImage>>,
     /// Per-page rendered preview cache across page navigation & undo (PR-S13).
     preview_cache: LruCache<Key, Arc<Rendered>>,
     /// Preview zoom factor (`1.0` = Fit, up to `4.0`) and normalized pan offset (PR-S12).
@@ -417,8 +501,18 @@ pub(super) struct Workspace {
     measured: Option<(u16, crate::scan::settings::PerHalf<Rect>)>,
     /// Why the last Clean up was refused.
     refused: Option<&'static str>,
+    /// Monotonic counter identifying each refusal so a stale Dismiss cannot clear a newer one.
+    refused_serial: u64,
     /// Virtualized thumbnail page rail state (PR-S14).
     pub(in crate::viewport) rail: ScanRail,
+    /// Per-width/language/font text shaping and page-walk summary caches for the single top row.
+    toolbar_cache: foot::ToolbarCache,
+    /// Focus handles owned by this pane's toolbar controls across wide <-> compact transitions.
+    toolbar_focus: Option<foot::ToolbarFocus>,
+    /// Narrow-toolbar popover for active errors (keeps Retry/Dismiss reachable at any width).
+    toolbar_error_popover: Option<gpui::Entity<ui::Popover>>,
+    /// Narrow-toolbar popover for Original / Cleaned view switching (never dropped by width).
+    toolbar_view_popover: Option<gpui::Entity<ui::Popover>>,
 }
 
 impl Default for Workspace {
@@ -430,17 +524,19 @@ impl Default for Workspace {
             settings_width: SETTINGS_WIDTH_DEFAULT,
             crop_focus: None,
             page: 0,
-            preview_view_mode: PreviewViewMode::Cleaned,
+            preview_view_mode: PreviewViewMode::Original,
+            auto_switch_to_cleaned: true,
             compare_original_held: false,
             zone_editing: false,
             margin_boundary_visible: false,
             settings_tab: SettingsTab::Document,
+            settings_reset_shown: false,
             margins_linked: true,
             advanced_open: false,
             technical_details_open: false,
             preview_ui: preview::PreviewUiState::default(),
             controls_ui: None,
-            selected: BTreeSet::new(),
+            selected: SelectedPages::default(),
             anchor: None,
             scope: EditScope::Page,
             preview: Kept::new(),
@@ -465,12 +561,24 @@ impl Default for Workspace {
             logged: String::new(),
             measured: None,
             refused: None,
+            refused_serial: 0,
             rail: ScanRail::default(),
+            toolbar_cache: foot::ToolbarCache::default(),
+            toolbar_focus: None,
+            toolbar_error_popover: None,
+            toolbar_view_popover: None,
         }
     }
 }
 
 impl Workspace {
+    pub(super) fn holds_loading_original(&self, image: &Arc<RenderImage>) -> bool {
+        self.preview_ui
+            .loading_original
+            .as_ref()
+            .is_some_and(|(.., held)| Arc::ptr_eq(held, image))
+    }
+
     pub(super) fn shown_rendered(&self) -> Option<&Arc<Rendered>> {
         self.drag
             .as_ref()
@@ -517,10 +625,78 @@ impl Workspace {
         self.detail.forget();
     }
 
-    /// Empties rebuildable scan preview and raw page image caches.
-    pub(super) fn clear_caches(&mut self) {
+    /// Looks up cached raw (`0°`) and already-turned (`90°`/`180°`/`270°`) originals for `raw_key`
+    /// without disturbing LRU order for angles not currently needed.
+    pub(super) fn raw_candidates(&mut self, raw_key: &RawKey) -> RawCandidates {
+        let unturned = self.raw_cache.get(&(raw_key.clone(), 0));
+        let turned = self
+            .raw_cache
+            .entries
+            .iter()
+            .filter(|((k, deg), ..)| k == raw_key && *deg != 0)
+            .map(|((_, deg), img, _)| (*deg, img.clone()))
+            .collect();
+        (unturned, turned)
+    }
+
+    /// Stores the unturned raw page (when present) and its turned variant (when rotated) under the
+    /// shared `raw_cache` byte limit.
+    pub(super) fn cache_original(
+        &mut self,
+        raw_key: RawKey,
+        raw: Option<Arc<RenderImage>>,
+        turned: &Arc<RenderImage>,
+        rotation: u16,
+        limit: u64,
+    ) {
+        if let Some(raw) = raw {
+            let bytes = preview::image_bytes(&raw);
+            self.raw_cache
+                .insert((raw_key.clone(), 0), raw, bytes, limit);
+        }
+        if rotation != 0 {
+            let bytes = preview::image_bytes(turned);
+            self.raw_cache
+                .insert((raw_key, rotation), turned.clone(), bytes, limit);
+        }
+    }
+
+    /// Empties rebuildable scan preview, raw original, and zoomed detail tile caches while keeping
+    /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed.
+    pub(super) fn clear_caches(&mut self) -> u64 {
+        let mut retained = std::collections::HashSet::new();
+        if let Some(shown) = self.shown_rendered() {
+            retained.insert(Arc::as_ptr(&shown.original) as usize);
+            for output in &shown.outputs {
+                retained.insert(Arc::as_ptr(&output.image) as usize);
+            }
+        }
+        let mut seen = retained;
+        let mut freed = 0u64;
+        let mut count = |image: &Arc<RenderImage>| {
+            if seen.insert(Arc::as_ptr(image) as usize) {
+                freed = freed.saturating_add(preview::image_bytes(image));
+            }
+        };
+        for (_, image, _) in &self.raw_cache.entries {
+            count(image);
+        }
+        for (_, rendered, _) in &self.preview_cache.entries {
+            count(&rendered.original);
+            for output in &rendered.outputs {
+                count(&output.image);
+            }
+        }
+        if let Some(Some(tiles)) = self.detail.shown() {
+            for tile in tiles {
+                count(&tile.image);
+            }
+        }
         self.raw_cache = LruCache::new();
         self.preview_cache = LruCache::new();
+        self.toolbar_cache.clear();
+        self.clear_detail();
+        freed
     }
 
     /// Satisfies `key` from `preview` or `preview_cache` when possible, retiring any in-flight
@@ -598,6 +774,7 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
+        self.end_tool();
         let focus = self.scan.focus.take().unwrap_or_else(|| cx.focus_handle());
         self.scan.rail.stretched.clear();
         self.retire_stretched();
@@ -606,10 +783,12 @@ impl Viewer {
             open: true,
             focus: Some(focus.clone()),
             page,
-            selected: BTreeSet::from([page]),
+            selected: SelectedPages::from_page(page),
             anchor: Some(page),
             ..Default::default()
         };
+        self.scan_sync_loading_original(cx);
+        self.scan_refresh_preview(cx);
         let pages = self.pages().len() as u32;
         let view = cx.weak_entity();
         shared.update(cx, |document, cx| {
@@ -624,6 +803,7 @@ impl Viewer {
         self.scan_commit_active_numbers(cx);
         self.scan.retire_pending();
         self.scan.retire_detail();
+        let _ = self.scan_clear_loading_original();
         if let Some(shared) = self.shared().cloned() {
             let view = cx.weak_entity();
             shared.update(cx, |document, cx| {
@@ -679,10 +859,12 @@ impl Viewer {
             open: true,
             focus: Some(focus),
             page,
-            selected: BTreeSet::from([page]),
+            selected: SelectedPages::from_page(page),
             anchor: Some(page),
             ..Default::default()
         };
+        self.scan_sync_loading_original(cx);
+        self.scan_refresh_preview(cx);
         let pages = self.pages().len() as u32;
         let view = cx.weak_entity();
         shared.update(cx, |document, cx| {
@@ -707,10 +889,59 @@ impl Viewer {
             .unwrap_or_default()
     }
 
+    /// Records or clears this pane's refusal with a fresh serial so a stale Dismiss
+    /// cannot clear a later refusal.
+    pub(super) fn scan_set_refused(&mut self, key: Option<&'static str>) {
+        self.scan.refused = key;
+        self.scan.refused_serial = self.scan.refused_serial.wrapping_add(1);
+    }
+
+    /// Consumes the open-time Original -> Cleaned auto-switch once the reader takes any
+    /// deliberate workspace action.
+    pub(super) fn scan_consume_auto_switch(&mut self) {
+        self.scan.auto_switch_to_cleaned = false;
+    }
+
+    /// Whether a pointer gesture, rail scrollbar or sash drag, open comparison popover,
+    /// or temporary original hold is active in Scan Cleanup.
+    pub(super) fn scan_gesture_active(&self, cx: &App) -> bool {
+        self.scan.drag.is_some()
+            || self.scan.cutter_drag.is_some()
+            || self.scan.zone_drag.is_some()
+            || self.scan.placement_drag.is_some()
+            || self.scan.preview_ui.pan_drag.is_some()
+            || self.scan.rail.thumb_drag.is_some()
+            || ui::Sash::is_dragging(self.scan_page_list_sash_id(), cx)
+            || ui::Sash::is_dragging(self.scan_settings_sash_id(), cx)
+            || self
+                .scan
+                .toolbar_view_popover
+                .as_ref()
+                .is_some_and(|pop| pop.read(cx).is_open())
+            || self.scan.compare_original_held
+    }
+
+    /// Switches the preview between Original and Cleaned, consuming open-time auto-switch.
+    pub(super) fn scan_set_preview_view_mode(
+        &mut self,
+        mode: PreviewViewMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.scan_consume_auto_switch();
+        self.scan_cancel_drag();
+        self.scan.preview_view_mode = mode;
+        self.scan.crop_focus = None;
+        if mode == PreviewViewMode::Original {
+            self.scan.compare_original_held = false;
+        }
+        cx.notify();
+    }
+
     fn scan_edit(&mut self, edit: impl FnOnce(&mut Options), cx: &mut Context<Self>) {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
+        self.scan_consume_auto_switch();
         let pages = self.pages().len() as u32;
         shared.update(cx, |document, cx| document.edit_scan(pages, edit, cx));
         if self.scan_options(cx).preserve_original_quality {
@@ -808,6 +1039,21 @@ impl Viewer {
         self.scan.measured = None;
     }
 
+    /// Whether a Scan Cleanup drag that edits document options is under way.
+    pub(super) fn scan_dragging(&self) -> bool {
+        self.scan.drag.is_some()
+            || self.scan.cutter_drag.is_some()
+            || self.scan.zone_drag.is_some()
+            || self.scan.placement_drag.is_some()
+    }
+
+    /// Ends every held gesture of the workspace: drags keep the last committed choice.
+    pub(super) fn scan_cancel_pointer(&mut self) {
+        self.scan_clear_compare_original();
+        self.scan_cancel_drag();
+        self.scan.rail.thumb_drag = None;
+    }
+
     /// Escape during a drag on the preview ends only that drag: nothing is committed on
     /// release, and a dragged view returns to where it was.
     fn scan_cancel_drag(&mut self) -> bool {
@@ -860,7 +1106,7 @@ impl Viewer {
                     .filter(|&p| p >= 1 && p <= max_page)
                     .or(Some(next_page));
                 self.scan.page = next_page;
-                self.scan.selected = next_selected;
+                self.scan.selected.replace(next_selected);
                 self.scan.anchor = next_anchor;
                 if self.scan.scope == EditScope::Selected && self.scan.selected.len() < 2 {
                     self.scan.scope = EditScope::Page;
@@ -878,13 +1124,14 @@ impl Viewer {
             Err(_) => {
                 let next_page = self.scan.page.clamp(1, max_page);
                 self.scan.page = next_page;
-                self.scan.selected = BTreeSet::from([next_page]);
+                self.scan.selected.replace(BTreeSet::from([next_page]));
                 self.scan.anchor = Some(next_page);
                 self.scan.scope = EditScope::Page;
             }
         }
         self.scan.retire_pending();
         self.scan.clear_detail();
+        let _ = self.scan_clear_loading_original();
         self.scan_drop_gestures();
         self.record(json!({
             "event": "scan-pages-followed",
@@ -895,6 +1142,7 @@ impl Viewer {
     }
 
     fn scan_page_to(&mut self, page: u32, cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
         self.scan_commit_active_numbers(cx);
         let page = page.clamp(1, self.scan_page_count());
         self.scan.selected.clear();
@@ -905,6 +1153,7 @@ impl Viewer {
         }
         if page != self.scan.page {
             self.scan.page = page;
+            let _ = self.scan_clear_loading_original();
             self.scan_drop_gestures();
             self.scan_rest_pan();
             self.record(json!({"event": "scan-page", "page": page}));
@@ -913,6 +1162,7 @@ impl Viewer {
     }
 
     pub(super) fn scan_step(&mut self, redo: bool, cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
         if let Some(shared) = self.shared().cloned() {
             let pages = self.scan_page_count();
             let selected = self.scan_selected_zone(cx);
@@ -975,6 +1225,7 @@ impl Viewer {
             return true;
         }
         if key == "c" && !m.shift && !self.scan_options(cx).preserve_original_quality {
+            self.scan_consume_auto_switch();
             if !self.scan.compare_original_held {
                 self.scan.compare_original_held = true;
                 cx.notify();
@@ -982,6 +1233,7 @@ impl Viewer {
             return true;
         }
         if self.scan_handle_key(key, m.shift, window, cx) {
+            self.scan_consume_auto_switch();
             return true;
         }
         if let Some(half) = self.scan.active_placement
@@ -1042,60 +1294,19 @@ impl Viewer {
         true
     }
 
-    fn scan_output_estimate(&self, cx: &App) -> Option<String> {
+    /// Single owner for the exact `(input_scans, output_pages)` count.
+    /// Returns `None` whenever any included page's layout is not yet known or
+    /// `skip_blank_pages` is on, so Scan Cleanup never displays a guessed number.
+    #[cfg(test)]
+    pub(super) fn scan_exact_output_counts(&self, cx: &App) -> Option<(u32, u32)> {
         let shared = self.shared()?;
         let document = shared.read(cx);
-        let options = &document.scan.options;
-        let total = self.scan_page_count();
-        if total == 0 {
-            return None;
-        }
         let records = document.scan.current(document.generation);
-        let mut input_pages: u32 = 0;
-        let mut output_pages: u32 = 0;
-        let mut exact = true;
-        for page in 1..=total {
-            let own = options.page(page);
-            if own.excluded {
-                continue;
-            }
-            let delta = match own.layout_override {
-                PageLayout::Single | PageLayout::KeepLeft | PageLayout::KeepRight => 1,
-                PageLayout::Spread => 2,
-                PageLayout::Auto => match options.layout_mode {
-                    LayoutMode::ForceSingle => 1,
-                    LayoutMode::ForceTwoPage => 2,
-                    LayoutMode::Auto => {
-                        match records.and_then(|r| r.page(page)).map(|p| p.layout) {
-                            Some(Layout::Spread) => 2,
-                            Some(Layout::Single | Layout::Offcut) => 1,
-                            None => {
-                                exact = false;
-                                1
-                            }
-                        }
-                    }
-                },
-            };
-            input_pages += 1;
-            output_pages += delta;
-        }
-        if options.skip_blank_pages {
-            exact = false;
-        }
-        let strings = &cx.global::<Settings>().active.strings;
-        let key = if exact {
-            "scanCleanup.estimateExact"
-        } else {
-            "scanCleanup.estimateAbout"
-        };
-        Some(fill(
-            strings.text(key),
-            &[
-                ("input", input_pages.to_string()),
-                ("output", output_pages.to_string()),
-            ],
-        ))
+        foot::exact_output_counts_for(
+            self.scan_page_count(),
+            &document.scan.options,
+            records.map(Arc::as_ref),
+        )
     }
 
     /// Whether the workspace has room for one column beside the page list only.
@@ -1139,131 +1350,6 @@ impl Viewer {
             .page_list_width
             .clamp(PAGE_LIST_MIN, page_list_max);
         (page_list_w, settings_w)
-    }
-
-    fn scan_toolbar(
-        &mut self,
-        theme: &Theme,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let settings = &cx.global::<Settings>().active;
-        let strings = settings.strings.clone();
-        let scale = settings.scale();
-        let s = |v: f32| px(v * scale);
-
-        let back_label = strings.text("common.back").to_owned();
-        let title_text = strings.text("scanCleanup.workspaceTitle").to_owned();
-
-        // Left zone: Back button + serif display title (matches Stable's
-        // `ScanCleanupToolbar.vue`; Undo/Redo remain on keyboard and Edit menu).
-        let left_zone = div()
-            .flex()
-            .flex_1()
-            .when(self.scan_narrow(), |el| el.flex_none())
-            .min_w_0()
-            .items_center()
-            .gap(s(tokens::SPACE_5XL))
-            .overflow_hidden()
-            .child(
-                div()
-                    .id("scan-back")
-                    .debug_selector(|| "scan-back".into())
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(back_label.clone()))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(s(tokens::SPACE_SM))
-                    .h(s(tokens::CONTROL_HEIGHT_SM))
-                    .px(s(tokens::SPACE_3XL))
-                    .rounded(s(tokens::TOOLBAR_BUTTON_RADIUS))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.text)
-                    .map(crate::ui::navigation_cursor)
-                    .keyboard_control(*theme)
-                    .control_states(theme.bar, false)
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.close_scan(window, cx);
-                    }))
-                    .child(
-                        svg()
-                            .path("ph:caret-left")
-                            .size(s(tokens::CONTROL_ICON_SM))
-                            .flex_none()
-                            .text_color(theme.muted),
-                    )
-                    .child(back_label),
-            )
-            .when(!self.scan_narrow(), |el| {
-                el.child(
-                    div()
-                        .min_w_0()
-                        .font_family(crate::ui::display_font(cx))
-                        .text_size(s(tokens::TEXT_SIZE_TITLE_LG))
-                        .font_weight(gpui::FontWeight::NORMAL)
-                        .text_color(theme.text)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(title_text),
-                )
-            });
-
-        // Center zone: how many pages the new file gets. The foot of the settings starts a cleanup
-        // and tells what it does.
-        let estimate = self.scan_output_estimate(cx);
-        let center_slot = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .justify_center()
-            .children(estimate.map(|estimate| {
-                div()
-                    .id("scan-status")
-                    .debug_selector(|| "scan-status".into())
-                    .message(Voice::Quiet, estimate.clone())
-                    .min_w_0()
-                    .text_size(s(tokens::TEXT_SIZE_KICKER))
-                    .text_color(theme.muted)
-                    .truncate()
-                    .child(estimate)
-            }));
-
-        div()
-            .id("scan-toolbar")
-            .debug_selector(|| "scan-toolbar".to_owned())
-            .role(Role::Toolbar)
-            .aria_label(SharedString::from(
-                strings.text("scanCleanup.workspaceTitle").to_owned(),
-            ))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .gap(s(tokens::SPACE_7XL))
-            .h(px((crate::viewport::TOOLBAR * scale).round()))
-            .px(s(tokens::SPACE_7XL))
-            .bg(theme.chrome)
-            .border_b_1()
-            .border_color(theme.border)
-            .child(left_zone)
-            .child(center_slot)
-            // Keeps the estimate in the middle.
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .when(!self.scan_narrow(), |el| el.flex_1())
-                    .child(self.split_view_control("scan-split-view", window, cx)),
-            )
-            .into_any_element()
     }
 
     /// Hand the finished cleanup to one window, even with several views of the source.
@@ -1321,7 +1407,7 @@ impl Viewer {
             .to_owned();
         let unsaved = document.dirty();
         let line = summary_text(summary, unsaved, strings);
-        let warning = summary.lost_source_content();
+        let warning = summary.lost_source_content() || summary.flattening_skipped.is_some();
         let save_viewer = viewer.downgrade();
         let mut item = ToastItem::new(
             format!("scan-summary-{}", shared.entity_id()),
@@ -1396,11 +1482,13 @@ impl Viewer {
     /// The toolbar, drawn in the window's shared toolbar row.
     pub(super) fn scan_toolbar_element(
         &mut self,
-        window: &mut gpui::Window,
+        width: Pixels,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.scan_maybe_auto_switch_to_cleaned(cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
-        self.scan_toolbar(&theme, window, cx)
+        self.scan_toolbar(width, &theme, window, cx)
     }
 
     pub(super) fn scan_element(
@@ -1413,6 +1501,8 @@ impl Viewer {
         }
         self.shared()?;
         self.scan_refresh_preview(cx);
+        self.scan_sync_loading_original(cx);
+        self.scan_maybe_auto_switch_to_cleaned(cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
         let (page_list_w, settings_w) = self.scan_effective_panel_widths();
         self.scan.page_list_width = page_list_w;
@@ -1439,6 +1529,7 @@ impl Viewer {
             PAGE_LIST_DEFAULT.clamp(PAGE_LIST_MIN, page_list_max),
             move |next, _, _, cx| {
                 page_list_entity.update(cx, |viewer, cx| {
+                    viewer.scan_consume_auto_switch();
                     viewer.scan.page_list_width = next;
                     cx.notify();
                 });
@@ -1456,6 +1547,7 @@ impl Viewer {
             SETTINGS_WIDTH_DEFAULT.clamp(SETTINGS_WIDTH_MIN, settings_max),
             move |next, _, _, cx| {
                 entity.update(cx, |viewer, cx| {
+                    viewer.scan_consume_auto_switch();
                     viewer.scan.settings_width = next;
                     cx.notify();
                 });
@@ -1504,7 +1596,6 @@ impl Viewer {
                 .child(settings_sash)
         };
         // A pane too short for the narrow arrangement scrolls as a whole.
-        let foot = self.scan_foot_below(cx).then(|| self.scan_foot(&theme, cx));
         let content = div()
             .id("scan-cleanup")
             .role(Role::Region)
@@ -1527,7 +1618,6 @@ impl Viewer {
                 .min_h_0()
                 .bg(theme.chrome)
                 .child(content)
-                .children(foot)
                 .children(self.scan_menu_layer(cx))
                 .into_any_element(),
         )
@@ -1535,7 +1625,8 @@ impl Viewer {
 }
 
 /// What a finished cleanup says (`scanCleanupRunCoordinator.ts` `handleTerminalState`): pages in and out,
-/// what was split, discarded, skipped or left out, and the source pages whose text was not kept.
+/// what was split, discarded, skipped or left out, and the source pages whose text or annotations were
+/// not kept.
 fn summary_text(
     summary: &Summary,
     unsaved: bool,
@@ -1570,11 +1661,20 @@ fn summary_text(
             lines.push(strings.count(key, count as usize));
         }
     }
-    if let Some(omission) = summary
-        .source_text_omission
-        .as_ref()
-        .filter(|o| o.count > 0)
-    {
+    for (key, omission) in [
+        (
+            "scanCleanup.sourceTextOmitted",
+            &summary.source_text_omission,
+        ),
+        (
+            "scanCleanup.annotationsOutsideCrop",
+            &summary.annotations_outside_crop,
+        ),
+        ("scanCleanup.flatteningSkipped", &summary.flattening_skipped),
+    ] {
+        let Some(omission) = omission.as_ref().filter(|o| o.count > 0) else {
+            continue;
+        };
         let listed = omission
             .pages
             .iter()
@@ -1596,7 +1696,7 @@ fn summary_text(
             listed
         };
         lines.push(fill(
-            strings.text("scanCleanup.sourceTextOmitted"),
+            strings.text(key),
             &[("count", omission.count.to_string()), ("pages", pages)],
         ));
     }
@@ -1633,6 +1733,7 @@ mod tests {
         },
         *,
     };
+    use crate::ui::tokens;
     use crate::{
         ocr::{
             chooser::Pages,
@@ -1646,7 +1747,7 @@ mod tests {
         },
         workspace::document::SharedDocument,
     };
-    use gpui::{Modifiers, MouseMoveEvent, MouseUpEvent, point, size};
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, size};
 
     const PAGE: Area = Area {
         x: 0.0,
@@ -1719,6 +1820,36 @@ mod tests {
             line.contains(strings.text("scanCleanup.accessibilityTagsRemoved")),
             "expected accessibility tags notice in: {line}"
         );
+        assert!(summary.lost_source_content());
+    }
+
+    #[test]
+    fn summary_names_pages_kept_flat_to_preserve_annotations() {
+        let strings = crate::shell::catalog::Strings::new(0);
+        let summary: Summary = serde_json::from_value(serde_json::json!({
+            "inputPages":6,"outputPages":6,"spreadsSplit":0,"offcutsDiscarded":0,
+            "excludedPages":0,"blankPagesSkipped":0,
+            "flatteningSkipped":{"count":4,"pages":[2,3,4,5]}
+        }))
+        .unwrap();
+        let line = summary_text(&summary, false, &strings);
+        assert_eq!(line.matches("2, 3, 4, 5").count(), 1, "{line}");
+        assert!(line.contains("annotations"), "{line}");
+        assert!(!summary.lost_source_content());
+    }
+
+    #[test]
+    fn summary_text_names_pages_with_annotations_outside_the_crop() {
+        let strings = crate::shell::catalog::Strings::new(0);
+        let summary = Summary {
+            annotations_outside_crop: Some(crate::scan::job::Omission {
+                count: 2,
+                pages: vec![1, 3],
+            }),
+            ..Default::default()
+        };
+        let line = summary_text(&summary, false, &strings);
+        assert!(line.contains("1, 3"), "{line}");
         assert!(summary.lost_source_content());
     }
 
@@ -1907,9 +2038,11 @@ mod tests {
         page.put_pixel(0, 0, image::Rgba([1, 2, 3, 255]));
         let raw = image_of(page.clone(), 0);
         let build = |degrees: u16| {
-            Rendered::from_parts(
+            let turned = preview::resolve_turned_original(&[], Some(&raw), degrees).unwrap();
+            Rendered::from_turned_parts(
                 key.clone(),
-                &raw,
+                turned,
+                degrees,
                 &json!({"rotationDegrees": degrees}),
                 Vec::new(),
                 true,
@@ -1935,9 +2068,10 @@ mod tests {
                 generation: 0,
             };
             let raw = image_of(image::RgbaImage::new(4, 4), 0);
-            let shown = Arc::new(Rendered::from_parts(
+            let shown = Arc::new(Rendered::from_turned_parts(
                 key.clone(),
-                &raw,
+                raw.clone(),
+                0,
                 &json!({}),
                 Vec::new(),
                 true,
@@ -2138,26 +2272,72 @@ mod tests {
             suggested_keep_half: None,
         };
         assert_eq!(
-            scan_rail_row_summary(&options, &own, Some(&record), PageRunState::Idle, &strings),
+            scan_rail_row_summary(
+                &options,
+                &own,
+                Some(&record),
+                PageRunState::Idle,
+                false,
+                &strings
+            ),
             "Spread · B&W"
         );
         assert_eq!(
-            scan_rail_row_summary(&options, &own, None, PageRunState::Detecting, &strings),
+            scan_rail_row_summary(
+                &options,
+                &own,
+                Some(&record),
+                PageRunState::Idle,
+                true,
+                &strings
+            ),
+            "Spread · B&W · Changed"
+        );
+        assert_eq!(
+            scan_rail_row_summary(
+                &options,
+                &own,
+                None,
+                PageRunState::Detecting,
+                false,
+                &strings
+            ),
             "Checking…"
         );
         own.rotation_degrees = 90;
         assert_eq!(
-            scan_rail_row_summary(&options, &own, Some(&record), PageRunState::Idle, &strings),
+            scan_rail_row_summary(
+                &options,
+                &own,
+                Some(&record),
+                PageRunState::Idle,
+                false,
+                &strings
+            ),
             "Spread · B&W · 90°"
         );
         options.preserve_original_quality = true;
         assert_eq!(
-            scan_rail_row_summary(&options, &own, Some(&record), PageRunState::Idle, &strings),
+            scan_rail_row_summary(
+                &options,
+                &own,
+                Some(&record),
+                PageRunState::Idle,
+                false,
+                &strings
+            ),
             "Spread · 90°"
         );
         own.excluded = true;
         assert_eq!(
-            scan_rail_row_summary(&options, &own, Some(&record), PageRunState::Idle, &strings),
+            scan_rail_row_summary(
+                &options,
+                &own,
+                Some(&record),
+                PageRunState::Idle,
+                true,
+                &strings
+            ),
             "Excluded"
         );
     }
@@ -2399,14 +2579,14 @@ mod tests {
                         "{locale} {width}×{height}: preview {preview:?}, settings {settings:?}"
                     );
                 }
-                // The one button stays in sight without scrolling.
-                let foot = cx.debug_bounds("scan-foot").unwrap();
+                // The one button stays in sight in the single top row without scrolling.
+                let toolbar = cx.debug_bounds("scan-toolbar").unwrap();
                 let button = cx.debug_bounds("scan-cleanup").unwrap();
                 assert!(
-                    button.top() >= foot.top()
-                        && button.bottom() <= foot.bottom()
-                        && foot.bottom() <= px(height),
-                    "{locale} {width}×{height}: button {button:?}, foot {foot:?}"
+                    button.top() >= toolbar.top()
+                        && button.bottom() <= toolbar.bottom()
+                        && toolbar.bottom() <= px(height),
+                    "{locale} {width}×{height}: button {button:?}, toolbar {toolbar:?}"
                 );
                 // The Page tab keeps its own cleanup command under Advanced.
                 cx.update(|_, cx| {
@@ -2662,14 +2842,15 @@ mod tests {
         });
         let raw = image_of(image::RgbaImage::new(1600, 1000), 0);
         let out_img = image::RgbaImage::from_pixel(800, 1000, image::Rgba([255, 255, 255, 255]));
-        let rendered = Rendered::from_parts(
+        let rendered = Rendered::from_turned_parts(
             Key {
                 page: 1,
                 settings: String::new(),
                 records: 0,
                 generation: 0,
             },
-            &raw,
+            raw.clone(),
+            0,
             &json!({"rotationDegrees": 0}),
             vec![job::PreviewOutput {
                 metadata,
@@ -2880,7 +3061,7 @@ mod tests {
                 viewer.scan.rail.needs_review_only = true;
                 viewer.scan.page = 2;
                 viewer.scan.anchor = Some(1);
-                viewer.scan.selected = BTreeSet::from([2]);
+                viewer.scan.selected.replace(BTreeSet::from([2]));
 
                 let (displayed, _) = viewer.scan_rail_displayed(cx);
                 assert_eq!(displayed, vec![2, 4]);
@@ -3163,6 +3344,7 @@ mod tests {
                     layout: Default::default(),
                 });
                 viewer.scan.set_shown_rendered(shown);
+                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
                 let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(800.)));
                 let sheet = Bounds::new(point(px(150.), px(25.)), size(px(500.), px(750.)));
                 viewer.scan.preview_ui.stage_bounds = Some(stage);
@@ -3431,6 +3613,12 @@ mod tests {
                 viewer.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
                 assert_eq!(viewer.scan.pan, (0.0, 0.0));
                 assert_eq!(sheet(viewer), fitted);
+
+                // Unlike a double-click, zooming out with the wheel cannot add new slack.
+                spin(viewer, -40., true, cx);
+                assert!(viewer.scan.zoom < PREVIEW_ZOOM_FIT);
+                let offset = sheet(viewer).center() - fitted.center();
+                assert!(f32::from(offset.x).abs() < 0.01 && f32::from(offset.y).abs() < 0.01);
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -3553,27 +3741,30 @@ mod tests {
         cx.simulate_resize(size(px(1280.), px(800.)));
         cx.run_until_parked();
 
-        let pages_hdr = cx
-            .debug_bounds("scan-pages-header")
-            .expect("scan-pages-header bounds");
-        let preview_hdr = cx
-            .debug_bounds("scan-preview-header")
-            .expect("scan-preview-header bounds");
         assert!(
-            (f32::from(pages_hdr.size.height) - tokens::SCAN_HEADER_HEIGHT).abs() < 1.0,
-            "expected pages header height {}, got {}",
-            tokens::SCAN_HEADER_HEIGHT,
-            f32::from(pages_hdr.size.height)
+            cx.debug_bounds("scan-preview-header").is_none(),
+            "second preview header row must be removed"
         );
         assert!(
-            (f32::from(preview_hdr.size.height) - tokens::SCAN_HEADER_HEIGHT).abs() < 1.0,
-            "expected preview header height {}, got {}",
-            tokens::SCAN_HEADER_HEIGHT,
-            f32::from(preview_hdr.size.height)
+            cx.debug_bounds("scan-foot").is_none(),
+            "settings panel footer must be removed"
+        );
+        let toolbar = cx
+            .debug_bounds("scan-toolbar")
+            .expect("scan-toolbar bounds");
+        assert!(
+            (f32::from(toolbar.size.height) - crate::viewport::TOOLBAR).abs() < 1.0,
+            "expected scan-toolbar height {}, got {}",
+            crate::viewport::TOOLBAR,
+            f32::from(toolbar.size.height)
         );
         assert!(
-            (f32::from(pages_hdr.bottom()) - f32::from(preview_hdr.bottom())).abs() < 1.0,
-            "expected header bottom borders to align: pages={pages_hdr:?} preview={preview_hdr:?}"
+            cx.debug_bounds("scan-pages-header").is_some(),
+            "scan-pages-header bounds"
+        );
+        assert!(
+            cx.debug_bounds("scan-stage-controls").is_some(),
+            "floating scan-stage-controls bounds"
         );
 
         let light = Theme::new(false);
@@ -4499,6 +4690,136 @@ mod tests {
     }
 
     #[gpui::test]
+    fn scan_rail_tracks_hover_and_reserves_primary_outline_for_leader(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-rail-hover-leader", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                if let Some(doc) = viewer.document.as_mut() {
+                    doc.pages = vec![
+                        crate::layout::PageBox {
+                            view_box: [0., 0., 595., 400.],
+                            rotation: 0,
+                            user_unit: 1.0,
+                        };
+                        3
+                    ];
+                }
+                viewer.toggle_scan(window, cx);
+                viewer.pane = size(px(900.), px(900.));
+                viewer.scan.page_list_width = 128.0;
+                viewer.scan.page = 1;
+                viewer.scan.selected.replace(BTreeSet::from([1, 2]));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (item1, item2, item3, label_h) = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let get = |p| {
+                viewer
+                    .scan
+                    .rail
+                    .items
+                    .iter()
+                    .find(|it| it.page == p && it.visible)
+                    .expect("visible scan rail card")
+                    .bounds
+            };
+            (get(1), get(2), get(3), viewer.scan.rail.label_height)
+        });
+        let card_bounds = |item: Bounds<Pixels>| {
+            Bounds::new(
+                item.origin - point(px(6.0), px(6.0)),
+                size(
+                    item.size.width + px(12.0),
+                    item.size.height + px(label_h + 8.0),
+                ),
+            )
+        };
+        let approx_bounds = |a: Bounds<gpui::ScaledPixels>, b: Bounds<gpui::ScaledPixels>| {
+            (a.origin.x.0 - b.origin.x.0).abs() <= 1.5
+                && (a.origin.y.0 - b.origin.y.0).abs() <= 1.5
+                && (a.size.width.0 - b.size.width.0).abs() <= 1.5
+                && (a.size.height.0 - b.size.height.0).abs() <= 1.5
+        };
+        let theme = cx.read(|cx| Theme::new(cx.global::<Settings>().active.dark));
+
+        // Hover unselected page 3: rail tracks hover and paints theme.bar.hover on the notified frame.
+        cx.simulate_mouse_move(item3.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(view.read(cx).scan.rail.hovered, Some(3));
+            let scale = window.scale_factor();
+            let quads = window.painted_quads();
+            let card3 = card_bounds(item3).scale(scale);
+            assert!(
+                quads.iter().any(|q| {
+                    approx_bounds(q.bounds, card3)
+                        && q.background.as_solid() == Some(theme.bar.hover)
+                }),
+                "hovering unselected scan rail card must paint theme.bar.hover"
+            );
+            // Leader page 1 carries the 2 px primary outline; multi-selected page 2 has
+            // theme.bar.on fill without the leader outline.
+            let outline1 = item1.dilate(px(2.0)).scale(scale);
+            let outline2 = item2.dilate(px(2.0)).scale(scale);
+            let card2 = card_bounds(item2).scale(scale);
+            assert!(
+                quads.iter().any(|q| {
+                    approx_bounds(q.bounds, outline1)
+                        && q.border_widths != gpui::Edges::default()
+                        && q.border_color == theme.primary
+                }),
+                "leader scan rail page must paint primary outline"
+            );
+            assert!(
+                !quads.iter().any(|q| {
+                    approx_bounds(q.bounds, outline2)
+                        && q.border_widths != gpui::Edges::default()
+                        && q.border_color == theme.primary
+                }),
+                "secondary multi-selected scan rail page must not paint leader outline"
+            );
+            assert!(
+                quads.iter().any(|q| {
+                    approx_bounds(q.bounds, card2) && q.background.as_solid() == Some(theme.bar.on)
+                }),
+                "secondary multi-selected scan rail page must keep theme.bar.on fill"
+            );
+        });
+
+        // Hover multi-selected non-leader page 2: card fill upgrades to theme.bar.on_hover.
+        cx.simulate_mouse_move(item2.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(view.read(cx).scan.rail.hovered, Some(2));
+            let scale = window.scale_factor();
+            let card2 = card_bounds(item2).scale(scale);
+            assert!(
+                window.painted_quads().iter().any(|q| {
+                    approx_bounds(q.bounds, card2)
+                        && q.background.as_solid() == Some(theme.bar.on_hover)
+                }),
+                "hovering selected scan rail card must paint theme.bar.on_hover"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn needs_review_parts_preserves_count_and_narrow_header_does_not_overlap(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -4637,6 +4958,7 @@ mod tests {
                             reference_height_points: Some(600.0),
                             width_driver: None,
                             height_driver: None,
+                            cropped_margin_scale: None,
                             total_count: 1,
                             entries: vec![MatchedSizeEntry {
                                 page: 2,
@@ -4780,6 +5102,8 @@ mod tests {
                 viewer.toggle_scan(window, cx);
                 let total = viewer.scan_page_count();
                 assert!(total > 1);
+                // Auto without detection records never guesses.
+                assert_eq!(viewer.scan_exact_output_counts(cx), None);
                 viewer.scan_edit(
                     |options| {
                         options.layout_mode = LayoutMode::ForceTwoPage;
@@ -4789,13 +5113,12 @@ mod tests {
                     cx,
                 );
                 assert_eq!(
-                    viewer.scan_output_estimate(cx).unwrap(),
-                    format!(
-                        "Source pages: {} → output pages: {}",
-                        total - 1,
-                        2 * (total - 1)
-                    )
+                    viewer.scan_exact_output_counts(cx),
+                    Some((total - 1, 2 * (total - 1)))
                 );
+                // Skip blank pages makes output count inexact -> say nothing.
+                viewer.scan_edit(|options| options.skip_blank_pages = true, cx);
+                assert_eq!(viewer.scan_exact_output_counts(cx), None);
             });
         });
         cx.run_until_parked();
@@ -4913,7 +5236,7 @@ mod tests {
                     path: dir.join("copy.pdf"),
                     fact: None,
                 };
-                view.update(cx, |viewer, cx| viewer.publish(copy, cx));
+                view.update(cx, |viewer, cx| viewer.publish_with_receipt(copy, None, cx));
             });
             cx.run_until_parked();
             cx.read(|cx| view.read(cx).scan_toast("tab-1", &view, cx))
@@ -5099,6 +5422,8 @@ mod tests {
         let serial = cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
+                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
+                viewer.scan.auto_switch_to_cleaned = false;
                 let shared = viewer.shared().cloned().unwrap();
                 shared.update(cx, |document, _| {
                     let basis = job::Basis {
@@ -5416,7 +5741,7 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
-        let selectors = ["scan-preview-header", "scan-preview-stage"];
+        let selectors = ["scan-toolbar", "scan-preview-stage", "scan-stage-controls"];
         // Page turn (uncached/pending -> settles via cache or error while keeping retained frame).
         let frames_page = crate::ui::kept::assert_stable_across_frames_with_clock(
             cx,
@@ -5455,5 +5780,631 @@ mod tests {
             "expected scan preview header and stage across setting change: {frames_setting:?}"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scan_progress_throttles_repaints_skips_shared_reprojection_and_cancels_immediately(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct ResetSoftware;
+        impl Drop for ResetSoftware {
+            fn drop(&mut self) {
+                crate::ui::motion::set_software_for_test(None);
+            }
+        }
+        let _reset = ResetSoftware;
+
+        let (dir, scan_view, hidden_scan_view, reader_view, shared, mut visual) = {
+            let dir = crate::store::testing::scratch("scan-progress-repaints");
+            let path = dir.join("sample.pdf");
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            let grant = crate::application::grant::Grant::acquire(path.clone()).unwrap();
+            let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+            edits.import(vec![], "rev-1").unwrap();
+            crate::viewport::tab::tests::install(cx, None, None);
+            cx.update(crate::field::install);
+            let shared = cx.new(|cx| {
+                crate::workspace::document::SharedDocument::new(
+                    path,
+                    "rev-1".into(),
+                    Some(edits),
+                    cx,
+                )
+            });
+            let scan_handle = cx.open_window(size(px(1440.), px(900.)), {
+                let shared = shared.clone();
+                let grant = grant.clone();
+                move |window, cx| {
+                    let viewer = cx.new(|cx| {
+                        crate::viewport::tab::tests::test_tab(
+                            "scan-tab", shared, &grant, window, cx,
+                        )
+                    });
+                    crate::viewport::chrome::ChromeViewerHost::new(viewer, window, cx)
+                }
+            });
+            let scan_view = scan_handle
+                .entity(cx)
+                .unwrap()
+                .read_with(cx, |host, _| host.viewer());
+            let hidden_scan_handle = cx.open_window(size(px(1440.), px(900.)), {
+                let shared = shared.clone();
+                let grant = grant.clone();
+                move |window, cx| {
+                    let mut viewer = crate::viewport::tab::tests::test_tab(
+                        "hidden-scan",
+                        shared,
+                        &grant,
+                        window,
+                        cx,
+                    );
+                    viewer.toggle_scan(window, cx);
+                    viewer.set_pane_visible(false);
+                    viewer
+                }
+            });
+            let hidden_scan_view = hidden_scan_handle.entity(cx).unwrap();
+            let reader_handle = cx.open_window(size(px(1440.), px(900.)), {
+                let shared = shared.clone();
+                move |window, cx| {
+                    crate::viewport::tab::tests::test_tab("reader-tab", shared, &grant, window, cx)
+                }
+            });
+            let reader_view = reader_handle.entity(cx).unwrap();
+            let mut visual = gpui::VisualTestContext::from_window(scan_handle.into(), cx);
+            visual.refresh().unwrap();
+            visual.run_until_parked();
+            (
+                dir,
+                scan_view,
+                hidden_scan_view,
+                reader_view,
+                shared,
+                visual,
+            )
+        };
+
+        // Prepare the visible Scan Cleanup workspace with a cached preview so renders exercise the
+        // full scan workspace (page list, preview, settings rail, and footer progress bar).
+        visual.update(|window, cx| {
+            scan_view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                let settings = viewer.scan_options(cx).engine_settings().to_string();
+                let img = preview::image_of(image::RgbaImage::new(300, 200), 0);
+                let shown = Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings,
+                        records: 0,
+                        generation,
+                    },
+                    original: img.clone(),
+                    turned: (300, 200),
+                    rotation: 0,
+                    outputs: vec![Shown {
+                        half: Half::Full,
+                        image: img,
+                        canvas_size: (300.0, 200.0),
+                        mode: OutputMode::Bw,
+                        region: Area::PAGE,
+                        content: Some(Area::PAGE),
+                        canvas_content: Area::PAGE,
+                        fold_clip: (0.0, 0.0),
+                        margin_geometry: None,
+                    }],
+                    detected: true,
+                    layout_known: true,
+                    layout: Default::default(),
+                });
+                viewer.scan.set_shown_rendered(shown);
+                cx.notify();
+            });
+        });
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        // Let one-shot startup timers (preview settle / 300 ms loading delay) finish before
+        // counting renders caused by the progress stream.
+        visual
+            .background_executor
+            .advance_clock(std::time::Duration::from_millis(500));
+        visual.run_until_parked();
+
+        // 1. Functional correctness: 100 progress ticks over 2 s (measuring -> converting),
+        //    verifying exact state, 0 shared_changed re-projections, 0 hidden/reader renders,
+        //    bounded scan renders, immediate first/phase/end updates, and immediate cancel.
+        crate::ui::motion::set_software_for_test(Some(true));
+        let pages: Vec<u32> = (1..=100).collect();
+        let serial = visual.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                let serial = doc.scan.begin_run(pages.clone(), Options::default()).serial;
+                cx.notify();
+                serial
+            })
+        });
+        visual.run_until_parked();
+        // Let one-shot `tab_busy_loading` 300 ms reveal timers fire before measuring progress ticks.
+        visual
+            .background_executor
+            .advance_clock(std::time::Duration::from_millis(350));
+        visual.run_until_parked();
+
+        let before_scan_renders = visual.read(|cx| scan_view.read(cx).render_count());
+        let before_scan_shared = visual.read(|cx| scan_view.read(cx).shared_changed_count());
+        let before_hidden_renders = visual.read(|cx| hidden_scan_view.read(cx).render_count());
+        let before_hidden_notifies =
+            visual.read(|cx| hidden_scan_view.read(cx).scan_progress_notify_count());
+        let before_reader_renders = visual.read(|cx| reader_view.read(cx).render_count());
+        let before_reader_shared = visual.read(|cx| reader_view.read(cx).shared_changed_count());
+        let before_reader_notifies =
+            visual.read(|cx| reader_view.read(cx).scan_progress_notify_count());
+
+        let mut had_progress = false;
+        let mut spring_frames = 0usize;
+        for step in 1..=100u32 {
+            let phase = if step < 50 { "measuring" } else { "converting" };
+            let progress = crate::engine::Progress {
+                completed: step,
+                total: 100,
+                phase: Some(phase.to_owned()),
+                page: (step >= 50).then_some(step),
+                input: None,
+                pages: None,
+            };
+            visual.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    let (changed, urgent) =
+                        doc.apply_scan_run_progress(serial, &progress, &mut had_progress);
+                    if changed {
+                        doc.notify_scan_progress_for_test(urgent, cx);
+                    }
+                });
+            });
+            visual.run_until_parked();
+
+            // Page 1, the phase transition at page 50, and page 100 must notify immediately.
+            if step == 1 {
+                assert_eq!(
+                    visual.read(|cx| scan_view.read(cx).render_count()) - before_scan_renders,
+                    1,
+                    "first progress tick must paint immediately"
+                );
+            }
+
+            visual
+                .background_executor
+                .advance_clock(std::time::Duration::from_millis(20));
+            if visual.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+                spring_frames += 1;
+            }
+            visual.run_until_parked();
+        }
+
+        let scan_renders =
+            visual.read(|cx| scan_view.read(cx).render_count()) - before_scan_renders;
+        let scan_shared =
+            visual.read(|cx| scan_view.read(cx).shared_changed_count()) - before_scan_shared;
+        let hidden_renders =
+            visual.read(|cx| hidden_scan_view.read(cx).render_count()) - before_hidden_renders;
+        let hidden_notifies = visual
+            .read(|cx| hidden_scan_view.read(cx).scan_progress_notify_count())
+            - before_hidden_notifies;
+        let reader_renders =
+            visual.read(|cx| reader_view.read(cx).render_count()) - before_reader_renders;
+        let reader_shared =
+            visual.read(|cx| reader_view.read(cx).shared_changed_count()) - before_reader_shared;
+        let reader_notifies = visual.read(|cx| reader_view.read(cx).scan_progress_notify_count())
+            - before_reader_notifies;
+
+        assert_eq!(scan_shared, 0, "progress ticks must not run shared_changed");
+        assert_eq!(reader_shared, 0, "other tabs must not run shared_changed");
+        assert_eq!(hidden_notifies, 0, "hidden scan tab must ignore progress");
+        assert_eq!(
+            reader_notifies, 0,
+            "non-scan reader tab must ignore progress"
+        );
+        assert_eq!(hidden_renders, 0, "hidden scan tab must not repaint");
+        assert!(
+            reader_renders <= 1,
+            "non-scan reader tab must not repaint for progress ticks, got {reader_renders}"
+        );
+        assert_eq!(
+            spring_frames, 0,
+            "software mode must schedule 0 glide frames"
+        );
+        assert!(
+            (9..=15).contains(&scan_renders),
+            "2 s of 50 Hz progress must coalesce to ~10-12 repaints, got {scan_renders}"
+        );
+        visual.read(|cx| {
+            let doc = shared.read(cx);
+            let run = doc.scan.run.as_ref().expect("run still active");
+            assert_eq!((run.done, run.total, run.converts()), (100, 100, true));
+            for p in 50..=100 {
+                assert!(
+                    doc.scan.processed_pages.contains(&p),
+                    "missing receipt for page {p}"
+                );
+            }
+        });
+
+        // Cancel must take effect immediately (0 ms delay) and cancel any pending flush timer.
+        let before_stop_renders = visual.read(|cx| scan_view.read(cx).render_count());
+        visual.update(|_, cx| {
+            shared.update(cx, |doc, cx| doc.stop_scan_run(cx));
+        });
+        visual.run_until_parked();
+        assert!(
+            visual.read(|cx| scan_view.read(cx).render_count()) > before_stop_renders,
+            "stop_scan_run must notify immediately"
+        );
+        let after_stop_renders = visual.read(|cx| scan_view.read(cx).render_count());
+        visual
+            .background_executor
+            .advance_clock(std::time::Duration::from_millis(250));
+        visual.run_until_parked();
+        assert_eq!(
+            visual.read(|cx| scan_view.read(cx).render_count()),
+            after_stop_renders,
+            "no stale progress timer may fire after cancel"
+        );
+        visual.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.scan
+                    .end_run(serial, crate::scan::review::RunEnd::Stopped);
+                doc.clear_scan_progress_for_test();
+                cx.notify();
+            });
+        });
+        visual.run_until_parked();
+
+        // 2. Alternating benchmark (7 pairs): before-style (unthrottled SharedDocument::cx.notify
+        //    + hardware glide) vs after (throttled ScanProgressChanged + software no-glide) across
+        //    a 100-page / 2-second cleanup stream.
+        let mut measure = |optimized: bool| -> (usize, usize, usize, usize, f64) {
+            crate::ui::motion::set_software_for_test(Some(optimized));
+            let serial = visual.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    let serial = doc.scan.begin_run(pages.clone(), Options::default()).serial;
+                    cx.notify();
+                    serial
+                })
+            });
+            visual.run_until_parked();
+            visual
+                .background_executor
+                .advance_clock(std::time::Duration::from_millis(350));
+            visual.run_until_parked();
+
+            let s0 = visual.read(|cx| scan_view.read(cx).render_count());
+            let sc0 = visual.read(|cx| scan_view.read(cx).shared_changed_count());
+            let r0 = visual.read(|cx| reader_view.read(cx).render_count());
+            let mut anim_frames = 0usize;
+            let mut had = false;
+            let start = std::time::Instant::now();
+            for step in 1..=100u32 {
+                let progress = crate::engine::Progress {
+                    completed: step,
+                    total: 100,
+                    phase: Some("converting".to_owned()),
+                    page: Some(step),
+                    input: None,
+                    pages: None,
+                };
+                visual.update(|_, cx| {
+                    shared.update(cx, |doc, cx| {
+                        if optimized {
+                            let (changed, urgent) =
+                                doc.apply_scan_run_progress(serial, &progress, &mut had);
+                            if changed {
+                                doc.notify_scan_progress_for_test(urgent, cx);
+                            }
+                        } else if doc.scan.run_progress(serial, &progress) {
+                            cx.notify();
+                        }
+                    });
+                });
+                visual.run_until_parked();
+                visual
+                    .background_executor
+                    .advance_clock(std::time::Duration::from_millis(20));
+                if visual.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+                    anim_frames += 1;
+                }
+                visual.run_until_parked();
+            }
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let result = (
+                visual.read(|cx| scan_view.read(cx).render_count()) - s0,
+                visual.read(|cx| scan_view.read(cx).shared_changed_count()) - sc0,
+                visual.read(|cx| reader_view.read(cx).render_count()) - r0,
+                anim_frames,
+                elapsed_ms,
+            );
+            visual.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.scan
+                        .end_run(serial, crate::scan::review::RunEnd::Stopped);
+                    doc.clear_scan_progress_for_test();
+                    cx.notify();
+                });
+            });
+            visual.run_until_parked();
+            // Drain any pending next-frame callback queued by the previous hardware glide run
+            // before the next alternating sample starts on the same window.
+            while visual.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+                visual.run_until_parked();
+            }
+            result
+        };
+
+        let mut before_samples = Vec::new();
+        let mut after_samples = Vec::new();
+        for pair in 0..7 {
+            let order = if pair % 2 == 0 {
+                [false, true]
+            } else {
+                [true, false]
+            };
+            for optimized in order {
+                let sample = measure(optimized);
+                if optimized {
+                    after_samples.push(sample);
+                } else {
+                    before_samples.push(sample);
+                }
+            }
+        }
+
+        let summary = |samples: &[(usize, usize, usize, usize, f64)]| {
+            let mut ms: Vec<f64> = samples.iter().map(|s| s.4).collect();
+            ms.sort_by(f64::total_cmp);
+            let median_ms = ms[ms.len() / 2];
+            let min_ms = ms[0];
+            let max_ms = *ms.last().unwrap();
+            let mut renders: Vec<usize> = samples.iter().map(|s| s.0).collect();
+            renders.sort_unstable();
+            let mut shared_calls: Vec<usize> = samples.iter().map(|s| s.1).collect();
+            shared_calls.sort_unstable();
+            let mut other_renders: Vec<usize> = samples.iter().map(|s| s.2).collect();
+            other_renders.sort_unstable();
+            let mut anim: Vec<usize> = samples.iter().map(|s| s.3).collect();
+            anim.sort_unstable();
+            (
+                renders[renders.len() / 2],
+                shared_calls[shared_calls.len() / 2],
+                other_renders[other_renders.len() / 2],
+                anim[anim.len() / 2],
+                median_ms,
+                min_ms,
+                max_ms,
+            )
+        };
+        let b = summary(&before_samples);
+        let a = summary(&after_samples);
+        eprintln!(
+            "PERF_SCAN_PROGRESS_BEFORE scan_renders={} shared_changed={} reader_renders={} glide_frames={} median_ms={:.2} spread_ms={:.2}..{:.2}",
+            b.0, b.1, b.2, b.3, b.4, b.5, b.6
+        );
+        eprintln!(
+            "PERF_SCAN_PROGRESS_AFTER  scan_renders={} shared_changed={} reader_renders={} glide_frames={} median_ms={:.2} spread_ms={:.2}..{:.2}",
+            a.0, a.1, a.2, a.3, a.4, a.5, a.6
+        );
+        assert!(
+            a.0 * 5 < b.0,
+            "expected >=5x reduction in scan renders (before={}, after={})",
+            b.0,
+            a.0
+        );
+        assert_eq!(a.1, 0);
+        assert!(
+            a.2 <= 1 && b.2 >= 50,
+            "expected non-scan reader renders to drop from ~100 to 0..1 (before={}, after={})",
+            b.2,
+            a.2
+        );
+        assert_eq!(a.3, 0);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rotated_previews_share_one_turned_original_across_settings_variants_and_stay_pixel_equal() {
+        let mut page = image::RgbaImage::new(15, 10);
+        for (x, y, pixel) in page.enumerate_pixels_mut() {
+            *pixel = image::Rgba([(x * 13) as u8, (y * 23) as u8, ((x + y) * 7) as u8, 255]);
+        }
+        let raw = preview::image_of(page.clone(), 0);
+        let raw_key = RawKey {
+            generation: 1,
+            input: std::path::PathBuf::from("synthetic.pdf"),
+            file_revision: Some("rev-1".to_owned()),
+            page: 1,
+            high_dpi: true,
+            records: 0,
+        };
+        let limit = 1024 * 1024 * 64;
+
+        for degrees in [0u16, 90, 180, 270] {
+            let mut ws = Workspace::default();
+            let expected = preview::image_of(page.clone(), degrees);
+            let mut variants = Vec::new();
+            for variant in 0..10 {
+                let (cached_raw, cached_turned) = ws.raw_candidates(&raw_key);
+                let (source_raw, turned) = match preview::resolve_turned_original(
+                    &cached_turned,
+                    cached_raw.as_ref(),
+                    degrees,
+                ) {
+                    Some(turned) => (cached_raw, turned),
+                    None => {
+                        let turned = preview::resolve_turned_original(&[], Some(&raw), degrees)
+                            .expect("rotated from raw");
+                        (Some(raw.clone()), turned)
+                    }
+                };
+                ws.cache_original(raw_key.clone(), source_raw, &turned, degrees, limit);
+                let key = Key {
+                    page: 1,
+                    settings: format!("variant-{variant}"),
+                    records: 0,
+                    generation: 1,
+                };
+                let built = Arc::new(Rendered::from_turned_parts(
+                    key.clone(),
+                    turned,
+                    degrees,
+                    &json!({"rotationDegrees": degrees}),
+                    Vec::new(),
+                    true,
+                ));
+                ws.preview_cache
+                    .insert(key, built.clone(), built.bytes(), limit);
+                variants.push(built);
+            }
+            let mut unique_ptrs = std::collections::HashSet::new();
+            let mut unique_bytes = 0u64;
+            for built in &variants {
+                assert!(
+                    Arc::ptr_eq(&built.original, &variants[0].original),
+                    "settings variants at {degrees}° must share one turned original Arc"
+                );
+                assert_eq!(built.original.size(0), expected.size(0));
+                assert_eq!(built.original.as_bytes(0), expected.as_bytes(0));
+                if unique_ptrs.insert(Arc::as_ptr(&built.original) as usize) {
+                    unique_bytes += preview::image_bytes(&built.original);
+                }
+            }
+            assert_eq!(unique_ptrs.len(), 1);
+            assert_eq!(unique_bytes, preview::image_bytes(&expected));
+        }
+
+        // Bounded eviction: when a single page's turned original exceeds half the byte limit,
+        // inserting the turned variant evicts the older unturned entry rather than growing past limit.
+        let mut bounded = Workspace::default();
+        let entry_bytes = preview::image_bytes(&raw);
+        let turned90 = preview::resolve_turned_original(&[], Some(&raw), 90).unwrap();
+        bounded.cache_original(
+            raw_key.clone(),
+            Some(raw.clone()),
+            &turned90,
+            90,
+            entry_bytes,
+        );
+        assert_eq!(bounded.raw_cache.entries.len(), 1);
+        assert_eq!(bounded.raw_cache.entries[0].0.1, 90);
+        // Next settings variant at 90° still hits the cached turned original without needing raw.
+        let (cached_raw, cached_turned) = bounded.raw_candidates(&raw_key);
+        assert!(cached_raw.is_none());
+        let reused = preview::resolve_turned_original(&cached_turned, None, 90).unwrap();
+        assert!(Arc::ptr_eq(&reused, &turned90));
+    }
+
+    #[gpui::test]
+    fn free_rebuildable_caches_clears_scan_caches_and_detail_tiles(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let raw_shown = preview::image_of(image::RgbaImage::new(10, 10), 0);
+            let raw_extra = preview::image_of(image::RgbaImage::new(20, 10), 0);
+            let detail_img = preview::image_of(image::RgbaImage::new(30, 10), 0);
+            let shown_key = Key {
+                page: 1,
+                settings: "shown".to_owned(),
+                records: 0,
+                generation: 1,
+            };
+            let extra_key = Key {
+                page: 2,
+                settings: "extra".to_owned(),
+                records: 0,
+                generation: 1,
+            };
+            let raw_key = |page| RawKey {
+                generation: 1,
+                input: std::path::PathBuf::from("sample.pdf"),
+                file_revision: Some("rev-1".to_owned()),
+                page,
+                high_dpi: false,
+                records: 0,
+            };
+            let shown = Arc::new(Rendered::from_turned_parts(
+                shown_key.clone(),
+                raw_shown.clone(),
+                0,
+                &json!({}),
+                Vec::new(),
+                true,
+            ));
+            let extra = Arc::new(Rendered::from_turned_parts(
+                extra_key.clone(),
+                raw_extra.clone(),
+                0,
+                &json!({}),
+                Vec::new(),
+                true,
+            ));
+            let detail_key = DetailKey {
+                base: shown_key.clone(),
+                viewports: vec![(Half::Full, (0, 0, 1000, 1000))],
+            };
+            let detail_tile = DetailTile {
+                half: Half::Full,
+                region: Area::PAGE,
+                image: detail_img.clone(),
+            };
+
+            let limit = 1024 * 1024;
+            // Clear any baseline page tiles planned during `editable_tab` setup so the returned
+            // byte count isolates scan cache + detail tile eviction.
+            let _ = viewer.free_rebuildable_caches(cx);
+            viewer.scan.set_shown_rendered(shown.clone());
+            viewer.scan.raw_cache.insert(
+                (raw_key(1), 0),
+                raw_shown.clone(),
+                preview::image_bytes(&raw_shown),
+                limit,
+            );
+            viewer.scan.raw_cache.insert(
+                (raw_key(2), 0),
+                raw_extra.clone(),
+                preview::image_bytes(&raw_extra),
+                limit,
+            );
+            viewer
+                .scan
+                .preview_cache
+                .insert(shown_key, shown.clone(), shown.bytes(), limit);
+            viewer
+                .scan
+                .preview_cache
+                .insert(extra_key, extra.clone(), extra.bytes(), limit);
+            viewer
+                .scan
+                .detail
+                .set_ready(detail_key.clone(), Some(vec![detail_tile]));
+
+            let freed = viewer.free_rebuildable_caches(cx);
+            assert!(viewer.scan.raw_cache.entries.is_empty());
+            assert!(viewer.scan.preview_cache.entries.is_empty());
+            assert!(viewer.scan.detail.shown().is_none());
+            assert!(Arc::ptr_eq(viewer.scan.shown_rendered().unwrap(), &shown));
+            // Only unshared cached entries (raw_extra + detail_img) count as freed; raw_shown stays
+            // live in shown_rendered.
+            let expected_freed =
+                preview::image_bytes(&raw_extra) + preview::image_bytes(&detail_img);
+            assert_eq!(freed, expected_freed);
+
+            // Hiding the tab also drops zoomed detail tiles alongside raw/preview caches.
+            viewer.scan.detail.set_ready(
+                detail_key,
+                Some(vec![DetailTile {
+                    half: Half::Full,
+                    region: Area::PAGE,
+                    image: detail_img,
+                }]),
+            );
+            viewer.set_pane_visible(false);
+            assert!(viewer.scan.detail.shown().is_none());
+            assert!(Arc::ptr_eq(viewer.scan.shown_rendered().unwrap(), &shown));
+        });
     }
 }

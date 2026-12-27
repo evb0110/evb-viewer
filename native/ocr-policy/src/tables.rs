@@ -57,9 +57,196 @@ pub fn model_words(layer: &Layer, bbox: Rect) -> Vec<TableWordBox> {
 
 struct Captured {
     word: LayerWord,
+    /// Which recognized line the word comes from.
+    line: usize,
     direction: Direction,
     angle: Option<f64>,
     paragraph: bool,
+}
+
+fn sideways(angle: Option<f64>) -> bool {
+    angle.unwrap_or_default().to_radians().sin().abs() > 0.5
+}
+
+/// The lines of one cell. Words of a recognized line stay together in
+/// recognition order, which already follows their script.
+fn cell_lines(words: Vec<Captured>) -> Vec<LayerLine> {
+    let mut lines: Vec<LayerLine> = vec![];
+    let mut source = None;
+    for item in words {
+        if source == Some(item.line) {
+            let last = lines.last_mut().expect("a line is open");
+            last.bbox = union(last.bbox, item.word.bbox);
+            last.words.push(item.word);
+        } else {
+            source = Some(item.line);
+            lines.push(LayerLine {
+                bbox: item.word.bbox,
+                direction: item.direction,
+                text_angle: item.angle,
+                paragraph_break: item.paragraph.then_some(true),
+                words: vec![item.word],
+                baseline: None,
+            });
+        }
+    }
+    // Page order says nothing about the order of sideways text.
+    if !lines.iter().any(|l| sideways(l.text_angle)) {
+        lines = rows(lines);
+    }
+    if let Some(first) = lines.first_mut() {
+        first.paragraph_break = None;
+    }
+    lines
+}
+
+/// The one direction of the letters in `words`: `Ok(None)` without letters, an
+/// error when both occur.
+fn letters(words: &[LayerWord]) -> Result<Option<Direction>, ()> {
+    let mut found = None;
+    let chars = words.iter().flat_map(|w| w.text.chars());
+    for direction in chars.filter_map(Script::of).map(Script::direction) {
+        if *found.get_or_insert(direction) != direction {
+            return Err(());
+        }
+    }
+    Ok(found)
+}
+
+/// Where the words of `piece` belong among those of `line`, or `None` when the
+/// page does not tell. In a line of both directions, neighbours on the page can
+/// stand far apart in the text, and a number can belong to either side.
+fn place(line: &LayerLine, piece: &LayerLine) -> Option<usize> {
+    use Direction::{Ltr, Rtl};
+    let whole = letters(&line.words);
+    let own = letters(&piece.words).ok()?;
+    let mixed = match (whole, own) {
+        (Ok(None), Some(_)) => return None,
+        (Ok(Some(a)), Some(b)) => a != b,
+        (Ok(_), None) => false,
+        (Err(()), _) => true,
+    };
+    let direction = if mixed {
+        // Two lines of opposite scripts have to agree on which comes first.
+        if whole.is_ok() && line.direction != piece.direction {
+            return None;
+        }
+        own?
+    } else {
+        let direction = whole.ok()?.unwrap_or(line.direction);
+        // Without letters in either, only the recognized direction orders them.
+        let agree = whole != Ok(None) || piece.direction == direction;
+        if line.direction != direction || !agree {
+            return None;
+        }
+        direction
+    };
+    let of = |i: usize| {
+        if mixed {
+            letters(&line.words[i..=i]).ok().flatten()
+        } else {
+            Some(direction)
+        }
+    };
+    let center = |i: usize| (line.words[i].bbox[0] + line.words[i].bbox[2]) * 0.5;
+    let [start, _, end, _] = piece.bbox;
+    let all = 0..line.words.len();
+    if all.clone().any(|i| (start..=end).contains(&center(i))) {
+        return None;
+    }
+    let by_center = |a: &usize, b: &usize| center(*a).total_cmp(&center(*b));
+    let left = all.clone().filter(|&i| center(i) < start).max_by(by_center);
+    let right = all.filter(|&i| center(i) > end).min_by(by_center);
+    // Two numbers side by side in right-to-left text can be one number in parts,
+    // read left to right, or two numbers, read right to left.
+    let bare = |w: Option<&LayerWord>| w.is_some_and(|w| !w.text.chars().any(letter));
+    let beside = |i: Option<usize>, own| bare(i.map(|i| &line.words[i])) && bare(own);
+    let by_left = |a: &&LayerWord, b: &&LayerWord| a.bbox[0].total_cmp(&b.bbox[0]);
+    if direction == Rtl
+        && (beside(left, piece.words.iter().min_by(by_left))
+            || beside(right, piece.words.iter().max_by(by_left)))
+    {
+        return None;
+    }
+    let after_left = |i: usize, d| if d == Ltr { i + 1 } else { i };
+    let before_right = |i: usize, d| if d == Ltr { i } else { i + 1 };
+    match (left, right) {
+        (Some(a), Some(b)) => {
+            let (x, y) = (of(a)?, of(b)?);
+            let (first, second) = (after_left(a, x), before_right(b, y));
+            if x != y {
+                // Between two runs: the piece goes on with the one it matches.
+                Some(if x == direction { first } else { second })
+            } else {
+                // A run of the other direction inside a line can not be split.
+                (first == second && (x == direction || x == line.direction)).then_some(first)
+            }
+        }
+        (Some(a), None) if of(a)? == direction => Some(after_left(a, direction)),
+        (None, Some(b)) if of(b)? == direction => Some(before_right(b, direction)),
+        (Some(_), None) => Some(if line.direction == Rtl {
+            0
+        } else {
+            line.words.len()
+        }),
+        (None, Some(_)) => Some(if line.direction == Rtl {
+            line.words.len()
+        } else {
+            0
+        }),
+        (None, None) => None,
+    }
+}
+
+fn insert(line: &mut LayerLine, at: usize, piece: LayerLine) {
+    line.bbox = union(line.bbox, piece.bbox);
+    if at == 0 {
+        line.paragraph_break = piece.paragraph_break;
+    }
+    line.words.splice(at..at, piece.words);
+}
+
+/// Joins upright lines that stand side by side, top to bottom. A piece whose
+/// place in its row is not certain stays a line of its own.
+fn rows(mut lines: Vec<LayerLine>) -> Vec<LayerLine> {
+    lines.sort_by(|a, b| {
+        a.bbox[1]
+            .total_cmp(&b.bbox[1])
+            .then(a.bbox[0].total_cmp(&b.bbox[0]))
+    });
+    let mut rows: Vec<LayerLine> = vec![];
+    let mut open = 0;
+    for mut line in lines {
+        let holds = |a: Rect, b: Rect| (a[1]..=a[3]).contains(&((b[1] + b[3]) * 0.5));
+        let Some(row) = rows.get_mut(open).filter(|row| {
+            let (a, b) = (row.bbox, line.bbox);
+            // Words, not whole lines: one may fill a gap in the other.
+            let clear = row.words.iter().all(|w| {
+                line.words.iter().all(|v| {
+                    let (a, b) = (w.bbox, v.bbox);
+                    let shared = a[2].min(b[2]) - a[0].max(b[0]);
+                    shared <= 0.25 * (a[2] - a[0]).min(b[2] - b[0])
+                })
+            });
+            row.text_angle.unwrap_or_default() == line.text_angle.unwrap_or_default()
+                && (holds(a, b) || holds(b, a))
+                && clear
+        }) else {
+            open = rows.len();
+            rows.push(line);
+            continue;
+        };
+        if let Some(at) = place(row, &line) {
+            insert(row, at, line);
+        } else if let Some(at) = place(&line, row) {
+            // The smaller piece came first.
+            std::mem::swap(row, &mut line);
+            insert(row, at, line);
+        } else {
+            rows.push(line);
+        }
+    }
+    rows
 }
 
 impl Assignment {
@@ -86,12 +273,28 @@ impl Assignment {
         if g.confidence < 0.48 || g.cols < 2 || g.rows < 2 || g.cells.is_empty() {
             return false;
         }
+        let rect = layer.pixels(self.table_bbox);
+        // The grid lies along the page, so sideways lines would be cut across.
+        let (mut turned, mut all) = (0, 0);
+        for line in layer
+            .blocks
+            .iter()
+            .flat_map(|b| b.lines.iter().filter(move |l| overlap(b, l, rect) > 0.))
+        {
+            let count = line.words.iter().filter(|w| owns(w, rect)).count();
+            all += count;
+            if sideways(line.text_angle) {
+                turned += count
+            }
+        }
+        if turned * 2 > all {
+            return false;
+        }
         // Dense unspanned columns are usually prose, not a table.
         if g.cols != 2 || g.rows < 6 || g.cells.iter().any(|c| c.row_span > 1 || c.col_span > 1) {
             return true;
         }
         let mut counts = vec![0.; g.cells.len()];
-        let rect = layer.pixels(self.table_bbox);
         for w in region_words(layer, self.table_bbox) {
             counts[self.cell(w, rect)] += 1.
         }
@@ -105,52 +308,11 @@ impl Assignment {
             cells[self.cell(&item.word, rect)].push(item)
         }
         let mut result = vec![];
-        for (cell, mut words) in self.grid.cells.iter().zip(cells) {
+        for (cell, words) in self.grid.cells.iter().zip(cells) {
             if words.is_empty() {
                 continue;
             }
-            words.sort_by(|a, b| {
-                a.word.bbox[1]
-                    .total_cmp(&b.word.bbox[1])
-                    .then(a.word.bbox[0].total_cmp(&b.word.bbox[0]))
-            });
-            let mut lines: Vec<LayerLine> = vec![];
-            for Captured {
-                word,
-                direction,
-                angle,
-                paragraph,
-            } in words
-            {
-                let cy = (word.bbox[1] + word.bbox[3]) * 0.5;
-                if let Some(last) = lines.last_mut().filter(|l| {
-                    !paragraph
-                        && l.text_angle.unwrap_or_default() == angle.unwrap_or_default()
-                        && (l.bbox[1]..=l.bbox[3]).contains(&cy)
-                }) {
-                    last.bbox = union(last.bbox, word.bbox);
-                    last.words.push(word)
-                } else {
-                    lines.push(LayerLine {
-                        bbox: word.bbox,
-                        direction,
-                        text_angle: angle,
-                        paragraph_break: (!lines.is_empty() && paragraph).then_some(true),
-                        words: vec![word],
-                        baseline: None,
-                    })
-                }
-            }
-            for line in &mut lines {
-                line.words.sort_by(|a, b| {
-                    let order = a.bbox[0].total_cmp(&b.bbox[0]);
-                    if line.direction == Direction::Rtl {
-                        order.reverse()
-                    } else {
-                        order
-                    }
-                })
-            }
+            let lines = cell_lines(words);
             result.push(LayerBlock {
                 role: Some("table".into()),
                 heading_level: None,
@@ -180,6 +342,7 @@ pub fn apply(layer: &mut Layer, assignments: &[Assignment]) {
     }
     // Reserve a slot at the first captured line, retaining surrounding prose.
     let mut slots = vec![];
+    let mut source = 0;
     for mut block in std::mem::take(&mut layer.blocks) {
         for mut line in std::mem::take(&mut block.lines) {
             let mut best = 0.;
@@ -195,12 +358,14 @@ pub fn apply(layer: &mut Layer, assignments: &[Assignment]) {
                 block.lines.push(line);
                 continue;
             };
+            source += 1;
             let (_, rect, bucket) = &mut tables[i];
             let before = bucket.len();
             for word in std::mem::take(&mut line.words) {
                 if owns(&word, *rect) {
                     bucket.push(Captured {
                         word,
+                        line: source,
                         direction: line.direction,
                         angle: line.text_angle,
                         paragraph: bucket.len() == before && line.paragraph_break == Some(true),

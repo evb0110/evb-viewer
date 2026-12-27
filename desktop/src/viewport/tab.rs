@@ -11,9 +11,10 @@ use crate::ui::ControlStates as _;
 use crate::{
     bounded_json::shown,
     field::{self, Field},
+    jobs::files,
     layout::{Anchor, ViewMode},
     ledger::Tier,
-    pilot_edit::{NoteDraft, combine::LostText},
+    pilot_edit::{NoteDraft, combine::FileLoss},
     shell::{
         commands::{Action, Origin},
         settings::{PreferenceEdit, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings},
@@ -100,6 +101,8 @@ pub struct TabSeed {
     /// How many windows took this tab from another one (`TabState::holders`).
     pub holders: u64,
     pub lost_work: Option<LostWork>,
+    /// The drive of the file does not answer: nothing opens it before the reader asks for it.
+    pub silent: Option<Silent>,
     /// The Settings, Combine or Task Manager page of a moved tab.
     pub tool: Option<super::controls::ToolPage>,
 }
@@ -111,6 +114,20 @@ pub struct LostWork {
     pub directory: String,
     pub source_ref: Option<String>,
 }
+
+/// A tab whose file is on a drive that does not answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Silent {
+    /// The unsaved work of the tab waits for the drive too.
+    pub unsaved: bool,
+    /// The drive is being asked again.
+    pub asking: bool,
+    /// The file is on its way (`reach::is_arriving`), and the tab opens when it has come.
+    pub arrives: bool,
+}
+
+/// How often a tab looks whether its file has arrived.
+const ARRIVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub struct PreviewSeed {
     pub(in crate::viewport) cache: Option<std::sync::Arc<crate::preview_cache::DocCache>>,
@@ -200,7 +217,9 @@ pub struct ViewState {
     view_mode: ViewMode,
     anchor: Option<Anchor>,
     history: History,
-    sidebar: Option<(bool, String, usize, Panel)>,
+    sidebar: Option<(bool, String, usize, Panel, super::search_all::SearchScope)>,
+    /// A split or transfer keeps the submitted search separate from unsubmitted field edits.
+    search: Option<super::find::Repeat>,
     /// The scan cleanup workspace stands in for the pages (`surfaceMode: 'scan-cleanup'`).
     scan: bool,
 }
@@ -265,6 +284,7 @@ impl ViewState {
             anchor: tab.anchor,
             history: History::default(),
             sidebar: None,
+            search: None,
             scan: tab.surface_mode.as_deref() == Some("scan-cleanup"),
         }
     }
@@ -279,6 +299,7 @@ impl ViewState {
             anchor: view.anchor,
             history: History::default(),
             sidebar: None,
+            search: None,
             scan: false,
         }
     }
@@ -361,10 +382,10 @@ pub enum TabEvent {
     /// An explicit command such as Combine opens its result in front.
     OpenDocument {
         document: Entity<SharedDocument>,
-        text_lost: Vec<LostText>,
+        losses: Vec<FileLoss>,
     },
     /// A committed Insert converted a DjVu whose text was not kept in full.
-    DjvuTextLost(Vec<LostText>),
+    InsertLost(Vec<FileLoss>),
     /// Another view of this tab's document opens beside it, at `view`'s place.
     OpenView {
         document: Option<Entity<SharedDocument>>,
@@ -415,11 +436,21 @@ pub(super) struct Sidebar {
     pub marked_words: super::marked_words::MarkedWords,
     /// Scroll state for the outer Annotations panel container when short windows overflow.
     pub annotations_scroll: gpui::ScrollHandle,
+    /// Persisted focus targets for the Annotations header `"…"` menu trigger and mode chips.
+    pub annotations_more: gpui::FocusHandle,
+    pub keep_tool_chip: gpui::FocusHandle,
+    pub pen_tablet_chip: gpui::FocusHandle,
     pub query: Option<Entity<Field>>,
     pub text: String,
     pub selected: usize,
     /// The search the query last ran, and its results (M16).
     pub found: Option<super::find::Found>,
+    /// Whether Search runs on this document or across all open documents.
+    pub search_scope: super::search_all::SearchScope,
+    /// Keeps this viewer notified while viewing the shared all-documents search.
+    pub all_search_obs: Option<Subscription>,
+    /// Current all-documents hit still has to be scrolled into view on this page.
+    pub all_reveal: bool,
     pub focuses: super::find::Focuses,
     /// The Bookmarks tab's selection, collapsed entries and rename (M18).
     pub outline: super::bookmarks::Outline,
@@ -432,7 +463,7 @@ pub(super) struct Sidebar {
 }
 
 impl Sidebar {
-    fn new(open: bool, text: String, selected: usize, cx: &mut gpui::App) -> Self {
+    pub(super) fn new(open: bool, text: String, selected: usize, cx: &mut gpui::App) -> Self {
         Self {
             open,
             panel: Panel::Pages,
@@ -440,10 +471,16 @@ impl Sidebar {
             notes: None,
             marked_words: Default::default(),
             annotations_scroll: gpui::ScrollHandle::new(),
+            annotations_more: cx.focus_handle().tab_stop(true),
+            keep_tool_chip: cx.focus_handle().tab_stop(true),
+            pen_tablet_chip: cx.focus_handle().tab_stop(true),
             query: None,
             text,
             selected,
             found: None,
+            search_scope: super::search_all::SearchScope::Current,
+            all_search_obs: None,
+            all_reveal: false,
             focuses: super::find::Focuses::new(cx),
             outline: Default::default(),
             numbering_open: false,
@@ -464,6 +501,7 @@ struct ColdTab {
     title: String,
     is_djvu: bool,
     zoom_scale: f64,
+    search_source: Option<crate::search::Source>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -480,11 +518,14 @@ impl Default for SashKey {
 #[derive(Default)]
 pub(super) struct Tab {
     pub id: String,
+    pub(super) viewer_id: Option<gpui::EntityId>,
+    pub(super) pending_all_jump: Option<super::search_all::PendingAllJump>,
     pub(super) sash_key: SashKey,
     shared: Option<Entity<SharedDocument>>,
     from_disk: bool,
     attached: bool,
     _observe: Option<Subscription>,
+    _scan_progress: Option<Subscription>,
     generation: u64,
     reopening: bool,
     /// An explicit open that Recent Files has not recorded yet: `commit_open` does.
@@ -514,6 +555,7 @@ pub(super) struct Tab {
     opened_ok: bool,
     holders: u64,
     lost_work: Option<LostWork>,
+    silent: Option<Silent>,
     page_seen: usize,
     /// The reading position the settle debounce last saw (document, page, scroll, zoom).
     settle_mark: Option<(u64, usize, i64, i64, u64)>,
@@ -597,9 +639,11 @@ impl Viewer {
             export_outcome,
             holders,
             lost_work,
+            silent,
             tool,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
+        viewer.tab.viewer_id = Some(cx.entity_id());
         viewer.export.outcome = export_outcome;
         viewer.tab.holders = holders;
         viewer.tab.lost_work = lost_work;
@@ -609,7 +653,6 @@ impl Viewer {
         };
         if super::pool_tier(cx) == Tier::Constrained
             && let (Some(checkpoint), Some(path), Some(view)) = (cold_checkpoint, &path, &view)
-            && path.is_file()
         {
             viewer.tab.cold = Some(ColdTab {
                 path: path.clone(),
@@ -622,6 +665,7 @@ impl Viewer {
                 }),
                 is_djvu: checkpoint.is_djvu,
                 zoom_scale: checkpoint.zoom.unwrap_or(1.0),
+                search_source: None,
             });
             viewer.tab.restoring = Some(checkpoint);
             viewer.tab.from_disk = from_disk;
@@ -651,6 +695,13 @@ impl Viewer {
         viewer.tab.pending_note = note;
         viewer.tab.shared = shared;
         viewer.tab.from_disk = from_disk;
+        if silent.is_some() {
+            viewer.options.file = path;
+            viewer.tab.silent = silent;
+            viewer.tab.settled = true;
+            viewer.await_arrival(cx);
+            return viewer;
+        }
         // Opening attaches this tab to its shared owner. Install the seed first
         // so a synchronous open cannot lose that owner to an empty seed.
         if let Some(Err(error)) = initial {
@@ -708,7 +759,7 @@ impl Viewer {
 
     /// What takes the keyboard when this tab is shown.
     pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
-        self.password_focus(cx)
+        self.dialog_focus(cx)
             .or_else(|| self.editor.draft_focus(cx))
             .unwrap_or_else(|| self.focus.clone())
     }
@@ -743,6 +794,7 @@ impl Viewer {
             || self.shared().is_some_and(|shared| {
                 let doc = shared.read(cx);
                 doc.saving
+                    || doc.review.pending().is_some()
                     || doc.paging
                     || doc.correcting
                     || doc.ocr.active()
@@ -769,6 +821,17 @@ impl Viewer {
             .document
             .as_ref()
             .is_some_and(|doc| matches!(doc.source, super::Source::Djvu(_)));
+        let search_source = self.document.as_ref().map(|doc| match &doc.source {
+            super::Source::Pdf(_) => crate::search::Source::Pdf {
+                grant: doc.grant.clone(),
+                pages: doc.pages.len() as u32,
+            },
+            super::Source::Djvu(djvu) => crate::search::Source::Djvu {
+                grant: doc.grant.clone(),
+                components: djvu.components.clone(),
+                revision: doc.revision.to_string(),
+            },
+        });
         let zoom_scale = self.scale(self.viewport);
         let title = self.title(cx);
         let selection = std::mem::take(&mut self.rail.selection);
@@ -781,9 +844,16 @@ impl Viewer {
             title,
             is_djvu,
             zoom_scale,
+            search_source,
         });
         let page = self.page;
+        if let Some(found) = self.found_mut() {
+            found.visuals = Default::default();
+        }
         self.close_session_cold(cx);
+        if let Some(shared) = self.shared().cloned() {
+            super::search_all::AllSearch::on_evicted(shared, cx);
+        }
         self.record(json!({"event": "tab-released-cold", "page": page, "zoom": zoom_scale}));
         true
     }
@@ -808,9 +878,118 @@ impl Viewer {
         true
     }
 
+    pub(super) fn cold_search_info(&self) -> Option<super::search_all::ColdSearchInfo> {
+        if self.has_password_dialog() {
+            return None;
+        }
+        let cold = self.tab.cold.as_ref()?;
+        let source = cold.search_source.as_ref()?.clone();
+        let revision = cold
+            .revision
+            .as_deref()
+            .filter(|rev| !rev.is_empty())?
+            .to_owned();
+        Some(super::search_all::ColdSearchInfo {
+            title: cold.title.clone(),
+            source,
+            revision,
+        })
+    }
+
     /// The document this tab shows or is opening: a checkpoint names it before the view has opened.
     pub fn owner(&self) -> Option<&Entity<SharedDocument>> {
         self.tab.shared.as_ref()
+    }
+
+    pub(crate) fn silent(&self) -> Option<Silent> {
+        self.tab.silent
+    }
+
+    /// The directory of the unsaved work that waits with this tab.
+    pub(crate) fn silent_work(&self) -> Option<&str> {
+        let lost = self.tab.lost_work.as_ref();
+        lost.filter(|_| self.tab.silent.is_some_and(|silent| silent.unsaved))
+            .map(|lost| lost.directory.as_str())
+    }
+
+    pub(crate) fn silent_file(&self) -> Option<&std::path::Path> {
+        self.options
+            .file
+            .as_deref()
+            .filter(|_| self.tab.silent.is_some())
+    }
+
+    pub(crate) fn was_encrypted(&self) -> bool {
+        let tab = self.tab.restoring.as_ref();
+        tab.is_some_and(|tab| tab.was_encrypted == Some(true))
+    }
+
+    pub(crate) fn set_asking_drive(&mut self, asking: bool, cx: &mut Context<Self>) {
+        let file = self.options.file.as_deref();
+        if let Some(silent) = &mut self.tab.silent {
+            silent.asking = asking;
+            if !asking {
+                silent.arrives = file.is_some_and(crate::store::reach::is_arriving);
+                self.await_arrival(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Opens the tab once the work that waits for its file has ended.
+    fn await_arrival(&self, cx: &mut Context<Self>) {
+        if !self.tab.silent.is_some_and(|silent| silent.arrives) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(ARRIVAL).await;
+                let Some(viewer) = this.upgrade() else { return };
+                let is_done = cx.update(|cx| {
+                    let shown = viewer.read(cx);
+                    let Some(silent) = shown.tab.silent.filter(|silent| !silent.asking) else {
+                        return true;
+                    };
+                    let file = shown.silent_file();
+                    if !silent.arrives || file.is_some_and(crate::store::reach::is_waited_for) {
+                        return !silent.arrives;
+                    }
+                    session::ask_drive_again(&viewer, cx);
+                    true
+                });
+                if is_done {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The drive of this tab's file answers: opens the tab as the start does, on `shared` when its unsaved
+    /// work came back.
+    pub(crate) fn drive_answered(
+        &mut self,
+        shared: Option<Entity<SharedDocument>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab.silent.take().is_none() {
+            return;
+        }
+        let path = match &shared {
+            Some(shared) => {
+                let shared = shared.read(cx);
+                self.tab.pending_note = shared.note(&self.tab.id).cloned();
+                self.tab.joins_at = Some(shared.generation);
+                self.tab.from_disk = false;
+                self.tab.lost_work = None;
+                Some(shared.view_path())
+            }
+            None => self.options.file.clone(),
+        };
+        self.tab.shared = shared;
+        if let Some(path) = path {
+            self.start_open(path, cx);
+        }
     }
 
     /// The document the next open joins: the working copy an open prepared (M18).
@@ -831,7 +1010,7 @@ impl Viewer {
             return false;
         }
         if let Some(cold) = &self.tab.cold {
-            return crate::store::fsio::leads_to_one_file(&cold.path, &grant.path);
+            return grant.names(&cold.path, None);
         }
         !self.tab.settled
             && self
@@ -839,9 +1018,7 @@ impl Viewer {
                 .restoring
                 .as_ref()
                 .and_then(|tab| tab.source_ref.as_deref())
-                .is_some_and(|path| {
-                    crate::store::fsio::leads_to_one_file(std::path::Path::new(path), &grant.path)
-                })
+                .is_some_and(|path| grant.names(std::path::Path::new(path), None))
     }
 
     pub fn settled(&self) -> bool {
@@ -926,8 +1103,12 @@ impl Viewer {
     pub fn shows_unsaved(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
             || self.shared().is_some_and(|shared| {
-                let edits = shared.read(cx).edits.as_ref();
-                edits.is_some_and(crate::pilot_edit::PilotEdit::uncertain)
+                let doc = shared.read(cx);
+                doc.review.pending().is_some()
+                    || doc
+                        .edits
+                        .as_ref()
+                        .is_some_and(crate::pilot_edit::PilotEdit::uncertain)
             })
     }
 
@@ -936,6 +1117,70 @@ impl Viewer {
         self.editor.restore_note(note, cx);
         self.sync_note(cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn edit_draft_for_test(
+        &mut self,
+        note: NoteDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_draft(note, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_stroke_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(bounds) = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.text.placement(1))
+            .map(|placed| placed.bounds)
+        else {
+            return false;
+        };
+        let at = bounds.origin + gpui::point(px(40.), px(50.));
+        self.arm(super::editor::Tool::Draw, cx);
+        self.stroke_from(at) && self.stroke_to(at + gpui::point(px(25.), px(30.)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_active_stroke_for_test(&self) -> bool {
+        self.editor.stroke.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn end_stroke_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        self.stroke_end(cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_search_field_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::field::Field> {
+        self.focus_search(window, cx);
+        self.tab
+            .sidebar
+            .as_ref()
+            .and_then(|s| s.query.clone())
+            .expect("search query field")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_dropping_slot_for_test(&self) -> Option<u32> {
+        self.rail.dropping_slot()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rail_thumb_drag_for_test(&mut self, grab: Option<f64>) {
+        self.rail.set_thumb_drag_for_test(grab);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_thumb_drag_for_test(&self) -> Option<f64> {
+        self.rail.thumb_drag_for_test()
     }
 
     pub fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
@@ -1004,7 +1249,8 @@ impl Viewer {
                 .tab
                 .sidebar
                 .as_ref()
-                .map(|s| (s.open, s.text.clone(), s.selected, s.panel)),
+                .map(|s| (s.open, s.text.clone(), s.selected, s.panel, s.search_scope)),
+            search: None,
             scan: self.scan_open(),
         }
     }
@@ -1016,6 +1262,7 @@ impl Viewer {
             && !self.combine_busy()
             && !matches!(self.status, Status::Opening)
             && !self.tab.reopening
+            && !self.tab.silent.is_some_and(|silent| silent.asking)
     }
 
     /// What a move to another window carries, or `None` while the view is busy.
@@ -1036,6 +1283,8 @@ impl Viewer {
                 shared.is_none().then(|| cold.path.clone()),
                 Some(cold.view.clone()),
             )
+        } else if self.tab.silent.is_some() {
+            (self.options.file.clone(), self.tab.pending_view.clone())
         } else {
             (None, None)
         };
@@ -1048,6 +1297,7 @@ impl Viewer {
             export_outcome: self.export.outcome.clone(),
             holders: self.tab.holders,
             lost_work: self.tab.lost_work.clone(),
+            silent: self.tab.silent,
             tool: self.tool_page(),
             ..TabSeed::default()
         })
@@ -1135,7 +1385,10 @@ impl Viewer {
             initial: self.opened_clone().map(Ok),
             shared: Some(self.shared()?.clone()),
             generation: Some(self.tab.generation),
-            view: Some(self.capture_view(history)),
+            view: Some(ViewState {
+                search: self.search_to_repeat(),
+                ..self.capture_view(history)
+            }),
             note: self.editor.note_draft(cx),
             stand_ins: self.clone_visible_stand_ins(),
             preview_seed: self.clone_preview_seed(),
@@ -1255,8 +1508,13 @@ impl Viewer {
             });
         }
         self.tab._observe = Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
+        self.tab._scan_progress = Some(cx.subscribe(
+            &shared,
+            |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
+        ));
         self.tab.shared = Some(shared);
         self.tab.attached = true;
+        crate::assistant::runtime::schedule_retire_documents(cx);
     }
 
     /// Joins the opened document to its shared owner and applies the view it starts at: the seed's (a
@@ -1269,9 +1527,27 @@ impl Viewer {
         // Another program changed the file while this tab was cold. The annotations and the undo
         // history of the old version do not fit the new pages, so the file opens as a new document.
         let replaced = slept_at.is_some_and(|revision| revision != document.revision);
+        let mut replaced_all_key = None;
         if replaced {
+            let old_key = self.doc_key(cx);
+            let old_shared = self.owner().cloned();
             let history = std::mem::take(&mut self.tab.history);
             self.detach(false, cx);
+            if let Some(old_key) = old_key {
+                let last_view = old_shared
+                    .as_ref()
+                    .is_none_or(|shared| shared.read(cx).views() == 0);
+                if last_view {
+                    replaced_all_key = Some(old_key);
+                } else {
+                    super::search_all::AllSearch::on_viewer_closed(
+                        old_key,
+                        cx.entity_id(),
+                        false,
+                        cx,
+                    );
+                }
+            }
             self.tab.history = history;
             self.reset_editor(cx);
             self.rail.selection = Default::default();
@@ -1311,16 +1587,22 @@ impl Viewer {
             });
             let explicit = !self.tab.attached && self.tab.pending_view.is_none();
             if !self.tab.attached {
+                // Another pane can take or commit a recovered draft while this tab opens.
+                // Read it at attachment. A moved tab already carries its own editor.
+                if self.tab.pending_note.is_none() {
+                    self.tab.pending_note = shared.read(cx).note(&self.tab.id).cloned();
+                }
                 self.bind_owner(shared, cx);
             }
             // A recovered, transferred or linked view continues an existing tab.
             // Only an explicit open should repopulate a cleared Recent list.
             if explicit
-                && let Some(path) = self
-                    .shared()
-                    .and_then(|shared| shared.read(cx).saved_path())
+                && let Some(shared) = self.shared().map(|shared| shared.read(cx))
+                && let Some(path) = shared.saved_path()
             {
-                if let Some(view) = session::reading_view(path, cx)
+                // The view of a protected PDF reads its decrypted copy, not the file.
+                let now = shared.version().map_or_else(|| grant.fact(), str::to_owned);
+                if let Some(view) = session::reading_view(path, &now, cx)
                     && view.fits(self.pages().len())
                 {
                     self.tab.pending_view = Some(ViewState::from_reading(view));
@@ -1328,12 +1610,18 @@ impl Viewer {
                 self.tab.record_recent = true;
             }
         }
-        let edits = self
-            .tab
-            .shared
-            .as_ref()
-            .and_then(|shared| shared.read(cx).edits.clone());
+        let (edits, lease) = self.tab.shared.as_ref().map_or((None, None), |shared| {
+            let shared = shared.read(cx);
+            let lease = self
+                .document
+                .as_ref()
+                .and_then(|doc| shared.lease_for(&doc.grant.path));
+            (shared.edits.clone(), lease)
+        });
         if let Some(document) = &mut self.document {
+            if document.lease.is_none() {
+                document.lease = lease;
+            }
             document.project(edits);
         }
         self.hide_edited_label();
@@ -1354,7 +1642,7 @@ impl Viewer {
             if view.scan {
                 self.scan_restore(cx);
             }
-            if let Some((open, text, selected, panel)) = view.sidebar {
+            if let Some((open, text, selected, panel, scope)) = view.sidebar {
                 match &mut self.tab.sidebar {
                     // A reopen keeps the sidebar as it is now, with its focus handles, so the page
                     // list or the results list keeps the keyboard (M18). Results named the old
@@ -1366,13 +1654,21 @@ impl Viewer {
                         sidebar.text = text;
                         sidebar.selected = selected;
                         sidebar.panel = panel;
+                        sidebar.search_scope = scope;
                         self.resume_search(cx);
                     }
                     None => {
                         let mut sidebar = Sidebar::new(open, text, selected, cx);
                         sidebar.panel = panel;
+                        sidebar.search_scope = scope;
                         self.tab.sidebar = Some(sidebar);
+                        if let Some(search) = view.search {
+                            self.repeat_search(search, cx);
+                        }
                     }
+                }
+                if self.in_all_search() {
+                    self.ensure_all_search_observed(cx);
                 }
             }
         } else if self.is_whiteboard(cx) {
@@ -1380,6 +1676,12 @@ impl Viewer {
             // a fresh portrait A4 whiteboard opens showing the whole page (`FitHeight`
             // on desktop viewports) instead of zooming in to Fit Width (~307%).
             self.zoom = whiteboard_initial_zoom(self.zoom, self.viewport);
+        }
+        let all_search_changed = self.notify_all_search_document_ready(replaced_all_key, cx);
+        if all_search_changed {
+            self.tab.pending_all_jump = None;
+        } else if let Some(pending) = self.tab.pending_all_jump.take() {
+            self.apply_pending_all_jump(pending, cx);
         }
         if let Some(note) = self.tab.pending_note.take() {
             self.editor.restore_note(note, cx);
@@ -1414,6 +1716,7 @@ impl Viewer {
 
     /// The view's open failed. A tab that was moving or restoring answers its window.
     pub(super) fn open_failed(&mut self, cx: &mut Context<Self>) {
+        self.tab.pending_all_jump = None;
         self.tab.pending_view = None;
         let was_reopening = std::mem::replace(&mut self.tab.reopening, false);
         if !self.tab.settled {
@@ -1427,11 +1730,14 @@ impl Viewer {
     }
 
     fn shared_changed(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        self.shared_changed_count
+            .set(self.shared_changed_count.get() + 1);
         self.sync_whiteboard_flow(cx);
         let Some(shared) = self.shared().cloned() else {
             return;
         };
-        let (edits, generation, path, moved) = {
+        let (edits, generation, (path, lease), moved) = {
             let shared = shared.read(cx);
             if shared.directory().is_some() {
                 // The tab has work of its own now; the lost work is offered beside it.
@@ -1451,7 +1757,7 @@ impl Viewer {
                 self.cancel_annotation();
                 None
             };
-            (edits, shared.generation, shared.view_path(), moved)
+            (edits, shared.generation, shared.view_source(), moved)
         };
         self.end_dropped_commit(cx);
         self.invalidate_optimize(cx);
@@ -1497,6 +1803,7 @@ impl Viewer {
                 self.tab.generation = generation;
                 cold.path = path;
                 cold.revision = None;
+                cold.search_source = None;
                 let append = Self::whiteboard_append_anchor(
                     self.tab.whiteboard_append.take(),
                     generation,
@@ -1515,18 +1822,36 @@ impl Viewer {
                 if let Some(anchor) = append {
                     cold.view.go_to(anchor);
                 }
+                self.invalidate_all_search_entry(cx);
             } else if self.retained_output() {
                 self.tab.generation = generation;
                 self.tab.reopening = true;
+                self.invalidate_all_search_entry(cx);
                 self.start_open(path, cx);
             } else {
-                self.reopen(path, generation, moved, cx);
+                self.invalidate_all_search_entry(cx);
+                self.reopen(path, lease, generation, moved, cx);
             }
             self.refresh_review(cx);
         }
         self.sync_loading_delays(cx);
         self.scan_take_output(cx);
         cx.notify();
+    }
+
+    /// Repaints only when this view is visible and actually displaying scan progress (either in
+    /// the Scan Cleanup workspace or in a close-confirmation prompt naming the running job).
+    fn scan_progress_changed(&mut self, cx: &mut Context<Self>) {
+        if self.pane_visible
+            && (self.scan_open()
+                || self.controls.closing.is_some()
+                || self.controls.confirming_close())
+        {
+            #[cfg(test)]
+            self.scan_progress_notify_count
+                .set(self.scan_progress_notify_count.get() + 1);
+            cx.notify();
+        }
     }
 
     /// The generation of the document's bytes this view shows. It moves when the view has read new bytes,
@@ -1564,6 +1889,7 @@ impl Viewer {
     fn reopen(
         &mut self,
         path: PathBuf,
+        lease: Option<std::sync::Arc<crate::store::lease::ReadLease>>,
         generation: u64,
         moved: Result<Option<crate::history::pages::PageMap>, document::Forgotten>,
         cx: &mut Context<Self>,
@@ -1586,20 +1912,26 @@ impl Viewer {
             self.scan_drop_gestures();
         }
         let readers = cx.global::<session::Session>().readers.clone();
-        let lease = self.owner().and_then(|owner| owner.read(cx).lease());
         #[cfg(test)]
         let gate = readers.take_open_gate();
-        let task = cx.background_executor().spawn(async move {
-            #[cfg(test)]
-            if let Some(gate) = gate
-                && let Ok(Err(error)) = gate.await
-            {
-                return Err(error);
-            }
-            Opened::open(path, None, readers, lease)
-        });
         cx.spawn(async move |this, cx| {
-            let opened = task.await;
+            #[cfg(test)]
+            let refused = match gate {
+                Some(gate) => gate.await.ok().and_then(Result::err),
+                None => None,
+            };
+            #[cfg(not(test))]
+            let refused = None;
+            let opened = match refused {
+                Some(error) => Err(error),
+                None => {
+                    let open = {
+                        let path = path.clone();
+                        move || Opened::open(path, None, readers, lease)
+                    };
+                    files::run(path, cx.background_executor(), open).await
+                }
+            };
             let _ = this.update(cx, |viewer, cx| match opened {
                 Ok(opened) => {
                     // The same document: its page list keeps the pages chosen, wherever the change put
@@ -1719,7 +2051,6 @@ impl Viewer {
 
     /// The tab closes for good: the view lets its document go, remembering where the reader left it.
     pub fn release(&mut self, cx: &mut Context<Self>) {
-        self.tab.cold = None;
         self.remember(cx);
         self.close(cx);
     }
@@ -1727,10 +2058,16 @@ impl Viewer {
     /// Release after confirming every discard in the close request. A
     /// transfer uses release() instead and retains this tab's draft.
     pub fn close_confirmed(&mut self, cx: &mut Context<Self>) {
-        self.tab.cold = None;
         self.remember(cx);
-        let discard = self.unsaved(cx);
-        self.discard_open_note(cx);
+        // A Save that is left behind: what is written beside it stays as it is, with the open note.
+        let leaves_save = self.save_hangs(cx);
+        // The last view also confirmed discarding the current review draft. PDF Save cannot write it.
+        let has_review =
+            (self.shared()).is_some_and(|shared| shared.read(cx).review.pending().is_some());
+        let discard = (self.unsaved(cx) || has_review) && !leaves_save;
+        if !leaves_save {
+            self.discard_open_note(cx);
+        }
         self.close_document(discard, cx);
     }
 
@@ -1744,6 +2081,7 @@ impl Viewer {
 
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        self.tab.cold = None;
         self.tab.whiteboard_append = None;
         self.tab.changed_places = None;
         self.controls.mark_menu_stale();
@@ -1751,6 +2089,7 @@ impl Viewer {
             return;
         }
         self.tab._observe = None;
+        self.tab._scan_progress = None;
         if let Some(shared) = self.tab.shared.take() {
             let view = cx.weak_entity();
             shared.update(cx, |shared, cx| {
@@ -1762,6 +2101,7 @@ impl Viewer {
         self.tab.sidebar = None;
         self.tab.settle_mark = None;
         self.tab.settle_task = None;
+        crate::assistant::runtime::schedule_retire_documents(cx);
     }
 
     pub(super) fn remember(&self, cx: &gpui::App) {
@@ -1863,7 +2203,17 @@ impl Viewer {
         self.tab.history.can(
             self.history_key(cx),
             step,
-            self.page,
+            self.live_anchor().page,
+            self.navigation_rows(),
+        )
+    }
+
+    /// The page Back leads to.
+    pub(super) fn back_target(&self, cx: &gpui::App) -> Option<usize> {
+        self.tab.history.target(
+            self.history_key(cx),
+            Step::Back,
+            self.live_anchor().page,
             self.navigation_rows(),
         )
     }
@@ -1972,6 +2322,47 @@ impl Viewer {
         self.jump(page);
     }
 
+    /// Number of pages in the open document, or 0 when none is loaded.
+    pub fn page_count(&self) -> usize {
+        self.pages().len()
+    }
+
+    /// Printed page labels of the open document, or empty default when none are defined.
+    pub fn page_labels(&self) -> crate::page_labels::PageLabels {
+        self.document
+            .as_ref()
+            .map(|doc| doc.labels.clone())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_page_labels_for_test(&mut self, labels: crate::page_labels::PageLabels) {
+        if let Some(doc) = self.document.as_mut() {
+            doc.labels = labels;
+        }
+    }
+
+    /// Follows a one-based page reference (such as a clickable reference in an
+    /// assistant answer) when this tab still shows `expected_document` and
+    /// `page` exists, recording the jump so Back returns to the prior spot.
+    pub fn follow_page_reference(
+        &mut self,
+        expected_document: u64,
+        page: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let current_document = self.owner().map(|shared| shared.read(cx).key);
+        if current_document != Some(expected_document) {
+            return false;
+        }
+        let count = self.pages().len();
+        if self.document.is_none() || page == 0 || page > count {
+            return false;
+        }
+        self.follow_link(page, cx);
+        true
+    }
+
     /// Opens the sidebar on the Search tab with its query focused and selected (Ctrl+F).
     pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tab.sidebar.as_ref().is_some_and(|s| s.open) {
@@ -2003,8 +2394,30 @@ impl Viewer {
     }
 
     pub(super) fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .tab
+            .sidebar
+            .as_ref()
+            .is_some_and(|s| s.open && s.panel == Panel::Search)
+        {
+            return;
+        }
         if self.cancel_search_run(cx) {
             return;
+        }
+        if self.in_all_search() {
+            self.leave_all_search(cx);
+        }
+        let closed = self.tab.sidebar.as_mut().map(|sidebar| {
+            sidebar.open = false;
+            (sidebar.panel, sidebar.text.clone(), sidebar.selected)
+        });
+        self.run_search("", cx);
+        if let Some((panel, query, selected)) = closed {
+            let line = json!({"event": "sidebar", "open": false, "panel": format!("{panel:?}"),
+                "query": query, "selected": selected, "page": self.page});
+            self.record(line);
+            self.search_visibility_changed(cx);
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2681,19 +3094,25 @@ pub(super) mod tests {
         profile: Option<PathBuf>,
         store: Option<crate::store::Store>,
     ) {
-        cx.update(|cx| {
-            cx.set_global(Settings::load(None));
-            crate::ui::install(cx);
-            crate::application::install_test_workspace(cx);
-            session::install(
-                profile,
-                store,
-                Recent::load(None, false).unwrap(),
-                test_options(),
-                (900.0, 672.0),
-                cx,
-            );
-        });
+        cx.update(|cx| install_app(profile, store, cx));
+    }
+
+    pub(in crate::viewport) fn install_app(
+        profile: Option<PathBuf>,
+        store: Option<crate::store::Store>,
+        cx: &mut gpui::App,
+    ) {
+        cx.set_global(Settings::load(None));
+        crate::ui::install(cx);
+        crate::application::install_test_workspace(cx);
+        session::install(
+            profile,
+            store,
+            Recent::load(None, false).unwrap(),
+            test_options(),
+            (900.0, 672.0),
+            cx,
+        );
     }
 
     pub(in crate::viewport) fn test_tab(
@@ -2708,7 +3127,14 @@ pub(super) mod tests {
         let (client, _rx) = reader.subscribe();
         let mut viewer = Viewer::new(test_options(), id.into(), window, cx);
         viewer.tab._observe = Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
-        let edits = shared.read(cx).edits.clone();
+        viewer.tab._scan_progress = Some(cx.subscribe(
+            &shared,
+            |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
+        ));
+        let (edits, lease) = {
+            let shared = shared.read(cx);
+            (shared.edits.clone(), shared.lease_for(&grant.path))
+        };
         shared.update(cx, |shared, _| {
             shared.attach();
             shared.set_pages(pages.clone().into());
@@ -2719,6 +3145,7 @@ pub(super) mod tests {
         viewer.rested = true;
         viewer.document = Some(Document {
             grant: grant.clone(),
+            lease,
             id: 1,
             name: "sample.pdf".into(),
             path: grant.path.clone(),
@@ -2746,6 +3173,7 @@ pub(super) mod tests {
             preview_cached_jpegs: std::collections::HashMap::new(),
             preview_cached_jpeg_bytes: 0,
             preview_loading_pages: std::collections::HashSet::new(),
+            preview_refused_bytes: std::collections::HashMap::new(),
             preview_writing_pages: std::collections::HashSet::new(),
             preview_warm_failed_pages: std::collections::HashSet::new(),
             idle_preview_in_flight: None,
@@ -2800,6 +3228,12 @@ pub(super) mod tests {
         (dir, view, cx)
     }
 
+    /// The reading position kept for the file that is at `path` now.
+    fn kept_view(path: &std::path::Path, cx: &gpui::App) -> Option<ReadingView> {
+        let now = Grant::acquire(path.to_owned()).unwrap().fact();
+        session::reading_view(path, &now, cx)
+    }
+
     #[gpui::test]
     fn prepared_open_uses_the_original_file_in_recent(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -2813,8 +3247,12 @@ pub(super) mod tests {
             Viewer::new(test_options(), "prepared".into(), window, cx)
         });
         let open = |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
-            let shared =
-                document::prepared(source.clone(), PilotEdit::new(source.clone(), None), cx);
+            let shared = document::prepared(
+                source.clone(),
+                None,
+                PilotEdit::new(source.clone(), None),
+                cx,
+            );
             let opened = cx
                 .global::<session::Session>()
                 .readers
@@ -2868,8 +3306,12 @@ pub(super) mod tests {
             Viewer::new(test_options(), "protected".into(), window, cx)
         });
         view.update_in(cx, |viewer, _, cx| {
-            let shared =
-                document::prepared(source.clone(), PilotEdit::new(source.clone(), None), cx);
+            let shared = document::prepared(
+                source.clone(),
+                None,
+                PilotEdit::new(source.clone(), None),
+                cx,
+            );
             shared.update(cx, |shared, _| shared.protected = true);
             let readers = &cx.global::<session::Session>().readers;
             let opened = readers.inert_pdf_pages(working.clone(), vec![PAGE; 4]);
@@ -3281,6 +3723,272 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn assistant_redo_commits_removal_mark_with_the_revision_before_drafts(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{
+            history::pages::PageMap,
+            pilot_edit::NoteDrafts,
+            store::{Store, directory::DocumentDirectory},
+        };
+        let dir = crate::store::testing::scratch("agent-redo-atomic-mark");
+        let input = dir.join("generated.pdf");
+        fs::write(&input, crate::whiteboard::build_blank_pdf(2)).unwrap();
+        let name = dir.join("Combined.pdf");
+        let revision = crate::engine::file_revision(&input).unwrap();
+        let store = Store::open(&dir.join("store")).unwrap();
+        let mut edits = PilotEdit::generated_in(&store, name.clone(), &input).unwrap();
+        edits.import(vec![], &revision).unwrap();
+        let id = edits.directory_id().unwrap();
+        let r1 = edits.working().unwrap().path.clone();
+        let grant = Grant::acquire(r1.clone()).unwrap();
+        // No store in session: persist_drafts is disabled, modeling a crash right
+        // after the store commits the revision and before any async draft write runs.
+        install(cx, Some(dir.clone()), None);
+        let shared = cx.update(|cx| {
+            cx.new(|cx| SharedDocument::new(name.clone(), revision.clone(), Some(edits), cx))
+        });
+        let (view, cx) =
+            cx.add_window_view(|window, cx| test_tab("agent", shared.clone(), &grant, window, cx));
+        let _r1 = cx.update(|_, cx| {
+            cx.global::<session::Session>()
+                .readers
+                .inert_pdf_pages(r1.clone(), vec![PAGE; 2])
+        });
+        let candidate = dir.join("candidate.pdf");
+        fs::write(&candidate, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let r2 = cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                let mut edits = doc.edits.clone().unwrap();
+                let basis = edits.ocr_basis().unwrap();
+                edits
+                    .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+                    .unwrap();
+                edits.apply_pages_for_test(PageMap::delete(2, &[1]).unwrap(), Vec::new());
+                let r2 = edits.working().unwrap().path.clone();
+                doc.set_edits("agent", edits, cx);
+                r2
+            })
+        });
+        let _r2 = cx.update(|_, cx| {
+            cx.global::<session::Session>()
+                .readers
+                .inert_pdf_pages(r2, vec![PAGE; 1])
+        });
+        cx.run_until_parked();
+        // User Undo brings page 2 back.
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            DocumentDirectory::open(&store, &id)
+                .unwrap()
+                .snapshot()
+                .removed_by_assistant(),
+            0
+        );
+        // Assistant Redo deletes page 2 again. Even without any async draft write,
+        // the manifest commit itself must record the assistant's removal.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let _ = viewer
+                    .agent_action("history.redo", &serde_json::Map::new(), false, window, cx)
+                    .unwrap();
+            })
+        });
+        cx.run_until_parked();
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        assert_eq!(
+            directory.snapshot().removed_by_assistant(),
+            1,
+            "manifest must record the assistant removal in the same commit as the revision"
+        );
+        let (recovered_edits, notes) =
+            PilotEdit::recover(name.clone(), &store, directory, "agent", |_| None)
+                .ok()
+                .unwrap();
+        let recovered = cx.update(|_, cx| document::recovered(name, recovered_edits, notes, cx));
+        cx.read(|cx| {
+            assert_eq!(recovered.read(cx).agent_removals(), [(0, 1)]);
+        });
+        // Undoing the assistant's deletion clears the mark in the same manifest commit.
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.history(false, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            DocumentDirectory::open(&store, &id)
+                .unwrap()
+                .snapshot()
+                .removed_by_assistant(),
+            0,
+            "undoing the assistant removal must clear the manifest mark atomically"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn waking_tab_with_stale_recovered_note_cannot_split_ownership_or_lose_text(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::store::{Store, directory::DocumentDirectory};
+        let dir = crate::store::testing::scratch("stale-recovered-note-owner");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let store = Store::open(&dir.join("store")).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let mut saved = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        saved.text = "initial".into();
+        let note_id = saved.id().to_owned();
+        edits.accept_sticky(saved).unwrap();
+        let mut recovered_draft = NoteDraft::editing(edits.get(&note_id).unwrap()).unwrap();
+        recovered_draft.text = "recovered in alpha".into();
+        let permit = Arc::new(());
+        edits
+            .clone()
+            .store_drafts(
+                &revision,
+                &[("alpha".into(), recovered_draft)].into(),
+                &Arc::downgrade(&permit),
+            )
+            .unwrap();
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (mut edits, notes) =
+            PilotEdit::recover(path.clone(), &store, directory, "alpha", |_| Some(PAGE)).unwrap();
+        edits.import(vec![], &revision).unwrap();
+        install(cx, Some(dir.clone()), Some(store.clone()));
+        cx.update(crate::field::install);
+        let shared = cx.update(|cx| document::recovered(path.clone(), edits, notes, cx));
+        // Prepare the same restore twice, before the other pane can take the note.
+        // One open finishes during the edit and one after it is committed.
+        let [early, late] = cx.update(|cx| {
+            use crate::workspace::{checkpoint, window};
+            let stored = checkpoint::Stored {
+                directories: [("alpha".into(), id.clone())].into(),
+                workspace: checkpoint::Workspace {
+                    native_placement: None,
+                    version: 1,
+                    captured_at: 0,
+                    active_pane_id: None,
+                    active_tab_id: None,
+                    layout: None,
+                    panes: vec![],
+                    tabs: vec![TabState {
+                        tab_id: "alpha".into(),
+                        source_ref: Some(path.to_string_lossy().into_owned()),
+                        ..Default::default()
+                    }],
+                    not_reopened: None,
+                    restoring: true,
+                },
+            };
+            let documents = [(id.clone(), shared.clone())].into();
+            std::array::from_fn(|_| {
+                window::seeds(&stored, &documents, &Default::default(), &dir, cx)
+                    .pop()
+                    .unwrap()
+                    .tab
+            })
+        });
+        let (zeta, cx) =
+            cx.add_window_view(|window, cx| test_tab("zeta", shared.clone(), &grant, window, cx));
+        // Tab "zeta" takes ownership of the annotation and types newer text.
+        cx.update(|window, cx| {
+            zeta.update(cx, |view, cx| {
+                view.focus_note(&note_id, window, cx);
+                assert!(view.edit_selected(window, cx));
+                assert_eq!(
+                    view.note_draft(cx).as_ref().map(|d| d.text.as_str()),
+                    Some("recovered in alpha")
+                );
+            });
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.simulate_input(" -> edited in zeta");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                zeta.read(cx)
+                    .note_draft(cx)
+                    .as_ref()
+                    .map(|d| d.text.as_str()),
+                Some("recovered in alpha -> edited in zeta")
+            );
+        });
+        let open_late = |mut seed: TabSeed, window: &mut Window, cx: &mut gpui::App| {
+            let opened = cx
+                .global::<session::Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![PAGE; 4]);
+            seed.initial = Some(Ok(opened));
+            cx.new(|cx| Viewer::tab(test_options(), seed, window, cx))
+        };
+        let alpha = cx.update(|window, cx| open_late(early, window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                zeta.read(cx)
+                    .note_draft(cx)
+                    .as_ref()
+                    .map(|d| d.text.as_str()),
+                Some("recovered in alpha -> edited in zeta"),
+                "waking tab must not wipe the live editor in zeta"
+            );
+            assert!(
+                alpha.read(cx).note_draft(cx).is_none(),
+                "waking tab must drop its stale recovered draft"
+            );
+            assert!(shared.read(cx).note("alpha").is_none());
+            assert_eq!(
+                shared.read(cx).note("zeta").map(|d| d.text.as_str()),
+                Some("recovered in alpha -> edited in zeta")
+            );
+        });
+        // Even when the other pane deletes the annotation, recovery keeps zeta's text.
+        cx.update(|_, cx| {
+            alpha.update(cx, |view, cx| {
+                let (_, mut edits) = view.edit_snapshot().unwrap();
+                edits.remove(&note_id).unwrap();
+                view.commit_edits(edits, cx);
+            });
+        });
+        cx.run_until_parked();
+        let check_recovery = || {
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            let (_, recovered_notes) =
+                PilotEdit::recover(path.clone(), &store, directory, "zeta", |_| Some(PAGE))
+                    .unwrap();
+            assert_eq!(recovered_notes.len(), 1);
+            assert_eq!(
+                recovered_notes["zeta"].text,
+                "recovered in alpha -> edited in zeta"
+            );
+        };
+        check_recovery();
+        // Undo the deletion and commit the newer text. A late opener must not revive
+        // the earlier draft even when there is no longer a live editor.
+        cx.update(|_, cx| alpha.update(cx, |view, cx| view.history(false, cx)));
+        cx.run_until_parked();
+        check_recovery();
+        cx.update(|window, cx| zeta.update(cx, |view, cx| view.commit_note(window, cx)));
+        cx.run_until_parked();
+        drop(alpha);
+        let late = cx.update(|window, cx| open_late(late, window, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(
+                late.read(cx).note_draft(cx).is_none(),
+                "stale recovered draft must not resurrect after another tab committed it"
+            );
+            assert!(shared.read(cx).note("alpha").is_none());
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn quit_cannot_acknowledge_a_changed_recovered_note_when_import_is_cancelled(
         cx: &mut TestAppContext,
     ) {
@@ -3583,6 +4291,7 @@ pub(super) mod tests {
                 viewer.rested = false;
                 viewer.document = Some(Document {
                     grant: grant.clone(),
+                    lease: None,
                     id: 1,
                     name: "sample.pdf".into(),
                     path: path.clone(),
@@ -3610,6 +4319,7 @@ pub(super) mod tests {
                     preview_cached_jpegs: std::collections::HashMap::new(),
                     preview_cached_jpeg_bytes: 0,
                     preview_loading_pages: std::collections::HashSet::new(),
+                    preview_refused_bytes: std::collections::HashMap::new(),
                     preview_writing_pages: std::collections::HashSet::new(),
                     preview_warm_failed_pages: std::collections::HashSet::new(),
                     idle_preview_in_flight: None,
@@ -4369,6 +5079,7 @@ pub(super) mod tests {
                         "export-images",
                         "rotate-pages-cw",
                         "rotate-pages-ccw",
+                        "crop",
                         "insert-pages-before",
                         "insert-pages-after"
                     ],
@@ -4381,7 +5092,7 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn global_pages_commands_require_selection_while_page_menu_acts_on_clicked_page(
+    fn global_rotate_acts_on_the_current_page_and_delete_needs_a_selection(
         cx: &mut TestAppContext,
     ) {
         let (linked, cx) = linked(cx, "global-pages-selection");
@@ -4393,7 +5104,7 @@ pub(super) mod tests {
             a.update(cx, |viewer, cx| {
                 viewer.page = 2;
                 let target = viewer.document.as_ref().map(|doc| doc.id);
-                // Global app menu disables Rotate/Extract/Delete when nothing is selected.
+                // Nothing is ticked: Rotate and Extract are for the current page, Delete waits.
                 viewer.dispatch(
                     Action::Menu,
                     crate::shell::commands::Origin::Keyboard,
@@ -4403,41 +5114,45 @@ pub(super) mod tests {
                 );
                 let choices = viewer.controls.choices(cx);
                 assert!(choices.contains(&"insert-pages-after"));
-                for id in [
-                    "delete-pages",
-                    "extract-pages",
-                    "rotate-pages-cw",
-                    "rotate-pages-ccw",
-                ] {
-                    assert!(
-                        !choices.contains(&id),
-                        "{id} must be disabled in global Pages menu with no selection"
-                    );
+                for id in ["extract-pages", "rotate-pages-cw", "rotate-pages-ccw"] {
+                    assert!(choices.contains(&id), "{id} acts on the current page");
                 }
+                assert!(!choices.contains(&"delete-pages"));
                 viewer.close_menu(window, cx);
-                // Direct global dispatch with no selection must not fall back to the current page.
-                for action in [
-                    Action::DeletePages,
-                    Action::RotatePagesClockwise,
-                    Action::RotatePagesCounterclockwise,
-                    Action::ExtractPages,
+                use crate::shell::commands::Origin;
+                // Delete never falls back to the current page, and the assistant's commands are for
+                // selected pages only.
+                for (action, origin) in [
+                    (Action::DeletePages, Origin::Menu),
+                    (Action::RotatePagesClockwise, Origin::Agent),
+                    (Action::ExtractPages, Origin::Agent),
                 ] {
-                    viewer.dispatch(
-                        action,
-                        crate::shell::commands::Origin::Menu,
-                        target,
-                        window,
-                        cx,
-                    );
+                    viewer.dispatch(action, origin, target, window, cx);
                 }
                 assert!(!viewer.controls.picking());
             })
         });
-        assert!(
-            operated(&log, "tab-a").is_empty(),
-            "zero-selection global page commands must not mutate the current page"
-        );
+        assert!(operated(&log, "tab-a").is_empty());
         assert!(!cx.update(|_, cx| shared.read(cx).paging));
+
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(
+                    Action::RotatePagesClockwise,
+                    crate::shell::commands::Origin::Menu,
+                    target,
+                    window,
+                    cx,
+                );
+            })
+        });
+        assert_eq!(
+            operated(&log, "tab-a"),
+            [json!([2])],
+            "Rotate turns the current page"
+        );
+        cx.run_until_parked();
 
         // Page context menu on clicked page 2 still acts on page 2 even with nothing selected.
         cx.update(|window, cx| {
@@ -4450,7 +5165,7 @@ pub(super) mod tests {
                 viewer.chosen(choice, window, cx);
             })
         });
-        assert_eq!(operated(&log, "tab-a"), [json!([2])]);
+        assert_eq!(operated(&log, "tab-a"), [json!([2]), json!([2])]);
         cx.run_until_parked();
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
         let _ = fs::remove_dir_all(dir);
@@ -4710,7 +5425,7 @@ pub(super) mod tests {
                 found.searching = running;
                 found.cancelled = cancelled;
                 found.error = error.clone();
-                viewer.reopen(dir.join("pages.pdf"), 0, Ok(None), cx);
+                viewer.reopen(dir.join("pages.pdf"), None, 0, Ok(None), cx);
             });
             cx.run_until_parked();
             cx.read(|cx| {
@@ -5180,24 +5895,18 @@ pub(super) mod tests {
             cx.run_until_parked();
         };
         remember(ViewMode::FacingFirstSingle, cx);
-        assert!(
-            cx.update(|_, cx| session::reading_view(&path, cx))
-                .is_some()
-        );
+        assert!(cx.update(|_, cx| kept_view(&path, cx)).is_some());
         let shown = fs::read(&path).unwrap();
         let time = fs::metadata(&path).unwrap().modified().unwrap();
         fs::write(&path, b"%PDF-1.4\n% another document\n%%EOF\n").unwrap();
         remember(ViewMode::Single, cx);
-        assert!(
-            cx.update(|_, cx| session::reading_view(&path, cx))
-                .is_none()
-        );
+        assert!(cx.update(|_, cx| kept_view(&path, cx)).is_none());
         // Nor did it displace the position in the file the reader did read.
         fs::write(&path, shown).unwrap();
         let file = fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(time).unwrap();
         drop(file);
-        let kept = cx.update(|_, cx| session::reading_view(&path, cx)).unwrap();
+        let kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
         assert_eq!(kept.view_mode, "facing-first-single");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -5216,9 +5925,7 @@ pub(super) mod tests {
                 })
             });
             cx.run_until_parked();
-            cx.update(|_, cx| session::reading_view(&path, cx))
-                .unwrap()
-                .view_mode
+            cx.update(|_, cx| kept_view(&path, cx)).unwrap().view_mode
         };
         assert_eq!(
             remember(ViewMode::FacingFirstSingle, cx),
@@ -5269,7 +5976,7 @@ pub(super) mod tests {
             ViewMode::FacingFirstSingle
         );
 
-        let remembered = cx.update(|_, cx| session::reading_view(&path, cx));
+        let remembered = cx.update(|_, cx| kept_view(&path, cx));
         let remembered = remembered.expect("recent reading view persisted");
         assert_eq!(remembered.view_mode, "facing-first-single");
         assert_eq!(
@@ -5830,6 +6537,165 @@ pub(super) mod tests {
         let new_revision = engine::file_revision(&path).unwrap();
         final_edits.save(None, &new_revision, &[PAGE]).unwrap();
         assert_eq!(render(&path), expected);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn seal_during_handover_ends_drag_refuses_stroke_and_typing_with_notice_and_reopens(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::editor::Tool;
+        use crate::application::update::{StateSummary, test_support};
+
+        let (dir, view, cx) = editable_tab("seal-handover-ui", cx);
+        cx.update(|_, cx| {
+            test_support::install_mock(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+        });
+        let bounds = page_bounds(&view, cx).unwrap();
+        let at = bounds.origin + gpui::point(px(40.), px(50.));
+
+        // 1. An ink drag in progress holds restart admission (`is_changing` -> `Busy`).
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.arm(Tool::Draw, cx);
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(25.), px(30.)));
+                assert!(viewer.editor.stroke.is_some());
+                assert!(viewer.is_changing());
+                assert_eq!(
+                    viewer.restart_state(cx),
+                    crate::viewport::RestartState::Busy
+                );
+                viewer.cancel_annotation();
+            });
+            test_support::set_state(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+        });
+
+        // 2. A refused stroke during Rechecking does NOT stay visible and shows the restarting notice.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(30.), px(45.)));
+                viewer.stroke_end(cx);
+            });
+        });
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.editor.stroke.is_none());
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .live()
+                    .count(),
+                0,
+                "refused stroke must not stay visible in the view"
+            );
+            assert_eq!(
+                viewer
+                    .shared()
+                    .unwrap()
+                    .read(cx)
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .live()
+                    .count(),
+                0,
+                "refused stroke must not be admitted to SharedDocument"
+            );
+        });
+
+        // 3. Reopening on cancel/failure allows opening a note;
+        // sealing again locks typing so refused letters do not appear; reopening unlocks typing & ink.
+        cx.update(|window, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            view.update(cx, |viewer, cx| {
+                viewer.dismiss_update_restart_prompt(window, cx);
+                assert!(viewer.editor.feedback_state().is_none());
+                viewer.arm(Tool::Note, cx);
+                assert!(viewer.note_pointer(at, false, window, cx));
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("before");
+        cx.update(|_, cx| {
+            test_support::set_state(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" blocked");
+        cx.read(|cx| {
+            let text = view.read(cx).editor.note_draft(cx).unwrap().text;
+            assert_eq!(text, "before", "typed text while sealed must not appear");
+        });
+
+        // Reopen again: typing and drawing work normally.
+        cx.update(|window, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            view.update(cx, |viewer, cx| {
+                viewer.dismiss_update_restart_prompt(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" after");
+        cx.read(|cx| {
+            let text = view.read(cx).editor.note_draft(cx).unwrap().text;
+            assert_eq!(text, "before after", "typing must work again after reopen");
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.cancel_note(window, cx);
+                viewer.arm(Tool::Draw, cx);
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(30.), px(45.)));
+                viewer.stroke_end(cx);
+            });
+        });
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .live()
+                    .count(),
+                1,
+                "drawing must succeed and stay visible after reopen"
+            );
+        });
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -63,6 +63,29 @@ describe('desktop persistent engine checkpoints (D1 / R02-4 / R05-2)', () => {
         expect(existsSync(firstScratch)).toBe(false);
     });
 
+    it('does not continue from page results of another engine build', async () => {
+        const engine = join(root, 'evb-engine');
+        const slots: string[] = [];
+        for (const build of ['build one', 'build one', 'build number two']) {
+            if (!slots.length || build !== 'build one') {
+                await writeFile(engine, build);
+            }
+            await expect(
+                withResumableEngineScratch(
+                    djvuJob,
+                    [inputA],
+                    async (scratch) => {
+                        slots.push(scratch);
+                        throw new Error('stop');
+                    },
+                    { baseDir: root, engine },
+                ),
+            ).rejects.toThrow('stop');
+        }
+        expect(slots[1]).toBe(slots[0]);
+        expect(slots[2]).not.toBe(slots[0]);
+    });
+
     it('isolates changed inputs and changed options into distinct checkpoint slots', async () => {
         let slotA = '';
         let slotB = '';

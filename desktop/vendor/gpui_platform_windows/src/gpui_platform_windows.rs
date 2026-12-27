@@ -16,6 +16,7 @@ mod system_notifications;
 mod system_settings;
 mod util;
 mod vsync;
+mod vsync_wake;
 mod window;
 #[cfg(test)]
 mod window_tests;
@@ -33,10 +34,14 @@ pub(crate) use system_notifications::*;
 pub(crate) use system_settings::*;
 pub(crate) use util::*;
 pub(crate) use vsync::*;
+pub(crate) use vsync_wake::*;
 pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
 pub use platform::{WindowsPlatform, defer_end_session};
+pub use window::{
+    AttentionTarget, attention_target, cancel_attention, cancel_attention_for, is_window_in_front,
+};
 
 /// Drawing without the graphics driver, after it failed.
 #[cfg(feature = "d3d11")]

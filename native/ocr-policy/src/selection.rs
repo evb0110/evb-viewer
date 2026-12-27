@@ -96,7 +96,13 @@ fn usable(text: &str, languages: &[String]) -> bool {
         long += usize::from(len >= 3);
     }
     if !letters {
-        return text.chars().any(number);
+        // Numbers alone are a readable page only when they are most of it.
+        let numbers = text.chars().filter(|&c| number(c)).count();
+        let visible = text
+            .chars()
+            .filter(|&c| !c.is_whitespace() && !mark(c))
+            .count();
+        return numbers > 0 && numbers * 2 >= visible;
     }
     short * 5 < count * 3 && (long >= 2 || count == 1 || count == 2 && long > 0)
 }
@@ -173,6 +179,9 @@ pub struct Request {
     pub languages: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub painted_text_boxes: Vec<Rect>,
+    /// The boxes can cover single letters of words nobody can read whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partly_readable: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -239,7 +248,8 @@ pub fn select(mut input: SelectionInput) -> Selection {
                     }
                     Some(b) => {
                         if !b.is_empty() {
-                            page.painted_text_boxes = b
+                            page.painted_text_boxes = b;
+                            page.partly_readable = unreadable.is_some();
                         }
                         out.pages.push(page);
                         continue;

@@ -16,6 +16,8 @@ pub struct Sheet {
     /// hold their defaults until it is.
     pub inspected: bool,
     pub annotated: bool,
+    /// The page's marks as `[x1, y1, x2, y2]` in its own coordinates.
+    pub annotations: Vec<[f64; 4]>,
     pub complete: bool,
     pub binary: bool,
     pub facing: bool,
@@ -281,6 +283,7 @@ impl Sheet {
         for k in [
             "rasterUses",
             "hasAnnotations",
+            "annotationRects",
             "hasVisibleTextOutsideImages",
             "rasterInventoryComplete",
             "rasterInventoryIncompleteReason",
@@ -317,6 +320,10 @@ impl Sheet {
             media,
             inspected,
             annotated: p["hasAnnotations"] == true,
+            annotations: match &p["annotationRects"] {
+                V::Null => Vec::new(),
+                rects => serde_json::from_value(rects.clone())?,
+            },
             complete: p["rasterInventoryComplete"] == true,
             binary,
             facing: false,
@@ -360,6 +367,28 @@ impl Sheet {
             &self.view
         }
     }
+    /// The annotations inside `view`, as `[left, top, right, bottom]` fractions
+    /// of the page shown under `rotation`.
+    pub fn normalized_annotations(&self, view: &V, rotation: &V) -> Vec<[f64; 4]> {
+        self.annotations
+            .iter()
+            .map(|&[x1, y1, x2, y2]| {
+                let corner = |x, y| {
+                    let (x, y) = point(view, 1., 1., x, y);
+                    let (x, y) = match rotation.as_i64() {
+                        Some(90) => (1. - y, x),
+                        Some(180) => (1. - x, 1. - y),
+                        Some(270) => (y, 1. - x),
+                        _ => (x, y),
+                    };
+                    (x.clamp(0., 1.), y.clamp(0., 1.))
+                };
+                let (a, b) = (corner(x1, y1), corner(x2, y2));
+                [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]
+            })
+            .filter(|[left, top, right, bottom]| right > left && bottom > top)
+            .collect()
+    }
     pub fn page(&self, index: usize, settings: &V, record: &V, detect: bool) -> Result<Page> {
         let mut p = override_for(settings, index + 1);
         if detect {
@@ -402,6 +431,11 @@ impl Sheet {
             input["experimental"]["autoDewarpDepth"] = depth.clone();
         }
         if !detect {
+            input["annotationRects"] = self
+                .normalized_annotations(view, &p["rotationDegrees"])
+                .into_iter()
+                .map(|[l, t, r, b]| json!({"rotationDegrees":p["rotationDegrees"],"xNormalized":l,"yNormalized":t,"widthNormalized":r-l,"heightNormalized":b-t}))
+                .collect();
             input["resolvedOutputMode"] = json!(resolved);
             input["preferSoftAlphaForeground"] =
                 record["softAlphaForegroundRecommendation"].clone();
@@ -414,6 +448,7 @@ impl Sheet {
                     for (half, out) in outputs {
                         for (src, dst) in [
                             ("contentBox", "automaticContentBoxes"),
+                            ("sizeVotingContentBox", "sizeVotingContentBoxes"),
                             ("detectedSkewDegrees", "automaticSkewDegrees"),
                             ("textToneDiagnostics", "resolvedTextToneDiagnostics"),
                         ] {
@@ -614,6 +649,8 @@ struct CroppedOutput {
     half: CanvasHalf,
     width_points: f64,
     height_points: f64,
+    /// The output's size over its annotations, at least the size above.
+    annotated: Size,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -629,6 +666,8 @@ struct CroppedCohort {
     height_points: f64,
     widths: std::collections::BTreeMap<i32, (usize, f64)>,
     heights: std::collections::BTreeMap<i32, (usize, f64)>,
+    annotated_widths: std::collections::BTreeMap<i32, (usize, f64)>,
+    annotated_heights: std::collections::BTreeMap<i32, (usize, f64)>,
 }
 
 impl CroppedCohort {
@@ -641,11 +680,13 @@ impl CroppedCohort {
             })
             .or_insert((1, value));
     }
-    fn push(&mut self, width_points: f64, height_points: f64) {
-        self.width_points = self.width_points.max(width_points);
-        self.height_points = self.height_points.max(height_points);
-        Self::add_hist(&mut self.widths, width_points);
-        Self::add_hist(&mut self.heights, height_points);
+    fn push(&mut self, output: CroppedOutput) {
+        self.width_points = self.width_points.max(output.width_points);
+        self.height_points = self.height_points.max(output.height_points);
+        Self::add_hist(&mut self.widths, output.width_points);
+        Self::add_hist(&mut self.heights, output.height_points);
+        Self::add_hist(&mut self.annotated_widths, output.annotated.0);
+        Self::add_hist(&mut self.annotated_heights, output.annotated.1);
     }
 }
 
@@ -657,13 +698,15 @@ struct ClassifiedPage {
     outputs: Vec<CroppedOutput>,
 }
 
-// Pass two visits every output in page order. Only names can be truncated.
+// Visits every output in page order. Only names can be truncated.
 // Keep early review entries and the first ties at each growing canvas edge.
 #[derive(Default)]
 struct ReviewTracker {
     dominant: Option<Cell>,
     dominant_target: Size,
     ref_size: Size,
+    /// How far annotations may take an output past its own print.
+    annotated_limit: Size,
     canvas: Size,
     width_driver: Option<CroppedOutput>,
     height_driver: Option<CroppedOutput>,
@@ -675,8 +718,16 @@ struct ReviewTracker {
 }
 
 impl ReviewTracker {
-    fn push(&mut self, cohort: Option<Cell>, output: CroppedOutput) {
-        let size = (output.width_points, output.height_points);
+    fn push(&mut self, cohort: Option<Cell>, mut output: CroppedOutput) {
+        let size = (
+            output
+                .width_points
+                .max(output.annotated.0.min(self.annotated_limit.0)),
+            output
+                .height_points
+                .max(output.annotated.1.min(self.annotated_limit.1)),
+        );
+        (output.width_points, output.height_points) = size;
         let outside = self
             .dominant
             .is_some_and(|key| !cohort.is_some_and(|k| near(k, key)));
@@ -828,6 +879,18 @@ fn extent_quantile<'a>(
     0.
 }
 
+/// Annotations size the matched page as far as most outputs need. The output
+/// that reaches furthest never decides alone, unless it is the only one.
+fn annotated_limit<'a>(
+    histograms: impl Iterator<Item = &'a std::collections::BTreeMap<i32, (usize, f64)>> + Clone,
+) -> f64 {
+    let total: usize = (histograms.clone().flat_map(|hist| hist.values()))
+        .map(|(count, _)| count)
+        .sum();
+    let most = total.saturating_sub(1).max(1) as f64 / total.max(1) as f64;
+    extent_quantile(histograms, MATCHED_SIZE_REFERENCE_QUANTILE.min(most))
+}
+
 fn material_axes((w, h): Size, (ref_w, ref_h): Size) -> Option<ReviewAxes> {
     let width = ref_w > 0. && w >= ref_w * MATCHED_SIZE_MATERIAL_RATIO;
     let height = ref_h > 0. && h >= ref_h * MATCHED_SIZE_MATERIAL_RATIO;
@@ -888,7 +951,8 @@ fn produced_shares_and_halves(
     }
 }
 
-fn content_box_for_half(p: &Page, half: CanvasHalf, evidence: Option<&V>) -> Option<(f64, f64)> {
+/// The output's content size over its annotations and its size-voting printed extent.
+fn content_box_for_half(p: &Page, half: CanvasHalf, evidence: Option<&V>) -> Option<(Size, Size)> {
     let rotation = p.options.rotation;
     let rotation_deg = i64::from(rotation.degrees());
     let manual = match half {
@@ -899,16 +963,37 @@ fn content_box_for_half(p: &Page, half: CanvasHalf, evidence: Option<&V>) -> Opt
     .filter(|b| b.rotation == rotation);
     if let Some(b) = manual {
         return (b.width.is_finite() && b.height.is_finite() && b.width > 0. && b.height > 0.)
-            .then_some((b.width, b.height));
+            .then_some(((b.width, b.height), (b.width, b.height)));
     }
     if let Some(ev) = evidence {
-        let box_val = &ev["outputs"][half.key()]["contentBox"];
-        if box_val.is_object() && box_val["rotationDegrees"].as_i64() == Some(rotation_deg) {
+        let size = |key: &str| {
+            let box_val = &ev["outputs"][half.key()][key];
             let bw = box_val["widthNormalized"].as_f64().unwrap_or(0.);
             let bh = box_val["heightNormalized"].as_f64().unwrap_or(0.);
-            if bw.is_finite() && bh.is_finite() && bw > 0. && bh > 0. {
-                return Some((bw, bh));
-            }
+            (box_val["rotationDegrees"].as_i64() == Some(rotation_deg)
+                && bw.is_finite()
+                && bh.is_finite()
+                && bw > 0.
+                && bh > 0.)
+                .then_some((bw, bh))
+        };
+        if let Some(whole) = size("contentBox") {
+            let has_annotations = size("printedContentBox");
+            let printed = has_annotations.unwrap_or(whole);
+            // Older or missing records omit `sizeVotingContentBox` (= unknown -> keep `printed`, never zero).
+            let voting = size("sizeVotingContentBox")
+                .map(|(vw, vh)| (vw.min(printed.0), vh.min(printed.1)))
+                .filter(|&(vw, vh)| vw > 0. && vh > 0.)
+                .unwrap_or(printed);
+            let annotated = if has_annotations.is_some() {
+                (
+                    voting.0 + (whole.0 - printed.0).max(0.),
+                    voting.1 + (whole.1 - printed.1).max(0.),
+                )
+            } else {
+                voting
+            };
+            return Some((annotated, voting));
         }
     }
     let automatic = match half {
@@ -919,7 +1004,7 @@ fn content_box_for_half(p: &Page, half: CanvasHalf, evidence: Option<&V>) -> Opt
     .filter(|b| b.rotation == rotation);
     automatic.and_then(|b| {
         (b.width.is_finite() && b.height.is_finite() && b.width > 0. && b.height > 0.)
-            .then_some((b.width, b.height))
+            .then_some(((b.width, b.height), (b.width, b.height)))
     })
 }
 
@@ -972,9 +1057,9 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         let mut skipped_blank = 0usize;
         outputs.reserve(halves.len());
         for half in halves {
-            if let Some((bw, bh)) = content_box_for_half(p, half, compatible_evidence) {
-                let cw = sheet_width * bw + dx * scale;
-                let ch = y * bh + dy * scale;
+            if let Some((whole, printed)) = content_box_for_half(p, half, compatible_evidence) {
+                let size = |(w, h): Size| (sheet_width * w + dx * scale, y * h + dy * scale);
+                let (cw, ch) = size(printed);
                 if cw.is_finite() && ch.is_finite() && cw > 0. && ch > 0. {
                     outputs.push(CroppedOutput {
                         margin_scale: Some(scale),
@@ -982,6 +1067,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
                         half,
                         width_points: cw,
                         height_points: ch,
+                        annotated: size(whole),
                     });
                 }
             } else if measured {
@@ -999,13 +1085,21 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
     })
 }
 
+/// The matched document canvas and any shared cropped-paper margin scale.
+#[derive(Clone, Copy, Debug)]
+pub struct MatchedCanvas {
+    pub canvas: DocumentCanvas,
+    pub cropped_margin_scale: Option<f64>,
+}
+
 pub struct CanvasAccumulator {
     w: f64,
     h: f64,
     votes: PaperTally,
     cropped_votes: PaperTally,
     cropped_cohorts: std::collections::BTreeMap<Option<Cell>, CroppedCohort>,
-    review: Option<ReviewTracker>,
+    /// Every cropped output in page order. Naming them needs the totals first.
+    outputs: Vec<(Cell, CroppedOutput)>,
     dpi: f64,
     detection_open: bool,
 }
@@ -1019,7 +1113,7 @@ impl CanvasAccumulator {
             votes: PaperTally::default(),
             cropped_votes: PaperTally::default(),
             cropped_cohorts: std::collections::BTreeMap::new(),
-            review: None,
+            outputs: Vec::new(),
             dpi: 1.,
             detection_open,
         }
@@ -1050,19 +1144,18 @@ impl CanvasAccumulator {
             self.cropped_cohorts
                 .entry(cohort_key)
                 .or_default()
-                .push(output.width_points, output.height_points);
+                .push(output);
+            self.outputs.push((page.key, output));
         }
         if is_larger_rect(page.size, (self.w, self.h)) {
             (self.w, self.h) = page.size;
         }
         self.dpi = self.dpi.max(p.options.dpi);
     }
-    /// Prepares pass-2 streaming review state when cropped cohorts exist.
-    /// Returns `true` only when the caller must replay pages in ascending
-    /// order through `add_review`.
-    pub fn begin_review(&mut self) -> bool {
+    /// Sizes and names the cropped outputs against the totals of the whole document.
+    fn review(&mut self) -> Option<ReviewTracker> {
         if self.cropped_cohorts.is_empty() {
-            return false;
+            return None;
         }
         let dom_key = self.cropped_votes.dominant().map(|(k, _)| k);
         let is_dominant =
@@ -1084,51 +1177,38 @@ impl CanvasAccumulator {
                 MATCHED_SIZE_REFERENCE_QUANTILE,
             ),
         );
-        let dominant_target = (
-            sizing.iter().map(|c| c.width_points).fold(0_f64, f64::max),
-            sizing.iter().map(|c| c.height_points).fold(0_f64, f64::max),
+        let annotated_limit = (
+            annotated_limit(sizing.iter().map(|c| &c.annotated_widths)),
+            annotated_limit(sizing.iter().map(|c| &c.annotated_heights)),
         );
-        self.review = Some(ReviewTracker {
+        let largest = |extent: fn(&CroppedCohort) -> f64, limit: f64| {
+            sizing.iter().map(|c| extent(c)).fold(limit, f64::max)
+        };
+        let dominant_target = (
+            largest(|c| c.width_points, annotated_limit.0),
+            largest(|c| c.height_points, annotated_limit.1),
+        );
+        let mut tracker = ReviewTracker {
             dominant: dom_key.filter(|_| has_dominant),
             dominant_target,
             canvas: dominant_target,
             ref_size,
+            annotated_limit,
             ..Default::default()
-        });
-        true
-    }
-    pub fn add_review(&mut self, p: &Page, record: &V) {
-        let Some(tracker) = self.review.as_mut() else {
-            return;
         };
-        let Some(page) = classify_page(p, record, self.detection_open) else {
-            return;
-        };
-        let cohort_key = self
-            .cropped_cohorts
-            .contains_key(&Some(page.key))
-            .then_some(page.key);
-        for output in page.outputs {
-            tracker.push(cohort_key, output);
+        for (key, output) in std::mem::take(&mut self.outputs) {
+            let cohort = self.cropped_cohorts.contains_key(&Some(key)).then_some(key);
+            tracker.push(cohort, output);
         }
+        Some(tracker)
     }
-    /// A cropped canvas can be much smaller than the source paper. Preserve
-    /// the margin units used to size it only if both maxima and all ties agree.
-    pub fn cropped_margin_scale(&self) -> Option<f64> {
-        let review = self.review.as_ref()?;
-        let width = review.width_driver?.margin_scale?;
-        (review.height_driver?.margin_scale == Some(width)).then_some(width)
-    }
-
-    /// Finalizes the matched canvas using exact pass-1 cohort aggregates and
-    /// pass-2 streaming review state prepared by `begin_review` / `add_review`.
-    pub fn finish_with_review(mut self, settled: bool) -> (Option<DocumentCanvas>, Option<V>) {
+    /// Finalizes the matched canvas and its review.
+    pub fn finish_with_review(mut self, settled: bool) -> (Option<MatchedCanvas>, Option<V>) {
         if self.votes.total == 0 {
             return (None, None);
         }
-        debug_assert!(self.cropped_cohorts.is_empty() || self.review.is_some());
         let (applied_policy, reference, named, total_count, width_driver, height_driver) =
-            if let Some(tracker) = self.review {
+            if let Some(tracker) = self.review() {
                 let ref_size = tracker.ref_size;
                 let (canvas_size, entries, count, width_driver, height_driver) = tracker.finish();
                 (self.w, self.h) = canvas_size;
@@ -1149,6 +1229,11 @@ impl CanvasAccumulator {
         if self.w <= 0. || self.h <= 0. {
             return (None, None);
         }
+        // A cropped canvas can be much smaller than the source paper. Preserve
+        // the margin units used to size it only if both maxima and all ties agree.
+        let cropped_margin_scale = width_driver
+            .and_then(|d| d.margin_scale)
+            .filter(|&scale| height_driver.and_then(|d| d.margin_scale) == Some(scale));
         let dpi = bounded((self.w, self.h), self.dpi, 80_000_000);
         let (width, height) = dimensions((self.w, self.h), dpi);
         let canvas = DocumentCanvas {
@@ -1186,13 +1271,22 @@ impl CanvasAccumulator {
         if let Some(driver) = height_driver {
             review["heightDriver"] = driver_json(driver);
         }
+        if let Some(scale) = cropped_margin_scale {
+            review["croppedMarginScale"] = json!(scale);
+        }
         if let Some((rw, rh)) = reference {
             if rw > 0. && rh > 0. {
                 review["referenceWidthPoints"] = json!(rw);
                 review["referenceHeightPoints"] = json!(rh);
             }
         }
-        (Some(canvas), Some(review))
+        (
+            Some(MatchedCanvas {
+                canvas,
+                cropped_margin_scale,
+            }),
+            Some(review),
+        )
     }
 }
 
@@ -1212,6 +1306,95 @@ pub fn point(v: &V, w: f64, h: f64, x: f64, y: f64) -> (f64, f64) {
         _ => (x * w, (1. - y) * h),
     }
 }
+/// A page's pixels, or all that a worker needs to draw them without the source.
+pub enum PageRaster {
+    Pixels(Vec<u8>),
+    Slice {
+        page_number: u32,
+        region: SliceRegion,
+        native: Option<NativeSamples>,
+    },
+}
+/// The page's own image samples, to be used before drawing when the page allows it.
+pub struct NativeSamples {
+    dpi: f64,
+    media: bool,
+    max_pixels: u64,
+}
+fn named_page_error(number: u32, error: Box<dyn std::error::Error>) -> NativeError {
+    let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
+    let prefix = format!("Page {number}: ");
+    if message.starts_with(&prefix) {
+        NativeError::new(code, message)
+    } else {
+        NativeError::new(code, format!("{prefix}{message}"))
+    }
+}
+impl PageRaster {
+    pub fn pixels(self) -> Result<Vec<u8>> {
+        self.pixels_cancellable(None)
+    }
+    pub fn pixels_cancellable(
+        self,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Vec<u8>> {
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+        }
+        match self {
+            Self::Pixels(bytes) => Ok(bytes),
+            Self::Slice {
+                page_number,
+                region,
+                native,
+            } => {
+                if let Some(native) = native {
+                    if let Some(bytes) = ScanSource::open(&region.slice)
+                        .and_then(|mut src| {
+                            src.raster(1, native.dpi, native.media, native.max_pixels)
+                        })
+                        .map_err(|error| named_page_error(page_number, error))?
+                    {
+                        return Ok(bytes);
+                    }
+                }
+                if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                }
+                region
+                    .draw()
+                    .map_err(|error| Box::new(named_page_error(page_number, error)) as _)
+            }
+        }
+    }
+}
+
+fn slice_region_for_full_page(
+    slice: std::sync::Arc<Vec<u8>>,
+    v: &V,
+    size: (f64, f64),
+    dpi: u32,
+    max_pixels: u64,
+) -> Result<SliceRegion> {
+    let (w, h) = dimensions(size, dpi);
+    if w == 0 || h == 0 || w > EDGE || h > EDGE || w * h > max_pixels {
+        return Err("Scan raster exceeds admission limits".into());
+    }
+    let scale = dpi as f64 / 72.;
+    let width = (size.0 * scale).round().max(1.) as u64;
+    let height = (size.1 * scale).round().max(1.) as u64;
+    if width == 0 || height == 0 || width > EDGE || height > EDGE || width * height > limit("bw") {
+        return Err("Invalid scan tile size".into());
+    }
+    let matrix = affine(|x, y| point(v, width as f64, height as f64, x, y));
+    Ok(SliceRegion {
+        slice,
+        width: width as u32,
+        height: height as u32,
+        matrix,
+    })
+}
+
 pub fn raster(
     source: &mut ScanSource<'_>,
     s: &Sheet,
@@ -1219,78 +1402,158 @@ pub fn raster(
     dpi: u32,
     media: bool,
     max_pixels: u64,
-) -> Result<Vec<u8>> {
+) -> Result<PageRaster> {
+    let (primary, _) = raster_pair(source, s, number, dpi, media, max_pixels, None)?;
+    Ok(primary)
+}
+
+/// Cut one single-page slice and reuse it for both the primary render and an
+/// optional secondary canonical analysis raster at `secondary_dpi`.
+pub fn raster_pair(
+    source: &mut ScanSource<'_>,
+    s: &Sheet,
+    number: u32,
+    dpi: u32,
+    media: bool,
+    max_pixels: u64,
+    secondary: Option<(u32, u64)>,
+) -> Result<(PageRaster, Option<PageRaster>)> {
     let uncrop = media && s.media.is_some();
     let v = s.view(media);
     let size = physical(v);
     let (w, h) = dimensions(size, dpi);
     if w == 0 || h == 0 || w > EDGE || h > EDGE || w * h > max_pixels {
-        return Err("Scan raster exceeds admission limits".into());
+        return Err("the scanned picture is too large to process".into());
     }
-    // Name the page, so that a book with one unusable page tells which one it is.
-    let named = |error: Box<dyn std::error::Error>| {
-        let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
-        NativeError::new(code, format!("Page {number}: {message}"))
-    };
+    if let Some((sec_dpi, sec_max)) = secondary {
+        let (sw, sh) = dimensions(size, sec_dpi);
+        if sw == 0 || sh == 0 || sw > EDGE || sh > EDGE || sw * sh > sec_max {
+            return Err("Scan raster exceeds admission limits".into());
+        }
+    }
+    let named = |error: Box<dyn std::error::Error>| named_page_error(number, error);
     // Analysis of a reduced tonal page uses the desktop renderer's sampling
     // kernel. Native sample extraction remains valuable on the source grid
     // and for aligned bilevel layers.
-    if s.binary || dpi as f64 >= s.dpi {
-        if let Some(bytes) = source
-            .raster(number, dpi as f64, media, max_pixels)
-            .map_err(named)?
-        {
-            return Ok(bytes);
+    let allows_native = source.allows_native_samples();
+    let primary_native = (s.binary || dpi as f64 >= s.dpi) && allows_native;
+    match source.slice_view(number, uncrop, MAX_PDF_BYTES) {
+        Ok(bytes) => {
+            let shared = std::sync::Arc::new(bytes);
+            let primary_region =
+                slice_region_for_full_page(shared.clone(), v, size, dpi, max_pixels)
+                    .map_err(named)?;
+            let primary = PageRaster::Slice {
+                page_number: number,
+                region: primary_region,
+                native: primary_native.then_some(NativeSamples {
+                    dpi: dpi as f64,
+                    media,
+                    max_pixels,
+                }),
+            };
+            let secondary_raster = match secondary {
+                Some((sec_dpi, sec_max)) => {
+                    let sec_native = (s.binary || sec_dpi as f64 >= s.dpi) && allows_native;
+                    let sec_region = slice_region_for_full_page(shared, v, size, sec_dpi, sec_max)
+                        .map_err(named)?;
+                    Some(PageRaster::Slice {
+                        page_number: number,
+                        region: sec_region,
+                        native: sec_native.then_some(NativeSamples {
+                            dpi: sec_dpi as f64,
+                            media,
+                            max_pixels: sec_max,
+                        }),
+                    })
+                }
+                None => None,
+            };
+            Ok((primary, secondary_raster))
         }
+        // A page too large to cut out may still have samples to read in place.
+        Err(error) if primary_native => {
+            let Some(primary_bytes) = source
+                .raster(number, dpi as f64, media, max_pixels)
+                .map_err(named)?
+            else {
+                return Err(named(error).into());
+            };
+            let primary = PageRaster::Pixels(primary_bytes);
+            let secondary_raster = match secondary {
+                Some((sec_dpi, sec_max)) => {
+                    let sec_native = (s.binary || sec_dpi as f64 >= s.dpi) && allows_native;
+                    if sec_native {
+                        match source
+                            .raster(number, sec_dpi as f64, media, sec_max)
+                            .map_err(named)?
+                        {
+                            Some(bytes) => Some(PageRaster::Pixels(bytes)),
+                            None => return Err(named(error).into()),
+                        }
+                    } else {
+                        return Err(named(error).into());
+                    }
+                }
+                None => None,
+            };
+            Ok((primary, secondary_raster))
+        }
+        Err(error) => Err(named(error).into()),
     }
-    let scale = dpi as f64 / 72.;
-    let width = (size.0 * scale).round().max(1.) as u64;
-    let height = (size.1 * scale).round().max(1.) as u64;
-    Ok(region(
-        source,
-        number,
-        v,
-        (width, height),
-        (0, 0, width, height),
-        uncrop,
-    )
-    .map_err(named)?)
 }
 
-/// Render only the requested source rectangle, preserving the page transform.
+/// One page cut out of the source, and the rectangle of it to draw.
+pub struct SliceRegion {
+    slice: std::sync::Arc<Vec<u8>>,
+    width: u32,
+    height: u32,
+    matrix: [f64; 6],
+}
+
+/// Select only the requested source rectangle, preserving the page transform.
 pub fn region(
-    source: &ScanSource<'_>,
+    source: &mut ScanSource<'_>,
     number: u32,
     v: &V,
     (full_width, full_height): (u64, u64),
     (left, top_px, w, h): (u64, u64, u64, u64),
     media: bool,
-) -> Result<Vec<u8>> {
+) -> Result<SliceRegion> {
     if w == 0 || h == 0 || w > EDGE || h > EDGE || w * h > limit("bw") {
         return Err("Invalid scan tile size".into());
     }
-    let mut slice = SinglePageSlice::open_with_image_budget(
-        source.slice_view(number, media, MAX_PDF_BYTES)?,
-        ImageBudget::for_job(),
-    )?;
-    let mut data = format!("P6\n{w} {h}\n255\n").into_bytes();
-    data.try_reserve_exact((w * h * 3) as usize)?;
     let mut matrix = affine(|x, y| point(v, full_width as f64, full_height as f64, x, y));
     matrix[4] -= left as f64;
     matrix[5] -= top_px as f64;
-    slice.render_rows(
-        w as u32,
-        h as u32,
-        TileBackground::OpaqueWhite,
+    Ok(SliceRegion {
+        slice: std::sync::Arc::new(source.slice_view(number, media, MAX_PDF_BYTES)?),
+        width: w as u32,
+        height: h as u32,
         matrix,
-        |rows| {
+    })
+}
+
+impl SliceRegion {
+    pub fn draw(self) -> Result<Vec<u8>> {
+        let Self {
+            slice,
+            width,
+            height,
+            matrix,
+        } = self;
+        let slice = std::sync::Arc::try_unwrap(slice).unwrap_or_else(|arc| (*arc).clone());
+        let mut slice = SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job())?;
+        let mut data = format!("P6\n{width} {height}\n255\n").into_bytes();
+        data.try_reserve_exact(width as usize * height as usize * 3)?;
+        slice.render_rows(width, height, TileBackground::OpaqueWhite, matrix, |rows| {
             for px in rows.chunks_exact(4) {
                 data.extend_from_slice(&px[..3]);
             }
             Ok::<_, NativeError>(())
-        },
-    )?;
-    Ok(data)
+        })?;
+        Ok(data)
+    }
 }
 
 #[cfg(test)]
@@ -1298,43 +1561,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn review_tracker_emits_width_and_height_drivers_without_outliers() {
-        let mut tracker = ReviewTracker {
-            dominant: None,
-            dominant_target: (0.0, 0.0),
-            ref_size: (400.0, 600.0),
-            ..ReviewTracker::default()
+    fn review_emits_width_and_height_drivers_without_outliers() {
+        let output = |page_number, half, width_points, height_points| CroppedOutput {
+            margin_scale: Some(1.),
+            page_number,
+            half,
+            width_points,
+            height_points,
+            annotated: (width_points, height_points),
         };
-        let outputs = [
-            CroppedOutput {
-                margin_scale: Some(1.),
-                page_number: 1,
-                half: CanvasHalf::Full,
-                width_points: 400.0,
-                height_points: 600.0,
-            },
-            CroppedOutput {
-                margin_scale: Some(1.),
-                page_number: 2,
-                half: CanvasHalf::Left,
-                width_points: 440.0, // within 1.2x of ref_size, widest
-                height_points: 610.0,
-            },
-            CroppedOutput {
-                margin_scale: Some(1.),
-                page_number: 3,
-                half: CanvasHalf::Right,
-                width_points: 410.0,
-                height_points: 650.0, // within 1.2x of ref_size, tallest
-            },
-        ];
-        for output in outputs {
-            tracker.push(None, output);
-        }
+        let key = (0, 0);
         let mut acc = CanvasAccumulator::new(false);
         acc.dpi = 150.0;
         acc.votes.total = 3;
-        acc.review = Some(tracker);
+        for output in [
+            output(1, CanvasHalf::Full, 400.0, 600.0),
+            output(2, CanvasHalf::Left, 440.0, 610.0), // the widest, below 1.2x
+            output(3, CanvasHalf::Right, 410.0, 650.0), // the tallest, below 1.2x
+        ] {
+            acc.cropped_cohorts
+                .entry(Some(key))
+                .or_default()
+                .push(output);
+            acc.outputs.push((key, output));
+        }
         let (_canvas, review) = acc.finish_with_review(true);
         let review = review.expect("expected matchedSizeReview JSON");
         assert_eq!(review["entries"].as_array().map(Vec::len), Some(0));
@@ -1345,5 +1595,239 @@ mod tests {
         assert_eq!(review["heightDriver"]["pageNumber"], 3);
         assert_eq!(review["heightDriver"]["half"], "right");
         assert_eq!(review["heightDriver"]["heightPoints"], 650.0);
+    }
+
+    fn synthetic_page(
+        index: usize,
+        paper: (f64, f64),
+        auto_box: Option<(f64, f64, f64, f64)>,
+        manual_box: Option<(f64, f64, f64, f64)>,
+    ) -> Page {
+        use evb_scan_cleanup::{
+            CleanupOptions, LayoutMode, ManualContentBoxes, MarginsMm, NormalizedRect,
+            OrthogonalRotation,
+        };
+        let to_box = |(x, y, width, height): (f64, f64, f64, f64)| NormalizedRect {
+            rotation: OrthogonalRotation::None,
+            x,
+            y,
+            width,
+            height,
+        };
+        let options = CleanupOptions {
+            dpi: 150.0,
+            layout: LayoutMode::Single,
+            crop_content: true,
+            match_page_size: true,
+            margins_mm: Some(MarginsMm {
+                left_mm: 0.0,
+                top_mm: 0.0,
+                right_mm: 0.0,
+                bottom_mm: 0.0,
+            }),
+            automatic_content_boxes: ManualContentBoxes {
+                full: auto_box.map(to_box),
+                left: None,
+                right: None,
+            },
+            manual_content_boxes: ManualContentBoxes {
+                full: manual_box.map(to_box),
+                left: None,
+                right: None,
+            },
+            ..CleanupOptions::default()
+        };
+        Page {
+            index,
+            geometry: PdfPageGeometry {
+                x_points: 0.0,
+                y_points: 0.0,
+                width_points: paper.0,
+                height_points: paper.1,
+                rotation: 0,
+                source_dpi: 150.0,
+                user_unit: Some(1.0),
+            },
+            options,
+            alternate: None,
+            document_prior: None,
+        }
+    }
+
+    fn synthetic_record(
+        page_number: usize,
+        content_box: (f64, f64, f64, f64),
+        size_voting_box: Option<(f64, f64, f64, f64)>,
+    ) -> V {
+        let rect = |(x, y, w, h): (f64, f64, f64, f64)| {
+            json!({
+                "rotationDegrees": 0,
+                "xNormalized": x,
+                "yNormalized": y,
+                "widthNormalized": w,
+                "heightNormalized": h,
+            })
+        };
+        let mut out = json!({ "contentBox": rect(content_box) });
+        if let Some(sv) = size_voting_box {
+            out["sizeVotingContentBox"] = rect(sv);
+        }
+        json!({
+            "pageNumber": page_number,
+            "classification": "single-uncut-page",
+            "pagePlanEvidence": {
+                "pageNumber": page_number,
+                "rotationDegrees": 0,
+                "outputs": { "full": out }
+            }
+        })
+    }
+
+    #[test]
+    fn outlier_with_likely_edge_line_does_not_widen_book_and_keeps_full_crop() {
+        let paper = (500.0, 700.0);
+        let mut acc = CanvasAccumulator::new(false);
+        let mut pages = Vec::new();
+        for i in 0..10 {
+            let is_edge_outlier = i == 3;
+            let content = if is_edge_outlier {
+                (0.05, 0.1, 0.85, 0.75) // 425 pt raw box because of left edge line
+            } else {
+                (0.20, 0.1, 0.60, 0.75) // 300 pt typical content
+            };
+            let voting = is_edge_outlier.then_some((0.20, 0.1, 0.60, 0.75));
+            let page = synthetic_page(i, paper, Some(content), None);
+            let record = synthetic_record(i + 1, content, voting);
+            acc.add(&page, &record);
+            pages.push(page);
+        }
+        let (matched, review) = acc.finish_with_review(true);
+        let matched = matched.expect("expected matched canvas");
+        let review = review.expect("expected review");
+        assert!((matched.canvas.width_points - 300.0).abs() < 0.01);
+        assert!((matched.canvas.height_points - 525.0).abs() < 0.01);
+        assert_eq!(review["entries"].as_array().map(Vec::len), Some(0));
+        // The outlier's crop box is never trimmed; placement preserves every pixel.
+        let kept = pages[3].options.automatic_content_boxes.full.unwrap();
+        assert!((kept.x - 0.05).abs() < 1e-6);
+        assert!((kept.width - 0.85).abs() < 1e-6);
+    }
+
+    #[test]
+    fn outlier_with_wide_table_drives_matched_size() {
+        let paper = (500.0, 700.0);
+        let mut acc = CanvasAccumulator::new(false);
+        for i in 0..10 {
+            let content = if i == 4 {
+                (0.05, 0.1, 0.85, 0.75) // 425 pt real wide table (no excluded surplus)
+            } else {
+                (0.20, 0.1, 0.60, 0.75) // 300 pt typical
+            };
+            let page = synthetic_page(i, paper, Some(content), None);
+            let record = synthetic_record(i + 1, content, None);
+            acc.add(&page, &record);
+        }
+        let (matched, review) = acc.finish_with_review(true);
+        let matched = matched.expect("expected matched canvas");
+        let review = review.expect("expected review");
+        assert!((matched.canvas.width_points - 425.0).abs() < 0.01);
+        assert_eq!(review["widthDriver"]["pageNumber"], 5);
+    }
+
+    #[test]
+    fn outlier_with_marginal_note_drives_size_without_cutting() {
+        let paper = (500.0, 700.0);
+        let mut acc = CanvasAccumulator::new(false);
+        for i in 0..10 {
+            // Page 2 has both a marginal note (x=0.14..0.80 -> 330 pt) and an outer edge line (x=0.04..0.80 -> 380 pt).
+            let content = if i == 1 {
+                (0.04, 0.1, 0.76, 0.75)
+            } else {
+                (0.20, 0.1, 0.60, 0.75)
+            };
+            let voting = (i == 1).then_some((0.14, 0.1, 0.66, 0.75));
+            let page = synthetic_page(i, paper, Some(content), None);
+            let record = synthetic_record(i + 1, content, voting);
+            acc.add(&page, &record);
+        }
+        let (matched, review) = acc.finish_with_review(true);
+        let matched = matched.expect("expected matched canvas");
+        let review = review.expect("expected review");
+        // Matched width keeps the marginal note (330 pt) while excluding the outer edge line (380 pt).
+        assert!((matched.canvas.width_points - 330.0).abs() < 0.01);
+        assert_eq!(review["widthDriver"]["pageNumber"], 2);
+    }
+
+    #[test]
+    fn book_of_two_real_sizes_preserves_both_without_edge_exclusion() {
+        let mut acc = CanvasAccumulator::new(false);
+        for i in 0..10 {
+            let (paper, content) = if i < 5 {
+                ((400.0, 600.0), (0.1, 0.1, 0.75, 0.8)) // 300 x 480
+            } else {
+                ((550.0, 750.0), (0.1, 0.1, 0.80, 0.8)) // 440 x 600
+            };
+            let page = synthetic_page(i, paper, Some(content), None);
+            let record = synthetic_record(i + 1, content, None);
+            acc.add(&page, &record);
+        }
+        let (matched, _review) = acc.finish_with_review(true);
+        let matched = matched.expect("expected matched canvas");
+        assert!((matched.canvas.width_points - 440.0).abs() < 0.01);
+        assert!((matched.canvas.height_points - 600.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn three_page_book_uses_no_population_exclusion() {
+        let paper = (500.0, 700.0);
+        // 3 pages with 1 genuinely wider plate: no population exclusion drops it.
+        let mut acc = CanvasAccumulator::new(false);
+        for (i, w) in [0.60, 0.85, 0.60].into_iter().enumerate() {
+            let content = (0.10, 0.10, w, 0.75);
+            let page = synthetic_page(i, paper, Some(content), None);
+            let record = synthetic_record(i + 1, content, None);
+            acc.add(&page, &record);
+        }
+        let (matched, _) = acc.finish_with_review(true);
+        assert!((matched.unwrap().canvas.width_points - 425.0).abs() < 0.01);
+
+        // 3 pages where 1 has likely edge surplus: page-local voting still excludes it.
+        let mut acc = CanvasAccumulator::new(false);
+        for i in 0..3 {
+            let content = if i == 1 {
+                (0.05, 0.10, 0.85, 0.75)
+            } else {
+                (0.20, 0.10, 0.60, 0.75)
+            };
+            let voting = (i == 1).then_some((0.20, 0.10, 0.60, 0.75));
+            let page = synthetic_page(i, paper, Some(content), None);
+            let record = synthetic_record(i + 1, content, voting);
+            acc.add(&page, &record);
+        }
+        let (matched, _) = acc.finish_with_review(true);
+        assert!((matched.unwrap().canvas.width_points - 300.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn manual_box_overrides_size_voting_and_missing_record_never_zeros() {
+        let paper = (500.0, 700.0);
+        let mut acc = CanvasAccumulator::new(false);
+        // Page 1: older record without sizeVotingContentBox -> falls back to contentBox (300 pt), never 0.
+        let p1 = synthetic_page(0, paper, Some((0.20, 0.10, 0.60, 0.75)), None);
+        let r1 = synthetic_record(1, (0.20, 0.10, 0.60, 0.75), None);
+        // Page 2: manual box (410 pt) overrides automatic sizeVotingContentBox (300 pt).
+        let p2 = synthetic_page(
+            1,
+            paper,
+            Some((0.05, 0.10, 0.85, 0.75)),
+            Some((0.08, 0.10, 0.82, 0.75)),
+        );
+        let r2 = synthetic_record(2, (0.05, 0.10, 0.85, 0.75), Some((0.20, 0.10, 0.60, 0.75)));
+        acc.add(&p1, &r1);
+        acc.add(&p2, &r2);
+        let (matched, _) = acc.finish_with_review(true);
+        let matched = matched.unwrap();
+        assert!((matched.canvas.width_points - 410.0).abs() < 0.01);
+        assert!((p2.options.manual_content_boxes.full.unwrap().width - 0.82).abs() < 1e-6);
     }
 }

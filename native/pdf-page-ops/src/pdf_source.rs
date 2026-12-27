@@ -627,7 +627,7 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
     let mut deep_seeds = Vec::new();
     for page_id in all_page_ids {
         let listed = target.load_shallow_page_annotations(page_id, &mut shallow_seen)?;
-        if touched_page_ids.contains(&page_id) {
+        if !plan.skip_touched_page_deep_seeds && touched_page_ids.contains(&page_id) {
             deep_seeds.extend(listed);
         }
     }
@@ -659,6 +659,7 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
 
 struct MutationLoadPlan<'a> {
     validate_page_tree: bool,
+    skip_touched_page_deep_seeds: bool,
     catalog_only: bool,
     can_skip_untouched_annots: bool,
     has_bookmark_raw_refs: bool,
@@ -685,6 +686,8 @@ impl<'a> MutationLoadPlan<'a> {
             || !mutations.placed_images.is_empty()
             || !mutations.placed_image_geometry_updates.is_empty();
         let geometry_or_catalog_only = !has_annotation_mutations;
+        let skip_touched_page_deep_seeds =
+            geometry_or_catalog_only && mutations.bookmarks.is_none();
         let catalog_only = geometry_or_catalog_only && !validate_page_tree;
 
         let mut touched_pages = std::collections::BTreeSet::new();
@@ -832,6 +835,7 @@ impl<'a> MutationLoadPlan<'a> {
 
         Self {
             validate_page_tree,
+            skip_touched_page_deep_seeds,
             catalog_only,
             can_skip_untouched_annots,
             has_bookmark_raw_refs,

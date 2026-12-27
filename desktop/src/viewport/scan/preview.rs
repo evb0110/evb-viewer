@@ -49,8 +49,6 @@ pub(super) const PREVIEW_ZOOM_MIN: f32 = crate::layout::ZOOM_MIN as f32;
 pub(super) const PREVIEW_ZOOM_FIT: f32 = 1.0;
 pub(super) const PREVIEW_ZOOM_MAX: f32 = crate::layout::ZOOM_MAX as f32;
 const PREVIEW_ZOOM_EPSILON: f32 = 0.001;
-/// Double-click zoom target when toggling out of Fit.
-const PREVIEW_ZOOM_DOUBLE_CLICK: f32 = 2.0;
 
 pub(super) fn step_preview_zoom(zoom: f32, direction: i8) -> f32 {
     clamp_preview_zoom(crate::layout::step_zoom(f64::from(zoom), direction) as f32)
@@ -64,6 +62,16 @@ pub(super) struct PanDrag {
     pub(super) start_slack: Slack,
 }
 
+#[derive(Clone, Copy)]
+enum ZoomFocus {
+    Center,
+    Wheel(Point<Pixels>),
+    DoubleClick(Point<Pixels>),
+}
+
+/// Sharp original stand-in held across the loading window for `(page, generation, turn)`.
+pub(super) type LoadingOriginal = (u32, u64, u16, Arc<RenderImage>);
+
 /// Preview-private UI state owned by `preview.rs`.
 #[derive(Default)]
 pub(super) struct PreviewUiState {
@@ -71,9 +79,26 @@ pub(super) struct PreviewUiState {
     pub(super) stage_bounds: Option<Bounds<Pixels>>,
     /// The sheet at Fit, before zoom and pan.
     pub(super) fitted: Option<Bounds<Pixels>>,
+    /// Logical pixels per preview pixel at Fit, before pan or detail tiles.
+    fit_scale: f32,
     pub(super) stage_scale_factor: f32,
     pub(super) cleaned_cutter: Option<CutterLine>,
     pub(super) error_details_open: bool,
+    pub(super) loading_original: Option<LoadingOriginal>,
+    #[cfg(test)]
+    pub(super) last_painted_loading: Option<(Bounds<Pixels>, f32, Option<Arc<RenderImage>>)>,
+}
+
+/// Whether `image` has at least one source pixel per painted device pixel (never stretches).
+pub(super) fn image_is_sharp_for(image: &RenderImage, target: Bounds<Pixels>, scale: f32) -> bool {
+    let (w, h) = (
+        f32::from(target.size.width) * scale,
+        f32::from(target.size.height) * scale,
+    );
+    scale.is_finite() && scale > 0.0 && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && {
+        let sz = image.size(0);
+        (sz.width.0 as f32) * 1.001 >= w && (sz.height.0 as f32) * 1.001 >= h
+    }
 }
 
 fn next_picture_layer(layer: PictureZoneLayer) -> PictureZoneLayer {
@@ -403,20 +428,37 @@ fn turned_image(image: &Arc<RenderImage>, rotation: u16) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(turned)]))
 }
 
+/// Resolves the turned original for `rotation`, reusing a cached turned copy when present and
+/// otherwise rotating `raw` (called on the preview worker thread so UI never blocks on rotation).
+pub(super) fn resolve_turned_original(
+    cached_turned: &[(u16, Arc<RenderImage>)],
+    raw: Option<&Arc<RenderImage>>,
+    rotation: u16,
+) -> Option<Arc<RenderImage>> {
+    let rotation = rotation % 360;
+    if rotation == 0 {
+        return raw.cloned();
+    }
+    if let Some((_, existing)) = cached_turned.iter().find(|(deg, _)| *deg == rotation) {
+        return Some(existing.clone());
+    }
+    raw.map(|raw| turned_image(raw, rotation))
+}
+
 pub(super) fn image_bytes(image: &RenderImage) -> u64 {
     image.as_bytes(0).map_or(0, |bytes| bytes.len() as u64)
 }
 
 impl Rendered {
-    pub(super) fn from_parts(
+    pub(super) fn from_turned_parts(
         key: Key,
-        original: &Arc<RenderImage>,
+        original: Arc<RenderImage>,
+        rotation: u16,
         page_metadata: &Value,
         outputs: Vec<job::PreviewOutput>,
         detected: bool,
     ) -> Self {
-        let rotation = page_metadata["rotationDegrees"].as_u64().unwrap_or(0) as u16 % 360;
-        let original = turned_image(original, rotation);
+        let rotation = rotation % 360;
         let size = original.size(0);
         let turned = (size.width.0 as u32, size.height.0 as u32);
         let old_options =
@@ -662,15 +704,196 @@ pub(super) fn detail_tile_geometry(
 
 impl Viewer {
     /// Whether the stage shows the source page: chosen, held for comparison, or all there is.
-    pub(super) fn scan_showing_original(&self, options: &Options) -> bool {
+    pub(super) fn scan_showing_original_with(&self, preserve_original_quality: bool) -> bool {
         if let Some(drag) = &self.scan.cutter_drag {
             return drag.original;
         }
         self.scan.drag.is_some()
             || self.scan.zone_drag.is_some()
-            || options.preserve_original_quality
+            || preserve_original_quality
             || self.scan.compare_original_held
             || self.scan.preview_view_mode == PreviewViewMode::Original
+    }
+
+    pub(super) fn scan_showing_original(&self, options: &Options) -> bool {
+        self.scan_showing_original_with(options.preserve_original_quality)
+    }
+
+    /// One-shot transition from Original to Cleaned once the opened page has settled with
+    /// exact current key, final layout, and (when matched size is enabled) settled common paper
+    /// size, unless the user has already acted in the workspace or holds an active gesture.
+    pub(super) fn scan_maybe_auto_switch_to_cleaned(&mut self, cx: &gpui::App) -> bool {
+        let Some(shown) = self.scan.shown_rendered().cloned() else {
+            return false;
+        };
+        self.scan_auto_switch_for_preview(&shown, cx)
+    }
+
+    fn scan_auto_switch_for_preview(&mut self, shown: &Rendered, cx: &gpui::App) -> bool {
+        if !self.scan.auto_switch_to_cleaned || self.scan_gesture_active(cx) {
+            return false;
+        }
+        let Some((
+            preserve_original_quality,
+            match_page_size,
+            current_generation,
+            settled_matched_size,
+        )) = self.shared().map(|shared| {
+            let doc = shared.read(cx);
+            (
+                doc.scan.options.preserve_original_quality,
+                doc.scan.options.match_page_size,
+                doc.generation,
+                doc.scan.has_settled_matched_size(doc.generation),
+            )
+        })
+        else {
+            return false;
+        };
+        if preserve_original_quality {
+            return false;
+        }
+        if self.scan.preview_view_mode != PreviewViewMode::Original
+            || self.scan.zone_editing
+            || self.scan.crop_focus.is_some()
+        {
+            self.scan_consume_auto_switch();
+            return false;
+        }
+        let (current_records, current_settings, check_failed) = self.scan_preview_plan(cx);
+        if check_failed {
+            return false;
+        }
+        let current_records_ptr = current_records
+            .as_ref()
+            .map_or(0, |records| Arc::as_ptr(records) as usize);
+        if shown.key.page != self.scan.page
+            || shown.key.generation != current_generation
+            || shown.key.records != current_records_ptr
+            || shown.key.settings != current_settings.as_ref()
+        {
+            return false;
+        }
+        if !shown.layout_known {
+            return false;
+        }
+        if match_page_size && (!shown.detected || !settled_matched_size) {
+            return false;
+        }
+        self.scan.preview_view_mode = PreviewViewMode::Cleaned;
+        self.scan_consume_auto_switch();
+        true
+    }
+
+    /// Releases the held loading original, queueing its GPU texture for drop when unowned.
+    pub(in crate::viewport) fn scan_clear_loading_original(&mut self) -> u64 {
+        let Some((.., image)) = self.scan.preview_ui.loading_original.take() else {
+            return 0;
+        };
+        if Arc::strong_count(&image) == 1 {
+            let bytes = image_bytes(&image);
+            self.retired_stand_ins.push(image);
+            bytes
+        } else {
+            0
+        }
+    }
+
+    fn scan_loading_key(&self, cx: &gpui::App) -> Option<(u32, u64, u16)> {
+        if !self.scan.open || self.scan_current_preview(cx).is_some() {
+            return None;
+        }
+        let turn = self.scan_options(cx).page(self.scan.page).rotation_degrees % 360;
+        Some((self.scan.page, self.shared()?.read(cx).generation, turn))
+    }
+
+    fn scan_fits_sharp(&self, image: &RenderImage) -> bool {
+        let scale = self.scan.preview_ui.stage_scale_factor;
+        self.scan
+            .preview_ui
+            .fitted
+            .is_none_or(|f| scale <= 0.0 || image_is_sharp_for(image, f, scale))
+    }
+
+    /// Holds a sharp whole-page original for `(page, generation, turn)` while waiting for the
+    /// engine's preview, and releases it once the preview is ready or its key changes.
+    pub(super) fn scan_sync_loading_original(&mut self, cx: &gpui::App) {
+        let Some((page, generation, turn)) = self.scan_loading_key(cx) else {
+            let _ = self.scan_clear_loading_original();
+            return;
+        };
+        if self
+            .scan
+            .preview_ui
+            .loading_original
+            .as_ref()
+            .is_some_and(|&(p, g, t, _)| (p, g, t) == (page, generation, turn))
+        {
+            return;
+        }
+        let _ = self.scan_clear_loading_original();
+        if let Some(img) = self
+            .scan_loading_original(turn, cx)
+            .filter(|i| self.scan_fits_sharp(i))
+        {
+            self.scan.preview_ui.loading_original = Some((page, generation, turn, img));
+        }
+    }
+
+    /// Installs the engine's raw original when it finishes ahead of `preview_cleaned`.
+    pub(super) fn scan_land_loading_original(
+        &mut self,
+        key: (u32, u64, u16),
+        image: Arc<RenderImage>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scan_loading_key(cx) != Some(key)
+            || (self.scan.preview_ui.loading_original.is_some() && !self.scan_fits_sharp(&image))
+        {
+            return;
+        }
+        let _ = self.scan_clear_loading_original();
+        self.scan.preview_ui.loading_original = Some((key.0, key.1, key.2, image));
+        cx.notify();
+    }
+
+    /// Borrows an already-rendered full-page reader tile for the opened page (never a small
+    /// rail thumbnail) so frame 0 shows the real Original immediately with no blur.
+    fn scan_loading_original(&self, turn: u16, cx: &gpui::App) -> Option<Arc<RenderImage>> {
+        let shared_gen = self.shared()?.read(cx).generation;
+        if self.shown_generation() != shared_gen {
+            return None;
+        }
+        let doc = self.document.as_ref()?;
+        let page = self.scan.page;
+        let rotation = doc
+            .pages
+            .get(page.saturating_sub(1) as usize)
+            .map_or(turn % 360, |p| (p.rotation + turn) % 360);
+        let probe = crate::tiles::TileKey {
+            document: doc.id,
+            revision: doc.revision.clone(),
+            appearance: doc.appearance,
+            page,
+            rotation,
+            scale: 0,
+            raster: (1, 1),
+            rect: [0, 0, 1, 1],
+        };
+        doc.tiles
+            .whole_page_stand_in(&probe)
+            .filter(|(key, _)| key.revision == probe.revision)
+            .map(|(_, img)| img.clone())
+    }
+
+    /// Aspect size of the currently shown page from document page geometry (turned by `turn`),
+    /// used to paint a clean paper sheet if no stand-in tile is cached yet on frame 0.
+    fn scan_loading_paper_size(&self, turn: u16) -> (f32, f32) {
+        let (w, h) = self
+            .pages()
+            .get(self.scan.page.saturating_sub(1) as usize)
+            .map_or((612.0, 792.0), |page| page.turned_size(turn));
+        (w.max(1.0) as f32, h.max(1.0) as f32)
     }
 
     /// The shown preview when it is of the page and document generation the workspace shows.
@@ -807,32 +1030,45 @@ impl Viewer {
 
     /// Zooms around the middle of the stage. Fit has a place of its own.
     pub(super) fn scan_set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        let middle = self.scan_fitted().1.center();
-        self.scan_zoom_around(zoom, middle, cx);
+        self.scan_consume_auto_switch();
+        self.scan_zoom_around(zoom, ZoomFocus::Center, cx);
         if is_fit_zoom(self.scan.zoom) {
             self.scan_rest_pan();
         }
     }
 
     /// Zooms keeping the point of the sheet at `focus`, or the nearest one, in place.
-    fn scan_zoom_around(&mut self, zoom: f32, focus: Point<Pixels>, cx: &mut Context<Self>) {
+    fn scan_zoom_around(&mut self, zoom: f32, focus: ZoomFocus, cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
         let next = clamp_preview_zoom(zoom);
         if (next - self.scan.zoom).abs() < 1e-6 {
             return;
         }
         let (fitted, stage) = self.scan_fitted();
+        let position = match focus {
+            ZoomFocus::Center => stage.center(),
+            ZoomFocus::Wheel(at) | ZoomFocus::DoubleClick(at) => at,
+        };
         let factor = f64::from(next / self.scan.zoom);
         let (x, y) = preview_pan_ranges(fitted, stage, next);
         let axis = |range: AxisRange, at: f32, middle: f32, length: f32, pan: f32, slack| {
             let (at, pan) = (f64::from((at - middle) / length.max(1.0)), f64::from(pan));
             let half = f64::from(self.scan.zoom) / 2.0;
             let at = at.clamp(pan - half, pan + half);
-            range.zoom(at + (pan - at) * factor, slack, factor)
+            let keeping = at + (pan - at) * factor;
+            if matches!(focus, ZoomFocus::DoubleClick(_)) {
+                // Fit can enlarge a small page. Allow fresh slack even when 100% shrinks it.
+                let (low, high) = range.widened(range.excess(keeping));
+                let pan = keeping.clamp(low, high);
+                (pan, range.excess(pan))
+            } else {
+                range.zoom(keeping, slack, factor)
+            }
         };
         let (middle, scan) = (fitted.center(), &self.scan);
         let (pan_x, slack_x) = axis(
             x,
-            f32::from(focus.x),
+            f32::from(position.x),
             f32::from(middle.x),
             f32::from(fitted.size.width),
             scan.pan.0,
@@ -840,7 +1076,7 @@ impl Viewer {
         );
         let (pan_y, slack_y) = axis(
             y,
-            f32::from(focus.y),
+            f32::from(position.y),
             f32::from(middle.y),
             f32::from(fitted.size.height),
             scan.pan.1,
@@ -866,6 +1102,7 @@ impl Viewer {
     }
 
     fn scan_pan_to(&mut self, pan: (f32, f32), cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
         let (fitted, stage) = self.scan_fitted();
         let (x, y) = preview_pan_ranges(fitted, stage, self.scan.zoom);
         let (was, slack) = (self.scan.pan, self.scan.pan_slack);
@@ -902,11 +1139,41 @@ impl Viewer {
         self.scan_pan_to((self.scan.pan.0 + dx, self.scan.pan.1 + dy), cx);
     }
 
-    fn scan_toggle_zoom(&mut self, cx: &mut Context<Self>) {
-        if is_fit_zoom(self.scan.zoom) {
-            self.scan_set_zoom(PREVIEW_ZOOM_DOUBLE_CLICK, cx);
+    fn scan_measure_fit(
+        &mut self,
+        stage: Bounds<Pixels>,
+        fitted: Bounds<Pixels>,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let ui = &mut self.scan.preview_ui;
+        ui.stage_bounds = Some(stage);
+        ui.fitted = Some(fitted);
+        // The spread shares one scale. Its height is the taller sheet's, without the gutter.
+        let scale = if height > 0.0 {
+            f32::from(fitted.size.height) / height
         } else {
+            0.0
+        };
+        if ui.fit_scale != scale {
+            ui.fit_scale = scale;
+            if !is_fit_zoom(self.scan.zoom) {
+                cx.notify();
+            }
+        }
+    }
+
+    fn scan_toggle_zoom(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
+        if !is_fit_zoom(self.scan.zoom) {
             self.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
+        } else if self.scan.preview_ui.fit_scale > 0.0 {
+            let actual = self.scan.preview_ui.fit_scale.recip();
+            if let Some(pointer) = pointer {
+                self.scan_zoom_around(actual, ZoomFocus::DoubleClick(pointer), cx);
+            } else {
+                self.scan_set_zoom(actual, cx);
+            }
         }
     }
 
@@ -914,6 +1181,7 @@ impl Viewer {
         if self.scan.zoom <= PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
             return;
         }
+        self.scan_consume_auto_switch();
         self.scan.preview_ui.pan_drag = Some(PanDrag {
             start: pos,
             start_pan: self.scan.pan,
@@ -940,13 +1208,18 @@ impl Viewer {
     }
 
     pub(super) fn scan_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
         let delta = super::super::wheel::pixel_delta(event.delta);
         let (dx, dy) = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
         match super::super::wheel::intent(event.modifiers, cfg!(target_os = "macos")) {
             super::super::wheel::Intent::Zoom { rate } => {
                 if dy.abs() > 0.0 {
                     let factor = (dy * rate).exp() as f32;
-                    self.scan_zoom_around(self.scan.zoom * factor, event.position, cx);
+                    self.scan_zoom_around(
+                        self.scan.zoom * factor,
+                        ZoomFocus::Wheel(event.position),
+                        cx,
+                    );
                 }
                 return;
             }
@@ -969,29 +1242,37 @@ impl Viewer {
         let Some(shared) = self.shared().cloned() else {
             return;
         };
-        let (key, records, generation) = {
-            let document = shared.read(cx);
-            let records = document.scan.current(document.generation).cloned();
-            self.scan.measured = records
-                .as_ref()
-                .and_then(|records| records.page(self.scan.page))
-                .map(|record| (record.rotation, record.content.clone()));
-            (
-                Key {
-                    page: self.scan.page,
-                    settings: document.scan.options.engine_settings().to_string(),
-                    records: records.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize),
-                    generation: document.generation,
-                },
-                records,
-                document.generation,
-            )
-        };
-        self.scan.raw_cache.retain(|k| k.generation == generation);
+        let (records, settings, _) = self.scan_preview_plan(cx);
+        let generation = shared.read(cx).generation;
+        let records_ptr = records.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize);
+        self.scan.measured = records
+            .as_ref()
+            .and_then(|records| records.page(self.scan.page))
+            .map(|record| (record.rotation, record.content.clone()));
+        self.scan
+            .raw_cache
+            .retain(|(k, _)| k.generation == generation);
         self.scan
             .preview_cache
             .retain(|k| k.generation == generation);
 
+        if self.scan.preview.shown_entry().is_some_and(|((k, _), s)| {
+            k.page == self.scan.page
+                && k.generation == generation
+                && k.records == records_ptr
+                && k.settings == settings.as_ref()
+                && s.error.is_none()
+        }) {
+            self.scan.retire_pending();
+            self.scan_refresh_detail(cx);
+            return;
+        }
+        let key = Key {
+            page: self.scan.page,
+            settings: settings.to_string(),
+            records: records_ptr,
+            generation,
+        };
         if self.scan.satisfy_or_keep_preview(&key) {
             self.scan_refresh_detail(cx);
             return;
@@ -1007,9 +1288,15 @@ impl Viewer {
         let records_prepare = records.clone();
         let options_prepare = options.clone();
         let run = stop;
+        let delay = (self.scan_current_preview(cx).is_some()
+            || shared_map.read(cx).edits.is_none())
+        .then_some(SETTLE);
+        let early_page = self.scan.page;
+        let early_turn = options.page(early_page).rotation_degrees % 360;
+        let (raw_tx, raw_rx) = futures::channel::oneshot::channel::<Arc<RenderImage>>();
         self.scan.preview.load_staged(
             kept_key,
-            Some(SETTLE),
+            delay,
             Some(Box::new(move || cancel_stop.stop())),
             cx,
             |viewer| Some(&mut viewer.scan.preview),
@@ -1027,11 +1314,18 @@ impl Viewer {
                 let page = key.page;
                 let raw_key =
                     raw_cache_key(&basis, &options_prepare, records_prepare.as_deref(), page);
-                let cached_raw = viewer.scan.raw_cache.get(&raw_key);
-                crate::ui::kept::Stage::Read((basis, lease, raw_key, cached_raw, page))
+                let (cached_raw, cached_turned) = viewer.scan.raw_candidates(&raw_key);
+                crate::ui::kept::Stage::Read((
+                    basis,
+                    lease,
+                    raw_key,
+                    cached_raw,
+                    cached_turned,
+                    page,
+                ))
             },
-            move |(basis, lease, raw_key, cached_raw, page)| {
-                let reused_raw = cached_raw.is_some();
+            move |(basis, lease, raw_key, cached_raw, cached_turned, page)| {
+                let mut reused_raw = cached_raw.is_some() || !cached_turned.is_empty();
                 let res = (|| {
                     let supervisor = jobs::app().map_err(|error| {
                         Some(crate::engine::Error::new("start", error.to_string()))
@@ -1043,28 +1337,52 @@ impl Viewer {
                         page,
                         detail: None,
                     };
-                    let raw = match cached_raw {
-                        Some(raw) => raw,
-                        None => image_of(job::preview_raw(&supervisor, owner, &request, &run)?, 0),
-                    };
+                    let mut raw = cached_raw;
+                    if raw.is_none() && cached_turned.is_empty() {
+                        raw = Some(image_of(
+                            job::preview_raw(&supervisor, owner, &request, &run)?,
+                            0,
+                        ));
+                    }
+                    if let Some(early) =
+                        resolve_turned_original(&cached_turned, raw.as_ref(), early_turn)
+                    {
+                        let _ = raw_tx.send(early);
+                    }
                     let cleaned = job::preview_cleaned(&supervisor, owner, &request, &run)?;
+                    let rotation = cleaned.page_metadata["rotationDegrees"]
+                        .as_u64()
+                        .unwrap_or(0) as u16
+                        % 360;
+                    let (raw, turned) = if let Some(turned) =
+                        resolve_turned_original(&cached_turned, raw.as_ref(), rotation)
+                    {
+                        (raw, turned)
+                    } else {
+                        reused_raw = false;
+                        let raw =
+                            image_of(job::preview_raw(&supervisor, owner, &request, &run)?, 0);
+                        let turned = turned_image(&raw, rotation);
+                        (Some(raw), turned)
+                    };
                     drop(lease);
-                    Ok::<_, Option<crate::engine::Error>>((raw, cleaned))
+                    Ok::<_, Option<crate::engine::Error>>((raw, turned, rotation, cleaned))
                 })();
                 (raw_key, reused_raw, res)
             },
             move |viewer, (key, _), (raw_key, reused_raw, rendered), cx| {
                 let page = key.page;
                 match rendered {
-                    Ok((raw, cleaned)) => {
+                    Ok((raw, turned, rotation, cleaned)) => {
+                        let _ = viewer.scan_clear_loading_original();
                         let edition_changed =
-                            viewer.scan.raw_cache.entries.iter().any(|(k, ..)| {
+                            viewer.scan.raw_cache.entries.iter().any(|((k, _), ..)| {
                                 k.generation == generation
                                     && (k.input != raw_key.input
                                         || k.file_revision != raw_key.file_revision)
                             });
                         if edition_changed {
-                            viewer.scan.raw_cache.retain(|k| {
+                            viewer.scan.raw_cache.retain(|(k, _)| {
                                 k.generation == generation
                                     && k.input == raw_key.input
                                     && k.file_revision == raw_key.file_revision
@@ -1077,11 +1395,9 @@ impl Viewer {
                         // Originals and finished previews each get half of what
                         // this host may spend on page tiles in main memory.
                         let limit = viewer.ledger.policy().cpu_bytes / 2;
-                        let raw_bytes = image_bytes(&raw);
                         viewer
                             .scan
-                            .raw_cache
-                            .insert(raw_key, raw.clone(), raw_bytes, limit);
+                            .cache_original(raw_key, raw, &turned, rotation, limit);
                         if let Some(size_review) = cleaned.matched_size_review {
                             shared_map.update(cx, |document, cx| {
                                 if document.scan.record_matched_size_review(
@@ -1105,9 +1421,10 @@ impl Viewer {
                         viewer.record(json!({"event": "scan-preview", "page": page,
                             "outputs": outputs, "detected": cleaned.detected,
                             "reusedRaw": reused_raw}));
-                        let built = Arc::new(Rendered::from_parts(
+                        let built = Arc::new(Rendered::from_turned_parts(
                             key.clone(),
-                            &raw,
+                            turned,
+                            rotation,
                             &cleaned.page_metadata,
                             cleaned.outputs,
                             cleaned.detected,
@@ -1119,6 +1436,7 @@ impl Viewer {
                             limit,
                         );
                         viewer.scan.clear_detail();
+                        viewer.scan_auto_switch_for_preview(&built, cx);
                         Some(ScanPreview {
                             rendered: Some(built),
                             error: None,
@@ -1136,6 +1454,18 @@ impl Viewer {
                 }
             },
         );
+        cx.spawn(async move |viewer, cx| {
+            if let Ok(image) = raw_rx.await {
+                let _ = viewer.update(cx, |viewer, cx| {
+                    viewer.scan_land_loading_original(
+                        (early_page, generation, early_turn),
+                        image,
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
     }
 
     /// Requests sharper detail tiles over the retained base preview whenever the screen displays
@@ -1266,7 +1596,9 @@ impl Viewer {
         );
     }
 
-    fn scan_preview_header(
+    /// Compact floating zoom and zone-editing controls anchored at the lower middle of the stage.
+    /// The stage reserves bottom padding so Fit zoom never places page pixels behind this group.
+    fn scan_stage_controls(
         &self,
         theme: &Theme,
         options: &Options,
@@ -1280,80 +1612,34 @@ impl Viewer {
         let palette = crate::ui::contrast::palette(dark);
         let field_border: Hsla = rgba(palette.field_border).into();
         let entity = cx.entity();
-        let page = self.scan.page;
-        let total = self.scan_page_count();
         let control_h = (tokens::CONTROL_HEIGHT_SM * scale).round();
-        let inner_h = (control_h - 2.0).max(20.0);
+        let inner_h = (control_h - 4.0).max(20.0);
         let icon_sm = (tokens::CONTROL_ICON_SM * scale).round();
         let at_fit = is_fit_zoom(self.scan.zoom);
         let can_zoom_out = self.scan.zoom > PREVIEW_ZOOM_MIN + PREVIEW_ZOOM_EPSILON;
         let can_zoom_in = self.scan.zoom < PREVIEW_ZOOM_MAX - PREVIEW_ZOOM_EPSILON;
-        let zoom_label = if at_fit {
+        let zoom_label = if at_fit || self.scan.preview_ui.fit_scale <= 0.0 {
             strings.text("scanCleanup.preview.zoomFit").to_owned()
         } else {
             fill(
                 strings.text("scanCleanup.preview.zoomValue"),
-                &[("zoom", (self.scan.zoom * 100.0).round().to_string())],
+                &[(
+                    "zoom",
+                    (self.scan.zoom * self.scan.preview_ui.fit_scale * 100.0)
+                        .round()
+                        .to_string(),
+                )],
             )
         };
         let toggle_zoom_label = fill(
             strings.text("scanCleanup.preview.toggleZoom"),
             &[("zoom", zoom_label.clone())],
         );
-        let page_readout = fill(
-            strings.text("scanCleanup.preview.page"),
-            &[("page", page.to_string()), ("total", total.to_string())],
-        );
-        let effective_view_mode = if self.scan_showing_original(options) {
-            PreviewViewMode::Original
-        } else {
-            self.scan.preview_view_mode
-        };
         let theme_copy = *theme;
-
-        let left_cluster = div()
-            .id("scan-preview-page-label")
-            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.muted)
-            .whitespace_nowrap()
-            .child(page_readout);
-
-        let zone_entity = entity.clone();
-        let wait = self.scan_geometry_wait(cx);
-        let zone_toggle = IconButton::new(
-            "scan-preview-zone-toggle",
-            "ph:bounding-box",
-            strings.text("scanCleanup.zones.toggle").to_owned(),
-        )
-        .tooltip_text(strings.text("scanCleanup.zones.toggleHint").to_owned())
-        .pressed(self.scan.zone_editing)
-        .size(px(control_h))
-        .icon_size(px(icon_sm))
-        .disabled(options.preserve_original_quality || running || wait.is_some())
-        .disabled_reason(wait.unwrap_or_default())
-        .on_click(move |_, _, cx| {
-            zone_entity.update(cx, |viewer, cx| {
-                viewer.scan.zone_editing = !viewer.scan.zone_editing;
-                if viewer.scan.zone_editing {
-                    if viewer.scan.zone_mode == ZoneToolMode::Off {
-                        viewer.scan.zone_mode = ZoneToolMode::Picture;
-                    }
-                    viewer.scan.preview_view_mode = PreviewViewMode::Original;
-                    viewer.scan.crop_focus = None;
-                    viewer.scan.compare_original_held = false;
-                } else {
-                    viewer.scan.zone_mode = ZoneToolMode::Off;
-                    viewer.scan.selected_zone = None;
-                    viewer.scan.zone_drag = None;
-                }
-                cx.notify();
-            });
-        });
 
         let zoom_out_entity = entity.clone();
         let zoom_in_entity = entity.clone();
-        let zoom_cluster = div()
+        let zoom_group = div()
             .id("scan-preview-zoom-group")
             .role(Role::Group)
             .aria_label(SharedString::from(
@@ -1362,11 +1648,7 @@ impl Viewer {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(control_h))
-            .border_1()
-            .border_color(field_border)
-            .rounded(px(tokens::CONTROL_RADIUS))
-            .bg(theme.chrome)
+            .gap(px(tokens::SPACE_2XS * scale))
             .child(
                 div()
                     .debug_selector(|| "scan-zoomout".into())
@@ -1379,7 +1661,7 @@ impl Viewer {
                         )
                         .size(px(inner_h))
                         .icon_size(px(icon_sm))
-                        .round_sides(true, false)
+                        .states(theme.raised)
                         .disabled(!can_zoom_out)
                         .on_click(move |_, _, cx| {
                             zoom_out_entity.update(cx, |viewer, cx| {
@@ -1398,14 +1680,13 @@ impl Viewer {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .min_w(px(54.0 * scale))
+                    .min_w(px(46.0 * scale))
                     .h(px(inner_h))
-                    .px(px(tokens::SPACE_LG * scale))
-                    .border_l_1()
-                    .border_r_1()
-                    .border_color(theme.border)
+                    .px(px(tokens::SPACE_SM * scale))
+                    .rounded(px(tokens::RADIUS_XS * scale))
                     .font(font(tokens::FONT_MONO[0]))
                     .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                    .line_height(relative(tokens::LINE_HEIGHT_TEXT))
                     .text_color(theme.text)
                     .whitespace_nowrap()
                     .app_tooltip(toggle_zoom_label, "")
@@ -1415,7 +1696,7 @@ impl Viewer {
                         window.prevent_default();
                     })
                     .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                        viewer.scan_toggle_zoom(cx);
+                        viewer.scan_toggle_zoom(None, cx);
                     }))
                     .child(zoom_label),
             )
@@ -1431,7 +1712,7 @@ impl Viewer {
                         )
                         .size(px(inner_h))
                         .icon_size(px(icon_sm))
-                        .round_sides(false, true)
+                        .states(theme.raised)
                         .disabled(!can_zoom_in)
                         .on_click(move |_, _, cx| {
                             zoom_in_entity.update(cx, |viewer, cx| {
@@ -1441,90 +1722,91 @@ impl Viewer {
                     ),
             );
 
-        let mut right_cluster = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(tokens::SPACE_3XL * scale))
-            .child(zone_toggle)
-            .child(zoom_cluster);
+        let zone_entity = entity.clone();
+        let wait = self.scan_geometry_wait(cx);
+        let zone_toggle = IconButton::new(
+            "scan-preview-zone-toggle",
+            "ph:bounding-box",
+            strings.text("scanCleanup.zones.toggle").to_owned(),
+        )
+        .tooltip_text(strings.text("scanCleanup.zones.toggleHint").to_owned())
+        .pressed(self.scan.zone_editing)
+        .states(theme.raised)
+        .size(px(inner_h))
+        .icon_size(px(icon_sm))
+        .disabled(options.preserve_original_quality || running || wait.is_some())
+        .disabled_reason(wait.unwrap_or_default())
+        .on_click(move |_, _, cx| {
+            zone_entity.update(cx, |viewer, cx| {
+                viewer.scan_consume_auto_switch();
+                viewer.scan.zone_editing = !viewer.scan.zone_editing;
+                if viewer.scan.zone_editing {
+                    if viewer.scan.zone_mode == ZoneToolMode::Off {
+                        viewer.scan.zone_mode = ZoneToolMode::Picture;
+                    }
+                    viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                    viewer.scan.crop_focus = None;
+                    viewer.scan.compare_original_held = false;
+                } else {
+                    viewer.scan.zone_mode = ZoneToolMode::Off;
+                    viewer.scan.selected_zone = None;
+                    viewer.scan.zone_drag = None;
+                }
+                cx.notify();
+            });
+        });
 
-        if !options.preserve_original_quality {
-            if self.scan.compare_original_held {
-                right_cluster = right_cluster.child(
+        let divider = || {
+            div()
+                .flex_none()
+                .w(px(1.0))
+                .h(px(16.0 * scale))
+                .mx(px(tokens::SPACE_2XS * scale))
+                .bg(theme.border)
+        };
+
+        let mut pill = div()
+            .id("scan-stage-controls")
+            .debug_selector(|| "scan-stage-controls".into())
+            .role(Role::Toolbar)
+            .aria_label(SharedString::from(
+                strings.text("scanCleanup.preview.zoomControls").to_owned(),
+            ))
+            .occlude()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(control_h))
+            .px(px(tokens::SPACE_2XS * scale))
+            .gap(px(tokens::SPACE_2XS * scale))
+            .rounded(px(tokens::RADIUS_MD * scale))
+            .border_1()
+            .border_color(field_border)
+            .bg(theme.chrome)
+            .shadow_sm()
+            .child(zoom_group)
+            .child(divider())
+            .child(zone_toggle);
+
+        if self.scan.compare_original_held && !options.preserve_original_quality {
+            pill = pill.child(divider()).child(
+                div().px(px(tokens::SPACE_2XS * scale)).child(
                     Badge::new(strings.text("scanCleanup.preview.original").to_owned())
                         .tone(BadgeTone::Primary)
                         .variant(BadgeVariant::Soft)
                         .size(BadgeSize::Sm),
-                );
-            }
-            let mode_entity = entity.clone();
-            right_cluster = right_cluster.child(
-                div()
-                    .id("scan-preview-comparison")
-                    .flex_none()
-                    .app_tooltip(
-                        strings
-                            .text("scanCleanup.preview.comparisonHint")
-                            .to_owned(),
-                        "",
-                    )
-                    .child(
-                        SegmentedControl::new(
-                            "scan-preview-view-mode",
-                            strings.text("scanCleanup.preview.comparison").to_owned(),
-                            vec![
-                                SegmentOption::new(
-                                    PreviewViewMode::Original,
-                                    strings.text("scanCleanup.preview.original").to_owned(),
-                                ),
-                                SegmentOption::new(
-                                    PreviewViewMode::Cleaned,
-                                    strings.text("scanCleanup.preview.cleaned").to_owned(),
-                                ),
-                            ],
-                            effective_view_mode,
-                        )
-                        .on_change(move |mode, _, cx| {
-                            mode_entity.update(cx, |viewer, cx| {
-                                viewer.scan_cancel_drag();
-                                viewer.scan.preview_view_mode = mode;
-                                viewer.scan.crop_focus = None;
-                                if mode == PreviewViewMode::Original {
-                                    viewer.scan.compare_original_held = false;
-                                }
-                                cx.notify();
-                            });
-                        }),
-                    ),
+                ),
             );
         }
 
         div()
-            .id("scan-preview-header")
-            .debug_selector(|| "scan-preview-header".into())
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(10.0 * scale))
             .flex()
-            .flex_none()
-            .flex_wrap()
-            .items_center()
-            .map(|el| {
-                if self.scan_narrow() {
-                    el.justify_center()
-                } else {
-                    el.justify_between()
-                }
-            })
-            .min_h(px((tokens::SCAN_HEADER_HEIGHT * scale).round()))
-            .gap(px(tokens::SPACE_SM * scale))
-            .px(px(tokens::SPACE_12XL * scale))
-            .py(px(tokens::SPACE_SM * scale))
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.chrome)
-            .child(left_cluster)
-            .child(right_cluster.when(self.scan_narrow(), |el| {
-                el.w_full().min_w_0().justify_center()
-            }))
+            .justify_center()
+            .child(pill)
             .into_any_element()
     }
 
@@ -2026,7 +2308,8 @@ impl Viewer {
             &[("page", page.to_string())],
         );
 
-        let header = self.scan_preview_header(theme, &options, running, cx);
+        let stage_controls = self.scan_stage_controls(theme, &options, running, cx);
+        let stage_bottom_pad = (tokens::CONTROL_HEIGHT_SM + 20.0) * scale;
         let zone_bar = (self.scan.zone_editing && !options.preserve_original_quality)
             .then(|| self.scan_zone_editor_bar(theme, &options, &own, held, cx));
         let (reserve_size_banner, size_banner_jump) =
@@ -2227,8 +2510,12 @@ impl Viewer {
                                         let fitted = zoomed_bounds(unzoomed, zoom, pan);
                                         let scale_factor = window.scale_factor();
                                         entity_orig.update(cx, |viewer, cx| {
-                                            viewer.scan.preview_ui.stage_bounds = Some(bounds);
-                                            viewer.scan.preview_ui.fitted = Some(unzoomed);
+                                            viewer.scan_measure_fit(
+                                                bounds,
+                                                unzoomed,
+                                                orig_h as f32,
+                                                cx,
+                                            );
                                             viewer.scan_painted(Some(fitted), scale_factor, cx);
                                         });
                                         let over = window
@@ -2282,7 +2569,7 @@ impl Viewer {
                             }
                             if !viewer.scan_press(event, cx) {
                                 if event.click_count == 2 {
-                                    viewer.scan_toggle_zoom(cx);
+                                    viewer.scan_toggle_zoom(Some(event.position), cx);
                                 } else {
                                     viewer.scan_start_pan(event.position, cx);
                                 }
@@ -2347,8 +2634,10 @@ impl Viewer {
                     })
                     .unwrap_or((false, None));
                 let fresh = live.is_none() && {
-                    let current = options.engine_settings().to_string();
-                    shown.key.settings == current
+                    let current = self
+                        .scan_cached_engine_settings(cx)
+                        .unwrap_or_else(|| options.engine_settings().to_string().into());
+                    shown.key.settings == current.as_ref()
                 };
                 let resolved = live.unwrap_or(own.margins_mm.unwrap_or(options.margins_mm));
                 for output in ordered_outputs {
@@ -2465,8 +2754,16 @@ impl Viewer {
                                             .flatten();
                                         let scale_factor = window.scale_factor();
                                         entity_clean.update(cx, |viewer, cx| {
-                                            viewer.scan.preview_ui.stage_bounds = Some(bounds);
-                                            viewer.scan.preview_ui.fitted = Some(fitted_union);
+                                            let height = canvas_sizes
+                                                .iter()
+                                                .map(|size| size.1)
+                                                .fold(0.0, f32::max);
+                                            viewer.scan_measure_fit(
+                                                bounds,
+                                                fitted_union,
+                                                height,
+                                                cx,
+                                            );
                                             viewer.scan.preview_ui.stage_scale_factor =
                                                 scale_factor;
                                             viewer.scan.preview_ui.cleaned_cutter = rest_cutter;
@@ -2587,10 +2884,11 @@ impl Viewer {
                                 window.focus(&focus, cx);
                             }
                             if viewer.scan_cleaned_cutter_press(event, cx) {
+                                viewer.scan_consume_auto_switch();
                                 return;
                             }
                             if event.click_count == 2 {
-                                viewer.scan_toggle_zoom(cx);
+                                viewer.scan_toggle_zoom(Some(event.position), cx);
                             } else if viewer.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
                                 viewer.scan_start_pan(event.position, cx);
                             } else if held {
@@ -2629,35 +2927,35 @@ impl Viewer {
                     .into_any_element()
             };
 
-            // Its line is always there, so the pages keep their size when it falls silent.
-            let caption_text = if awaits_detection {
-                showing_original.then_some(detecting_text)
-            } else {
-                (!shown.detected).then(|| {
+            // Provisional matched-size notice only when the user is looking at Cleaned before
+            // whole-document detection settles. Never echo "Checking page N" over Original.
+            let caption_text = (!showing_original
+                && !awaits_detection
+                && !shown.detected
+                && options.match_page_size)
+                .then(|| {
                     strings
                         .text("scanCleanup.preview.matchedCanvasProvisional")
                         .to_owned()
-                })
-            };
-            let caption = div()
-                .flex_none()
-                .w_full()
-                .min_h(px(tokens::TEXT_SIZE_KICKER
-                    * tokens::LINE_HEIGHT_BODY
-                    * scale))
-                .mt(px(tokens::SPACE_SM * scale))
-                .px(px(tokens::SPACE_3XL * scale))
-                .text_center()
-                .whitespace_normal()
-                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                .line_height(relative(tokens::LINE_HEIGHT_BODY))
-                .text_color(theme.muted)
-                .children(caption_text.map(|text| {
-                    div()
-                        .id("scan-preview-caption")
-                        .message(Voice::Status, text.clone())
-                        .child(text)
-                }));
+                });
+            let caption = caption_text.map(|text| {
+                div()
+                    .flex_none()
+                    .w_full()
+                    .mt(px(tokens::SPACE_SM * scale))
+                    .px(px(tokens::SPACE_3XL * scale))
+                    .text_center()
+                    .whitespace_normal()
+                    .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                    .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                    .text_color(theme.muted)
+                    .child(
+                        div()
+                            .id("scan-preview-caption")
+                            .message(Voice::Status, text.clone())
+                            .child(text),
+                    )
+            });
 
             let refresh_error_bar = current_error.map(|err| {
                 let details_open = self.scan.preview_ui.error_details_open;
@@ -2666,7 +2964,7 @@ impl Viewer {
                     .absolute()
                     .left(px(tokens::SPACE_9XL * scale))
                     .right(px(tokens::SPACE_9XL * scale))
-                    .bottom(px(tokens::SPACE_9XL * scale))
+                    .bottom(px(stage_bottom_pad + tokens::SPACE_SM * scale))
                     .flex()
                     .flex_col()
                     .gap(px(tokens::SPACE_SM * scale))
@@ -2773,9 +3071,11 @@ impl Viewer {
                 .min_w_0()
                 .min_h_0()
                 .overflow_hidden()
-                .p(px(tokens::SPACE_9XL * scale))
+                .pt(px(tokens::SPACE_9XL * scale))
+                .px(px(tokens::SPACE_9XL * scale))
+                .pb(px(stage_bottom_pad))
                 .child(main_canvas)
-                .child(caption)
+                .children(caption)
                 // Top 2px accent progress bar while refreshing over a retained frame (after 300 ms, no layout shift).
                 .when(waiting_shown, |el| {
                     el.child(
@@ -2930,40 +3230,105 @@ impl Viewer {
                         ),
                 )
                 .into_any_element()
-        } else if waiting_shown {
-            let loading_text = if self.scan.shown_rendered().is_some() {
-                fill(
-                    strings.text("scanCleanup.preview.loadingPage"),
-                    &[("page", page.to_string())],
-                )
-            } else {
-                strings.text("scanCleanup.preview.loading").to_owned()
-            };
+        } else {
+            // Hold a sharp stand-in (or paint clean paper only if none is sharp for the
+            // painted target) until the engine's own original or cleaned preview arrives.
+            let stand_in = self
+                .scan
+                .preview_ui
+                .loading_original
+                .as_ref()
+                .map(|(.., img)| img.clone());
+            let (paper_w, paper_h) = self.scan_loading_paper_size(own.rotation_degrees);
+            let original_label = fill(
+                strings.text("scanCleanup.preview.originalAlt"),
+                &[("page", page.to_string())],
+            );
+            let zoom = self.scan.zoom;
+            let pan = self.scan.pan;
+            let entity_orig = entity.clone();
+
             div()
-                .id("scan-preview-loading")
-                .debug_selector(|| "scan-preview-loading".into())
-                .message(Voice::Status, loading_text.clone())
+                .debug_selector(|| "scan-preview-stage".into())
+                .relative()
                 .flex()
                 .flex_col()
                 .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(px(tokens::SPACE_5XL * scale))
-                .p(px(tokens::SPACE_12XL * scale))
-                .child(crate::ui::motion::icon(
-                    "ph:circle-notch",
-                    px(tokens::CONTROL_ICON_LG * scale),
-                    theme.muted,
-                ))
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .pt(px(tokens::SPACE_9XL * scale))
+                .px(px(tokens::SPACE_9XL * scale))
+                .pb(px(stage_bottom_pad))
                 .child(
                     div()
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                        .text_color(theme.muted)
-                        .child(loading_text),
+                        .id("scan-original")
+                        .debug_selector(|| "scan-original".into())
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .size_full()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .id("scan-original-image")
+                                .role(Role::Image)
+                                .aria_label(SharedString::from(original_label))
+                                .size_full()
+                                .child(
+                                    canvas(
+                                        move |bounds, window, cx| {
+                                            let unzoomed = fit(bounds, paper_w, paper_h);
+                                            let fitted = zoomed_bounds(unzoomed, zoom, pan);
+                                            let scale_factor = window.scale_factor();
+                                            let paint_image = stand_in.clone().filter(|img| {
+                                                image_is_sharp_for(img, fitted, scale_factor)
+                                            });
+                                            let fit_h =
+                                                paint_image.as_ref().map_or(paper_h, |img| {
+                                                    img.size(0).height.0.max(1) as f32
+                                                });
+                                            entity_orig.update(cx, |viewer, cx| {
+                                                viewer
+                                                    .scan_measure_fit(bounds, unzoomed, fit_h, cx);
+                                                viewer.scan.preview_ui.stage_scale_factor =
+                                                    scale_factor;
+                                                if paint_image.is_none() && is_fit_zoom(zoom) {
+                                                    let _ = viewer.scan_clear_loading_original();
+                                                }
+                                                viewer.scan.image = Some(fitted);
+                                                viewer.scan.output_bounds.clear();
+                                                #[cfg(test)]
+                                                {
+                                                    viewer.scan.preview_ui.last_painted_loading =
+                                                        Some((
+                                                            fitted,
+                                                            scale_factor,
+                                                            paint_image.clone(),
+                                                        ));
+                                                }
+                                            });
+                                            (fitted, paint_image)
+                                        },
+                                        move |_, (fitted, image), window, _| {
+                                            paint_paper(window, fitted, zoom);
+                                            if let Some(image) = image {
+                                                let _ = window.paint_image(
+                                                    fitted,
+                                                    fitted,
+                                                    Default::default(),
+                                                    image,
+                                                    0,
+                                                    false,
+                                                );
+                                            }
+                                        },
+                                    )
+                                    .size_full(),
+                                ),
+                        ),
                 )
                 .into_any_element()
-        } else {
-            div().flex_1().into_any_element()
         };
 
         let stage_top_pad = if reserve_size_banner {
@@ -2994,7 +3359,8 @@ impl Viewer {
                     .pt(px(stage_top_pad))
                     .child(stage_body),
             )
-            .children(size_banner);
+            .children(size_banner)
+            .child(stage_controls);
 
         div()
             .id("scan-preview")
@@ -3014,9 +3380,424 @@ impl Viewer {
                     s.min_h_0()
                 }
             })
-            .child(header)
             .children(zone_bar)
             .child(stage)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod actual_size_tests {
+    use super::*;
+
+    fn check_pointer(
+        viewer: &mut Viewer,
+        stage: Bounds<Pixels>,
+        sizes: &[(f32, f32)],
+        cx: &mut Context<Viewer>,
+    ) {
+        let (fitted, _, sheets) = fit_cleaned_spread(stage, sizes, 1., (0., 0.));
+        let height = sizes.iter().map(|size| size.1).fold(0., f32::max);
+        viewer.scan_measure_fit(stage, fitted, height, cx);
+        for (index, sheet) in sheets.iter().enumerate() {
+            for (x, y) in [(0.8, 0.2), (0., 0.), (1., 1.), (0., 1.), (1., 0.)] {
+                let detail = |rect: Bounds<Pixels>| {
+                    rect.origin + point(rect.size.width * x, rect.size.height * y)
+                };
+                let pointer = detail(*sheet);
+                viewer.scan_toggle_zoom(Some(pointer), cx);
+                let (_, _, actual) =
+                    fit_cleaned_spread(stage, sizes, viewer.scan.zoom, viewer.scan.pan);
+                let delta = detail(actual[index]) - pointer;
+                assert!(
+                    f32::from(delta.x).abs() < 0.01 && f32::from(delta.y).abs() < 0.01,
+                    "{sizes:?} sheet {index} at {pointer:?} moved {delta:?}"
+                );
+                let (width, height) = sizes[index];
+                assert!((f32::from(actual[index].size.width) - width).abs() < 0.01);
+                assert!((f32::from(actual[index].size.height) - height).abs() < 0.01);
+
+                viewer.scan_toggle_zoom(Some(pointer), cx);
+                assert!(is_fit_zoom(viewer.scan.zoom));
+                assert_eq!(viewer.scan.pan, (0., 0.));
+                assert_eq!(viewer.scan.pan_slack, Slack::default());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn actual_size_shows_one_preview_pixel_per_logical_pixel_and_returns_to_fit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-actual-size", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(500.)));
+                let original = image_of(image::RgbaImage::new(200, 300), 0);
+                let turned = turned_image(&original, 90).size(0);
+                let rotated = (turned.width.0 as f32, turned.height.0 as f32);
+                assert_eq!(rotated, (300., 200.));
+                for density in [1., 2.] {
+                    viewer.scan.preview_ui.stage_scale_factor = density;
+                    check_pointer(viewer, stage, &[(200., 300.)], cx);
+                    check_pointer(viewer, stage, &[(1200., 1500.)], cx);
+                    check_pointer(viewer, stage, &[rotated], cx);
+                    let offset = Bounds::new(point(px(50.), px(20.)), stage.size);
+                    check_pointer(viewer, offset, &[(120., 200.), (180., 300.)], cx);
+                    check_pointer(viewer, offset, &[(900., 1200.), (800., 1000.)], cx);
+                }
+
+                // Toolbar zoom stays centred in either direction.
+                for height in [300., 1500.] {
+                    let fitted = fit(stage, 200., height);
+                    viewer.scan_measure_fit(stage, fitted, height, cx);
+                    viewer.scan_toggle_zoom(None, cx);
+                    let actual = zoomed_bounds(fitted, viewer.scan.zoom, viewer.scan.pan);
+                    let delta = actual.center() - stage.center();
+                    assert!(f32::from(delta.x).abs() < 0.01 && f32::from(delta.y).abs() < 0.01);
+                    assert!((f32::from(actual.size.height) - height).abs() < 0.01);
+                    viewer.scan_toggle_zoom(None, cx);
+                    assert!(is_fit_zoom(viewer.scan.zoom));
+                    assert_eq!(viewer.scan.pan, (0., 0.));
+                }
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod loading_original_tests {
+    use super::*;
+
+    fn seed_whole_page_tile(
+        viewer: &mut Viewer,
+        page: u32,
+        w: u32,
+        h: u32,
+        thumbnail: bool,
+        seq: u64,
+    ) -> Arc<RenderImage> {
+        let doc = viewer.document.as_mut().unwrap();
+        let key = crate::tiles::TileKey {
+            document: doc.id,
+            revision: doc.revision.clone(),
+            appearance: doc.appearance,
+            page,
+            rotation: doc.pages[(page - 1) as usize].rotation % 360,
+            scale: u64::from(w),
+            raster: (w, h),
+            rect: [0, 0, w, h],
+        };
+        if thumbnail {
+            doc.tiles.plan_with_rail(
+                Vec::new(),
+                vec![key.clone()],
+                Vec::new(),
+                Vec::new(),
+                &mut viewer.ledger,
+            );
+            let _ = doc.tiles.next_rail_request(seq, &viewer.ledger);
+        } else {
+            doc.tiles.plan_with_rail(
+                vec![key.clone()],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                &mut viewer.ledger,
+            );
+            let _ = doc.tiles.next_request(seq, &viewer.ledger);
+        }
+        let _ = doc.tiles.delivered(seq, true, &mut viewer.ledger);
+        let img = image_of(image::RgbaImage::new(w, h), 0);
+        doc.tiles.uploaded(&key, img.clone(), &mut viewer.ledger);
+        doc.tiles.painted(&key, &mut viewer.ledger);
+        img
+    }
+
+    fn assert_last_frame_not_stretched(viewer: &Viewer, label: &str) -> Option<Arc<RenderImage>> {
+        let (fitted, scale_factor, painted) = viewer
+            .scan
+            .preview_ui
+            .last_painted_loading
+            .clone()
+            .unwrap_or_else(|| panic!("{label}: expected loading canvas to paint"));
+        if let Some(ref img) = painted {
+            let sz = img.size(0);
+            let dst_w = f32::from(fitted.size.width) * scale_factor;
+            let dst_h = f32::from(fitted.size.height) * scale_factor;
+            assert!(
+                (sz.width.0 as f32) * 1.001 >= dst_w && (sz.height.0 as f32) * 1.001 >= dst_h,
+                "{label}: stretched small image {}x{} into {:.1}x{:.1} device px",
+                sz.width.0,
+                sz.height.0,
+                dst_w,
+                dst_h
+            );
+        }
+        painted
+    }
+
+    #[gpui::test]
+    fn opening_scan_keeps_sharp_original_after_reader_tile_eviction_until_cleaned_and_releases_on_leave(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-opens-sharp-hold", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+
+        let sharp = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page_box = viewer.document.as_ref().unwrap().pages[0];
+                viewer.document.as_mut().unwrap().pages = vec![page_box; 3];
+                let sharp = seed_whole_page_tile(viewer, 1, 1600, 2000, false, 1);
+                let _thumb = seed_whole_page_tile(viewer, 1, 160, 200, true, 2);
+                viewer.toggle_scan(window, cx);
+                sharp
+            })
+        });
+
+        // Frame 0: sharp full-page original is painted.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let painted = assert_last_frame_not_stretched(viewer, "frame 0")
+                .expect("frame 0 should paint the sharp reader stand-in");
+            assert!(Arc::ptr_eq(&painted, &sharp));
+            assert!(viewer.holds_picture(&sharp));
+        });
+
+        // Reader tiles are let go once the scan rail plans thumbnails and drains non-rail tiles,
+        // leaving only the small 160x200 thumbnail in `doc.tiles`.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let _ = viewer
+                    .document
+                    .as_mut()
+                    .unwrap()
+                    .tiles
+                    .discard_settled(&mut viewer.ledger);
+                let _thumb = seed_whole_page_tile(viewer, 1, 160, 200, true, 3);
+                cx.notify();
+            });
+        });
+
+        // Frame 1 and Frame 2: must stay on the held sharp picture, never fall back to the 160x200 thumbnail.
+        for frame in 1..=2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let painted = assert_last_frame_not_stretched(viewer, &format!("frame {frame}"))
+                    .expect("subsequent frames must keep painting the held sharp original");
+                assert!(Arc::ptr_eq(&painted, &sharp));
+            });
+        }
+
+        // Once the cleaned preview lands, the held loading original is released.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                let settings = viewer.scan_options(cx).engine_settings().to_string();
+                let cleaned_img = image_of(image::RgbaImage::new(1600, 2000), 0);
+                viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings,
+                        records: 0,
+                        generation,
+                    },
+                    original: cleaned_img.clone(),
+                    turned: (1600, 2000),
+                    rotation: 0,
+                    outputs: vec![Shown {
+                        half: Half::Full,
+                        image: cleaned_img,
+                        canvas_size: (1600.0, 2000.0),
+                        mode: OutputMode::Bw,
+                        region: Area::PAGE,
+                        content: Some(Area::PAGE),
+                        canvas_content: Area::PAGE,
+                        fold_clip: (0.0, 0.0),
+                        margin_geometry: None,
+                    }],
+                    detected: true,
+                    layout_known: true,
+                    layout: Default::default(),
+                }));
+                cx.notify();
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(
+                !viewer.holds_picture(&sharp),
+                "held stand-in must be released once cleaned preview is ready"
+            );
+        });
+
+        // Re-open with a sharp stand-in, evict reader tiles, then leave Scan Cleanup:
+        // held picture must be released from both loading_original and holds_picture.
+        let sharp2 = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.close_scan(window, cx);
+                let sharp2 = seed_whole_page_tile(viewer, 1, 1600, 2000, false, 4);
+                viewer.toggle_scan(window, cx);
+                let _ = viewer
+                    .document
+                    .as_mut()
+                    .unwrap()
+                    .tiles
+                    .discard_settled(&mut viewer.ledger);
+                sharp2
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.scan.holds_loading_original(&sharp2));
+            assert!(viewer.holds_picture(&sharp2));
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.close_scan(window, cx));
+        });
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(
+                !viewer.scan.holds_loading_original(&sharp2) && !viewer.holds_picture(&sharp2),
+                "leaving Scan Cleanup must release held stand-in"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn small_thumbnail_is_never_stretched_and_page_change_releases_held_original(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-no-stretch-page-change", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+
+        // Open with ONLY a small 160x200 thumbnail on page 1: must paint clean paper, never stretch it.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page_box = viewer.document.as_ref().unwrap().pages[0];
+                viewer.document.as_mut().unwrap().pages = vec![page_box; 3];
+                let _thumb = seed_whole_page_tile(viewer, 1, 160, 200, true, 10);
+                viewer.toggle_scan(window, cx);
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let painted = assert_last_frame_not_stretched(view.read(cx), "small thumbnail only");
+            assert!(
+                painted.is_none(),
+                "a 160x200 thumbnail must not be stretched onto the preview stage"
+            );
+        });
+
+        // Now seed a sharp 1600x2000 tile on page 1, open, verify held, then click page 2 in the
+        // rail (which only has a small 160x200 thumbnail): page 1's stand-in must be released and
+        // page 2 must show clean paper rather than stretching page 2's thumbnail.
+        let sharp_p1 = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.close_scan(window, cx);
+                let sharp = seed_whole_page_tile(viewer, 1, 1600, 2000, false, 11);
+                let _thumb_p2 = seed_whole_page_tile(viewer, 2, 160, 200, true, 12);
+                viewer.toggle_scan(window, cx);
+                sharp
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let painted = assert_last_frame_not_stretched(viewer, "page 1 sharp")
+                .expect("page 1 should paint sharp stand-in");
+            assert!(Arc::ptr_eq(&painted, &sharp_p1));
+            assert!(viewer.holds_picture(&sharp_p1));
+        });
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan_select_page(2, gpui::Modifiers::none(), cx);
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(
+                !viewer.holds_picture(&sharp_p1),
+                "page change must release previous page's held stand-in"
+            );
+            let painted = assert_last_frame_not_stretched(viewer, "page 2 small thumbnail");
+            assert!(
+                painted.is_none(),
+                "page 2's small thumbnail must not be stretched onto the preview stage"
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn zoom_past_pixels_paints_paper_and_early_raw_lands_without_stretching(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-zoom-and-early-raw", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+
+        let sharp = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let sharp = seed_whole_page_tile(viewer, 1, 1400, 1800, false, 20);
+                viewer.toggle_scan(window, cx);
+                sharp
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let painted = assert_last_frame_not_stretched(view.read(cx), "fit sharp")
+                .expect("sharp reader tile paints at Fit");
+            assert!(Arc::ptr_eq(&painted, &sharp));
+        });
+
+        // Zoom in far past 1400x1800 device pixels: must paint clean paper rather than stretch.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.zoom = 4.0;
+                cx.notify();
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let painted = assert_last_frame_not_stretched(view.read(cx), "zoomed 4x");
+            assert!(
+                painted.is_none(),
+                "zooming past held pixels must paint clean paper instead of stretching"
+            );
+        });
+
+        // Return to Fit and verify early engine raw original lands cleanly and replaces held tile.
+        let engine_raw = image_of(image::RgbaImage::new(1600, 2000), 0);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.zoom = PREVIEW_ZOOM_FIT;
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                viewer.scan_land_loading_original((1, generation, 0), engine_raw.clone(), cx);
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let painted = assert_last_frame_not_stretched(viewer, "early engine raw")
+                .expect("early engine raw should paint at Fit");
+            assert!(Arc::ptr_eq(&painted, &engine_raw));
+            assert!(viewer.holds_picture(&engine_raw));
+            assert!(!viewer.holds_picture(&sharp));
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

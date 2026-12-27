@@ -219,6 +219,14 @@ pub(crate) fn analyze_page(
             });
             (content, detected.diagnostics)
         };
+        let detected_content = detected_content.map(|content| {
+            options.content_over_annotations(
+                half,
+                region,
+                (prepared.full_width, prepared.full_height),
+                content,
+            )
+        });
         let print_landmarks = Some(crate::print_landmarks::measure_print_landmarks(
             crate::print_landmarks::LeafLandmarkInput {
                 working: &working,
@@ -528,7 +536,6 @@ struct LayoutEvidenceOutput {
     /// the rotated analysis plane itself.
     layout_normalized: Option<GrayImage>,
     calibration: PageCalibration,
-    compute_picture_mask: bool,
     /// Producer-authored tone on the page plane; each leaf qualifies its part.
     trusted_mrc_tone_mask: Option<BinaryImage>,
     content_evidence_complete: bool,
@@ -631,7 +638,6 @@ fn prepare_layout_evidence(input: LayoutEvidenceInput<'_, '_>) -> LayoutEvidence
         illumination_preparation,
         layout_normalized,
         calibration,
-        compute_picture_mask,
         trusted_mrc_tone_mask,
         content_evidence_complete,
     }
@@ -639,6 +645,7 @@ fn prepare_layout_evidence(input: LayoutEvidenceInput<'_, '_>) -> LayoutEvidence
 
 struct LeafEvidenceInput<'a, 'p> {
     half: PageHalf,
+    physical_fold_x: Option<usize>,
     rotated: &'a GrayImage,
     native_source: Option<&'a GrayImage>,
     layout_plane: &'a GrayImage,
@@ -732,6 +739,7 @@ fn resolve_wolf_25<'a>(cell: &'a OnceCell<BinaryImage>, image: &GrayImage) -> &'
 fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     let LeafEvidenceInput {
         half,
+        physical_fold_x,
         rotated,
         native_source,
         layout_plane,
@@ -845,11 +853,13 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         trusted_mrc_owned_tone_mask,
     } = prepare_content_text_evidence(ContentTextEvidenceInput {
         half,
+        physical_fold_x,
         rotated,
         layout_normalized: layout_plane,
         layout_wolf,
         picture_mask: picture_mask.as_deref(),
         trusted_mrc_tone_mask,
+        acquisition_edge_mask,
         render_policy,
         prepare_quality_raster,
         options,
@@ -870,6 +880,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         content_picture_mask,
     } = finalize_picture_ownership(FinalPictureOwnershipInput {
         half,
+        physical_fold_x,
         rotated,
         rotated_wolf: &rotated_wolf,
         automatic_picture_mask: automatic_picture_mask.as_deref(),
@@ -905,6 +916,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
         content_picture_mask,
     } = prepare_tonal_evidence(TonalEvidenceInput {
         half,
+        physical_fold_x,
         rotated,
         layout_normalized: layout_plane,
         rotated_wolf: &rotated_wolf,
@@ -996,11 +1008,13 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
 
 struct ContentTextEvidenceInput<'a, 'p> {
     half: PageHalf,
+    physical_fold_x: Option<usize>,
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
     layout_wolf: &'a OnceCell<BinaryImage>,
     picture_mask: Option<&'a BinaryImage>,
     trusted_mrc_tone_mask: Option<&'a BinaryImage>,
+    acquisition_edge_mask: Option<&'a BinaryImage>,
     render_policy: PageRenderPolicy<'p>,
     prepare_quality_raster: bool,
     options: &'a CleanupOptions,
@@ -1022,11 +1036,13 @@ fn prepare_content_text_evidence(
 ) -> ContentTextEvidenceOutput {
     let ContentTextEvidenceInput {
         half,
+        physical_fold_x,
         rotated,
         layout_normalized,
         layout_wolf,
         picture_mask,
         trusted_mrc_tone_mask,
+        acquisition_edge_mask,
         render_policy,
         prepare_quality_raster,
         options,
@@ -1066,7 +1082,11 @@ fn prepare_content_text_evidence(
             text_vicinity_mask.as_deref(),
             effective_dpi,
             calibration,
-            Some(LeafFoldContext { half }),
+            Some(LeafFoldContext {
+                half,
+                physical_fold_x,
+                acquisition_edge_mask,
+            }),
         );
         if carved.count_black() > 0 {
             trusted_mrc_owned_tone_mask = Some(Arc::new(carved));
@@ -1085,6 +1105,7 @@ fn prepare_content_text_evidence(
 
 struct FinalPictureOwnershipInput<'a> {
     half: PageHalf,
+    physical_fold_x: Option<usize>,
     rotated: &'a GrayImage,
     rotated_wolf: &'a OnceCell<BinaryImage>,
     /// The detector's owner, already through the artifact qualifier.
@@ -1112,6 +1133,7 @@ fn finalize_picture_ownership(
 ) -> FinalPictureOwnershipOutput {
     let FinalPictureOwnershipInput {
         half,
+        physical_fold_x,
         rotated,
         rotated_wolf,
         automatic_picture_mask,
@@ -1145,7 +1167,11 @@ fn finalize_picture_ownership(
                         .zip(permissive_tone_mask)
                         .map(|((text, vicinity), tone)| (text, vicinity, tone)),
                     (candidate.count_black() > 0).then(|| resolve_wolf_25(rotated_wolf, rotated)),
-                    Some(LeafFoldContext { half }),
+                    Some(LeafFoldContext {
+                        half,
+                        physical_fold_x,
+                        acquisition_edge_mask,
+                    }),
                 )
             },
         );
@@ -1207,6 +1233,7 @@ fn finalize_picture_ownership(
 
 struct TonalEvidenceInput<'a> {
     half: PageHalf,
+    physical_fold_x: Option<usize>,
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
     rotated_wolf: &'a OnceCell<BinaryImage>,
@@ -1246,6 +1273,7 @@ struct TonalEvidenceOutput {
 
 struct TonalCandidateInput<'a> {
     half: PageHalf,
+    physical_fold_x: Option<usize>,
     rotated: &'a GrayImage,
     layout_normalized: &'a GrayImage,
     rotated_wolf: &'a OnceCell<BinaryImage>,
@@ -1271,6 +1299,7 @@ struct TonalCandidateOutput {
 fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOutput {
     let TonalCandidateInput {
         half,
+        physical_fold_x,
         rotated,
         layout_normalized,
         rotated_wolf,
@@ -1295,9 +1324,10 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
     }
     let (outside_tone, tonal_seed_mask) = text_vicinity_mask
         .map(|mask| {
-            outside_tonal_evidence_with_mask_and_wolf(
+            outside_tonal_evidence_with_mask_excluding_and_wolf(
                 layout_normalized,
                 mask,
+                acquisition_edge_mask,
                 Some(resolve_wolf_25(layout_wolf, layout_normalized)),
             )
         })
@@ -1354,7 +1384,11 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
             candidate,
             None,
             (candidate.count_black() > 0).then(|| resolve_wolf_25(rotated_wolf, rotated)),
-            Some(LeafFoldContext { half }),
+            Some(LeafFoldContext {
+                half,
+                physical_fold_x,
+                acquisition_edge_mask,
+            }),
         );
         if let Some(acq) = acq_dilated.as_ref() {
             qualified = drop_acquisition_owned_components(&qualified, rotated, acq);
@@ -1380,7 +1414,11 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
                 tone,
                 None,
                 (tone.count_black() > 0).then(|| resolve_wolf_25(rotated_wolf, rotated)),
-                Some(LeafFoldContext { half }),
+                Some(LeafFoldContext {
+                    half,
+                    physical_fold_x,
+                    acquisition_edge_mask,
+                }),
             );
             if let Some(acq) = acq_dilated.as_ref() {
                 qualified = drop_acquisition_owned_components(&qualified, rotated, acq);
@@ -1402,6 +1440,7 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
 fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput {
     let TonalEvidenceInput {
         half,
+        physical_fold_x,
         rotated,
         layout_normalized,
         rotated_wolf,
@@ -1431,6 +1470,7 @@ fn prepare_tonal_evidence(input: TonalEvidenceInput<'_>) -> TonalEvidenceOutput 
         content_picture_mask,
     } = prepare_tonal_candidates(TonalCandidateInput {
         half,
+        physical_fold_x,
         rotated,
         layout_normalized,
         rotated_wolf,
@@ -1565,6 +1605,7 @@ struct ModePreservationInput<'a, 'p> {
 
 struct ModePreservationOutput {
     faint_stroke_masks: [Option<Arc<BinaryImage>>; 2],
+    light_writing: Option<Arc<BinaryImage>>,
     output_mode_recommendation: Option<OutputModeRecommendation>,
     chroma_picture_mask: Option<Arc<BinaryImage>>,
     significant_picture: bool,
@@ -1618,6 +1659,11 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
             [None, None]
         }
     });
+    let light_writing =
+        (options.crop_content && render_policy.analyze_layout && !source_effectively_blank)
+            .then(|| crate::faint_core::light_writing(layout_normalized))
+            .flatten()
+            .map(Arc::new);
     let bw = resolved_output_mode == ResolvedOutputMode::Bw;
     let faint_stroke_masks = [
         preserved.filter(|_| bw),
@@ -1811,6 +1857,7 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
 
     ModePreservationOutput {
         faint_stroke_masks,
+        light_writing,
         output_mode_recommendation,
         chroma_picture_mask,
         significant_picture,
@@ -1869,6 +1916,41 @@ fn manual_protected_mask(
         }
     }
     protected
+}
+
+/// The options as one leaf sees them. Operator zones are page-normalized, so
+/// they move onto the leaf's own raster, and zones on the other leaf go away.
+/// Points past the leaf's edge stay: painting a zone clips it to the raster.
+fn options_for_leaf<'a>(
+    options: &'a CleanupOptions,
+    leaf: Rect,
+    page: Rect,
+) -> Cow<'a, CleanupOptions> {
+    if leaf == page
+        || (options.manual_zones.picture.is_empty() && options.manual_zones.fill.is_empty())
+    {
+        return Cow::Borrowed(options);
+    }
+    let on_leaf = |polygon: &mut crate::NormalizedZonePolygon| {
+        let (mut left, mut top) = (f64::INFINITY, f64::INFINITY);
+        let (mut right, mut bottom) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for point in &mut polygon.points {
+            point.x = (point.x * page.width - leaf.x) / leaf.width;
+            point.y = (point.y * page.height - leaf.y) / leaf.height;
+            left = left.min(point.x);
+            right = right.max(point.x);
+            top = top.min(point.y);
+            bottom = bottom.max(point.y);
+        }
+        left < 1.0 && right > 0.0 && top < 1.0 && bottom > 0.0
+    };
+    let mut options = options.clone();
+    options
+        .manual_zones
+        .picture
+        .retain_mut(|zone| on_leaf(&mut zone.polygon));
+    options.manual_zones.fill.retain_mut(on_leaf);
+    Cow::Owned(options)
 }
 
 fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact> {
@@ -1946,7 +2028,6 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         illumination_preparation,
         layout_normalized,
         calibration,
-        compute_picture_mask,
         trusted_mrc_tone_mask,
         content_evidence_complete,
     } = prepare_layout_evidence(LayoutEvidenceInput {
@@ -1997,53 +2078,56 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                     applicable_prior
                 },
                 !options.ocr_mode && upright_facing_pair,
+                options.manual_split_x.is_some() || options.source_cleanup_geometry.is_none(),
             ),
+        };
+        let perception_spread_gutter = || -> Option<(f64, f64)> {
+            let p = perception.as_ref()?;
+            let is_landscape = rotated.width() * 100 >= rotated.height() * 108;
+            let center_tone =
+                crate::perception::center_band_tone_fraction(&p.tone_mask, &p.sheet_mask);
+            let g_lo = (p.gutter_profile.len() * 32) / 100;
+            let g_hi = (p.gutter_profile.len() * 68) / 100;
+            let gutter_peak = p.gutter_profile[g_lo..g_hi]
+                .iter()
+                .copied()
+                .fold(0.0f32, f32::max);
+            // Promote classical SingleUncutPage misses on real physical landscape book
+            // spreads (e.g. dark-bed, colored-margin, or camera-photographed spreads
+            // where borders/shading confused classical splitting), while never splitting
+            // portrait 2-column dictionaries, born-digital pure-white 255 sheets, or
+            // AbstentionFallback sheets.
+            let physical_scanned_paper = crate::bw::paper_reference(&rotated) <= 245;
+            let can_promote = is_landscape
+                && physical_scanned_paper
+                && !is_blank_scan_candidate(&rotated, analysis_rgb.as_ref());
+            if p.is_spread_prob >= 0.85 && gutter_peak >= 0.80 && can_promote && center_tone < 0.30
+            {
+                let threshold = analysis_threshold?;
+                let gx = crate::perception::refine_gutter_from_profile(
+                    layout_plane,
+                    &p.sheet_mask,
+                    &p.gutter_profile,
+                    threshold,
+                )?;
+                Some((gx, f64::from(p.is_spread_prob)))
+            } else {
+                None
+            }
         };
         let auto_unpinned =
             matches!(options.layout, crate::LayoutMode::Auto) && !options.has_split_evidence();
         if auto_unpinned {
-            if let Some(ref p) = perception {
-                let is_landscape = rotated.width() * 100 >= rotated.height() * 108;
-                let center_tone =
-                    crate::perception::center_band_tone_fraction(&p.tone_mask, &p.sheet_mask);
-                let g_lo = (p.gutter_profile.len() * 32) / 100;
-                let g_hi = (p.gutter_profile.len() * 68) / 100;
-                let gutter_peak = p.gutter_profile[g_lo..g_hi]
-                    .iter()
-                    .copied()
-                    .fold(0.0f32, f32::max);
-                // Promote classical SingleUncutPage misses on real physical landscape book
-                // spreads (e.g. dark-bed, colored-margin, or camera-photographed spreads
-                // where borders/shading confused classical splitting), while never splitting
-                // portrait 2-column dictionaries, born-digital pure-white 255 sheets, or
-                // AbstentionFallback sheets.
-                let physical_scanned_paper = crate::bw::paper_reference(&rotated) <= 245;
-                let can_promote = is_landscape
-                    && physical_scanned_paper
-                    && split.classification == LayoutClassification::SingleUncutPage
-                    && split.decision_basis
-                        != crate::split::LayoutDecisionBasis::AbstentionFallback
-                    && !is_blank_scan_candidate(&rotated, analysis_rgb.as_ref());
-                if p.is_spread_prob >= 0.85
-                    && gutter_peak >= 0.80
-                    && can_promote
-                    && center_tone < 0.30
-                {
-                    if let Some(threshold) = analysis_threshold {
-                        if let Some(gx) = crate::perception::refine_gutter_from_profile(
-                            layout_plane,
-                            &p.sheet_mask,
-                            &p.gutter_profile,
-                            threshold,
-                        ) {
-                            split = crate::split::perception_spread_at(
-                                rotated.width(),
-                                rotated.height(),
-                                gx,
-                                f64::from(p.is_spread_prob),
-                            );
-                        }
-                    }
+            if split.classification == LayoutClassification::SingleUncutPage
+                && split.decision_basis != crate::split::LayoutDecisionBasis::AbstentionFallback
+            {
+                if let Some((gx, prob)) = perception_spread_gutter() {
+                    split = crate::split::perception_spread_at(
+                        rotated.width(),
+                        rotated.height(),
+                        gx,
+                        prob,
+                    );
                 }
             }
             if let Some(prior) = applicable_prior {
@@ -2052,6 +2136,27 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                     rotated.height(),
                     prior.with_cluster_dimensions(rotated.width(), rotated.height()),
                 );
+            }
+        } else if !options.ocr_mode
+            && options.manual_split_x.is_some()
+            && split.physical_fold.is_none()
+            && matches!(
+                options.layout,
+                crate::LayoutMode::Auto
+                    | crate::LayoutMode::TwoPage
+                    | crate::LayoutMode::KeepLeft
+                    | crate::LayoutMode::KeepRight
+            )
+        {
+            if let Some((gx, _)) = perception_spread_gutter() {
+                split.diagnostics.decision_x = gx;
+                split.diagnostics.whitespace_x = gx;
+                split.physical_fold = Some(crate::split::PhysicalFold {
+                    cutter_x: gx,
+                    fold_band: crate::split::FoldBand::unmeasured(
+                        crate::split::FoldBandUnmeasuredReason::NotApplicable,
+                    ),
+                });
             }
         }
         if auto_unpinned && (scale_x < 1.0 || scale_y < 1.0 || effective_dpi < SPLIT_ANALYSIS_DPI) {
@@ -2114,6 +2219,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         (full_width, full_height),
     );
     let source_cleanup::Output {
+        fold_print,
         ownership_mask,
         geometry: source_cleanup_geometry,
     } = source_cleanup::resolve(
@@ -2137,16 +2243,12 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     );
     timings.split_ms += split_started.elapsed().as_secs_f64() * 1_000.0;
     let mode_recommendation_started = Instant::now();
-    // Auto evidence is read from each output leaf, so a gutter, a fold shadow
-    // or a discarded offcut cannot speak for the pages. Operator zones are
-    // page-normalized, so an operator-edited page keeps the full-page domain.
+    // Evidence is read from each output leaf, so a gutter, a fold shadow or a
+    // discarded offcut cannot speak for the pages, and an operator zone on one
+    // leaf cannot change the other.
     let page = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
     let leaf_regions = output_regions(full_width, full_height, &split, options.layout);
-    let domain_specs: Vec<(Rect, PageHalf)> = if options.manual_zones.picture.is_empty()
-        && options.manual_zones.fill.is_empty()
-        && size.0 > 0
-        && size.1 > 0
-    {
+    let domain_specs: Vec<(Rect, PageHalf)> = if size.0 > 0 && size.1 > 0 {
         leaf_regions
             .iter()
             .map(|&(region, half)| {
@@ -2167,9 +2269,6 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         (scale_x, scale_y),
         (full_width, full_height),
     );
-    // Keep acquisition-edge detection leaf-local even when manual picture or
-    // fill zones keep the rest of analysis on the full-page domain, so editing
-    // one leaf never alters the other leaf's scanner-bar verdict.
     let acquisition_edge_mask = (!options.ocr_mode && size.0 > 0 && size.1 > 0)
         .then(|| {
             let acq_domains: Vec<Rect> = leaf_regions
@@ -2225,12 +2324,23 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         acquisition_edge_mask.as_ref(),
         perception_outside_unprotected.as_ref(),
     );
+    // Replayed ribbons and leaf-local edge detections must respect the
+    // same print, including the one-pixel expansion used by crop detection.
+    let acquisition_edge_mask = match (acquisition_edge_mask, fold_print.as_deref()) {
+        (Some(mask), Some(print)) => Some(Arc::new(
+            mask.subtract(&scan_primitives::morphology::dilate(print, 1, 1)),
+        )),
+        (mask, _) => mask,
+    };
     let perception_tone_mask = perception
         .as_ref()
         .filter(|p| p.tone_mask.count_black() > 0)
         .map(|p| Arc::new(p.tone_mask.clone()));
     struct LeafPlanes<'a> {
         half: PageHalf,
+        physical_fold_x: Option<usize>,
+        options: Cow<'a, CleanupOptions>,
+        compute_picture_mask: bool,
         rotated: Cow<'a, GrayImage>,
         layout: Option<Cow<'a, GrayImage>>,
         rgb: Option<Cow<'a, RgbImage>>,
@@ -2238,14 +2348,39 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         ptone: Option<Cow<'a, BinaryImage>>,
         acq: Option<Cow<'a, BinaryImage>>,
     }
+    let page_physical_fold_x = options.manual_split_x.and_then(|_| {
+        split
+            .physical_fold
+            .map(|fold| fold.cutter_x * scale_x)
+            .or_else(|| {
+                (split.diagnostics.fold_score > 0.0 && split.diagnostics.fold_x > 0.0)
+                    .then_some(split.diagnostics.fold_x)
+            })
+    });
     // A domain covering the page borrows the page planes, so a single page
     // reads the same pixels through the same code as before.
     let leaf_planes: Vec<LeafPlanes<'_>> = domain_specs
         .iter()
         .map(|&(domain, half)| {
             let crop = (domain != page).then_some(domain);
+            let options = options_for_leaf(options, domain, page);
+            let physical_fold_x = (half != PageHalf::Full)
+                .then(|| {
+                    let local = page_physical_fold_x? - domain.x;
+                    (0.0..=domain.width).contains(&local).then(|| {
+                        (local.round() as usize).min((domain.width as usize).saturating_sub(1))
+                    })
+                })
+                .flatten();
             LeafPlanes {
                 half,
+                physical_fold_x,
+                compute_picture_mask: needs_picture_mask(
+                    &options,
+                    render_policy,
+                    content_evidence_complete,
+                ),
+                options,
                 rotated: domain_plane(&rotated, crop, crop_gray),
                 layout: layout_normalized
                     .as_ref()
@@ -2270,6 +2405,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             let mut leaf_timings = PageStageTimings::default();
             let leaf = prepare_leaf_evidence(LeafEvidenceInput {
                 half: planes.half,
+                physical_fold_x: planes.physical_fold_x,
                 rotated: &planes.rotated,
                 native_source: None,
                 layout_plane: planes.layout.as_deref().unwrap_or(&planes.rotated),
@@ -2279,11 +2415,11 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 acquisition_edge_mask: planes.acq.as_deref(),
                 effective_dpi,
                 calibration,
-                compute_picture_mask,
+                compute_picture_mask: planes.compute_picture_mask,
                 content_evidence_complete,
                 prepare_quality_raster,
                 render_policy,
-                options,
+                options: &planes.options,
                 timings: &mut leaf_timings,
             });
             (leaf, leaf_timings)
@@ -2299,6 +2435,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
             .map(|planes| {
                 prepare_leaf_evidence(LeafEvidenceInput {
                     half: planes.half,
+                    physical_fold_x: planes.physical_fold_x,
                     rotated: &planes.rotated,
                     // Only a full page can borrow the original as this
                     // leaf's tone evidence. Never count a discarded offcut
@@ -2314,11 +2451,11 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                     acquisition_edge_mask: planes.acq.as_deref(),
                     effective_dpi,
                     calibration,
-                    compute_picture_mask,
+                    compute_picture_mask: planes.compute_picture_mask,
                     content_evidence_complete,
                     prepare_quality_raster,
                     render_policy,
-                    options,
+                    options: &planes.options,
                     timings,
                 })
             })
@@ -2330,6 +2467,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         .iter_mut()
         .zip(&leaf_planes)
         .map(|(leaf, planes)| {
+            let options: &CleanupOptions = &planes.options;
             let rotated = &planes.rotated;
             let layout = &planes.layout;
             let rgb = &planes.rgb;
@@ -2497,6 +2635,12 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     let faint_core = faint_stroke_masks[0]
         .as_deref()
         .map(|mask| Arc::new(crate::faint_core::printed_core(mask, &layout_normalized)));
+    // The crop keeps light writing in every mode, printed or not.
+    let [printed_faint_strokes, rejected_strokes] = faint_stroke_masks;
+    let kept_strokes = paste_domains(&domains, size, &modes, |mode| mode.light_writing.as_ref())
+        .or(printed_faint_strokes);
+    let kept_strokes = union_optional_masks(kept_strokes.as_ref(), fold_print.as_ref());
+    let faint_stroke_masks = [kept_strokes, rejected_strokes];
     let artifact = Arc::new(AnalysisArtifact {
         normalized,
         #[cfg(test)]

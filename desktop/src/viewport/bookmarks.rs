@@ -442,6 +442,10 @@ pub(super) struct Outline {
 }
 
 impl Outline {
+    pub(super) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     /// The one row drawn as current.
     fn current_row(&self, active_paths: &BTreeSet<Path>) -> Option<Path> {
         match &self.marked {
@@ -1794,7 +1798,9 @@ impl Viewer {
         let applied = match edits.set_metadata(next) {
             Ok(true) => {
                 let new_gen = edits.generation();
-                self.commit_edits(edits, cx);
+                if !self.commit_edits(edits, cx) {
+                    return false;
+                }
                 if let Some(outline) = self.outline() {
                     match outcome.ops.first() {
                         Some(EditOp::Add { .. }) => {
@@ -2736,7 +2742,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn cancel_bookmark_drag(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn cancel_bookmark_drag(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(outline) = self.outline() else {
             return false;
         };
@@ -3058,6 +3064,45 @@ impl Viewer {
         self.finish_rename_with(true, false, window, cx);
     }
 
+    /// Keeps an unfocused composing bookmark rename before update-restart draft proof.
+    pub(super) fn keep_unfocused_composing_rename(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keep = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|s| s.outline.rename.as_ref())
+            .is_some_and(|rename| {
+                rename.field.read(cx).is_composing()
+                    && !rename.field.focus_handle(cx).is_focused(window)
+            });
+        if keep {
+            self.keep_rename(window, cx);
+        }
+    }
+
+    /// Opens the first bookmark for renaming and returns its inline field.
+    #[cfg(test)]
+    pub(crate) fn start_bookmark_rename_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Entity<Field> {
+        self.toggle_sidebar(window, cx);
+        self.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
+        let _ = self.sync_outline();
+        self.outline().expect("outline").selection = Selection::single(Some(vec![0]));
+        self.start_rename(window, cx);
+        self.outline()
+            .and_then(|outline| outline.rename.as_ref())
+            .expect("the title is open")
+            .field
+            .clone()
+    }
+
     /// Opens the first bookmark for renaming and types over its title.
     #[cfg(test)]
     pub(crate) fn type_bookmark_title(
@@ -3067,13 +3112,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         use gpui::EntityInputHandler as _;
-        self.toggle_sidebar(window, cx);
-        self.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
-        let _ = self.sync_outline();
-        self.outline().expect("outline").selection = Selection::single(Some(vec![0]));
-        self.start_rename(window, cx);
-        let rename = self.outline().and_then(|outline| outline.rename.as_ref());
-        let field = rename.expect("the title is open").field.clone();
+        let field = self.start_bookmark_rename_for_test(window, cx);
         field.update(cx, |field, cx| {
             field.replace_text_in_range(None, title, window, cx);
         });
@@ -4149,11 +4188,7 @@ impl Viewer {
                                     .focus_visible(move |s| {
                                         s.opacity(1.0).bg(theme.row.on).border_color(theme.primary)
                                     })
-                                    .hover(move |s| {
-                                        s.opacity(1.0)
-                                            .bg(theme.row.hover)
-                                            .border_color(theme.border)
-                                    })
+                                    .control_states(theme.row, false)
                                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                         cx.stop_propagation();
                                         let target = menu_down_target.clone();
@@ -4964,6 +4999,23 @@ mod tests {
                 let (after_cancel, _, _) = viewer.sync_outline().expect("outline");
                 assert_eq!(after_cancel[0].title, "First");
                 assert_eq!(after_cancel[3].title, "Third");
+            });
+        });
+
+        // A drag held while the window loses activation ends the same way.
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.bookmark_drag_press(vec![2], point(px(40.), px(140.)), cx);
+                let drag = viewer.outline().and_then(|o| o.drag.as_mut()).unwrap();
+                drag.active = true;
+                drag.target = Some(DropDestination::RootEnd);
+            });
+        });
+        cx.deactivate_window();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                assert!(viewer.outline().unwrap().drag.is_none())
             });
         });
 
@@ -7860,6 +7912,39 @@ mod tests {
                 3
             );
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn bookmark_actions_button_uses_row_control_states_without_hover_border(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let items = vec![
+            json!({"title": "Alpha", "pageIndex": 0, "items": []}),
+            json!({"title": "Beta", "pageIndex": 1, "items": []}),
+        ];
+        let (dir, _view, cx) = outline_tab("bookmark-actions-hover", items, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let bounds = cx.debug_bounds("bookmark-actions-0").unwrap();
+        let theme = cx.read(|cx| Theme::new(cx.global::<Settings>().active.dark));
+
+        cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let scaled = bounds.scale(window.scale_factor());
+            let quad = window
+                .painted_quads()
+                .into_iter()
+                .find(|q| q.bounds == scaled && q.background.as_solid() == Some(theme.row.hover))
+                .expect("hovered bookmark actions button must paint theme.row.hover");
+            assert_eq!(
+                quad.border_color.a, 0.0,
+                "hovered bookmark actions button must not paint a manual hover border"
+            );
+        });
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

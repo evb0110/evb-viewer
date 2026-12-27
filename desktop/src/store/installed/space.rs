@@ -1,8 +1,71 @@
-use std::{io, path::Path};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, Weak},
+};
 
 /// A private copy of a PDF on a disk that cannot share its bytes must leave this much free, and a tenth
 /// of the volume.
 const LEAST_FREE: u64 = 2 << 30;
+
+/// One owner per documents folder. A slow volume must not hold the map
+/// lock while another store starts or finishes a copy.
+static COPYING: Mutex<BTreeMap<PathBuf, Weak<Mutex<u64>>>> = Mutex::new(BTreeMap::new());
+
+pub struct CopySpace {
+    pending: Arc<Mutex<u64>>,
+    left: u64,
+}
+
+impl CopySpace {
+    pub fn reserve(folder: &Path, length: u64, room: fn(&Path, u64) -> bool) -> Option<Self> {
+        let documents = folder.parent().unwrap_or(folder);
+        let pending = {
+            let mut copying = COPYING.lock().unwrap();
+            copying.retain(|_, group| group.strong_count() != 0);
+            let group = copying.entry(documents.to_owned()).or_default();
+            group.upgrade().unwrap_or_else(|| {
+                let pending = Arc::new(Mutex::new(0));
+                *group = Arc::downgrade(&pending);
+                pending
+            })
+        };
+        let mut total = pending.lock().unwrap();
+        let needed = total.checked_add(length)?;
+        if !room(folder, needed) {
+            return None;
+        }
+        *total = needed;
+        drop(total);
+        Some(Self {
+            pending,
+            left: length,
+        })
+    }
+
+    /// The volume can charge a write before the next sync. Transfer the
+    /// charge in the same critical section as the write, so a second copy
+    /// observes neither a double charge nor a gap between the two.
+    pub fn write(&mut self, file: &mut std::fs::File, bytes: &[u8]) -> io::Result<()> {
+        use std::io::Write;
+        let mut total = self.pending.lock().unwrap();
+        file.write_all(bytes)?;
+        self.left -= bytes.len() as u64;
+        *total -= bytes.len() as u64;
+        Ok(())
+    }
+
+    pub fn fits(&self, folder: &Path, room: fn(&Path, u64) -> bool) -> bool {
+        self.left == 0 || room(folder, *self.pending.lock().unwrap())
+    }
+}
+
+impl Drop for CopySpace {
+    fn drop(&mut self) {
+        *self.pending.lock().unwrap() -= self.left;
+    }
+}
 
 /// Whether the volume at `path` has room for a convenience copy of `length` bytes.
 pub fn leaves_room(path: &Path, length: u64) -> bool {

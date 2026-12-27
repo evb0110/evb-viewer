@@ -77,12 +77,15 @@ export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
 
 export const DESKTOP_NATIVE_INPUTS = [...DESKTOP_NATIVE_OWN_INPUTS, ...DESKTOP_NATIVE_EXTERNAL_INPUTS] as const satisfies readonly string[];
 
-/** What desktop/scripts/package.test.mjs loads, and the packages it checks. */
+/** What desktop/scripts/package.test.mjs loads, the packages it checks, and the sources whose embedded files need notices. */
 export const PACKAGING_SCRIPT_INPUTS = [
     'desktop/scripts/**',
-    'desktop/assets/next/**',
+    'desktop/assets/**',
+    'desktop/src/**',
     'desktop/Cargo.toml',
     'desktop/updater/src/**',
+    'public/fonts/annotation/**',
+    'resources/third-party-notices/**',
     'build/**',
     'electron-builder.yml',
     'package.json',

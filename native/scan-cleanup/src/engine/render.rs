@@ -71,7 +71,8 @@ use crate::{
     },
     text_tone::{
         apply_text_tone, apply_text_tone_excluding, derive_text_tone_diagnostics,
-        outside_tonal_evidence_with_mask_and_wolf, OutsideTonalEvidence, TextToneDiagnostics,
+        outside_tonal_evidence_with_mask_excluding_and_wolf, OutsideTonalEvidence,
+        TextToneDiagnostics,
     },
     CleanupOptions, OrthogonalRotation, OutputMode, ResolvedOutputMode,
 };
@@ -668,6 +669,7 @@ fn replay_canonical_detail_transfer(
     base_color_source: Option<&RgbImage>,
     base_cleaned_gray: &GrayImage,
     base_cleaned_color: Option<&RgbImage>,
+    owned_rail: Option<&BinaryImage>,
     sampled_region: Rect,
     scale: f64,
     base_metadata: &CleanupMetadata,
@@ -684,6 +686,23 @@ fn replay_canonical_detail_transfer(
                 (sampled_region.x + x as f64) / scale,
                 (sampled_region.y + y as f64) / scale,
             );
+            // The base replaced a scanner rail with local paper. A gain
+            // cannot reproduce that replacement on a zero-valued sample.
+            // Reuse the actual paper color only inside the recorded rail.
+            if owned_rail.is_some_and(|mask| mask.get(x, y)) {
+                let bx = base_output.x as usize;
+                let by = base_output.y as usize;
+                if bx < base_cleaned_gray.width() && by < base_cleaned_gray.height() {
+                    gray_row[x] = base_cleaned_gray.get(bx, by);
+                    if let Some(row) = color_row.as_deref_mut() {
+                        let pixel = base_cleaned_color
+                            .filter(|color| bx < color.width() && by < color.height())
+                            .map_or([gray_row[x]; 3], |color| color.get(bx, by));
+                        row[x * 3..x * 3 + 3].copy_from_slice(&pixel);
+                    }
+                    continue;
+                }
+            }
             let taps = canonical_transfer_taps(
                 base_output,
                 base_source,
@@ -1677,7 +1696,7 @@ fn carve_trusted_mrc_tone_owner_for_leaf(
     text_vicinity_mask: Option<&BinaryImage>,
     effective_dpi: f64,
     calibration: PageCalibration,
-    leaf_fold: Option<LeafFoldContext>,
+    leaf_fold: Option<LeafFoldContext<'_>>,
 ) -> BinaryImage {
     let component_vetoed = veto_text_like_regions(source, trusted_tone, effective_dpi, calibration);
     // Component rejection and the pixel-level text carve are cumulative
@@ -2677,11 +2696,15 @@ fn prepare_page<'a>(
 /// A cohort-reconciled cut keeps the leaf edges classification verified
 /// against protected content: a raw shadow band was never checked for ink.
 fn gutter_band_needs_raw_remeasurement(split: &SplitResult) -> bool {
-    split.classification == LayoutClassification::TwoPageSpread
+    let primary = split.classification == LayoutClassification::TwoPageSpread
         && split.decision_basis != crate::split::LayoutDecisionBasis::CohortReconciled
         && split
             .cutter_x
-            .is_some_and(|cutter| split.diagnostics.fold_band.needs_raw_remeasurement(cutter))
+            .is_some_and(|cutter| split.diagnostics.fold_band.needs_raw_remeasurement(cutter));
+    let physical = split
+        .physical_fold
+        .is_some_and(|fold| fold.fold_band.needs_raw_remeasurement(fold.cutter_x));
+    primary || physical
 }
 
 /// Compare canonical and working region geometry after placing both planes in
@@ -2742,6 +2765,10 @@ fn scale_split_result(
 ) {
     split.cutter_x = split.cutter_x.map(|x| x / scale_x);
     split.diagnostics.fold_band.scale_x(scale_x, full_width);
+    if let Some(physical) = &mut split.physical_fold {
+        physical.cutter_x /= scale_x;
+        physical.fold_band.scale_x(scale_x, full_width);
+    }
     if let Some(seam) = &mut split.split_seam {
         for point in &mut seam.points {
             point.x = (point.x / scale_x).clamp(0.0, full_width as f64);

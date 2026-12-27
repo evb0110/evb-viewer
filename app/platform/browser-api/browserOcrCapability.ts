@@ -1,3 +1,4 @@
+import { storeEngineResult, type IEngineHold } from '@contracts/engine';
 import { assertNever } from '@contracts/assertNever';
 import type {
     IOcrCompleteResult,
@@ -45,6 +46,8 @@ interface IBrowserOcrStagedResult {
     sourceRef: TDocumentRef;
     stage: TBrowserOcrStagedOutput;
     sourceRevisionToken: TDocumentRevisionToken;
+    /** Kept until the result is in the document; a failure to apply it leaves it with the host, which delivers it again. */
+    hold?: IEngineHold | undefined;
     committed?: boolean;
     discarding?: Promise<void>;
 }
@@ -123,8 +126,11 @@ function prepareRequest(selection: unknown, renderDpiOrOptions: unknown) {
     };
 }
 
-/** Ends a result that will not be applied: its staged output goes unless a commit took it. */
-async function discardStagedResult(ref: TDocumentRef) {
+/**
+ * Ends a staged result: its staged output goes unless a commit took it. `failed`: it was wanted but is not in the
+ * document, so the host that kept it delivers it again as a document of its own.
+ */
+async function endStagedResult(ref: TDocumentRef, { failed }: { failed: boolean }) {
     const staged = stagedResults.get(ref);
     if (!staged) {
         return;
@@ -137,6 +143,11 @@ async function discardStagedResult(ref: TDocumentRef) {
         try {
             await releaseStagedOutput(ref, staged.stage);
         } finally {
+            if (failed && !staged.committed) {
+                staged.hold?.keep();
+            } else {
+                await staged.hold?.release(staged.committed ? { stored: ref } : 'discard');
+            }
             if (stagedResults.get(ref) === staged) {
                 stagedResults.delete(ref);
             }
@@ -151,7 +162,7 @@ onBrowserWorkingCopyClose(async (ref) => {
     if (activeRequestId !== undefined) {
         activeRequests.get(activeRequestId)?.abort(new DOMException('OCR was canceled', 'AbortError'));
     }
-    await discardStagedResult(ref).catch(() => undefined);
+    await endStagedResult(ref, { failed: false }).catch(() => undefined);
 });
 
 function nothingWrittenResult(
@@ -243,27 +254,21 @@ async function runJob(
         if (outcome.kind === 'nothing-written') {
             terminal = nothingWrittenResult(requestId, outcome);
         } else {
-            let stageOwned = false;
-            const resultRef = createOcrResultReceiptRef(sourceRef, outcome.stage);
-            try {
+            if (controller.signal.aborted) {
+                await releaseStagedOutput(sourceRef, outcome.stage).catch(() => undefined);
+                await outcome.hold?.release('discard');
                 controller.signal.throwIfAborted();
-                // A document has one pending OCR output: a result it replaces goes.
-                await discardStagedResult(sourceRef);
-                controller.signal.throwIfAborted();
-                const staged: IBrowserOcrStagedResult = {
-                    requestId,
-                    resultRef,
-                    sourceRef,
-                    stage: outcome.stage,
-                    sourceRevisionToken: outcome.sourceRevisionToken,
-                };
-                stagedResults.set(sourceRef, staged);
-                stageOwned = true;
-            } finally {
-                if (!stageOwned) {
-                    await releaseStagedOutput(sourceRef, outcome.stage).catch(() => undefined);
-                }
             }
+            // `createSearchablePdf` admits no run while the document has a result.
+            const resultRef = createOcrResultReceiptRef(sourceRef, outcome.stage);
+            stagedResults.set(sourceRef, {
+                requestId,
+                resultRef,
+                sourceRef,
+                stage: outcome.stage,
+                sourceRevisionToken: outcome.sourceRevisionToken,
+                hold: outcome.hold,
+            });
             terminal = {
                 requestId,
                 success: true,
@@ -318,6 +323,28 @@ async function readCatalog<T>(requestId: TRequestId | undefined, read: (signal: 
     }
 }
 
+async function applyStagedOutput(
+    workingCopyPath: TDocumentRef,
+    stage: TBrowserOcrStagedOutput,
+    expectedDocumentRevisionToken: TDocumentRevisionToken,
+) {
+    switch (stage.kind) {
+        case 'append':
+            await browserDocumentStore.commitAppend(workingCopyPath, expectedDocumentRevisionToken, stage.lease, {
+                ocrApplied: true,
+            });
+            break;
+        case 'document': {
+            const output = await browserDocumentStore.readableBlob(stage.stagedRef);
+            await browserDocumentStore.write(workingCopyPath, output, { expectedDocumentRevisionToken });
+            markSearchablePdf(workingCopyPath, true);
+            break;
+        }
+        default:
+            return assertNever(stage);
+    }
+}
+
 /**
  * Applies a completed OCR result to the document it was recognized from,
  * verifying that the document is still at the revision OCR read.
@@ -334,22 +361,9 @@ export async function commitBrowserOcrResult(
     if (expectedDocumentRevisionToken === undefined || expectedDocumentRevisionToken !== staged.sourceRevisionToken) {
         throw new Error('The document changed after OCR read it');
     }
-    switch (staged.stage.kind) {
-        case 'append':
-            await browserDocumentStore.commitAppend(workingCopyPath, expectedDocumentRevisionToken, staged.stage.lease, {
-                ocrApplied: true,
-            });
-            break;
-        case 'document': {
-            const output = await browserDocumentStore.readableBlob(staged.stage.stagedRef);
-            await browserDocumentStore.write(workingCopyPath, output, { expectedDocumentRevisionToken });
-            markSearchablePdf(workingCopyPath, true);
-            break;
-        }
-        default:
-            return assertNever(staged.stage);
-    }
+    await storeEngineResult(staged.hold, undefined, () => applyStagedOutput(workingCopyPath, staged.stage, expectedDocumentRevisionToken));
     staged.committed = true;
+    await staged.hold?.release({ stored: workingCopyPath });
 
     return true;
 }
@@ -440,7 +454,8 @@ export const browserOcrCapability: IOcrCapability = {
         ) {
             return { cleaned: false };
         }
-        await discardStagedResult(staged.sourceRef);
+        // Only the caller that applies a result names its document; one released without it came after a cancellation.
+        await endStagedResult(staged.sourceRef, { failed: documentRef !== undefined });
         return { cleaned: true };
     },
     createSearchablePdf(sourcePdfPath, selection, requestId, renderDpiOrOptions?: number | IOcrSearchablePdfOptions) {

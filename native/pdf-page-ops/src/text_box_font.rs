@@ -254,6 +254,11 @@ pub(crate) fn editor_geometry(annotation: &Dictionary) -> Option<&Object> {
     (annotation.get(b"EVBTextGeometry").ok()).filter(|value| !matches!(value, Object::Null))
 }
 
+/// Moves EVB's private layout geometry by `matrix` and returns the matrix the
+/// rest of the annotation follows. A box whose private geometry no longer
+/// describes it (another program moved it) or cannot follow (a font size the
+/// editor does not support) loses that geometry and moves by `matrix` as any
+/// other FreeText does.
 pub(crate) fn transform_editor_geometry(
     document: &impl PdfObjectSource,
     annotation: &mut Dictionary,
@@ -264,13 +269,19 @@ pub(crate) fn transform_editor_geometry(
     if editor_geometry(annotation).is_none() {
         return Ok(matrix);
     }
-    let rotation = document
-        .resolved(annotation.get(b"Rotate").unwrap_or(&Object::Integer(0)))?
-        .as_i64()?
-        .rem_euclid(360);
-    let (source, rotation) =
-        stored_editor_geometry(document, annotation, visible, rotation, page_rotation)?;
-    let original = geometry(source, rotation, page_rotation)?;
+    let stored = (|| {
+        let rotation = document
+            .resolved(annotation.get(b"Rotate").unwrap_or(&Object::Integer(0)))?
+            .as_i64()?
+            .rem_euclid(360);
+        let (source, rotation) =
+            stored_editor_geometry(document, annotation, visible, rotation, page_rotation)?;
+        Ok::<_, Box<dyn std::error::Error>>((source, geometry(source, rotation, page_rotation)?))
+    })();
+    let Ok((source, original)) = stored else {
+        annotation.remove(b"EVBTextGeometry");
+        return Ok(matrix);
+    };
     let [a, b, c, d, e, f] = matrix;
     let determinant = a * d - b * c;
     if !matrix.iter().all(|value| value.is_finite())
@@ -288,6 +299,16 @@ pub(crate) fn transform_editor_geometry(
     } else {
         determinant.sqrt()
     };
+    let default_appearance =
+        if (scale - 1.0).abs() > 1e-6 || (!exact_quarter_similarity && scale != 1.0) {
+            let Some(scaled) = scaled_default_appearance(document, annotation, scale) else {
+                annotation.remove(b"EVBTextGeometry");
+                return Ok(matrix);
+            };
+            Some(scaled)
+        } else {
+            None
+        };
     let matrix = if exact_quarter_similarity {
         matrix
     } else {
@@ -327,24 +348,8 @@ pub(crate) fn transform_editor_geometry(
         (original.height * scale, original.width * scale)
     };
     let (x, y) = transform.transform((source.x1 + source.x2) / 2.0, (source.y1 + source.y2) / 2.0);
-    if (scale - 1.0).abs() > 1e-6 || (!exact_quarter_similarity && scale != 1.0) {
-        let mut bytes = document
-            .resolved(annotation.get(b"DA")?)?
-            .as_str()?
-            .to_vec();
-        let parsed = crate::text_box_appearance::parse_default_appearance_bytes(&bytes)
-            .ok_or("Unsupported text-box default appearance")?;
-        if parsed.has_malformed_tf {
-            return Err("Missing text-box font size".into());
-        }
-        for tf in parsed.tf_size_spans.iter().rev() {
-            let size = tf.numeric.ok_or("Missing text-box font size")? * scale;
-            if !size.is_finite() || size <= 0.0 || size > 512.0 {
-                return Err("Transformed text-box font size is unsupported".into());
-            }
-            bytes.splice(tf.span.clone(), number_to_content(size).into_bytes());
-        }
-        annotation.set("DA", Object::string_literal(bytes));
+    if let Some(default_appearance) = default_appearance {
+        annotation.set("DA", default_appearance);
     }
     let bounds = transform.bounds(visible);
     if exact_quarter_similarity {
@@ -376,6 +381,29 @@ pub(crate) fn transform_editor_geometry(
     Ok(matrix)
 }
 
+/// `/DA` with its font sizes scaled, or `None` when the editor could not use
+/// the result.
+fn scaled_default_appearance(
+    document: &impl PdfObjectSource,
+    annotation: &Dictionary,
+    scale: f64,
+) -> Option<Object> {
+    let appearance = document.resolved(annotation.get(b"DA").ok()?).ok()?;
+    let mut bytes = appearance.as_str().ok()?.to_vec();
+    let parsed = crate::text_box_appearance::parse_default_appearance_bytes(&bytes)?;
+    if parsed.has_malformed_tf {
+        return None;
+    }
+    for tf in parsed.tf_size_spans.iter().rev() {
+        let size = tf.numeric? * scale;
+        if !size.is_finite() || size <= 0.0 || size > 512.0 {
+            return None;
+        }
+        bytes.splice(tf.span.clone(), number_to_content(size).into_bytes());
+    }
+    Some(Object::string_literal(bytes))
+}
+
 pub(crate) fn stored_editor_geometry(
     document: &impl PdfObjectSource,
     dictionary: &Dictionary,
@@ -384,10 +412,27 @@ pub(crate) fn stored_editor_geometry(
     page_rotation: i64,
 ) -> Result<(PdfRect, i64)> {
     let Some(metadata) = editor_geometry(dictionary) else {
-        if rotation != 0 || page_rotation.rem_euclid(360) != 0 {
+        // A horizontal foreign form is laid out in unturned PDF space.
+        // Express its centre and wrap width in the current page frame just
+        // as for a box authored on an unturned page. Without a usable form
+        // (or with a separate annotation turn) the layout stays unknown.
+        if rotation != 0 {
             return Err("Imported rotated FreeText has no recoverable canonical geometry".into());
         }
-        return Ok((visible_rect, rotation));
+        let turn = page_rotation.rem_euclid(360);
+        if turn == 0 {
+            return Ok((visible_rect, 0));
+        }
+        let flags =
+            crate::annotation_parse::read_optional(document, dictionary, b"F", Object::as_i64)?
+                .unwrap_or(0);
+        const NO_ROTATE: i64 = 16;
+        if flags & NO_ROTATE != 0
+            || !crate::annotations::has_valid_normal_appearance(document, dictionary)
+        {
+            return Err("Imported FreeText has no page-relative layout".into());
+        }
+        return Ok((geometry(visible_rect, turn, 0)?.bounds, turn));
     };
     let metadata = document.resolved(metadata)?.as_dict()?;
     if metadata.get(b"Version")?.as_i64()? != 1 || metadata.get(b"Rotation")?.as_i64()? != rotation
@@ -455,6 +500,7 @@ mod tests {
                     let mut editor = TextBoxMutation {
                         source: None,
                         original_appearance: None,
+                        page_rotation: None,
                         page_index: 0,
                         stable_key: "page-rotated-text".to_string(),
                         annotation_id: None,

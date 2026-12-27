@@ -121,6 +121,7 @@ pub struct Dialog {
     title: SharedString,
     description: Option<SharedString>,
     body_description: bool,
+    accessible_description: Option<SharedString>,
     body: Vec<AnyElement>,
     footer_leading: Option<AnyElement>,
     buttons: Vec<DialogButton>,
@@ -153,6 +154,7 @@ impl Dialog {
             title: title.into(),
             description: None,
             body_description: false,
+            accessible_description: None,
             body: Vec::new(),
             footer_leading: None,
             buttons: Vec::new(),
@@ -175,6 +177,12 @@ impl Dialog {
             on_select: None,
             on_bounds: None,
         }
+    }
+
+    /// Describe custom body content without repeating it visually.
+    pub fn accessible_description(mut self, text: impl Into<SharedString>) -> Self {
+        self.accessible_description = Some(text.into());
+        self
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
@@ -508,10 +516,9 @@ impl RenderOnce for Dialog {
                     ),
             );
         if let (Some(label), Some(dismiss)) = (self.close_label.clone(), self.on_dismiss.clone()) {
-            let ring = self.close_ring
-                && selected.is_none()
-                && self.focus.is_focused(window)
-                && (self.autofocus_close || window.last_input_was_keyboard());
+            let close_active =
+                self.close_ring && selected.is_none() && self.focus.is_focused(window);
+            let ring = close_active && (self.autofocus_close || window.last_input_was_keyboard());
             let back = self.on_back.is_some();
             let icon = if back { "ph:arrow-left" } else { "ph:x" };
             let close = self.on_back.unwrap_or(dismiss);
@@ -521,6 +528,7 @@ impl RenderOnce for Dialog {
                     .debug_selector(|| "dialog-close".into())
                     .role(Role::Button)
                     .aria_label(label.clone())
+                    .when(close_active, |button| button.aria_active_descendant())
                     .app_tooltip(label, "")
                     .flex_none()
                     .flex()
@@ -769,9 +777,10 @@ impl RenderOnce for Dialog {
             .role(Role::Dialog)
             .aria_label(self.title.clone())
             .a11y_synthetic_children(|tree| tree.parent_node().set_modal())
-            .when_some(self.description, |s, description| {
-                s.aria_description(description)
-            })
+            .when_some(
+                self.accessible_description.or(self.description),
+                |s, description| s.aria_description(description),
+            )
             .flex()
             .flex_col()
             .overflow_hidden()

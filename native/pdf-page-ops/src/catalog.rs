@@ -16,7 +16,6 @@ pub(crate) struct OptionalContentSource<'a> {
 pub(crate) enum OptionalContentMode {
     Preserve,
     /// Consumed by WS-07b composed print layout (L-08).
-    #[allow(dead_code)]
     Print,
 }
 

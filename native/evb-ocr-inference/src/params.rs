@@ -233,6 +233,7 @@ const LAYOUT: &[&str] = &[
     "textord_no_rejects",
     "textord_noise_normratio",
     "textord_noise_rejwords",
+    "textord_noise_rowratio",
     "textord_noise_sizelimit",
     "textord_noise_syfract",
     "textord_single_height_mode",
@@ -284,7 +285,6 @@ const DEBUG: &[&str] = &[
 /// declared in Tesseract's layout code (`textord/`), but used nowhere or only in functions that nothing calls
 const UNUSED_LAYOUT: &[&str] = &[
     "pitsync_offset_freecut_fraction",
-    "textord_noise_rowratio",
     "textord_words_definite_spread",
     "textord_words_initial_lower",
     "textord_words_initial_upper",

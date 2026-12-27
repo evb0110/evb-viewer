@@ -58,6 +58,8 @@ pub(crate) struct Readers {
     entries: Arc<Mutex<Vec<Weak<Reader>>>>,
     #[cfg(test)]
     open_gates: Arc<Mutex<VecDeque<OpenGate>>>,
+    #[cfg(test)]
+    start_gates: Arc<Mutex<VecDeque<OpenGate>>>,
     /// What the next open of a just written file gets instead of an engine.
     #[cfg(test)]
     written: Arc<Mutex<Option<Arc<Reader>>>>,
@@ -65,6 +67,7 @@ pub(crate) struct Readers {
 
 pub(super) struct Reader {
     grant: Grant,
+    lease: Option<Arc<ReadLease>>,
     revision: String,
     pages: std::sync::RwLock<Vec<PageBox>>,
     viewport_pages: Arc<[u32]>,
@@ -163,6 +166,19 @@ impl Readers {
         tx
     }
 
+    /// As `push_open_gate` for the next first open of a tab, which goes on when the sender goes.
+    #[cfg(test)]
+    pub(crate) fn push_start_gate(&self) -> futures::channel::oneshot::Sender<Result<(), Error>> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.start_gates.lock().unwrap().push_back(rx);
+        tx
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_start_gate(&self) -> Option<OpenGate> {
+        self.start_gates.lock().unwrap().pop_front()
+    }
+
     #[cfg(test)]
     pub(super) fn take_open_gate(&self) -> Option<OpenGate> {
         self.open_gates.lock().unwrap().pop_front()
@@ -237,6 +253,7 @@ impl Readers {
         let page_count = pages.len();
         let reader = Arc::new(Reader {
             grant: grant.clone(),
+            lease: lease.clone(),
             revision,
             pages: std::sync::RwLock::new(pages),
             viewport_pages,
@@ -273,6 +290,10 @@ impl Readers {
 }
 
 impl Reader {
+    pub(super) fn lease(&self) -> Option<Arc<ReadLease>> {
+        self.lease.clone()
+    }
+
     pub(super) fn pages(&self) -> Vec<PageBox> {
         self.pages.read().unwrap().clone()
     }
@@ -345,7 +366,7 @@ impl Reader {
         grant.written().is_none()
             && self.revision == revision
             && self.grant.same_document(grant)
-            && self.djvu.is_some() == crate::djvu::is_djvu(&grant.path)
+            && self.djvu.is_some() == grant.is_djvu()
             // An indirect index grants siblings relative to its own directory.
             && (self.djvu.is_none() || self.grant.path == grant.path)
             && self.pid.load(Ordering::Acquire) != 0
@@ -381,6 +402,7 @@ impl Reader {
         let (wake, _) = mpsc::sync_channel(1);
         Arc::new(Self {
             grant,
+            lease: None,
             revision: "test".into(),
             pages: std::sync::RwLock::new(pages),
             viewport_pages: Arc::from([]),
@@ -588,6 +610,19 @@ impl Queue {
             error: Error::new("process-lost", error),
         };
         deliver(batch.views, Ok(reply), None);
+    }
+
+    /// Hands `result` to the views of `batch`. A failure, or a cancellation of
+    /// work a view still wants, which no withdrawal explains, rests the work
+    /// like a lost process, so it is never asked again in a tight loop. Not
+    /// for a refused preview, which its view leaves out next time.
+    fn answer(&mut self, batch: Batch, result: Result<Reply, Error>, rejected: Option<String>) {
+        match &result {
+            Err(error) if (error.code != "cancelled" || batch.wanted()) && rejected.is_none() => {
+                self.lost_process(batch, error)
+            }
+            _ => deliver(batch.views, result, rejected),
+        }
     }
 
     fn next(&mut self) -> Option<Arc<Demand>> {
@@ -1125,7 +1160,7 @@ fn run(
                     in_flight.clear();
                     // Re-queue still-wanted pipelined entries onto the fresh session.
                     let mut guard = queue.lock().unwrap();
-                    if error.code == "cancelled" {
+                    if error.code == "cancelled" && !front_batch.wanted() {
                         deliver(front_batch.views, result, None);
                     } else {
                         guard.lost_process(front_batch, &error);
@@ -1167,13 +1202,7 @@ fn run(
             }
             let mut guard = queue.lock().unwrap();
             let batch = guard.active.pop_front().unwrap();
-            match &result {
-                // Without a refused preview, which its view leaves out next time.
-                Err(error) if error.code != "cancelled" && rejected.is_none() => {
-                    guard.lost_process(batch, error)
-                }
-                _ => deliver(batch.views, result, rejected),
-            }
+            guard.answer(batch, result, rejected);
         }
     }
     let _ = session.close();
@@ -1583,7 +1612,7 @@ mod tests {
             crate::viewport::Opened::open(path.clone(), None, Readers::default(), None).unwrap();
         let reader = opened.reader.clone();
         let (client, replies) = reader.subscribe();
-        let draw = |generation| {
+        let request = |generation| {
             let mut key = key(1);
             (key.page, key.rect) = (1, [0, 0, 612, 792]);
             let Work::Pdf(tile, _) = demand().work else {
@@ -1597,11 +1626,11 @@ mod tests {
                 ..tile
             };
             client.render(key, tile, Vec::new()).unwrap();
-            let message = replies.recv_timeout(Duration::from_secs(30)).unwrap();
-            let Reply::Tile(tile) = message.reply.unwrap() else {
-                panic!("expected the page")
-            };
-            tile.pixels
+            replies.recv_timeout(Duration::from_secs(30)).unwrap()
+        };
+        let draw = |generation| match request(generation).reply.unwrap() {
+            Reply::Tile(tile) => tile.pixels,
+            other => panic!("expected the page, got {other:?}"),
         };
         let before = draw(1);
         let first = reader.pid();
@@ -1619,7 +1648,18 @@ mod tests {
             .and_then(|mut file| std::io::Write::write_all(&mut file, b"% changed"))
             .unwrap();
         reader.restart();
-        thread::sleep(Duration::from_millis(500));
+        // Round-trip a non-rendering Release so the worker handles the refused
+        // restart before we check the kept engine PID.
+        client.release().unwrap();
+        let Ok(Reply::Released) = replies.recv_timeout(Duration::from_secs(30)).unwrap().reply
+        else {
+            panic!("expected Released after refused restart");
+        };
+        assert_eq!(reader.pid(), second);
+        let Ok(Reply::Failed { error, .. }) = request(3).reply else {
+            panic!("expected stale-revision on a fresh render of a changed file");
+        };
+        assert_eq!(error.code, "stale-revision");
         assert_eq!(reader.pid(), second);
     }
 
@@ -1886,9 +1926,11 @@ mod tests {
         }]);
         queue.withdraw(&sender, Some(&[]));
         let mut session = Session::from_replies(Vec::new());
+        let (cancel_tx, cancel_rx) = mpsc::channel();
+        session.on_cancel(cancel_tx);
         let engine = session.replies_for_test();
         let decode = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(60));
+            assert_eq!(cancel_rx.recv_timeout(Duration::from_secs(30)).unwrap(), 1);
             let Ok(Reply::Tile(mut tile)) = raster() else {
                 unreachable!()
             };
@@ -2100,5 +2142,47 @@ mod tests {
         );
         assert!(!queue.active[0].wanted());
         assert!(matches!(queue.next().unwrap().work, Work::Text(_)));
+    }
+
+    /// The engine cancels only work nobody wants. If it cancels work a view
+    /// still wants, that work rests like after a lost process and is asked
+    /// again a few times, then its view hears of a failure: it never spins.
+    /// A view that withdrew hears "cancelled".
+    #[test]
+    fn a_cancellation_of_wanted_work_rests_and_never_spins() {
+        let cancelled = || Err(Error::new("cancelled", "interrupted"));
+        let mut queue = Queue::default();
+        let (view, replies) = interest(1);
+        queue.submit(demand_for(1, false), view);
+        for _ in &START_PAUSES {
+            queue.next().unwrap();
+            let batch = queue.active.pop_front().unwrap();
+            queue.answer(batch, cancelled(), None);
+            assert!(replies.try_recv().is_err(), "its view waits");
+            let waiting = queue.pending.front_mut().unwrap();
+            assert!(waiting.rests_until.is_some(), "it rests");
+            waiting.rests_until = None;
+        }
+        queue.next().unwrap();
+        let batch = queue.active.pop_front().unwrap();
+        queue.answer(batch, cancelled(), None);
+        assert!(queue.pending.is_empty());
+        assert!(matches!(
+            replies.try_recv().unwrap().reply,
+            Ok(Reply::Failed { error, .. }) if error.code == "process-lost"
+        ));
+
+        let (view, replies) = interest(2);
+        let sender = view.sender.clone();
+        queue.submit(demand_for(2, false), view);
+        queue.next().unwrap();
+        queue.withdraw(&sender, Some(&[]));
+        let batch = queue.active.pop_front().unwrap();
+        queue.answer(batch, cancelled(), None);
+        assert!(queue.pending.is_empty());
+        assert!(matches!(
+            replies.try_recv().unwrap().reply,
+            Ok(Reply::Failed { error, .. }) if error.code == "cancelled"
+        ));
     }
 }

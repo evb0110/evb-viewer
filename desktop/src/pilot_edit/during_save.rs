@@ -96,6 +96,12 @@ impl DuringSave {
         (latest.state, needs_writer)
     }
 
+    /// Whether the disk has exactly the present state.
+    pub fn is_written(&self) -> bool {
+        let latest = self.0.latest.lock().unwrap();
+        latest.written == latest.state
+    }
+
     /// The drafts on the disk hold the present state already.
     pub fn mark_stored(&self) {
         let mut latest = self.0.latest.lock().unwrap();

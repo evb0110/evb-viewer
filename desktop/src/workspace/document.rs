@@ -15,7 +15,7 @@ use crate::{
     engine::Error,
     history::annotations::Entity as Annotation,
     history::pages::PageMap,
-    jobs::Stop,
+    jobs::{Stop, files},
     pilot_edit::{
         AnnotationInventory, DocumentProjection, DuringSave, NoteDraft, NoteDrafts, PilotEdit,
         SaveDone, SaveTicket,
@@ -46,8 +46,41 @@ mod scan;
 /// one is read after its first edit.
 const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
 
-/// What a save command writes, kept when it failed. The next Save repeats only a failed repair: after a failed
-/// Save As the document still belongs to its own file.
+/// A failure remembers the command, never a destination or a replacement approval.
+/// Save As can fail before the picker even returns a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveKind {
+    Save,
+    SaveAs,
+    /// Save a copy, under a name that the app makes up.
+    NewCopy,
+    Repair,
+}
+
+/// Two refusals of the same command still belong to different attempts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaveFailure {
+    pub kind: SaveKind,
+    pub owner: Option<(gpui::EntityId, u64)>,
+    attempt: u64,
+}
+
+impl SaveFailure {
+    pub fn new(kind: SaveKind, owner: Option<(gpui::EntityId, u64)>, cx: &mut App) -> Self {
+        Self {
+            kind,
+            owner,
+            attempt: session::next_key(cx),
+        }
+    }
+
+    /// Also once a chooser has ended the authority of its Retry.
+    pub fn is_attempt(&self, other: &Self) -> bool {
+        self.attempt == other.attempt
+    }
+}
+
+/// The target and approval belong only to the publication currently being requested.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailedSave {
     Save,
@@ -56,7 +89,35 @@ pub enum FailedSave {
         path: PathBuf,
         fact: Option<String>,
     },
+    /// Under a name made from this one, which the store makes up (`publication::Expected::Fresh`).
+    NewCopy(PathBuf),
     Repair,
+}
+
+/// Scan detection or cleanup progress moved forward without changing document bytes, edits, or
+/// job lifecycle state. Views that display scan progress subscribe to this event directly instead
+/// of running `Viewer::shared_changed` on every progress tick.
+pub struct ScanProgressChanged;
+
+impl gpui::EventEmitter<ScanProgressChanged> for SharedDocument {}
+
+impl FailedSave {
+    /// The file the reader chose, or the one whose name and folder a new copy gets.
+    pub fn chosen(&self) -> Option<&Path> {
+        match self {
+            Self::SaveAs { path, .. } | Self::NewCopy(path) => Some(path),
+            Self::Save | Self::Repair => None,
+        }
+    }
+
+    pub fn kind(&self) -> SaveKind {
+        match self {
+            Self::Save => SaveKind::Save,
+            Self::SaveAs { .. } => SaveKind::SaveAs,
+            Self::NewCopy(_) => SaveKind::NewCopy,
+            Self::Repair => SaveKind::Repair,
+        }
+    }
 }
 
 pub struct SharedDocument {
@@ -80,17 +141,30 @@ pub struct SharedDocument {
     /// The version of the destination's file the edits were made on.
     version: Option<String>,
     pub saving: bool,
-    saving_intent: Option<FailedSave>,
+    saving_since: std::time::Instant,
+    saving_intent: Option<SaveKind>,
     /// Where edits and notes go meanwhile.
     during_save: Option<DuringSave>,
     /// The last Save could not write recovered metadata that waits for a read of the PDF, and the reader
     /// was told so.
     saved_without_waiting: bool,
     /// Set while the most recent save attempt on this document failed (C5).
-    pub failed_save: Option<FailedSave>,
+    pub failed_save: Option<SaveFailure>,
+    /// A failed copy still needs a decision on close, even if an explicit Save also failed.
+    pub unresolved_copy: bool,
+    /// How often a reader has chosen where a copy goes, in any view.
+    copy_choices: u64,
+    /// `chooser_turns` when the Save that runs began.
+    chooser_at_save: u64,
+    /// Whether another view opened a chooser, chose a copy, or was refused while the last Save ran.
+    was_overtaken: bool,
+    /// Monotonic number of chooser, choice, Save, and refusal attempts on this document.
+    chooser_turns: u64,
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
+    /// The reader was told that this form cannot be filled in here.
+    pub form_told: bool,
     views: usize,
     /// The views whose Scan Cleanup workspace shows this document's review.
     pub(super) scan_views: Vec<gpui::WeakEntity<crate::viewport::Viewer>>,
@@ -117,10 +191,17 @@ pub struct SharedDocument {
     pub review: crate::ocr::review::Drafts,
     /// A review's corrections are being written.
     pub correcting: bool,
+    pub(super) correction: Option<(u64, files::Cancel)>,
+    pub(super) correction_seq: u64,
     /// The scan cleanup review and its detection (M21).
     pub scan: Review,
+    pub(super) scan_run: Option<files::Cancel>,
+    /// Throttles scan progress notifications so rapid per-page updates do not force full-window repaints.
+    scan_progress: scan::ProgressThrottle,
     /// A page operation runs (M18): editing, Save and OCR wait.
     pub paging: bool,
+    pub(super) paging_work: Option<files::Cancel>,
+    keep_copy: Option<files::Cancel>,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18), and
     /// what Scan Cleanup choices that arrive later need to follow them.
     moves: Vec<(u64, std::sync::Arc<PageMap>, Carried)>,
@@ -147,6 +228,7 @@ struct Picture {
 #[derive(Clone, PartialEq)]
 struct Drafting {
     generation: u64,
+    review: Option<u64>,
     notes: NoteDrafts,
     pictures: Vec<Annotation>,
     /// How many pages the Assistant took out, so that the next start asks before a Save too.
@@ -187,8 +269,14 @@ struct Drafts {
 }
 
 /// `edits` as a recovery record holds them: a picture being placed is an image already on its page.
-fn with_pictures(edits: &PilotEdit, pictures: &[Annotation], cx: &App) -> (PilotEdit, bool) {
+fn with_drafts(
+    edits: &PilotEdit,
+    pictures: &[Annotation],
+    review: &crate::ocr::review::Drafts,
+    cx: &App,
+) -> (PilotEdit, bool) {
     let mut edits = edits.clone();
+    edits.review = review.snapshot();
     let mut complete = true;
     if !pictures.is_empty() {
         edits.set_author(crate::shell::settings::Settings::author_name(cx));
@@ -201,6 +289,9 @@ fn with_pictures(edits: &PilotEdit, pictures: &[Annotation], cx: &App) -> (Pilot
     }
     (edits, complete)
 }
+
+/// A Save that takes longer may wait for a drive that never answers.
+pub const LONG_SAVE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long a refused draft write waits: a full disk may have room again.
 const DRAFTS_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
@@ -217,7 +308,12 @@ impl Drafts {
 }
 
 impl SharedDocument {
-    pub fn new(path: PathBuf, revision: String, edits: Option<PilotEdit>, cx: &mut App) -> Self {
+    pub fn new(
+        path: PathBuf,
+        revision: String,
+        mut edits: Option<PilotEdit>,
+        cx: &mut App,
+    ) -> Self {
         let projection = edits.as_ref().map_or_else(
             || DocumentProjection {
                 destination: path,
@@ -252,15 +348,26 @@ impl SharedDocument {
             version: projection.version,
             requires_save_as: projection.requires_save_as,
             pages_missing: projection.pages_missing,
+            form_told: false,
             protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
             unsaved_pages: Self::recovered_removals(edits.as_ref()),
+            review: edits
+                .as_mut()
+                .map(|edits| std::mem::take(&mut edits.review))
+                .unwrap_or_default(),
             edits,
             generation: 0,
             saving: false,
+            saving_since: std::time::Instant::now(),
             saving_intent: None,
             during_save: None,
             saved_without_waiting: false,
             failed_save: None,
+            unresolved_copy: false,
+            copy_choices: 0,
+            chooser_at_save: 0,
+            was_overtaken: false,
+            chooser_turns: 0,
             views: 0,
             scan_views: Vec::new(),
             notes: NoteDrafts::new(),
@@ -276,10 +383,15 @@ impl SharedDocument {
             inventory: None,
             ocr: Default::default(),
             search: Default::default(),
-            review: Default::default(),
             correcting: false,
+            correction: None,
+            correction_seq: 0,
             scan: Review::of_file(on_disk),
+            scan_run: None,
+            scan_progress: Default::default(),
             paging: false,
+            paging_work: None,
+            keep_copy: None,
             moves: Vec::new(),
             forgotten: 0,
             agent_step: None,
@@ -288,8 +400,113 @@ impl SharedDocument {
         }
     }
 
+    /// The place of work on this document's own store: what hangs in the folder of its file does not hold it.
+    fn lane(&self) -> files::Lane {
+        files::Lane::Local(PathBuf::from(format!("document-{}/store", self.key)))
+    }
+
+    pub(super) fn work_lane(&self, local: bool) -> files::Lane {
+        if local {
+            self.lane()
+        } else {
+            files::Lane::Folder(self.destination())
+        }
+    }
+
+    /// Whether a Save has run for so long that its drive may never answer. A Quit can leave it behind once
+    /// `DuringSave` keeps the complete unsaved work, and the next start finds out what became of the file.
+    pub fn save_hangs(&self) -> bool {
+        self.saving && self.saving_since.elapsed() >= LONG_SAVE
+    }
+
+    /// Whether the complete unsaved work as it is now, not a partial draft or an earlier `flush_drafts`, is
+    /// on the disk beside the Save.
+    pub fn is_kept_beside_save(&self) -> bool {
+        !self.drafts.partial
+            && self.drafts.failure.is_none()
+            && self.drafts.queued.is_none()
+            && self.edits.as_ref().is_some_and(|edits| {
+                !edits.recovering_drafts()
+                    && self.drafts.stored.as_ref() == Some(&self.drafting(edits))
+            })
+            && self
+                .during_save
+                .as_ref()
+                .is_some_and(DuringSave::is_written)
+    }
+
+    #[cfg(test)]
+    pub fn age_save_for_test(&mut self) {
+        let long_ago = std::time::Duration::from_secs(11);
+        self.saving_since = self.saving_since.checked_sub(long_ago).unwrap();
+    }
+
     pub fn save_failed(&self) -> bool {
         self.failed_save.is_some()
+    }
+
+    /// Keep the diagnosis visible, but a new chooser ends the earlier retry's authority.
+    pub fn disarm_retry(&mut self, cx: &mut Context<Self>) {
+        if let Some(failure) = &mut self.failed_save
+            && failure.owner.take().is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    /// The number of a chooser that just opened, in any view. Earlier retries lose their authority.
+    pub fn open_chooser(&mut self, cx: &mut Context<Self>) -> u64 {
+        self.chooser_turns += 1;
+        self.disarm_retry(cx);
+        self.chooser_turns
+    }
+
+    /// The current chooser number, after a choice or Save was admitted.
+    pub fn current_chooser(&self) -> u64 {
+        self.chooser_turns
+    }
+
+    /// Whether no newer chooser, choice, Save, or refusal has started since `chooser`.
+    pub fn is_newest_chooser(&self, chooser: u64) -> bool {
+        self.chooser_turns == chooser
+    }
+
+    /// The serial of a choice where a copy goes, made just now. An older one no longer publishes, and any
+    /// earlier Save failure loses its Retry authority.
+    pub fn admit_copy(&mut self, cx: &mut Context<Self>) -> u64 {
+        self.copy_choices += 1;
+        self.chooser_turns += 1;
+        self.disarm_retry(cx);
+        self.copy_choices
+    }
+
+    pub fn is_newest_copy(&self, serial: u64) -> bool {
+        self.copy_choices == serial
+    }
+
+    /// Whether the reader has gone on in another view since the Save that has just ended began. Its failure is told
+    /// by its own view then, and neither replaces what is known since nor asks for anything.
+    pub fn was_overtaken(&self) -> bool {
+        self.was_overtaken
+    }
+
+    pub fn refuse_save(
+        &mut self,
+        kind: SaveKind,
+        owner: Option<(gpui::EntityId, u64)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.chooser_turns += 1;
+        self.unresolved_copy |= matches!(kind, SaveKind::SaveAs | SaveKind::NewCopy);
+        self.failed_save = Some(SaveFailure::new(kind, owner, cx));
+        cx.notify();
+    }
+
+    pub fn clear_save_failure(&mut self, cx: &mut Context<Self>) {
+        self.chooser_turns += 1;
+        self.unresolved_copy = false;
+        self.failed_save = None;
+        cx.notify();
     }
 
     /// The catalog and inventory use the page count the reader opened.
@@ -420,14 +637,12 @@ impl SharedDocument {
             return;
         }
         if let Some(edits) = self.edits.clone() {
-            cx.background_executor()
-                .spawn(async move {
-                    edits.remember_content(CONTENT_AT_OPEN_BYTES);
-                    edits.remember_sample(CONTENT_AT_OPEN_BYTES);
-                })
-                .detach();
+            files::run_detached(self.destination(), cx.background_executor(), move || {
+                edits.remember_content(CONTENT_AT_OPEN_BYTES);
+                edits.remember_sample(CONTENT_AT_OPEN_BYTES);
+            });
         }
-        let path = self.view_path();
+        let (path, lease) = self.view_source();
         // The application wrote this page itself. Reading it back would only show a new
         // whiteboard with its editing controls disabled first.
         if crate::whiteboard::is_untouched(&path) {
@@ -440,12 +655,11 @@ impl SharedDocument {
         let stop = Stop::default();
         self.importing = Some(stop.clone());
         self.inventory = None;
-        let lease = self.lease();
         let generation = self.generation;
         let total_pages = self.total_pages;
         let owner = self.key;
         let worker = stop.clone();
-        let task = cx.background_executor().spawn(async move {
+        let task = files::run(path.clone(), cx.background_executor(), move || {
             let _lease = lease;
             crate::pilot_edit::kinds::read_inventory(
                 &path,
@@ -486,9 +700,10 @@ impl SharedDocument {
             return;
         };
         let was_recovering = edits.recovering_drafts();
-        let result = read.and_then(|(entities, inventory, metadata)| {
+        let result = read.and_then(|(entities, locked_reply_refs, inventory, metadata)| {
             let count = entities.len();
             edits.import_with_pages(entities, &revision, &pages)?;
+            edits.set_locked_reply_refs(locked_reply_refs);
             edits.set_untitled(
                 cx.global::<crate::shell::settings::Settings>()
                     .active
@@ -551,13 +766,20 @@ impl SharedDocument {
         }
         match &self.grant {
             Some(own) => own.same_document(grant),
-            None => grant.names(&self.destination),
+            None => self.joins(grant),
         }
+    }
+
+    /// Whether `grant` is the file this document saved. A reader that began before the Save can come late: it has
+    /// the replaced file under the same name.
+    fn joins(&self, grant: &Grant) -> bool {
+        let version = self.version.as_deref();
+        grant.names(&self.destination, version) && !grant.is_another_file(version)
     }
 
     /// A view that attaches late can still hold the file a Save As left behind.
     pub fn adopt_grant(&mut self, grant: &Grant) {
-        if self.published_destination && self.grant.is_none() && grant.names(&self.destination) {
+        if self.published_destination && self.grant.is_none() && self.joins(grant) {
             self.grant = Some(grant.clone());
             if let Some(on_disk) = &mut self.scan.on_disk {
                 on_disk
@@ -595,7 +817,10 @@ impl SharedDocument {
     }
 
     /// Adopt the exact store authority at the existing edit, draft and publication settlement points.
-    fn adopt_projection(&mut self, projection: DocumentProjection) {
+    /// Returns whether the working revision path changed.
+    pub(super) fn adopt_projection(&mut self, projection: DocumentProjection) -> bool {
+        let working_changed = projection.working.as_ref().map(|lease| &lease.path)
+            != self.working.as_ref().map(|lease| &lease.path);
         if !projection.published_destination || self.destination != projection.destination {
             self.grant = None;
         }
@@ -606,17 +831,42 @@ impl SharedDocument {
         self.pages_missing = projection.pages_missing;
         self.working = projection.working.map(std::sync::Arc::new);
         self.version = projection.version;
+        working_changed
     }
 
     pub fn lease(&self) -> Option<std::sync::Arc<ReadLease>> {
         self.working.clone()
     }
 
-    /// The bytes a view opens.
-    pub fn view_path(&self) -> PathBuf {
+    #[cfg(test)]
+    pub(crate) fn set_working_for_test(&mut self, working: Option<std::sync::Arc<ReadLease>>) {
+        self.working = working;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_draft_persistence_for_test(&mut self) {
+        self.persist = true;
+    }
+
+    /// The working read lease only when it owns `path`.
+    pub fn lease_for(&self, path: &Path) -> Option<std::sync::Arc<ReadLease>> {
         self.working
             .as_ref()
-            .map_or_else(|| self.destination(), |lease| lease.path.clone())
+            .filter(|lease| lease.path == path)
+            .cloned()
+    }
+
+    /// The bytes a view opens, paired with their working read lease when the store owns them.
+    pub fn view_source(&self) -> (PathBuf, Option<std::sync::Arc<ReadLease>>) {
+        match &self.working {
+            Some(lease) => (lease.path.clone(), Some(lease.clone())),
+            None => (self.destination(), None),
+        }
+    }
+
+    /// The bytes a view opens.
+    pub fn view_path(&self) -> PathBuf {
+        self.view_source().0
     }
 
     pub fn name(&self) -> String {
@@ -649,7 +899,14 @@ impl SharedDocument {
         if self.views == 0 {
             self.cancel_import(cx);
             self.ocr.cancel();
+            self.cancel_correction(cx);
+            self.cancel_paging(cx);
+            self.stop_scan_run(cx);
+            if self.keep_copy.as_ref().is_some_and(files::Cancel::cancel) {
+                self.keep_copy = None;
+            }
             self.scan.stop_all();
+            self.search.clear();
             self.flush_scan_preferences_sync(cx);
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.
@@ -665,12 +922,7 @@ impl SharedDocument {
         self.settle_flushes();
         if let Some(edits) = &self.edits {
             self.working = None;
-            match edits.retire(discarded) {
-                Ok(kept) => session::remember_kept_originals(kept, cx),
-                Err(error) => stderr_line!(
-                    "evb-viewer-next: cannot remove a closed document's recovery data: {error}"
-                ),
-            }
+            close_edits(edits, discarded, cx);
         }
         session::forget(cx.entity_id(), cx);
     }
@@ -707,12 +959,7 @@ impl SharedDocument {
             self.directory = None;
             // No checkpoint names the discarded result again.
             self.published_destination &= !edits.unplaced();
-            match edits.retire(true) {
-                Ok(kept) => session::remember_kept_originals(kept, cx),
-                Err(error) => stderr_line!(
-                    "evb-viewer-next: cannot remove discarded recovery data before update restart: {error}"
-                ),
-            }
+            close_edits(&edits, true, cx);
         }
         cx.notify();
     }
@@ -732,7 +979,15 @@ impl SharedDocument {
     }
 
     /// Replaces the history after a change made in one view; every view projects it.
-    pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) {
+    pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) -> bool {
+        if crate::application::update::sealed(cx) {
+            session::log(
+                serde_json::json!({"event": "edit-held", "reason": "update-restart"}),
+                cx,
+            );
+            cx.notify();
+            return false;
+        }
         // Editing waits while a page operation runs; its result replaces the live state.
         if self.paging {
             session::log(
@@ -740,7 +995,7 @@ impl SharedDocument {
                 cx,
             );
             cx.notify();
-            return;
+            return false;
         }
         // Commit an admitted composition and its edit in one draft write.
         self.notes.remove(tab);
@@ -753,11 +1008,12 @@ impl SharedDocument {
         if changed_store && !changed_bytes {
             self.drafts.reset();
         }
+        let mut switched_working = false;
         if changed_bytes || changed_store {
             if changed_store {
                 self.grant = None;
             }
-            self.adopt_projection(edits.projection());
+            switched_working = self.adopt_projection(edits.projection());
         }
         let movement = (changed_bytes && !edits.same_page_order())
             .then(|| (edits.moved(), edits.moved_checkpoint()));
@@ -767,7 +1023,7 @@ impl SharedDocument {
             edits.keep_saves_of(current);
         }
         self.edits = Some(edits);
-        if changed_bytes {
+        if changed_bytes || switched_working {
             let map = movement.as_ref().and_then(|(moved, _)| moved.as_deref());
             self.advance_generation(map);
         }
@@ -775,10 +1031,11 @@ impl SharedDocument {
             self.moved(moved, checkpoint);
         }
         self.persist_drafts(cx);
-        if !changed_bytes {
+        if !changed_bytes && !switched_working {
             self.refresh_previews(cx);
         }
         cx.notify();
+        true
     }
 
     /// One shaping worker for the current shared history, not one per linked
@@ -798,7 +1055,7 @@ impl SharedDocument {
         self.shaping_previews = true;
         let pages = self.pages.clone();
         let generation = self.generation;
-        let task = cx.background_executor().spawn(async move {
+        let task = files::run(self.lane(), cx.background_executor(), move || {
             shaped.regenerate_previews(|index| pages.get(index as usize).copied());
             shaped
         });
@@ -830,6 +1087,9 @@ impl SharedDocument {
     /// including a view in another window, cannot erase a different draft.
     pub fn set_note(&mut self, tab: &str, note: Option<NoteDraft>, cx: &mut Context<Self>) {
         let note = note.filter(NoteDraft::worth_recovering);
+        if note.is_some() && crate::application::update::sealed(cx) {
+            return;
+        }
         if self.notes.get(tab) == note.as_ref() {
             return;
         }
@@ -857,6 +1117,9 @@ impl SharedDocument {
         generation: u64,
         cx: &mut Context<Self>,
     ) -> Result<std::sync::Arc<()>, Error> {
+        if crate::application::update::sealed(cx) {
+            return Err(Error::new("busy", "updates.restartingStatus"));
+        }
         self.current(generation)?;
         if self.paging {
             return Err(Error::new(
@@ -889,6 +1152,9 @@ impl SharedDocument {
         placed: Option<Annotation>,
         cx: &mut Context<Self>,
     ) {
+        if placed.is_some() && crate::application::update::sealed(cx) {
+            return;
+        }
         let weak = std::sync::Arc::downgrade(lease);
         let Some(index) = self
             .pictures
@@ -917,9 +1183,10 @@ impl SharedDocument {
     fn drafting(&self, edits: &PilotEdit) -> Drafting {
         Drafting {
             generation: edits.generation(),
+            review: self.review.pending(),
             notes: self.notes.clone(),
             pictures: self.placed_pictures().cloned().collect(),
-            removed_by_agent: self.agent_removals().iter().map(|(_, pages)| pages).sum(),
+            removed_by_agent: self.agent_removed_count(),
         }
     }
 
@@ -933,6 +1200,9 @@ impl SharedDocument {
         author: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<PilotEdit, Error> {
+        if crate::application::update::sealed(cx) {
+            return Err(Error::new("busy", "updates.restartingStatus"));
+        }
         if self.paging {
             return Err(Error::new(
                 "busy",
@@ -995,9 +1265,50 @@ impl SharedDocument {
             .filter(|error| !(settling && error.code == "drafts-superseded"))
     }
 
-    /// Unsaved edits, an open note or a picture being placed, which a crash checkpoint keeps.
+    #[cfg(test)]
+    pub fn edit_review(
+        &mut self,
+        page: &crate::ocr::review::Page,
+        change: impl FnOnce(&mut crate::ocr::review::Draft),
+        cx: &mut Context<Self>,
+    ) {
+        let page = std::sync::Arc::new(page.clone());
+        let base = std::sync::Arc::new(crate::ocr::review::Draft::new(&page));
+        self.edit_review_shared(&page, &base, change, cx);
+    }
+
+    pub fn edit_review_shared(
+        &mut self,
+        page: &std::sync::Arc<crate::ocr::review::Page>,
+        base: &std::sync::Arc<crate::ocr::review::Draft>,
+        change: impl FnOnce(&mut crate::ocr::review::Draft),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if crate::application::update::sealed(cx) {
+            return false;
+        }
+        self.review.edit_shared(page, base, change);
+        self.persist_drafts(cx);
+        cx.notify();
+        true
+    }
+
+    /// Work the crash checkpoint keeps, including drafts that a PDF Save cannot apply.
     pub fn unsaved(&self) -> bool {
-        self.dirty() || self.has_open_note() || self.placed_pictures().next().is_some()
+        self.dirty()
+            || self.review.pending().is_some()
+            || self.has_open_note()
+            || self.placed_pictures().next().is_some()
+    }
+
+    /// PDF edits and review drafts share one directory. Never retire it for a
+    /// partial answer or after another view changed either kind of work.
+    pub(super) fn discard_confirmed(&self, answers: &super::close::Confirmations) -> bool {
+        let review = self.review.pending();
+        let dirty = self.edits.as_ref().filter(|edits| edits.dirty());
+        (dirty.is_some() || review.is_some())
+            && dirty.is_none_or(|edits| answers.covers_document(self.key, edits.generation()))
+            && review.is_none_or(|generation| answers.covers_review(self.key, generation))
     }
 
     /// Unsaved work that is not on the disk, apart from what the reader chose in `answers` not to keep.
@@ -1008,6 +1319,10 @@ impl SharedDocument {
             .notes
             .iter()
             .any(|(tab, note)| note.has_local_changes() && !answers.covers_note(tab, note))
+            || self
+                .review
+                .pending()
+                .is_some_and(|generation| !answers.covers_review(self.key, generation))
             || self.placed_pictures().next().is_some();
         // A write that runs can still replace `stored` on the disk. So can the change of the pages, and
         // the end of a Save.
@@ -1028,8 +1343,41 @@ impl SharedDocument {
         cx: &mut Context<Self>,
     ) -> futures::channel::oneshot::Receiver<bool> {
         let (sender, receiver) = futures::channel::oneshot::channel();
-        self.drafts.flushes.push(sender);
         self.persist_drafts(cx);
+        let Some(during) = self.during_save.clone() else {
+            self.drafts.flushes.push(sender);
+            self.settle_flushes();
+            return receiver;
+        };
+        // The Save can wait for its drive for good, and what is written beside it is as safe.
+        let written = files::run_apart(cx.background_executor(), move || during.write());
+        cx.spawn(async move |this, cx| {
+            if written.await {
+                let _ = this.update(cx, |document, _| {
+                    let partial = document
+                        .drafts
+                        .queued
+                        .as_ref()
+                        .map_or(document.drafts.partial, |queued| queued.partial);
+                    let complete = !partial
+                        && !document
+                            .edits
+                            .as_ref()
+                            .is_some_and(PilotEdit::recovering_drafts);
+                    let _ = sender.send(complete);
+                });
+                return;
+            }
+            let _ = this.update(cx, |document, _| {
+                if document.save_hangs() {
+                    let _ = sender.send(false);
+                    return;
+                }
+                document.drafts.flushes.push(sender);
+                document.settle_flushes();
+            });
+        })
+        .detach();
         receiver
     }
 
@@ -1111,14 +1459,14 @@ impl SharedDocument {
             return;
         }
         self.drafts.writing = true;
-        let (mut edits, complete) = with_pictures(edits, &wanted.pictures, cx);
+        let (mut edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
         edits.set_removed_by_assistant(wanted.removed_by_agent);
         self.drafts.partial = !complete;
         let revision = self.revision.clone();
         let notes = wanted.notes.clone();
         let permit = std::sync::Arc::downgrade(&self.drafts.permit);
         let writer = permit.clone();
-        let task = cx.background_executor().spawn(async move {
+        let task = files::run_apart(cx.background_executor(), move || {
             if prove {
                 edits.prove_drafts_with_projection(stored, &revision, &notes, &writer)
             } else {
@@ -1147,14 +1495,17 @@ impl SharedDocument {
         if is_queued || self.drafts.stored.as_ref() == Some(&wanted) {
             return;
         }
-        let (edits, complete) = with_pictures(edits, &wanted.pictures, cx);
+        let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
         let (number, needs_writer) = during.update(edits, wanted.notes.clone());
-        self.drafts.stored = None;
+        let dropped_stored = self.drafts.stored.take().is_some();
         self.drafts.queued = Some(Queued {
             number,
             content: wanted,
             partial: !complete,
         });
+        if dropped_stored {
+            cx.notify();
+        }
         if needs_writer {
             cx.background_executor()
                 .spawn(async move { during.write() })
@@ -1221,8 +1572,14 @@ impl SharedDocument {
         }
         self.drafts.writing = false;
         self.drafts.proven = proven && result.is_ok();
-        if let Some(projection) = projection {
-            self.adopt_projection(projection);
+        let switched_working = projection
+            .map(|projection| self.adopt_projection(projection))
+            .unwrap_or(false);
+        if switched_working {
+            // The document moved to a working copy (for example after the opened file moved or
+            // changed): every view must reopen it without discarding this settled draft receipt.
+            self.generation += 1;
+            self.scan.expire_queued_run(self.generation);
         }
         match result {
             Ok(directory) => {
@@ -1230,10 +1587,21 @@ impl SharedDocument {
                 self.drafts.stored = Some(wanted);
                 self.drafts.failure = None;
                 self.drafts.retry = None;
-                if let Some(edits) = self.edits.clone() {
-                    cx.background_executor()
-                        .spawn(async move { edits.keep_copy() })
-                        .detach();
+                if self.keep_copy.is_none()
+                    && let Some(edits) = self.edits.clone()
+                {
+                    let (cancel, task) =
+                        files::run(self.destination(), cx.background_executor(), move || {
+                            edits.keep_copy()
+                        })
+                        .cancellable();
+                    self.keep_copy = Some(cancel);
+                    cx.spawn(async move |this, cx| {
+                        if task.await.is_some() {
+                            let _ = this.update(cx, |document, _| document.keep_copy = None);
+                        }
+                    })
+                    .detach();
                 }
             }
             Err(error) => self.draft_refused(error, cx),
@@ -1258,6 +1626,9 @@ impl SharedDocument {
         if self.saving {
             return None;
         }
+        if crate::application::update::sealed(cx) {
+            return Some(Err(Error::new("restarting", "updates.restartingStatus")));
+        }
         if self.has_open_picture() {
             return Some(Err(Error::new(
                 "busy",
@@ -1269,6 +1640,7 @@ impl SharedDocument {
         // A Save As that picked the protected file itself is no copy.
         let copy = match &intent {
             FailedSave::SaveAs { path, fact } => !self.is_own_file(path, fact.as_deref()),
+            FailedSave::NewCopy(_) => true,
             FailedSave::Save | FailedSave::Repair => false,
         };
         if self.asks_before_save(copy, cx) {
@@ -1315,6 +1687,7 @@ impl SharedDocument {
                 Some(path.as_path()),
                 fact.clone().map_or(Expected::Missing, Expected::Version),
             ),
+            FailedSave::NewCopy(path) => (Some(path.as_path()), Expected::Fresh(None)),
             FailedSave::Save | FailedSave::Repair => (None, Expected::Any),
         };
         let optimize_lossless = save_as.is_some()
@@ -1331,17 +1704,23 @@ impl SharedDocument {
         );
         self.saving = ticket.is_ok();
         if self.saving {
-            self.saving_intent = Some(intent);
+            self.saving_since = std::time::Instant::now();
+            self.saving_intent = Some(intent.kind());
+            self.was_overtaken = false;
+            self.chooser_turns += 1;
+            self.chooser_at_save = self.chooser_turns;
             self.failed_save = None;
             let stored = self.drafts.stored.take();
+            let partial = self.drafts.partial;
             self.drafts.reset();
+            self.know_scan_source(cx);
             if let (Ok(ticket), Some(edits)) = (&ticket, &self.edits) {
                 let wanted = self.drafting(edits);
                 let during = ticket.during();
                 // The Save's worker writes it as soon as it has the directory.
-                let (edits, complete) = with_pictures(edits, &wanted.pictures, cx);
+                let (edits, complete) = with_drafts(edits, &wanted.pictures, &self.review, cx);
                 let (number, _) = during.update(edits, wanted.notes.clone());
-                if stored.as_ref() == Some(&wanted) {
+                if !partial && complete && stored.as_ref() == Some(&wanted) {
                     during.mark_stored();
                     self.drafts.stored = stored;
                 } else {
@@ -1379,26 +1758,29 @@ impl SharedDocument {
             during.end();
         }
         let intent = self.saving_intent.take();
-        let save_as = matches!(intent, Some(FailedSave::SaveAs { .. }));
+        let save_as = matches!(intent, Some(SaveKind::SaveAs | SaveKind::NewCopy));
         let kept_originals = std::mem::take(&mut done.kept_originals);
         let receipt = done.take_receipt();
         let left_out = std::mem::take(&mut done.left_out);
         let edits = self.edits.as_mut().expect("a Save ran on edits");
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
-        self.failed_save = if result.is_err() {
-            intent.or(Some(FailedSave::Save))
-        } else {
-            None
-        };
         let projection = edits.projection();
+        // `begin_save` took what failed before and recorded its chooser turn. Anything since overtakes it.
+        self.was_overtaken =
+            self.failed_save.is_some() || self.chooser_turns != self.chooser_at_save;
+        if !self.was_overtaken {
+            if result.is_ok() {
+                self.clear_save_failure(cx);
+            } else if let Some(kind) = intent {
+                self.refuse_save(kind, None, cx);
+            }
+        }
         // A Save that wrote nothing (refused before any commit, such as `save-as` for a document with no
         // file) leaves the bytes as they were: the views keep them, and a Save As it led to still finds
         // the same document when its dialog returns.
-        let same_working = projection.working.as_ref().map(|lease| &lease.path)
-            == self.working.as_ref().map(|lease| &lease.path);
-        let changed_bytes = result.is_ok() || (projection.working.is_some() && !same_working);
-        self.adopt_projection(projection);
+        let switched_working = self.adopt_projection(projection);
+        let changed_bytes = result.is_ok() || switched_working;
         if let Ok(saved) = &result {
             self.grant = None;
             if save_as && !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
@@ -1441,6 +1823,34 @@ pub fn find(grant: &Grant, from_disk: bool, cx: &App) -> Option<Entity<SharedDoc
         let document = document.read(cx);
         (!from_disk || !document.dirty()) && document.shows(grant)
     })
+}
+
+/// Removes what the store keeps of a closed document. A Save that is not settled asks the drive of its file,
+/// which a worker does: when the app ends first, the next start settles it.
+fn close_edits(edits: &PilotEdit, discarded: bool, cx: &mut App) {
+    let (kept, unsettled) = match edits.close(discarded) {
+        Ok(closed) => closed,
+        Err(error) => {
+            stderr_line!(
+                "evb-viewer-next: cannot remove a closed document's recovery data: {error}"
+            );
+            return;
+        }
+    };
+    session::remember_kept_originals(kept, cx);
+    let Some(unsettled) = unsettled else {
+        return;
+    };
+    let work = files::run(unsettled.file(), cx.background_executor(), move || {
+        unsettled.settle()
+    });
+    cx.spawn(async move |cx| match work.await {
+        Ok(kept) => cx.update(|cx| session::remember_kept_originals(kept, cx)),
+        Err(error) => stderr_line!(
+            "evb-viewer-next: the next start settles a closed document's last Save: {error}"
+        ),
+    })
+    .detach();
 }
 
 /// A recovered document: its directory reopened after a crash, its drafts in the history.

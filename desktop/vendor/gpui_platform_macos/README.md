@@ -23,9 +23,14 @@ command. Next's `an_open_native_menu_keeps_its_actions_when_it_is_rebuilt` cover
 **Open panel (EVB Viewer).** The panel keeps AppKit's default of resolving Finder aliases.
 GPUI turns that off, and an alias to a PDF is then not selectable beside a list of types.
 
-**Pasteboard pictures (EVB Viewer).** `Pasteboard::read` returns only the string when a picture
-is copied with its address or caption. `pasteboard_image` reads the picture. Next's
-`a_picture_copied_with_its_address_is_found_and_a_copied_file_is_not` covers it.
+**Pasteboard text and pictures (EVB Viewer).** `Pasteboard::read` respects
+`evb_pointer::clipboard::wanted()`: when both text and a picture are on the pasteboard
+(such as Safari Copy Image), `Wanted::Text` reads only text, `Wanted::Picture` reads only
+the best image format (PNG/JPEG/WebP/TIFF before GIF/BMP/SVG/ICO/PNM), and `Wanted::Any`
+returns both entries (`[String, Image]`) so callers that take images see the picture while
+text callers still read `item.text()`. Copied files (`NSFilenamesPboardType`) return `None`
+for `Wanted::Picture` and never expose Finder's TIFF file icon as an image.
+`pasteboard::tests` covers all cases.
 
 **Input method text.** `attributedSubstringForProposedRange:` returns an autoreleased string
 ([GPUI #959](https://github.com/zed-industries/gpui/pull/959)). GPUI 0.3.0 leaked each one.
@@ -83,7 +88,17 @@ that times `nextDrawable` and asks each drawable when it was shown. `src/window.
 wheel events, display link ticks and the moment a finished drawing goes to the renderer. Without the option none of it happens.
 Next's `a_frame_log_holds_the_travel_and_the_position_and_no_name` covers the layer.
 
+**Window teardown autorelease pools (EVB Viewer).** `MacWindow::drop` (both its synchronous
+teardown and its spawned `[window close]` / `[window autorelease]` foreground task),
+`MacWindow::draw`, `MacWindow::set_background_appearance`, `MacWindow::set_title`,
+`MacWindow::set_document_path`, `MacWindow::a11y_init`, and `MacWindow::a11y_tree_update` run
+inside `autoreleasepool`. GPUI's Apple foreground dispatcher runs without an outer pool, so
+`setDelegate:nil`, `[window autorelease]`, `[blur_view autorelease]`, and Metal drawables could
+otherwise pin `GPUIWindow`, `GPUIView`, and `CAMetalLayer` in the caller's pool after close.
+The hidden integration test `window_teardown` covers this without showing a window.
+
 Run the vendored tests from `desktop/` with
-`cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests save_panel_tests`.
+`cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests save_panel_tests`
+and `cargo test --locked -p gpui_platform_macos --test window_teardown`.
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.

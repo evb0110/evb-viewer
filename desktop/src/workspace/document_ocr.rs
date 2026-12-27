@@ -4,7 +4,7 @@
 //! does; a Save of the document waits while it applies.
 use super::{SharedDocument, session};
 use crate::{
-    jobs,
+    jobs::{self, files},
     ocr::{
         chooser::Pages,
         run::{self, Event, Finish, Request},
@@ -25,6 +25,9 @@ impl SharedDocument {
         pages: Pages,
         cx: &mut Context<Self>,
     ) -> Result<Arc<Run>, &'static str> {
+        if crate::application::update::sealed(cx) {
+            return Err("updates.restartingStatus");
+        }
         if self.ocr.active() {
             return Err("errors.ocr.alreadyRunning");
         }
@@ -129,29 +132,35 @@ impl SharedDocument {
                     }
                 };
                 // Adoption: the store commits the copy if the bytes it read are still current.
-                let Ok(Some((edits, revision, notes))) = this.update(cx, |document, cx| {
-                    let edits = document.edits.clone()?;
+                let Ok(Some((edits, revision, notes, place))) = this.update(cx, |document, cx| {
+                    let mut edits = document.edits.clone()?;
+                    edits.review = document.review.snapshot();
                     document.ocr.status = Status::Applying;
                     session::log(json!({"event": "ocr-applying"}), cx);
                     cx.notify();
-                    Some((edits, document.revision.clone(), document.notes.clone()))
+                    let place = document
+                        .work_lane(basis.file_revision.is_none() && document.directory.is_some());
+                    Some((
+                        edits,
+                        document.revision.clone(),
+                        document.notes.clone(),
+                        place,
+                    ))
                 }) else {
                     return;
                 };
                 let (candidate, outline) = candidate;
                 let stopped = handle.clone();
                 let basis = basis.clone();
-                let committed = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let result =
-                            edits.adopt_ocr(&basis, &revision, candidate.path(), &notes, &|| {
-                                stopped.cancelled()
-                            });
-                        drop(candidate);
-                        result
-                    })
-                    .await;
+                let committed = files::run(place, cx.background_executor(), move || {
+                    let result =
+                        edits.adopt_ocr(&basis, &revision, candidate.path(), &notes, &|| {
+                            stopped.cancelled()
+                        });
+                    drop(candidate);
+                    result
+                })
+                .await;
                 let _ = this.update(cx, |document, cx| match committed {
                     Ok(adopted) => document.ocr_committed(&run, adopted, outline, cx),
                     Err(error) if error.code == "cancelled" => {
@@ -159,6 +168,9 @@ impl SharedDocument {
                     }
                     Err(error) if error.code == "revision" => {
                         document.finish_ocr(&run, Outcome::Changed, cx)
+                    }
+                    Err(error) if error.code == "file-changed" => {
+                        document.finish_ocr(&run, Outcome::FileChanged, cx)
                     }
                     Err(error) => document.finish_ocr(
                         &run,
@@ -181,31 +193,46 @@ impl SharedDocument {
     /// answers once the document holds them, or why not.
     pub fn apply_correction(
         &mut self,
+        page: crate::ocr::review::Page,
         correction: serde_json::Value,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Task<Result<(), String>>> {
-        if self.saving || self.correcting || self.paging || self.ocr.active() {
+        if crate::application::update::sealed(cx)
+            || self.saving
+            || self.correcting
+            || self.paging
+            || self.ocr.active()
+        {
             return None;
         }
-        let edits = self.edits.clone()?;
+        let mut edits = self.edits.clone()?;
+        edits.review = self.review.snapshot();
         let basis = edits.ocr_basis().ok()?;
+        self.correction_seq += 1;
+        let attempt = self.correction_seq;
         self.correcting = true;
         cx.notify();
-        let revision = self.revision.clone();
-        let notes = self.notes.clone();
-        let committed = cx
-            .background_executor()
-            .spawn(async move { edits.correct_ocr(&basis, &revision, &correction, &notes) });
+        let (revision, notes) = (self.revision.clone(), self.notes.clone());
+        let place = self.work_lane(basis.file_revision.is_none() && self.directory.is_some());
+        let (cancel, committed) = files::run(place, cx.background_executor(), move || {
+            edits.correct_ocr(&basis, &revision, &page, &correction, &notes)
+        })
+        .cancellable();
+        self.correction = Some((attempt, cancel));
         Some(cx.spawn(async move |this, cx| {
-            let committed = committed.await;
+            let Some(committed) = committed.await else {
+                return Err("cancelled".into());
+            };
             this.update(cx, |document, cx| {
+                document.correction = None;
                 document.correcting = false;
                 session::log(
                     json!({"event": "review-applied", "ok": committed.is_ok()}),
                     cx,
                 );
                 match committed {
-                    Ok(adopted) => {
+                    Ok((adopted, review)) => {
+                        document.review = review;
                         document.bytes_committed(adopted, cx);
                         Ok(())
                     }
@@ -227,7 +254,8 @@ impl SharedDocument {
     ) {
         if let Some(edits) = &mut self.edits {
             edits.ocr_adopted(adopted);
-            self.working = edits.working().map(Arc::new);
+            let projection = edits.projection();
+            self.adopt_projection(projection);
         }
         self.advance_generation(None);
         self.drafts.stored = None;
@@ -242,6 +270,24 @@ impl SharedDocument {
             session::log(json!({"event": "ocr-cancel-requested"}), cx);
             cx.notify();
         }
+    }
+
+    pub fn correction_attempt(&self) -> Option<u64> {
+        self.correction.map(|(attempt, _)| attempt)
+    }
+
+    pub fn correction_queued(&self) -> bool {
+        self.correction.is_some_and(|(_, c)| c.is_queued())
+    }
+
+    pub fn cancel_correction(&mut self, cx: &mut Context<Self>) -> bool {
+        let cancelled = self.correction.is_some_and(|(_, c)| c.cancel());
+        if cancelled {
+            self.correction = None;
+            self.correcting = false;
+            cx.notify();
+        }
+        cancelled
     }
 
     pub(crate) fn ocr_committed(
@@ -262,8 +308,14 @@ impl SharedDocument {
             let revision = self.edits.as_ref().map_or(1, PilotEdit::file_revision);
             offer.cover(revision, outline.pages_with_text());
             // The errors name no page that a later run could be asked for: such a run covers none.
-            if outline.errors.is_empty() {
-                offer.cover(revision, run.pages.numbers());
+            // Pages where OCR found no text stay uncovered so the offer still stands for them;
+            // if the diagnostic cap omitted any no-text page number, do not assume the rest covered.
+            if outline.errors.is_empty() && !outline.has_unlisted_no_text() {
+                let no_text = outline.no_text_page_set();
+                offer.cover(
+                    revision,
+                    run.pages.numbers().filter(|page| !no_text.contains(page)),
+                );
             }
         }
         self.finish_ocr(run, Outcome::Applied { outline }, cx);
@@ -312,6 +364,7 @@ impl SharedDocument {
             Outcome::Applied { .. } => "applied".to_owned(),
             Outcome::NothingToDo { .. } => "nothing-to-do".to_owned(),
             Outcome::Changed => "changed".to_owned(),
+            Outcome::FileChanged => "file-changed".to_owned(),
             Outcome::Failed { code, outline } => {
                 let detail = if outline.errors.is_empty() {
                     code.clone()
@@ -770,6 +823,77 @@ mod tests {
             "the run read other bytes than the document has now"
         );
         assert!(!nothing_to_do(Pages::All { count: 2 }, 1));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn pages_without_recognized_text_keep_the_scan_cleanup_ocr_offer_open(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (root, document) = cleaned("no-text-keeps-ocr-offer", cx);
+        let candidate = root.join("recognized.pdf");
+        let commit =
+            |pages: Pages, outline: run::Outline, tag: &str, cx: &mut gpui::TestAppContext| {
+                std::fs::write(&candidate, format!("%PDF-1.7 {tag}\n%%EOF\n")).unwrap();
+                cx.update(|cx| {
+                    document.update(cx, |document, cx| {
+                        let edits = document.edits.clone().unwrap();
+                        let basis = edits.ocr_basis().unwrap();
+                        let adopted = edits
+                            .adopt_ocr(
+                                &basis,
+                                &document.revision,
+                                &candidate,
+                                &Default::default(),
+                                &|| false,
+                            )
+                            .unwrap();
+                        let run = document.admit_ocr_for_test(pages);
+                        document.ocr_committed(&run, adopted, outline, cx);
+                        document.offers_ocr()
+                    })
+                })
+            };
+        // OCR ran on both pages, but page 2 stayed without text: the offer must still stand.
+        let outline_with_missing = run::Outline {
+            diagnostics: vec![run::Diagnostic {
+                code: "OCR_NO_TEXT_RECOGNIZED".into(),
+                info: false,
+                page: Some(2),
+            }],
+            no_text_count: 1,
+            ..Default::default()
+        };
+        assert!(
+            commit(Pages::All { count: 2 }, outline_with_missing, "pass-1", cx),
+            "a page with OCR_NO_TEXT_RECOGNIZED must not count as covered"
+        );
+        // Even if the diagnostic list was capped and omitted the page number, the uncapped
+        // no_text_count still keeps the offer open.
+        let outline_with_capped_missing = run::Outline {
+            no_text_count: 1,
+            omitted: 1,
+            ..Default::default()
+        };
+        assert!(
+            commit(
+                Pages::Ranges(vec![(2, 2)]),
+                outline_with_capped_missing,
+                "pass-2",
+                cx
+            ),
+            "an uncapped no_text_count with omitted diagnostic must keep the offer open"
+        );
+        // Once page 2 is recognized with no missing-text count, the offer closes.
+        assert!(
+            !commit(
+                Pages::Ranges(vec![(2, 2)]),
+                run::Outline::default(),
+                "pass-3",
+                cx
+            ),
+            "covering the remaining page closes the offer"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

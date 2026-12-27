@@ -463,6 +463,7 @@ pub(crate) struct Recovered {
     pub(super) entities: Vec<Entity>,
     pub(super) changed_fields: HashMap<String, BTreeSet<String>>,
     pub(super) notes: NoteDrafts,
+    pub(super) review: crate::ocr::review::Drafts,
     /// Bookmarks, labels and the opening page the crash left unsaved (M18).
     pub(super) metadata: crate::history::metadata::Recovered,
     /// Work no open editor can show: applied after the read of the bytes, in this order.
@@ -729,19 +730,48 @@ pub(super) fn encode(
             draft["canonicalRevision"] = json!(persisted + 1);
         }
     }
-    let token = revision.to_string();
     // M18: the metadata parts the bytes lack, as `captureRecovery` keeps them; one-based opening page.
     // A part nobody changed is absent, a removed one is there and empty.
     let metadata = metadata_parts(edits.history.metadata().unsaved(), edits.generation);
-    if entities.is_empty() && drafts.is_empty() && metadata.is_empty() {
-        return Ok(None);
+    let work = if entities.is_empty() && drafts.is_empty() && metadata.is_empty() {
+        None
+    } else {
+        Some(
+            json!({"changedFields": changes, "metadata": metadata, "entities": entities, "drafts": drafts}),
+        )
+    };
+    Ok(record_with_review(
+        work,
+        &edits.review,
+        edits.generation,
+        id,
+        revision,
+    ))
+}
+
+pub(super) fn record_with_review(
+    work: Option<Value>,
+    review: &crate::ocr::review::Drafts,
+    generation: u64,
+    id: &str,
+    revision: u64,
+) -> Option<Value> {
+    let review = review.records();
+    if work.is_none() && review.is_empty() {
+        return None;
     }
-    let payload = json!({
-        "version": 3, "annotationReadRevision": token,
-        "annotationMutationGeneration": edits.generation, "changedFields": changes,
-        "heldFields": {}, "metadata": metadata, "entities": entities, "drafts": drafts
-    });
-    Ok(Some(envelope(payload, edits.generation, id, &token)))
+    let token = revision.to_string();
+    let mut payload = work.unwrap_or_else(
+        || json!({"changedFields": {}, "metadata": {}, "entities": [], "drafts": []}),
+    );
+    payload["version"] = json!(3);
+    payload["annotationReadRevision"] = json!(token);
+    payload["annotationMutationGeneration"] = json!(generation);
+    payload["heldFields"] = json!({});
+    if !review.is_empty() {
+        payload["textReview"] = json!(review);
+    }
+    Some(envelope(payload, generation, id, &token))
 }
 
 fn envelope(payload: Value, generation: u64, id: &str, token: &str) -> Value {
@@ -1438,9 +1468,22 @@ pub(crate) fn decode(
                 "heldFields",
                 "entities",
                 "drafts",
+                "textReview",
                 "metadata",
             ],
         );
+    let mut review = crate::ocr::review::Drafts::default();
+    if let Some(saved) = recorded["payload"].get("textReview") {
+        if let Some(entries) = saved.as_array() {
+            for entry in entries {
+                if review.restore_page(entry).is_none() {
+                    unread = true;
+                }
+            }
+        } else {
+            unread = true;
+        }
+    }
     let beside = Some(&record.metadata).filter(|metadata| !metadata.is_null());
     let metadata = metadata(beside.unwrap_or(&payload.metadata), &mut unread);
     // Match identities before decoding an editor, so that one with a malformed
@@ -1464,6 +1507,7 @@ pub(crate) fn decode(
         page: &page,
         recovered: Recovered {
             generation: payload.annotation_mutation_generation,
+            review,
             metadata,
             unread,
             ..Default::default()
@@ -1498,6 +1542,7 @@ pub(crate) fn decode(
         && reader.recovered.entities.is_empty()
         && reader.open.is_empty()
         && reader.recovered.metadata.is_empty()
+        && reader.recovered.review.pending().is_none()
     {
         return Err(UNSUPPORTED.into());
     }

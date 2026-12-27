@@ -1,11 +1,11 @@
 //! The one owner for every resizable panel edge in EVB Viewer Next.
 //!
 //! Callers pass only geometry, limits, default size, accessible label and one size callback.
-//! Look, catching area, cursor, drag tracking, Escape cancel, double-click reset and keyboard
-//! steps live solely here.
+//! Look, catching area, cursor, drag tracking, cancel (Escape or the window losing activation),
+//! double-click reset and keyboard steps live solely here.
 use gpui::{
-    App, Axis, Bounds, CursorStyle, DispatchPhase, Div, ElementId, Global, HitboxBehavior, Hsla,
-    IntoElement, KeyDownEvent, KeystrokeEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    App, Axis, Bounds, CursorStyle, DispatchPhase, Div, ElementId, Entity, Global, HitboxBehavior,
+    Hsla, IntoElement, KeyDownEvent, KeystrokeEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Point, RenderOnce, Role, SharedString, Subscription, Window, WindowId, canvas,
     deferred, div, fill, point, prelude::*, px, size,
 };
@@ -49,7 +49,7 @@ pub enum SashChange {
     Moving,
     /// Committed size from drag release, double-click default, or keyboard step.
     Finished,
-    /// Drag cancelled with Escape (or released without moving); size is the drag's start size.
+    /// Drag cancelled with Escape or by the window losing activation; size is the drag's start size.
     Cancelled,
 }
 
@@ -67,6 +67,13 @@ struct ActiveDrag {
     moved: bool,
     on_change: OnSizeChange,
     _escape: Option<Subscription>,
+    _activation: Option<Entity<ActivationWatch>>,
+}
+
+/// Lives as long as its drag. The release of a drag that outlives the window's activation
+/// may never arrive, and the next pointer event would then commit the size.
+struct ActivationWatch {
+    _observer: Subscription,
 }
 
 #[derive(Default)]
@@ -193,6 +200,7 @@ impl Sash {
             moved: true,
             on_change: Rc::new(|_, _, _, _| {}),
             _escape: None,
+            _activation: None,
         });
     }
 }
@@ -264,6 +272,13 @@ fn start_drag(
             cx.stop_propagation();
         }
     });
+    let activation = cx.new(|cx| ActivationWatch {
+        _observer: cx.observe_window_activation(window, move |_, window, cx| {
+            if !window.is_window_active() {
+                finish_drag(window_id, true, window, cx);
+            }
+        }),
+    });
     cx.global_mut::<ActiveSashes>().drag = Some(ActiveDrag {
         window: window_id,
         id,
@@ -276,6 +291,7 @@ fn start_drag(
         moved: false,
         on_change,
         _escape: Some(escape),
+        _activation: Some(activation),
     });
     window.refresh();
 }
@@ -834,6 +850,18 @@ mod tests {
         // Escape cancels and restores start width (300) without committing.
         let commits_before = cx.read(|cx| view.read(cx).committed.len());
         cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx), (300.0, false));
+        assert_eq!(cx.read(|cx| view.read(cx).committed.len()), commits_before);
+
+        // So does the window losing activation, and a later click commits nothing.
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_mouse_down(point(px(699.0), px(300.0)), MouseButton::Left, none);
+        cx.simulate_mouse_move(point(px(600.0), px(300.0)), left, none);
+        assert_eq!(state(cx), (399.0, true));
+        cx.deactivate_window();
+        assert_eq!(state(cx), (300.0, false));
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_click(point(px(200.0), px(300.0)), none);
         assert_eq!(state(cx), (300.0, false));
         assert_eq!(cx.read(|cx| view.read(cx).committed.len()), commits_before);
 

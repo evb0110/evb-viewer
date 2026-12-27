@@ -9,6 +9,7 @@ use super::{
     store_error,
 };
 use crate::{
+    application::{ending, format},
     engine::{self, Scratch},
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
     store::{Store, directory::DocumentDirectory},
@@ -27,18 +28,18 @@ pub const COMBINABLE: [&str; 12] = [
     "pdf", "djvu", "djv", "png", "jpg", "jpeg", "jp2", "tif", "tiff", "bmp", "webp", "gif",
 ];
 
-fn extension(path: &Path) -> String {
-    crate::application::extension(path).to_ascii_lowercase()
-}
-
 /// A file Combine takes.
 pub fn combinable(path: &Path) -> bool {
-    COMBINABLE.contains(&extension(path).as_str())
+    format(path).is_some()
 }
 
 /// An image file, which opens as a new PDF of its pages.
 pub fn is_image(path: &Path) -> bool {
-    combinable(path) && !matches!(extension(path).as_str(), "pdf" | "djvu" | "djv")
+    ending(path).is_some_and(image_format)
+}
+
+pub(crate) fn image_format(format: &str) -> bool {
+    !matches!(format, "pdf" | "djvu" | "djv")
 }
 
 /// `buildCombinedPdfOutputPath`: where Save proposes to write the result. One input keeps its stem;
@@ -49,7 +50,12 @@ pub fn combined_name(inputs: &[PathBuf]) -> PathBuf {
     };
     let dir = first.parent().map(Path::to_owned).unwrap_or_default();
     if inputs.len() == 1 {
-        let stem = first.file_stem().unwrap_or_default().to_string_lossy();
+        // In "Invoice 12.2024" the year is no ending.
+        let stem = match ending(first) {
+            Some(_) => first.file_stem(),
+            None => first.file_name(),
+        };
+        let stem = stem.unwrap_or_default().to_string_lossy();
         return dir.join(format!("{stem}.pdf"));
     }
     let ms = std::time::SystemTime::now()
@@ -58,14 +64,32 @@ pub fn combined_name(inputs: &[PathBuf]) -> PathBuf {
     dir.join(format!("combined-{ms}.pdf"))
 }
 
-fn job(inputs: &[PathBuf], match_widths: bool) -> serde_json::Value {
+/// A conversion makes one decision per input. In particular, an unfamiliar name
+/// must not be reopened just to decide which suffix to send to the engine.
+fn input_formats(inputs: &[PathBuf]) -> Result<Vec<&'static str>, Option<Error>> {
+    inputs
+        .iter()
+        .map(|input| {
+            format(input).ok_or_else(|| Some(Error::new("invalid-request", "Unsupported input")))
+        })
+        .collect()
+}
+
+fn job(inputs: &[PathBuf], formats: &[&str], match_widths: bool) -> serde_json::Value {
     let names: Vec<String> = inputs
         .iter()
-        .map(|path| {
-            path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
+        .zip(formats)
+        .map(|(path, &format)| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            // The engine goes by the plain ending of a name, so it gets one.
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(format))
+            {
+                name.into_owned()
+            } else {
+                format!("{name}.{format}")
+            }
         })
         .collect();
     let mut options = json!({"names": names, "reportSourceText": true});
@@ -99,14 +123,22 @@ fn checked(
 /// inputs to combine and what keeps the converted ones; `None` once `stopped`.
 fn expand_indirect<T>(
     inputs: &[PathBuf],
+    formats: &mut [&'static str],
     stopped: &dyn Fn() -> bool,
     convert: &mut dyn FnMut(Vec<PathBuf>, serde_json::Value) -> Result<(PathBuf, T), Option<Error>>,
 ) -> Result<(Vec<PathBuf>, Vec<T>), Option<Error>> {
     let mut effective = Vec::with_capacity(inputs.len());
     let mut kept = Vec::new();
-    for input in inputs {
-        let grants = if crate::djvu::is_djvu(input) {
-            crate::djvu::components(input, engine::file_revision(input)?, stopped)?
+    for (input, format) in inputs.iter().zip(formats) {
+        if stopped() {
+            return Err(None);
+        }
+        let grants = if matches!(*format, "djvu" | "djv") {
+            let revision = engine::file_revision(input)
+                .map_err(|e| classify_input_error(e, std::slice::from_ref(input)))?;
+            crate::djvu::components(input, revision, stopped).map_err(|error| {
+                error.map(|e| classify_input_error(e, std::slice::from_ref(input)))
+            })?
         } else {
             Vec::new()
         };
@@ -117,13 +149,16 @@ fn expand_indirect<T>(
         let ids: Vec<&str> = grants.iter().map(|grant| grant.name.as_str()).collect();
         let job =
             json!({"kind": "djvu-to-pdf", "options": {"components": ids, "resumable": false}});
-        let files = std::iter::once(input.clone())
+        let files: Vec<PathBuf> = std::iter::once(input.clone())
             .chain(grants.iter().map(|grant| grant.path.clone()))
             .collect();
-        let (pdf, holder) = convert(files, job)?;
+        let files_for_error = files.clone();
+        let (pdf, holder) = convert(files, job)
+            .map_err(|error| error.map(|e| classify_input_error(e, &files_for_error)))?;
         // The engine tells a PDF input by its name.
         let named = pdf.with_extension("pdf");
-        std::fs::rename(&pdf, &named).map_err(|error| Some(Error::from(error)))?;
+        std::fs::rename(&pdf, &named).map_err(|error| Some(super::scratch_error(error)))?;
+        *format = "pdf";
         effective.push(named);
         kept.push(holder);
     }
@@ -134,73 +169,187 @@ fn no_pdf() -> Error {
     Error::new("protocol", "No PDF was produced")
 }
 
+fn classify_engine_disk_full(error: Error) -> Error {
+    if matches!(
+        error.code.as_str(),
+        "temporary-disk-full" | "app-disk-full" | "disk-full"
+    ) {
+        return error;
+    }
+    if super::is_full_disk(&error.message) {
+        return Error::new("disk-full", error.message);
+    }
+    error
+}
+
+pub(super) fn classify_input_error(error: Error, inputs: &[PathBuf]) -> Error {
+    // Already classified by conversion. The message can now be a filename.
+    if matches!(error.code.as_str(), "online-only" | "online-only-part") {
+        return error;
+    }
+    let error = classify_engine_disk_full(error);
+    if inputs.iter().any(|input| {
+        crate::application::online::is_online_only_engine_error(input, &error.code, &error.message)
+    }) {
+        // A provider error identifies no path. An indirect conversion reads
+        // the index and all its parts, so the first path is not evidence.
+        let [input] = inputs else {
+            return Error {
+                code: "online-only-part".into(),
+                ..error
+            };
+        };
+        return Error::new(
+            "online-only",
+            input.file_name().unwrap_or_default().to_string_lossy(),
+        );
+    }
+    error
+}
+
 /// The input a failed run stopped at, named in its error (`progress` counts the inputs done).
 /// A size refusal follows the name on a second line, so the reader learns the size and the limit.
+/// System and disk-full failures never blame an innocent input file.
 fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
-    match inputs.get(done as usize) {
-        Some(input) if done > 0 || inputs.len() > 1 => {
-            let mut message = input
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            if error.code == "too-large" {
-                message = format!("{message}\n{}", error.message);
-            }
-            Error::new("input", message)
-        }
-        _ => error,
+    let Some(input) = inputs.get(done as usize) else {
+        return classify_engine_disk_full(error);
+    };
+    let error = classify_input_error(error, std::slice::from_ref(input));
+    if matches!(
+        error.code.as_str(),
+        "temporary-disk-full"
+            | "app-disk-full"
+            | "disk-full"
+            | "online-only"
+            | "spawn"
+            | "exited"
+            | "panic"
+            | "protocol"
+            | "timeout"
+            | "cancelled"
+    ) {
+        return error;
     }
+    if done > 0 || inputs.len() > 1 {
+        let mut message = input
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if error.code == "too-large" {
+            message = format!("{message}\n{}", error.message);
+        }
+        return Error::new("input", message);
+    }
+    error
 }
 
 pub struct Combined {
     pub output: jobs::Output,
     pub pages: u64,
-    pub text_lost: Vec<LostText>,
+    pub losses: Vec<FileLoss>,
 }
 
-/// A DjVu whose text the PDF does not hold in full.
+/// What the PDF does not hold in full of one input.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LostText {
+pub struct FileLoss {
     pub file: String,
-    /// The DjVu's own page numbers.
-    pub pages: Vec<u32>,
+    pub lost: Lost,
 }
 
-/// The files that lost text, in the order of `inputs`: the DjVu documents of several files, which
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Lost {
+    /// The text of these pages of a DjVu, by its own page numbers.
+    Text(Vec<u32>),
+    /// Attached files: the list of them is damaged.
+    Attachments,
+    Calculation,
+    Formatting,
+    Validation,
+    Submit,
+    Reset,
+    Button,
+    Signature,
+    Xfa,
+    Script,
+    Visibility,
+    Keystroke,
+    Import,
+}
+
+/// Shared by Combine and the final Insert step, whose input numbers refer
+/// to the current document and the PDF being inserted.
+pub(super) fn pdf_losses(report: &serde_json::Value) -> impl Iterator<Item = (usize, Lost)> + '_ {
+    let index = |value: &serde_json::Value| usize::try_from(value.as_u64()?).ok();
+    let actions = report["disabledActions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(move |entry| {
+            let lost = match entry["action"].as_str()? {
+                "calculation" => Lost::Calculation,
+                "formatting" => Lost::Formatting,
+                "validation" => Lost::Validation,
+                "submit" => Lost::Submit,
+                "reset" => Lost::Reset,
+                "button" => Lost::Button,
+                "signature" => Lost::Signature,
+                "xfa" => Lost::Xfa,
+                "script" => Lost::Script,
+                "visibility" => Lost::Visibility,
+                "keystroke" => Lost::Keystroke,
+                "import" => Lost::Import,
+                _ => return None,
+            };
+            Some((index(&entry["input"])?, lost))
+        });
+    let damaged = report["damagedAttachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(move |at| Some((index(at)?, Lost::Attachments)));
+    actions.chain(damaged)
+}
+
+/// The files that lost something, in the order of `inputs`: the DjVu documents of several files, which
 /// were converted before (`converted`), and those the engine's `report` names by their place.
-fn text_lost(
+fn losses(
     inputs: &[PathBuf],
     converted: Vec<(PathBuf, Vec<u32>)>,
     report: &serde_json::Value,
-) -> Vec<LostText> {
+) -> Vec<FileLoss> {
     // A file given twice has the place of the first.
     let place = |path: &PathBuf| inputs.iter().position(|input| input == path);
-    let mut found: Vec<(usize, Vec<u32>)> = converted
+    let input = |at: &serde_json::Value| {
+        let at = usize::try_from(at.as_u64()?).ok()?;
+        inputs.get(at).and_then(place)
+    };
+    let mut found: Vec<(usize, Lost)> = converted
         .into_iter()
-        .filter_map(|(path, pages)| Some((place(&path)?, pages)))
+        .filter_map(|(path, pages)| Some((place(&path)?, Lost::Text(pages))))
         .collect();
     for lost in report["sourceTextLost"].as_array().into_iter().flatten() {
-        let input = lost["input"]
-            .as_u64()
-            .and_then(|at| inputs.get(at as usize));
-        if let Some(input) = input.and_then(place) {
-            found.push((input, lost_pages(&lost["pages"])));
+        if let Some(input) = input(&lost["input"]) {
+            found.push((input, Lost::Text(lost_pages(&lost["pages"]))));
         }
     }
-    found.retain(|(_, pages)| !pages.is_empty());
+    found.retain(|(_, lost)| *lost != Lost::Text(Vec::new()));
+    found.extend(pdf_losses(report).filter_map(|(at, lost)| Some((place(inputs.get(at)?)?, lost))));
     found.sort();
     found.dedup();
     found
         .into_iter()
-        .filter_map(|(input, pages)| {
-            let file = inputs.get(input)?.file_name()?;
-            Some(LostText {
-                file: file.to_string_lossy().into_owned(),
-                pages,
+        .filter_map(|(input, lost)| {
+            Some(FileLoss {
+                file: file_name(inputs.get(input)?)?,
+                lost,
             })
         })
         .collect()
+}
+
+pub(super) fn file_name(path: &Path) -> Option<String> {
+    Some(path.file_name()?.to_string_lossy().into_owned())
 }
 
 fn lost_pages(pages: &serde_json::Value) -> Vec<u32> {
@@ -218,14 +367,21 @@ pub fn combine(
     stop: &Stop,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Combined, Option<Error>> {
-    if inputs.is_empty() || !inputs.iter().all(|input| combinable(input)) {
+    if stop.stopped() {
+        return Err(None);
+    }
+    if inputs.is_empty() {
         return Err(Some(Error::new("invalid-request", "Unsupported input")));
     }
+    let mut formats = input_formats(inputs)?;
     // Each conversion is a job of its own, which `stop` kills and whose output the next start
     // removes if this process dies.
     let mut converted_lost = Vec::new();
-    let (effective, _converted) =
-        expand_indirect(inputs, &|| stop.stopped(), &mut |files, job| {
+    let (effective, _converted) = expand_indirect(
+        inputs,
+        &mut formats,
+        &|| stop.stopped(),
+        &mut |files, job| {
             let source = files[0].clone();
             let spec = Spec {
                 owner,
@@ -237,11 +393,12 @@ pub fn combine(
             converted_lost.push((source, lost_pages(&report["sourceTextLostPages"])));
             let output = output.ok_or_else(no_pdf)?;
             Ok((output.path.clone(), output))
-        })?;
+        },
+    )?;
     if stop.stopped() {
         return Err(None);
     }
-    let job = job(&effective, match_widths);
+    let job = job(&effective, &formats, match_widths);
     let spec = Spec {
         owner,
         job,
@@ -258,16 +415,16 @@ pub fn combine(
     let output = output.ok_or_else(no_pdf)?;
     progress(place.opening());
     let pages = checked(&output.path, &report, &|| stop.stopped())
-        .map_err(|error| (!stop.stopped()).then_some(error))?;
+        .map_err(|error| (!stop.stopped()).then(|| classify_engine_disk_full(error)))?;
     Ok(Combined {
         output,
         pages,
-        text_lost: text_lost(inputs, converted_lost, &report),
+        losses: losses(inputs, converted_lost, &report),
     })
 }
 
 #[cfg(test)]
-pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf, Vec<LostText>), Error> {
+pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf, Vec<FileLoss>), Error> {
     one_pdf_reporting(sources, &Stop::default(), &mut |_| {})
         .map_err(|error| error.unwrap_or_else(no_pdf))
 }
@@ -279,42 +436,57 @@ pub fn one_pdf_reporting(
     sources: &[PathBuf],
     stop: &Stop,
     progress: &mut dyn FnMut(Progress),
-) -> Result<(Option<Scratch>, PathBuf, Vec<LostText>), Option<Error>> {
+) -> Result<(Option<Scratch>, PathBuf, Vec<FileLoss>), Option<Error>> {
     let stopped = || stop.stopped();
-    let ended = |error: Error| (!stop.stopped()).then_some(error);
+    let ended = |error: Error| (!stop.stopped()).then(|| classify_engine_disk_full(error));
+    if stopped() {
+        return Err(None);
+    }
+    let mut formats = input_formats(sources)?;
     match sources {
         [] => Err(Some(Error::new("invalid-request", "Nothing to insert"))),
-        [only] if extension(only) == "pdf" => Ok((None, only.clone(), Vec::new())),
-        _ if !sources.iter().all(|source| combinable(source)) => {
-            Err(Some(Error::new("invalid-request", "Unsupported input")))
-        }
+        [only] if formats[0] == "pdf" => Ok((None, only.clone(), Vec::new())),
         _ => {
             let mut converted_lost = Vec::new();
-            let (effective, _converted) = expand_indirect(sources, &stopped, &mut |files, job| {
-                let source = files[0].clone();
-                let scratch = Scratch::create().map_err(Error::from)?;
-                let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-                let result = engine::run_cancellable(&files, &scratch, job, &stopped, |_, _| {})
-                    .map_err(ended)?;
-                let pages = lost_pages(&result.report["sourceTextLostPages"]);
-                converted_lost.push((source, pages));
-                let output = result.output.ok_or_else(no_pdf)?;
-                Ok((output, scratch))
-            })?;
-            let scratch = Scratch::create().map_err(Error::from)?;
+            let (effective, _converted) =
+                expand_indirect(sources, &mut formats, &stopped, &mut |files, job| {
+                    let source = files[0].clone();
+                    let scratch = Scratch::create().map_err(|e| Some(super::scratch_error(e)))?;
+                    let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+                    let result =
+                        engine::run_cancellable(&files, &scratch, job, &stopped, |_, _| {})
+                            .map_err(ended)?;
+                    let pages = lost_pages(&result.report["sourceTextLostPages"]);
+                    converted_lost.push((source, pages));
+                    let output = result.output.ok_or_else(no_pdf)?;
+                    Ok((output, scratch))
+                })?;
+            let scratch = Scratch::create().map_err(|e| Some(super::scratch_error(e)))?;
+            let mut done = 0;
             let mut place = Counter::new(sources.len());
             let result = engine::run_reporting(
                 &effective.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 &scratch,
-                job(&effective, false),
+                job(&effective, &formats, false),
                 &stopped,
-                |event| progress(place.engine(&event, Instant::now())),
+                |event| {
+                    done = event.completed;
+                    progress(place.engine(&event, Instant::now()))
+                },
             )
-            .map_err(ended)?;
+            .map_err(|error| {
+                (!stop.stopped()).then(|| {
+                    let target = sources
+                        .get(done as usize)
+                        .map(std::slice::from_ref)
+                        .unwrap_or(sources);
+                    classify_input_error(error, target)
+                })
+            })?;
             progress(place.opening());
             let output = result.output.ok_or_else(no_pdf)?;
             checked(&output, &result.report, &stopped).map_err(ended)?;
-            let lost = text_lost(sources, converted_lost, &result.report);
+            let lost = losses(sources, converted_lost, &result.report);
             Ok((Some(scratch), output, lost))
         }
     }
@@ -329,9 +501,9 @@ impl PilotEdit {
             .ok_or_else(|| Error::new("name", "The document has no file name"))?;
         let directory =
             DocumentDirectory::generated(store, &file, None, bytes).map_err(store_error)?;
-        let mut edits = PilotEdit::with_opened(name, Some(store.clone()), None);
+        let mut edits = PilotEdit::on(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();
-        *edits.document.directory.lock().unwrap() = Some(directory);
+        *edits.document.hold() = Some(directory);
         Ok(edits)
     }
 }
@@ -342,7 +514,7 @@ mod tests {
 
     #[test]
     fn one_pdf_conversion_requests_source_text_report_and_keeps_pdf_passthrough() {
-        let request = job(&[PathBuf::from("book.djvu")], false);
+        let request = job(&[PathBuf::from("book.djvu")], &["djvu"], false);
         assert_eq!(
             request["options"]["reportSourceText"],
             json!(true),
@@ -356,23 +528,186 @@ mod tests {
     }
 
     #[test]
-    fn lost_text_names_each_file_once_in_the_order_given() {
-        let inputs = ["a/several.djvu", "a/photo.png", "b/one.djvu", "b/one.djvu"];
+    fn the_engine_gets_a_name_with_the_ending_the_window_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let unnamed = dir.path().join("Invoice 12.2024");
+        std::fs::write(&unnamed, b"\xff\xd8\xff\xe0").unwrap();
+        let inputs = ["scan.tiff ", "Photo.PNG", "book.djvu\"", "a.pdf"].map(PathBuf::from);
+        let names = |inputs: &[PathBuf]| {
+            job(inputs, &input_formats(inputs).unwrap(), false)["options"]["names"].take()
+        };
+        assert_eq!(
+            names(&inputs),
+            json!(["scan.tiff .tiff", "Photo.PNG", "book.djvu\".djvu", "a.pdf"])
+        );
+        assert_eq!(
+            names(std::slice::from_ref(&unnamed)),
+            json!(["Invoice 12.2024.jpg"])
+        );
+        let paths = std::slice::from_ref(&unnamed);
+        let formats = input_formats(paths).unwrap();
+        std::fs::remove_file(&unnamed).unwrap();
+        assert_eq!(
+            job(paths, &formats, false)["options"]["names"],
+            json!(["Invoice 12.2024.jpg"])
+        );
+        // Save proposes the whole name; only an ending the app knows gives way.
+        assert_eq!(
+            combined_name(std::slice::from_ref(&unnamed)),
+            dir.path().join("Invoice 12.2024.pdf")
+        );
+        assert_eq!(combined_name(&inputs[..1]), PathBuf::from("scan.pdf"));
+    }
+
+    #[test]
+    fn a_loss_names_each_file_once_in_the_order_given() {
+        let inputs = [
+            "a/several.djvu",
+            "a/photo.png",
+            "b/one.djvu",
+            "b/one.djvu",
+            "c/a.pdf",
+        ];
         let inputs = inputs.map(PathBuf::from);
         let report = json!({"sourceTextLost": [
             {"input": 2, "pages": [3, 4]},
             {"input": 3, "pages": [3, 4]},
-        ]});
+        ], "damagedAttachments": [4, 9]});
         let converted = vec![(inputs[0].clone(), vec![12])];
-        let lost = |file: &str, pages: &[u32]| LostText {
+        let lost = |file: &str, lost: Lost| FileLoss {
             file: file.into(),
-            pages: pages.to_vec(),
+            lost,
         };
         assert_eq!(
-            text_lost(&inputs, converted, &report),
-            [lost("several.djvu", &[12]), lost("one.djvu", &[3, 4])]
+            losses(&inputs, converted, &report),
+            [
+                lost("several.djvu", Lost::Text(vec![12])),
+                lost("one.djvu", Lost::Text(vec![3, 4])),
+                lost("a.pdf", Lost::Attachments),
+            ]
         );
         let kept = vec![(inputs[0].clone(), Vec::new())];
-        assert!(text_lost(&inputs, kept, &json!({"pageCount": 4})).is_empty());
+        assert!(losses(&inputs, kept, &json!({"pageCount": 4})).is_empty());
+    }
+
+    #[test]
+    fn temp_disk_full_and_engine_failures_do_not_blame_an_innocent_combine_input() {
+        let inputs = [
+            PathBuf::from("a/first.pdf"),
+            PathBuf::from("b/innocent.pdf"),
+        ];
+        #[cfg(unix)]
+        let enospc = std::io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = std::io::Error::from_raw_os_error(112);
+        let full = Error::new("io", format!("write failed: {enospc}"));
+        let mapped = named(full, &inputs, 1);
+        assert_eq!(mapped.code, "disk-full");
+        assert!(
+            !mapped.message.contains("innocent.pdf"),
+            "disk-full error must not blame the next good input: {}",
+            mapped.message
+        );
+        let explicit_temp = named(
+            super::super::scratch_error(std::io::Error::from(std::io::ErrorKind::StorageFull)),
+            &inputs,
+            1,
+        );
+        assert_eq!(explicit_temp.code, "temporary-disk-full");
+        assert!(matches!(
+            explicit_temp.user_reason,
+            Some(crate::engine::UserReason::TemporaryDiskFull(_))
+        ));
+
+        let crash = named(Error::new("exited", "engine exited"), &inputs, 1);
+        assert_eq!(crash.code, "exited");
+
+        // Genuine damaged input still names that input.
+        let damaged = named(Error::new("corrupt-xref", "bad xref"), &inputs, 1);
+        assert_eq!(damaged.code, "input");
+        assert_eq!(damaged.message, "innocent.pdf");
+
+        // Online-only input reports online-only on positive recall failure, without
+        // overriding unrelated scratch or format failures.
+        let dir = tempfile::tempdir().unwrap();
+        let cloud = dir.path().join("remote.pdf");
+        std::fs::write(&cloud, b"%PDF-1.4\n").unwrap();
+        let _online = crate::application::online::FakeOnline::mark(&cloud);
+        let cloud_inputs = [inputs[0].clone(), cloud.clone()];
+        #[cfg(target_os = "macos")]
+        let recall = std::io::Error::from_raw_os_error(60);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let recall = std::io::Error::from_raw_os_error(110);
+        #[cfg(windows)]
+        let recall = std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING as i32,
+        );
+        let cloud_err = named(
+            Error::new("io", format!("could not read: {recall}")),
+            &cloud_inputs,
+            1,
+        );
+        assert_eq!(cloud_err.code, "online-only");
+        assert_eq!(cloud_err.message, "remote.pdf");
+
+        // Indirect DjVu component recall failure also classifies as online-only.
+        let indirect_err = classify_input_error(
+            Error::new("io", format!("component read failed: {recall}")),
+            std::slice::from_ref(&cloud),
+        );
+        assert_eq!(indirect_err.code, "online-only");
+        assert_eq!(indirect_err.message, "remote.pdf");
+
+        // The engine has no code of its own for a picture that does not decode.
+        let picture = [
+            PathBuf::from("a/good.png"),
+            PathBuf::from("b/truncated.webp"),
+        ];
+        let refused = || Error::new("native-failure", "WebP image is not decodable");
+        let truncated = named(refused(), &picture, 1);
+        assert_eq!(truncated.code, "input");
+        assert_eq!(truncated.message, "truncated.webp");
+        // After the last input the failure belongs to no file.
+        assert_eq!(named(refused(), &picture, 2).code, "native-failure");
+    }
+
+    #[test]
+    fn indirect_recall_without_identification_keeps_the_diagnostic_and_names_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("local-index.djvu");
+        let part = dir.path().join("page.djvu");
+        let _online = crate::application::online::FakeOnline::mark(&part);
+        #[cfg(unix)]
+        let cause = std::io::Error::from_raw_os_error(libc::ETIMEDOUT);
+        #[cfg(windows)]
+        let cause = std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING as i32,
+        );
+        let diagnostic = format!("reading indirect document: {cause}");
+        let mapped = classify_input_error(Error::new("io", &diagnostic), &[index, part]);
+        assert_eq!(mapped.message, diagnostic);
+        assert_eq!(mapped.code, "online-only-part");
+    }
+
+    #[test]
+    fn combine_engine_enospc_uses_neutral_disk_full_instead_of_claiming_temporary_disk() {
+        let inputs = [
+            PathBuf::from("a/first.pdf"),
+            PathBuf::from("b/innocent.pdf"),
+        ];
+        #[cfg(unix)]
+        let enospc = std::io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = std::io::Error::from_raw_os_error(112);
+        let mapped = named(
+            Error::new("io", format!("write failed: {enospc}")),
+            &inputs,
+            1,
+        );
+        assert_eq!(mapped.code, "disk-full");
+        assert!(
+            mapped.user_reason.is_none(),
+            "unknown-volume engine ENOSPC must not claim TemporaryDiskFull: {mapped:?}"
+        );
     }
 }

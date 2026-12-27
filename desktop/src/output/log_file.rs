@@ -1,5 +1,6 @@
 //! The saved log, published through the shared output destination.
 use super::{
+    OutputNotice,
     annotations::Form,
     publication::{Destination, Failure},
 };
@@ -11,6 +12,7 @@ use crate::{
 use std::{
     io::{self, Write as _},
     path::PathBuf,
+    time::SystemTime,
 };
 
 /// An approved destination for the log.
@@ -22,41 +24,57 @@ pub struct LogFile {
 }
 
 impl LogFile {
+    /// As `choose`, for a worker that begins after the chooser `closed`.
+    pub fn choose_since(
+        closed: SystemTime,
+        path: PathBuf,
+        records: PathBuf,
+        strings: &Strings,
+    ) -> Result<Self, OutputNotice> {
+        let file = Self::choose(path, records, strings)?;
+        super::in_time(&file.path, closed, strings)?;
+        Ok(file)
+    }
+
     /// Approves `path` with the file that is there now. Call it when the chooser closes. A name
     /// without `.txt` gets it, but then never replaces a file. `records` is a folder of the app.
-    pub fn choose(mut path: PathBuf, records: PathBuf, strings: &Strings) -> Result<Self, String> {
+    pub fn choose(
+        mut path: PathBuf,
+        records: PathBuf,
+        strings: &Strings,
+    ) -> Result<Self, OutputNotice> {
         let chosen = Form::Text.names(&path);
         if !chosen {
             path.as_mut_os_string().push(".txt");
         }
-        (|| -> io::Result<Self> {
+        let destination = (|| -> io::Result<Destination> {
             let resolved = fsio::resolve_destination(&path)?;
             if guard::reserved_for_output(&resolved, &app_log::log_dir()?)? {
                 return Err(io::Error::other("cannot save in application state"));
             }
-            let destination = Destination::select(&path, &[], &records)?;
-            if !chosen && destination.existed() {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-            Ok(Self {
-                destination,
-                path,
-                records,
-            })
+            Destination::select(&path, &[], &records)
         })()
-        .map_err(|error| Failure::from(error).report(strings).diagnostic_text())
+        .map_err(|error| Failure::from(error).report(strings))?;
+        if !chosen && destination.existed() {
+            return Err(OutputNotice::plain(
+                strings.text("errors.export.nameTaken").to_owned(),
+            ));
+        }
+        Ok(Self {
+            destination,
+            path,
+            records,
+        })
     }
 
-    /// Writes the log as it is now, unless another file has taken the place since.
-    pub fn save(
+    /// Publish the selected snapshot only if the approved destination is unchanged.
+    pub(crate) fn save(
         self,
-        language: &str,
-        graphics: &str,
+        text: io::Result<String>,
         strings: &Strings,
-    ) -> Result<PathBuf, String> {
-        let report = |failure: Failure| failure.report(strings).diagnostic_text();
-        let text =
-            app_log::take_snapshot(language, graphics).map_err(|error| report(error.into()))?;
+    ) -> Result<PathBuf, OutputNotice> {
+        let report = |failure: Failure| failure.report(strings);
+        let text = text.map_err(|error| report(error.into()))?;
         self.destination
             .write(&self.records, &|| Ok(()), |file| {
                 file.write_all(text.as_bytes())
@@ -64,4 +82,17 @@ impl LogFile {
             .map_err(report)?;
         Ok(self.path)
     }
+}
+
+#[test]
+fn completing_a_log_name_does_not_approve_an_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let strings = Strings::default();
+    let path = dir.path().join("log.txt");
+    std::fs::write(&path, b"original").unwrap();
+    let message = LogFile::choose(dir.path().join("log"), dir.path().join("records"), &strings)
+        .err()
+        .expect("log.txt was never selected");
+    assert_eq!(message.line, strings.text("errors.export.nameTaken"));
+    assert_eq!(std::fs::read(path).unwrap(), b"original");
 }

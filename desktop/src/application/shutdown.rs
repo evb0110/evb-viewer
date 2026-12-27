@@ -603,7 +603,18 @@ fn process_exit(exit: Exit, finish_quit: Option<bool>, until: Instant) -> ! {
         thread::sleep,
         |bound| leave_traces(bound, write_traces),
     );
+    #[cfg(windows)]
+    give_up_files();
     std::process::exit(code)
+}
+
+/// What Unix does in `atexit`, and the requests to a drive that would hold the process. Nothing new begins
+/// before these are given up, else it would hold the process in their place.
+#[cfg(windows)]
+fn give_up_files() {
+    crate::store::gate::close();
+    crate::jobs::files::let_go();
+    crate::store::release_owned();
 }
 
 fn exit_reason() -> Reason {
@@ -774,6 +785,13 @@ pub fn relaunch(cx: &mut App) {
     }
 }
 
+/// A cancellable Windows query has not committed to exit.
+pub(super) fn system_exiting() -> bool {
+    OWNER
+        .get()
+        .is_some_and(|owner| owner.shared.system_started.load(Ordering::SeqCst))
+}
+
 /// The system ends the session: preserve everything, ask nothing, exit within the system clock.
 /// Callable from any thread.
 fn system_shutdown() {
@@ -786,6 +804,31 @@ fn system_shutdown() {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+
+    pub(crate) fn pause_system_exit() -> std_mpsc::Sender<()> {
+        let (requests, mut receiver) = mpsc::unbounded();
+        let (started, stopping) = std_mpsc::channel();
+        let (resume, wait) = std_mpsc::channel();
+        let wait = Mutex::new(wait);
+        let owner = Owner::new(
+            Clocks::BASE,
+            requests,
+            move || {
+                started.send(()).unwrap();
+                wait.lock().unwrap().recv_timeout(Clocks::BASE.step).is_ok()
+            },
+            || {},
+            |_, _, _| {},
+        );
+        assert!(OWNER.set(owner).is_ok());
+        system_shutdown();
+        let Some(Request::Preserve(done)) = futures::executor::block_on(receiver.next()) else {
+            panic!("expected preservation");
+        };
+        done.send(true).unwrap();
+        stopping.recv_timeout(Clocks::BASE.step).unwrap();
+        resume
+    }
 
     /// macOS asks this app to quit because the session ends.
     pub(crate) fn log_off() {

@@ -36,6 +36,175 @@ fn electron() -> Value {
 }
 
 #[test]
+fn a_review_draft_follows_its_page_and_keeps_other_work_when_one_entry_is_damaged() {
+    use crate::{
+        history::pages::PageMap,
+        ocr::review::{Choice, Draft, Page},
+    };
+    let mut edits = PilotEdit::new("book.pdf".into(), None);
+    let mut original = Page {
+        number: 1,
+        text: "first".into(),
+        incomplete: false,
+        layout: None,
+        word_map: None,
+        digest: "reading".into(),
+    };
+    let mut draft = Draft::new(&original);
+    draft.edit(0, "revised".into(), Choice::Auto);
+    edits.review.put(&original, draft);
+    edits
+        .review
+        .moved(Some(&PageMap::reorder(&[1, 0]).unwrap()), None);
+    let mut record = encode(&edits, &NoteDrafts::new(), "book", 2)
+        .unwrap()
+        .unwrap();
+    let read = |record: &Value| {
+        decode(record, &directory(), &manifest(), "tab", |_| Some(page(90))).unwrap()
+    };
+    let clean = read(&record);
+    assert!(!clean.unread);
+    assert!(clean.review.applicable(&original).is_none());
+    original.number = 2;
+    assert_eq!(clean.review.get(&original).paragraphs[0].text, "revised");
+    record["annotationRecovery"]["payload"]["textReview"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"source":null}));
+    let partial = read(&record);
+    assert!(partial.unread);
+    assert_eq!(partial.review.get(&original).paragraphs[0].text, "revised");
+    edits
+        .review
+        .applied(&original, || panic!("no paragraph direction to carry"))
+        .unwrap();
+    assert!(
+        encode(&edits, &NoteDrafts::new(), "book", 2)
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// A deleted page is part of file Undo, not a draft for the page that moves into its place.
+#[test]
+fn review_after_deletion_restores_only_surviving_pages_on_restart() {
+    use crate::{
+        history::pages::PageMap,
+        ocr::review::{Choice, Draft, Page},
+    };
+
+    let first = Page {
+        number: 1,
+        text: "same".into(),
+        incomplete: false,
+        layout: None,
+        word_map: None,
+        digest: "same".into(),
+    };
+    let second = Page {
+        number: 2,
+        ..first.clone()
+    };
+    let mut edits = PilotEdit::new("book.pdf".into(), None);
+    for (original, text) in [(&first, "removed"), (&second, "survived")] {
+        let mut draft = Draft::new(original);
+        draft.edit(0, text.into(), Choice::Auto);
+        edits.review.put(original, draft);
+    }
+    let delete = PageMap::delete(2, &[0]).unwrap();
+    edits.review.moved(Some(&delete), Some(1));
+    let record = encode(&edits, &NoteDrafts::new(), "book", 2)
+        .unwrap()
+        .unwrap();
+    let found = decode(&record, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+    assert_eq!(found.review.get(&first).paragraphs[0].text, "survived");
+    assert!(found.review.applicable(&second).is_none());
+    assert_eq!(found.review.records().len(), 1);
+    // A running session can undo the deletion and recover both drafts.
+    edits.review.moved(Some(&delete.invert()), Some(1));
+    assert_eq!(edits.review.get(&first).paragraphs[0].text, "removed");
+    assert_eq!(edits.review.get(&second).paragraphs[0].text, "survived");
+}
+
+/// Exercise the adoption, publication and recovery boundary with a prepared worker result.
+/// The real engine's word replacement is checked separately in process_tests.
+#[test]
+fn applying_one_page_and_saving_keeps_its_direction_and_the_other_review() {
+    use crate::ocr::{
+        catalog::Read,
+        review::{Choice, Draft, Page},
+    };
+
+    let root = scratch("review-apply-save");
+    let source = root.join("book.pdf");
+    let candidate = root.join("corrected.pdf");
+    fs::write(&source, b"%PDF-1.7\n% original\n%%EOF\n").unwrap();
+    fs::write(&candidate, b"%PDF-1.7\n% correction\n%%EOF\n").unwrap();
+    let store = Store::open(&root.join("document-store")).unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+    let first = Page {
+        number: 1,
+        text: "word".into(),
+        incomplete: false,
+        layout: None,
+        word_map: None,
+        digest: "a".into(),
+    };
+    let second = Page {
+        number: 2,
+        ..first.clone()
+    };
+    let updated = Page {
+        text: "words".into(),
+        digest: "b".into(),
+        ..first.clone()
+    };
+    for (original, text, choice) in [
+        (&first, "words", Choice::Rtl),
+        (&second, "other", Choice::Auto),
+    ] {
+        let mut draft = Draft::new(original);
+        draft.edit(0, text.into(), choice);
+        edits.review.put(original, draft);
+    }
+    let notes = NoteDrafts::new();
+    let basis = edits.ocr_basis().unwrap();
+    edits
+        .review
+        .applied(&first, || Ok(Read::Page(updated.clone())))
+        .unwrap();
+    let adopted = edits
+        .adopt_ocr(&basis, &revision, &candidate, &notes, &|| false)
+        .unwrap();
+    edits.ocr_adopted(adopted);
+    let id = edits.directory_id().unwrap();
+    // Another answer from the same read can no longer change the stored pages.
+    assert_eq!(
+        edits
+            .adopt_ocr(&basis, &revision, &candidate, &notes, &|| false)
+            .unwrap_err()
+            .code,
+        "revision"
+    );
+    edits.save(None, &revision, &[page(0); 2]).unwrap();
+    assert_eq!(fs::read(&source).unwrap(), fs::read(&candidate).unwrap());
+    drop(edits);
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (found, _) =
+        PilotEdit::recover(source, &store, directory, "tab", |_| Some(page(0))).unwrap();
+    let carried = found.review.applicable(&updated).unwrap();
+    assert_eq!(carried.paragraphs[0].direction, Choice::Rtl);
+    assert_eq!(carried.paragraphs[0].source, carried.paragraphs[0].text);
+    assert!(found.review.applicable(&first).is_none());
+    assert_eq!(found.review.get(&second).paragraphs[0].text, "other");
+    assert!(!found.dirty());
+    drop(found);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn rotated_crop_round_trips_in_pdf_user_space() {
     for rotation in [0, 90, 180, 270] {
         let page = page(rotation);

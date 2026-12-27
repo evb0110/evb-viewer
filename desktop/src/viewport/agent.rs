@@ -219,7 +219,10 @@ impl Viewer {
         let path = shared.map(|s| s.destination());
         AgentTab {
             file_name: Some(self.shown_title(cx)).filter(|t| !t.is_empty()),
-            djvu: path.as_deref().is_some_and(crate::djvu::is_djvu),
+            djvu: document.map_or_else(
+                || path.as_deref().is_some_and(crate::djvu::is_djvu),
+                |doc| matches!(doc.source, super::Source::Djvu(_)),
+            ),
             path,
             opening: matches!(self.status, Status::Opening),
             failed: matches!(self.status, Status::Failed(_)),
@@ -305,7 +308,7 @@ impl Viewer {
                 .ok_or_else(|| format!("Tab {} does not have an open document.", view.tab.id))?;
             let source = match &doc.source {
                 super::Source::Pdf(_) => crate::search::Source::Pdf {
-                    path: doc.path.clone(),
+                    grant: doc.grant.clone(),
                     pages: doc.pages.len() as u32,
                 },
                 super::Source::Djvu(_) => {
@@ -508,8 +511,10 @@ impl Viewer {
                 }
                 // The step changes the bytes: a worker does it, and the document records whose it is
                 // where it lands.
-                let commit = Commit::default();
-                shared.update(cx, |document, _| document.step_by_agent(commit.clone()));
+                let commit = shared
+                    .read(cx)
+                    .agent_step()
+                    .ok_or_else(|| format!("{name} did not start a history step."))?;
                 let viewer = cx.entity();
                 Ok(Run::Change(
                     Wait {

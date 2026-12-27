@@ -65,7 +65,7 @@ fn unmeasured_ocr_page_dpi_does_not_depend_on_other_pages() {
     assert_eq!(page_render_request(600., Some(96.4), false), (600., 96.4));
 }
 
-/// Thread budget of one page recognized on the calling thread. `evb-ml`
+/// Thread budget for one page or a set of concurrent pages. `evb-ml`
 /// data-parallel loops would otherwise fan out on the process-wide Rayon pool,
 /// so one worker would still run a recognition thread per core.
 struct PageThreads {
@@ -91,6 +91,44 @@ impl PageThreads {
         return self.pool.install(|| recognize(self.count));
         #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
         recognize(self.count)
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn stream_pages(lanes: usize, worker: impl Fn() + Sync, drive: impl FnOnce()) -> Result<()> {
+    // One queue consumer per thread. A broadcast cannot be stolen by a
+    // nested ML join, so that join cannot get stuck waiting for another page.
+    // The driver stays on the caller and can keep feeding the queue.
+    let threads = PageThreads::new(lanes)?;
+    threads.pool.in_place_scope(|scope| {
+        scope.spawn_broadcast(|_, _| worker());
+        drive();
+    });
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn streaming_pages_share_only_the_job_workers_with_nested_recognition() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    stream_pages(
+        2,
+        || {
+            let sample = || (rayon::current_num_threads(), std::thread::current().id());
+            tx.send((sample(), rayon::join(sample, sample))).unwrap();
+        },
+        || {},
+    )
+    .unwrap();
+    drop(tx);
+    let pages: Vec<_> = rx.into_iter().collect();
+    let workers: HashSet<_> = pages.iter().map(|((_, id), _)| *id).collect();
+    assert_eq!(workers.len(), 2);
+    for (page, (left, right)) in pages {
+        for (count, id) in [page, left, right] {
+            assert_eq!(count, 2);
+            assert!(workers.contains(&id));
+        }
     }
 }
 
@@ -272,6 +310,10 @@ pub struct OcrDiagnostic {
     pub page_number: Option<u32>,
 }
 
+fn nonzero(value: u32) -> Option<u32> {
+    (value > 0).then_some(value)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -280,6 +322,12 @@ pub struct OcrReport {
     pub page_count: u32,
     pub requested_pages: u32,
     pub recognized_pages: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub no_text_pages: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub kept_pages: Option<u32>,
     pub needed_models: Vec<String>,
     pub optional_models: Vec<String>,
     pub errors: Vec<String>,
@@ -319,6 +367,14 @@ pub struct OcrCheckpoint {
     pub mean_confidence: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<OcrDiagnostic>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PageOutcomes {
+    kept_pages: u32,
+    skipped_unreadable_pages: u32,
+    no_text_pages: u32,
+    failed_pages: u32,
 }
 
 struct MessageCollector<T> {
@@ -380,7 +436,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
     let mut errors = MessageCollector::<String>::default();
     let mut diagnostics = MessageCollector::<OcrDiagnostic>::default();
 
-    let selected = run_existing_text_selection(
+    let (selected, mut outcomes) = run_existing_text_selection(
         &mut pdf,
         requested,
         supersession_policy,
@@ -396,6 +452,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                 page_count,
                 requested_pages,
                 false,
+                outcomes,
                 warnings,
                 errors,
                 diagnostics,
@@ -408,6 +465,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             page_count,
             requested_pages,
             recognized_pages: 0,
+            no_text_pages: None,
+            kept_pages: nonzero(outcomes.kept_pages),
             needed_models,
             optional_models,
             errors: warnings.items,
@@ -430,6 +489,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             diagnostics.extend(restored.diagnostics);
             if restored.layer.is_some() {
                 accepted_pages.push(page.page_number);
+            } else {
+                outcomes.no_text_pages = outcomes.no_text_pages.saturating_add(1);
             }
             completed = completed.saturating_add(1);
             host.progress(completed, requested_pages)?;
@@ -461,9 +522,10 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         let mut source_dpi_by_page = HashMap::new();
         let mut finest_source_dpi: Option<f64> = None;
         if options.render_dpi.is_none() {
+            let default_dpi = policy_raster::extraction_dpi(None);
             for page in &pages_to_recognize {
                 host.progress(completed, requested_pages)?;
-                if let Ok(Some(dpi)) = pdf.page_source_dpi(page.page_number) {
+                if let Ok(Some(dpi)) = pdf.page_source_dpi(page.page_number, default_dpi) {
                     source_dpi_by_page.insert(page.page_number, dpi);
                     finest_source_dpi = Some(finest_source_dpi.map_or(dpi, |cur| cur.max(dpi)));
                 }
@@ -539,6 +601,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                         }
                         if checkpoint.layer.is_some() {
                             accepted_pages.push(page.page_number);
+                        } else {
+                            outcomes.no_text_pages = outcomes.no_text_pages.saturating_add(1);
                         }
                         break;
                     }
@@ -570,6 +634,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                         });
                     }
                     Err(err) => {
+                        outcomes.failed_pages = outcomes.failed_pages.saturating_add(1);
                         page_errors.insert(ord_idx, format!("Page {}: {err}", page.page_number));
                         break;
                     }
@@ -690,8 +755,6 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                     closed: bool,
                 }
 
-                // Dedicated OS workers (not a rayon pool) prevent inner `evb-ml`
-                // `into_par_iter()` joins from work-stealing outer page OCR jobs.
                 let queue = (
                     Mutex::new(WorkQueue::<QueuedPage<'_>> {
                         items: VecDeque::with_capacity(lane_count),
@@ -699,82 +762,78 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                     }),
                     Condvar::new(),
                 );
-                let queue_ref = &queue;
-                let one_thread_ref = &one_thread;
-
-                std::thread::scope(|scope| {
-                    for _ in 0..lane_count {
-                        let tx = done_tx.clone();
-                        scope.spawn(move || loop {
-                            let item = {
-                                let (lock, cv) = queue_ref;
-                                let mut guard = lock.lock().expect("ocr queue lock poisoned");
-                                loop {
-                                    if let Some(job) = guard.items.pop_front() {
-                                        break Some(job);
-                                    }
-                                    if guard.closed {
-                                        break None;
-                                    }
-                                    guard = cv.wait(guard).expect("ocr queue wait poisoned");
+                stream_pages(
+                    lane_count,
+                    || loop {
+                        let item = {
+                            let (lock, cv) = &queue;
+                            let mut guard = lock.lock().expect("ocr queue lock poisoned");
+                            loop {
+                                if let Some(job) = guard.items.pop_front() {
+                                    break Some(job);
                                 }
-                            };
-                            let Some((ord_idx, page, page_dpi, init_diags, prepared, one_worker)) =
-                                item
-                            else {
-                                break;
-                            };
-                            let result = match prepared {
-                                Ok(raster) => {
-                                    let recognize = |threads| {
-                                        recognize_page_cpu(
-                                            page,
-                                            raster,
-                                            page_dpi,
-                                            0,
-                                            None,
-                                            init_diags.clone(),
-                                            cfg_ref,
-                                            store_ref,
-                                            threads,
-                                        )
-                                    };
-                                    // Lanes otherwise share the process-wide Rayon pool for
-                                    // `evb-ml` loops, which a one-worker allowance must not use.
-                                    if one_worker {
-                                        one_thread_ref.run(recognize)
-                                    } else {
-                                        recognize(1)
-                                    }
+                                if guard.closed {
+                                    break None;
                                 }
-                                Err(err) => Err(err),
-                            };
-                            let _ = tx.send((ord_idx, page, init_diags, result));
+                                guard = cv.wait(guard).expect("ocr queue wait poisoned");
+                            }
+                        };
+                        let Some((ord_idx, page, page_dpi, init_diags, prepared, one_worker)) =
+                            item
+                        else {
+                            break;
+                        };
+                        let result = match prepared {
+                            Ok(raster) => {
+                                let recognize = |threads| {
+                                    recognize_page_cpu(
+                                        page,
+                                        raster,
+                                        page_dpi,
+                                        0,
+                                        None,
+                                        init_diags.clone(),
+                                        cfg_ref,
+                                        store_ref,
+                                        threads,
+                                    )
+                                };
+                                // A host can lower the allowance to one while
+                                // the original pool is still alive.
+                                if one_worker {
+                                    one_thread.run(recognize)
+                                } else {
+                                    recognize(1)
+                                }
+                            }
+                            Err(err) => Err(err),
+                        };
+                        let _ = done_tx.send((ord_idx, page, init_diags, result));
+                    },
+                    || {
+                        drive_stream!(|ord_idx,
+                                       page,
+                                       page_dpi,
+                                       init_diags: Vec<OcrDiagnostic>,
+                                       prepared,
+                                       one_worker| {
+                            let (lock, cv) = &queue;
+                            let mut guard = lock.lock().expect("ocr queue lock poisoned");
+                            guard.items.push_back((
+                                ord_idx, page, page_dpi, init_diags, prepared, one_worker,
+                            ));
+                            cv.notify_one();
                         });
-                    }
 
-                    drive_stream!(|ord_idx,
-                                   page,
-                                   page_dpi,
-                                   init_diags: Vec<OcrDiagnostic>,
-                                   prepared,
-                                   one_worker| {
-                        let (lock, cv) = queue_ref;
+                        let (lock, cv) = &queue;
                         let mut guard = lock.lock().expect("ocr queue lock poisoned");
-                        guard
-                            .items
-                            .push_back((ord_idx, page, page_dpi, init_diags, prepared, one_worker));
-                        cv.notify_one();
-                    });
-
-                    let (lock, cv) = queue_ref;
-                    let mut guard = lock.lock().expect("ocr queue lock poisoned");
-                    if stream_res.is_err() {
-                        guard.items.clear();
-                    }
-                    guard.closed = true;
-                    cv.notify_all();
-                });
+                        if stream_res.is_err() {
+                            guard.items.clear();
+                        }
+                        guard.closed = true;
+                        cv.notify_all();
+                    },
+                )?;
             }
             #[cfg(target_os = "wasi")]
             {
@@ -858,6 +917,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             page_count,
             requested_pages,
             had_target_pages,
+            outcomes,
             warnings,
             errors,
             diagnostics,
@@ -893,6 +953,8 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         page_count: written_page_count,
         requested_pages,
         recognized_pages,
+        no_text_pages: nonzero(outcomes.no_text_pages),
+        kept_pages: nonzero(outcomes.kept_pages),
         needed_models: Vec::new(),
         optional_models: Vec::new(),
         errors: completion_messages,
@@ -972,6 +1034,7 @@ fn expand_selection(
                     page_number,
                     languages: languages.clone(),
                     painted_text_boxes: Vec::new(),
+                    partly_readable: false,
                 })
                 .collect())
         }
@@ -995,6 +1058,7 @@ fn expand_selection(
                     page_number,
                     languages: languages.clone(),
                     painted_text_boxes: Vec::new(),
+                    partly_readable: false,
                 })
                 .collect())
         }
@@ -1034,6 +1098,7 @@ fn expand_selection(
                         page_number,
                         languages: languages.clone(),
                         painted_text_boxes: Vec::new(),
+                        partly_readable: false,
                     });
                 }
             }
@@ -1070,6 +1135,7 @@ fn expand_selection(
                     page_number: page.page_number,
                     languages: page.languages,
                     painted_text_boxes: Vec::new(),
+                    partly_readable: false,
                 });
             }
             Ok(out)
@@ -1083,7 +1149,7 @@ fn run_existing_text_selection(
     supersession_policy: PolicySupersession,
     warnings: &mut MessageCollector<String>,
     diagnostics: &mut MessageCollector<OcrDiagnostic>,
-) -> Result<Vec<PolicyPageRequest>> {
+) -> Result<(Vec<PolicyPageRequest>, PageOutcomes)> {
     let page_numbers: Vec<u32> = requested.iter().map(|p| p.page_number).collect();
     let visibility_map: HashMap<u32, Visibility> = match pdf.inspect_text_visibility(&page_numbers)
     {
@@ -1167,7 +1233,7 @@ fn run_existing_text_selection(
         }
     }
 
-    let selection_result = selection::select(selection::SelectionInput {
+    let mut selection_result = selection::select(selection::SelectionInput {
         pages: requested,
         supersession_policy,
         visibility: visibility_map,
@@ -1175,6 +1241,29 @@ fn run_existing_text_selection(
         unreadable,
         text_boxes,
     });
+
+    let selected: Vec<u32> = selection_result
+        .pages
+        .iter()
+        .map(|p| p.page_number)
+        .collect();
+    let mut annotation_boxes = pdf.probe_annotation_text_boxes(&selected);
+    for page in &mut selection_result.pages {
+        page.painted_text_boxes.extend(
+            annotation_boxes
+                .remove(&page.page_number)
+                .unwrap_or_default(),
+        );
+    }
+
+    let mut outcomes = PageOutcomes::default();
+    for d in &selection_result.diagnostics {
+        if d.severity == "info" {
+            outcomes.kept_pages = outcomes.kept_pages.saturating_add(1);
+        } else {
+            outcomes.skipped_unreadable_pages = outcomes.skipped_unreadable_pages.saturating_add(1);
+        }
+    }
 
     warnings.extend(selection_result.warnings);
     diagnostics.extend(
@@ -1193,7 +1282,7 @@ fn run_existing_text_selection(
             }),
     );
 
-    Ok(selection_result.pages)
+    Ok((selection_result.pages, outcomes))
 }
 
 fn strip_hidden_mode(policy: PolicySupersession) -> StripHiddenText {
@@ -1401,27 +1490,38 @@ fn build_empty_report(
     page_count: u32,
     requested_pages: u32,
     had_target_pages: bool,
+    outcomes: PageOutcomes,
     warnings: MessageCollector<String>,
     errors: MessageCollector<String>,
     diagnostics: MessageCollector<OcrDiagnostic>,
 ) -> OcrReport {
-    // The selection warns of every page it skipped without proof of text. The diagnostics may name none
-    // of them, because pages with text fill their list first.
-    let all_have_text = !had_target_pages && warnings.items.is_empty();
-    let has_no_text_diag = diagnostics
-        .items
-        .iter()
-        .any(|d| d.code == OcrDiagnosticCode::NoTextRecognized);
-    let no_page_errors = errors.items.is_empty() && errors.omitted == 0;
+    // Per-page outcomes are counted independently of the bounded diagnostic list, so capping
+    // diagnostics at MAX_JOB_MESSAGES can neither hide a no-text/unreadable page nor produce a
+    // false NoPagesToProcess when any page lacks a proven existing-text outcome.
+    let no_warnings = warnings.items.is_empty() && warnings.omitted == 0;
+    let no_errors = errors.items.is_empty() && errors.omitted == 0;
+    let all_known_kept = !had_target_pages
+        && outcomes.kept_pages == requested_pages
+        && outcomes.skipped_unreadable_pages == 0
+        && outcomes.no_text_pages == 0
+        && outcomes.failed_pages == 0
+        && no_warnings
+        && no_errors;
+    let no_page_errors =
+        outcomes.failed_pages == 0 && outcomes.skipped_unreadable_pages == 0 && no_errors;
+    let all_accounted_no_text = outcomes.no_text_pages > 0
+        && outcomes.kept_pages.saturating_add(outcomes.no_text_pages) == requested_pages;
     let (completion_messages, omitted_count) =
         collect_completion_messages(warnings, errors, &diagnostics);
 
-    if all_have_text {
+    if all_known_kept {
         return OcrReport {
             outcome: OcrOutcome::NoPagesToProcess,
             page_count,
             requested_pages,
             recognized_pages: 0,
+            no_text_pages: None,
+            kept_pages: nonzero(outcomes.kept_pages),
             needed_models: Vec::new(),
             optional_models: Vec::new(),
             errors: Vec::new(),
@@ -1431,12 +1531,14 @@ fn build_empty_report(
         };
     }
 
-    if no_page_errors && has_no_text_diag {
+    if no_page_errors && all_accounted_no_text {
         return OcrReport {
             outcome: OcrOutcome::NoTextRecognized,
             page_count,
             requested_pages,
             recognized_pages: 0,
+            no_text_pages: nonzero(outcomes.no_text_pages),
+            kept_pages: nonzero(outcomes.kept_pages),
             needed_models: Vec::new(),
             optional_models: Vec::new(),
             errors: Vec::new(),
@@ -1451,6 +1553,8 @@ fn build_empty_report(
         page_count,
         requested_pages,
         recognized_pages: 0,
+        no_text_pages: nonzero(outcomes.no_text_pages),
+        kept_pages: nonzero(outcomes.kept_pages),
         needed_models: Vec::new(),
         optional_models: Vec::new(),
         errors: if completion_messages.is_empty() {
@@ -1488,7 +1592,14 @@ fn an_unreadable_page_after_a_full_list_of_pages_with_text_is_reported() {
             });
         }
         let errors = MessageCollector::default();
-        let report = build_empty_report(pages, pages, false, warnings, errors, diagnostics);
+        let outcomes = PageOutcomes {
+            kept_pages: if last_is_unreadable { pages - 1 } else { pages },
+            skipped_unreadable_pages: u32::from(last_is_unreadable),
+            no_text_pages: 0,
+            failed_pages: 0,
+        };
+        let report =
+            build_empty_report(pages, pages, false, outcomes, warnings, errors, diagnostics);
         assert_eq!(report.omitted_count, 1);
         report
     };
@@ -1496,4 +1607,87 @@ fn an_unreadable_page_after_a_full_list_of_pages_with_text_is_reported() {
     let unreadable = report(true);
     assert_eq!(unreadable.outcome, OcrOutcome::Failed);
     assert_eq!(unreadable.errors, ["Skipped page 10001"]);
+}
+
+#[test]
+fn empty_report_tracks_page_outcomes_beyond_the_diagnostic_cap() {
+    // 10,000 kept pages fill the diagnostic collector before a 10,001st page yields no text.
+    // Even though OCR_NO_TEXT_RECOGNIZED is omitted from `diagnostics`, per-page counters still
+    // classify the run as NoTextRecognized with no_text_pages == 1 and never NoPagesToProcess.
+    let mut diagnostics = MessageCollector::default();
+    let kept = MAX_JOB_MESSAGES as u32;
+    for page in 1..=kept {
+        diagnostics.push(OcrDiagnostic {
+            code: OcrDiagnosticCode::ExistingTextSkipped,
+            severity: OcrDiagnosticSeverity::Info,
+            message: format!("Skipped page {page}"),
+            page_number: Some(page),
+        });
+    }
+    diagnostics.push(OcrDiagnostic {
+        code: OcrDiagnosticCode::NoTextRecognized,
+        severity: OcrDiagnosticSeverity::Warning,
+        message: "No text was recognized on the page".into(),
+        page_number: Some(kept + 1),
+    });
+    assert!(
+        !diagnostics
+            .items
+            .iter()
+            .any(|d| d.code == OcrDiagnosticCode::NoTextRecognized),
+        "setup must overflow the diagnostic cap"
+    );
+    let report = build_empty_report(
+        kept + 1,
+        kept + 1,
+        true,
+        PageOutcomes {
+            kept_pages: kept,
+            skipped_unreadable_pages: 0,
+            no_text_pages: 1,
+            failed_pages: 0,
+        },
+        MessageCollector::default(),
+        MessageCollector::default(),
+        diagnostics,
+    );
+    assert_eq!(report.outcome, OcrOutcome::NoTextRecognized);
+    assert_eq!(report.no_text_pages, Some(1));
+    assert_eq!(report.kept_pages, Some(kept));
+    assert_eq!(report.omitted_count, 1);
+
+    // An unaccounted page (kept_pages < requested_pages) must never yield NoPagesToProcess.
+    let unaccounted = build_empty_report(
+        2,
+        2,
+        false,
+        PageOutcomes {
+            kept_pages: 1,
+            skipped_unreadable_pages: 0,
+            no_text_pages: 0,
+            failed_pages: 0,
+        },
+        MessageCollector::default(),
+        MessageCollector::default(),
+        MessageCollector::default(),
+    );
+    assert_eq!(unaccounted.outcome, OcrOutcome::Failed);
+
+    // A skipped unreadable page alongside a no-text page must fail rather than hide the skip.
+    let mixed_unreadable = build_empty_report(
+        2,
+        2,
+        true,
+        PageOutcomes {
+            kept_pages: 0,
+            skipped_unreadable_pages: 1,
+            no_text_pages: 1,
+            failed_pages: 0,
+        },
+        MessageCollector::default(),
+        MessageCollector::default(),
+        MessageCollector::default(),
+    );
+    assert_eq!(mixed_unreadable.outcome, OcrOutcome::Failed);
+    assert_eq!(mixed_unreadable.no_text_pages, Some(1));
 }

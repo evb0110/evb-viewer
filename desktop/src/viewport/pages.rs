@@ -10,7 +10,7 @@ use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
     history::pages::PageMap,
-    jobs::Stop,
+    jobs::{Stop, files},
     layout::{self, PageBox},
     output::pdf_copy::Written,
     pilot_edit::{
@@ -19,6 +19,7 @@ use crate::{
         extract_name,
     },
     shell::{
+        catalog::Command,
         commands::{Action, Focus, Origin},
         menu_icons,
         settings::Settings,
@@ -32,7 +33,7 @@ use gpui::{
     prelude::*, px, size, svg,
 };
 use serde_json::json;
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
 
 /// The page list's selection: one-based pages, the page a Shift range starts from and the page at its
 /// moving end. Its one writer
@@ -189,6 +190,16 @@ impl Viewer {
         targets
     }
 
+    /// What Rotate and Extract act on when no page was named: the page list's selection, else the
+    /// current page. The assistant's commands are for selected pages, so they get no other page.
+    pub(super) fn menu_page_targets(&self, source: Origin) -> Targets {
+        if source == Origin::Agent {
+            self.selected_page_targets()
+        } else {
+            self.page_targets()
+        }
+    }
+
     /// What a page command started on one-based `page` acts on (a right-click or a drag there): the
     /// selection when it holds that page, else that page alone (`resolveThumbnailContextMenuSelection`).
     pub(super) fn page_targets_at(&self, page: usize) -> Targets {
@@ -262,6 +273,7 @@ impl Viewer {
             ui::MenuEntry::Separator,
             row(RotatePagesClockwise, focus),
             row(RotatePagesCounterclockwise, focus),
+            row(Reader(Command::Crop), focus),
             ui::MenuEntry::Separator,
             row(InsertPagesBefore, focus),
             row(InsertPagesAfter, focus),
@@ -350,11 +362,13 @@ impl Viewer {
         let started = match &op {
             PageOp::Insert { sources, .. } => {
                 let files = sources.len();
-                self.start_insert(&shared, op, files, pages, generation, cx)
+                self.start_insert(&shared, (op, files), pages, generation, agent.is_some(), cx)
                     .map(|(task, stop)| (task, Some(stop)))
             }
             _ => shared
-                .update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx))
+                .update(cx, |shared, cx| {
+                    shared.run_pages(op, pages, generation, agent.is_some(), cx)
+                })
                 .map(|task| (task, None)),
         };
         let (task, inserting) = match started {
@@ -370,14 +384,12 @@ impl Viewer {
             None => "pageOps.operationInProgress",
         });
         cx.notify();
-        let document = shared.clone();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             // The document took it or not, whatever became of this view.
             if let Some(receipt) = agent
                 && let Ok(Paged::Done { change, .. }) = &result
             {
-                document.update(cx, |document, cx| document.changed_by_agent(generation, cx));
                 receipt.committed(*change);
             }
             let _ = this.update(cx, |viewer, cx| {
@@ -403,10 +415,10 @@ impl Viewer {
     ) {
         match result {
             // The selection follows its pages when this view reads the new bytes.
-            Ok(Paged::Done { text_lost, .. }) => {
+            Ok(Paged::Done { losses, .. }) => {
                 self.editor.feedback_key("");
-                if !text_lost.is_empty() {
-                    cx.emit(super::TabEvent::DjvuTextLost(text_lost));
+                if !losses.is_empty() {
+                    cx.emit(super::TabEvent::InsertLost(losses));
                 }
                 self.record(json!({"event": "page-operation-done", "operation": name}));
             }
@@ -430,10 +442,10 @@ impl Viewer {
     fn start_insert(
         &mut self,
         shared: &gpui::Entity<crate::workspace::document::SharedDocument>,
-        op: PageOp,
-        files: usize,
+        (op, files): (PageOp, usize),
         pages: Arc<[PageBox]>,
         generation: u64,
+        by_agent: bool,
         cx: &mut Context<Self>,
     ) -> Result<(gpui::Task<Result<Paged, Error>>, Stop), Error> {
         let stop = Stop::default();
@@ -445,7 +457,7 @@ impl Viewer {
             }
         };
         let task = shared.update(cx, |shared, cx| {
-            shared.run_pages_cancellable(op, pages, generation, stop.clone(), told, cx)
+            shared.run_pages_cancellable(op, pages, generation, by_agent, (stop.clone(), told), cx)
         })?;
         self.inserting = Some(Inserting {
             stop: stop.clone(),
@@ -539,15 +551,27 @@ impl Viewer {
             _ if error.message.contains("Cannot delete all pages") => self
                 .editor
                 .feedback_key_with_detail("errors.pageOps.deleteAll", detail),
+            _ if error.user_reason == Some(crate::engine::UserReason::OutputNameTaken) => {
+                self.editor.feedback_key("errors.export.nameTaken")
+            }
             _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
                 .editor
                 .feedback_error("errors.pageOps.uncertain", error),
             _ if error.user_reason == Some(crate::engine::UserReason::PublicationUncertain) => self
                 .editor
                 .feedback_error("errors.save.publicationUncertain", error),
+            "online-only-part" => self
+                .editor
+                .feedback_unchanged("errors.file.partDownloadFailed", Some(detail)),
+            _ if error.code == "online-only"
+                || crate::application::online::is_cloud_error_message(&error.message) =>
+            {
+                self.editor
+                    .feedback_unchanged("errors.file.onlineOnly", Some(detail))
+            }
             // Every other refusal comes before the store took the new pages.
             _ => self.editor.feedback_unchanged(
-                match name {
+                crate::shell::catalog::disk_full_key(error).unwrap_or(match name {
                     "rotate" => "errors.pageOps.rotate",
                     "delete" => "errors.pageOps.delete",
                     "reorder" => "errors.pageOps.reorder",
@@ -556,7 +580,7 @@ impl Viewer {
                     "removeCrop" => "errors.pageOps.removeCrop",
                     "equalizeSizes" => "errors.pageOps.equalizeSizes",
                     _ => "errors.pageOps.extract",
-                },
+                }),
                 Some(detail),
             ),
         }
@@ -672,19 +696,37 @@ impl Viewer {
             cx.emit(super::TabEvent::DropNotice(text));
             return;
         }
-        let (sources, left_out): (Vec<_>, Vec<_>) = files
-            .into_iter()
-            .partition(|path| crate::pilot_edit::combine::combinable(path));
-        if !left_out.is_empty() {
-            let text = not_inserted(&left_out, &cx.global::<Settings>().active.strings);
-            self.record(json!({"event": "page-drop-left-out", "files": left_out.len()}));
-            cx.emit(super::TabEvent::DropNotice(text));
-        }
-        if !sources.is_empty() {
-            self.after_note(window, cx, move |viewer, _, cx| {
-                viewer.run_page_op(PageOp::Insert { after, sources }, generation, cx);
+        let id = self.document.as_ref().map(|doc| doc.id);
+        let place = files.first().cloned().unwrap_or_default();
+        let work = files::run(place, cx.background_executor(), move || {
+            files
+                .into_iter()
+                .partition::<Vec<_>, _>(|path| crate::pilot_edit::combine::combinable(path))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (sources, left_out) = work.await;
+            let _ = this.update_in(cx, |viewer, window, cx| {
+                if viewer.document.as_ref().map(|doc| doc.id) != id {
+                    return;
+                }
+                if !left_out.is_empty() {
+                    let text = not_inserted(&left_out, &cx.global::<Settings>().active.strings);
+                    viewer.record(json!({"event": "page-drop-left-out", "files": left_out.len()}));
+                    cx.emit(super::TabEvent::DropNotice(text));
+                }
+                if !sources.is_empty() {
+                    if let Some(key) = viewer.insert_refusal(cx) {
+                        let text = cx.global::<Settings>().active.strings.text(key).to_owned();
+                        cx.emit(super::TabEvent::DropNotice(text));
+                        return;
+                    }
+                    viewer.after_note(window, cx, move |viewer, _, cx| {
+                        viewer.run_page_op(PageOp::Insert { after, sources }, generation, cx);
+                    });
+                }
             });
-        }
+        })
+        .detach();
     }
 
     /// Why no pages can go into this document now, as a catalog key.
@@ -840,7 +882,9 @@ impl Viewer {
             "after": after,
             "whiteboard": true,
         }));
-        let started = shared.update(cx, |shared, cx| shared.run_pages(op, pages, generation, cx));
+        let started = shared.update(cx, |shared, cx| {
+            shared.run_pages(op, pages, generation, false, cx)
+        });
         let task = match started {
             Ok(task) => task,
             Err(error) => {
@@ -911,12 +955,7 @@ impl Viewer {
                     return;
                 }
                 match outcome {
-                    Ok(Ok(Some(sources)))
-                        if !sources.is_empty()
-                            && sources
-                                .iter()
-                                .all(|path| crate::pilot_edit::combine::combinable(path)) =>
-                    {
+                    Ok(Ok(Some(sources))) if !sources.is_empty() => {
                         let op = PageOp::Insert { after, sources };
                         viewer.run_page_op_for(op, generation, agent, cx);
                     }
@@ -955,25 +994,34 @@ impl Viewer {
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
         let id = self.document.as_ref().map(|doc| doc.id);
+        let strings = cx.global::<Settings>().active.strings.clone();
         cx.spawn(async move |this, cx| {
             let choice = destination.await;
+            let closed = SystemTime::now();
+            let (choice, source) = match choice {
+                Ok(Ok(Some(path))) => {
+                    // The drive can take its time to tell what is there.
+                    let chosen = files::run(path.clone(), cx.background_executor(), move || {
+                        (source.choose_copy(closed, path, &strings), source)
+                    });
+                    let (copy, source) = chosen.await;
+                    (Ok(Some(copy)), source)
+                }
+                Ok(Ok(None)) => (Ok(None), source),
+                _ => (Err(()), source),
+            };
             let _ = this.update(cx, |viewer, cx| {
-                // The reader approved the file as it is now, not as the worker finds it.
-                let strings = &cx.global::<Settings>().active.strings;
-                let choice = choice.map(|choice| {
-                    choice.map(|path| path.map(|path| source.choose_copy(path, strings)))
-                });
                 viewer.controls.set_picker(false);
                 if viewer.document.as_ref().map(|doc| doc.id) != id {
                     return;
                 }
                 let copy = match choice {
-                    Ok(Ok(Some(copy))) => copy,
-                    Ok(Ok(None)) => {
+                    Ok(Some(copy)) => copy,
+                    Ok(None) => {
                         viewer.record(json!({"event": "extract-cancelled"}));
                         return;
                     }
-                    _ => {
+                    Err(()) => {
                         viewer.page_op_failed("extract", &Error::new("dialog", ""), cx);
                         return;
                     }
@@ -1091,6 +1139,7 @@ mod tests {
         paths.0.extend(names.iter().map(|name| dir.join(name)));
         cx.simulate_event(gpui::FileDropEvent::Entered { position, paths });
         cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        cx.run_until_parked();
         drop(watch);
         let opened = cx.update(|_, cx| crate::application::queued_for_test(cx));
         let notices = notices.borrow().clone();
@@ -1131,7 +1180,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = list_shown("list-drop-mixed", cx);
-        let names = ["b.pdf", "notes.docx", "a.PNG", "table.xlsx"];
+        std::fs::write(dir.join("attachment"), b"%PDF-1.7").unwrap();
+        let names = ["b.pdf", "notes.docx", "a.PNG", "table.xlsx", "attachment"];
         let (opened, notices) = drop_on_list(&dir, &view, &names, cx);
         assert!(opened.is_empty(), "opened as tabs instead: {opened:?}");
         assert_eq!(
@@ -1140,7 +1190,7 @@ mod tests {
                 "Not inserted, unsupported file type: \u{2068}notes.docx\u{2069}, \u{2068}table.xlsx\u{2069}"
             ]
         );
-        assert_eq!(inserted(&dir), [2]);
+        assert_eq!(inserted(&dir), [3]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1171,7 +1221,11 @@ mod tests {
             cx.global_mut::<crate::workspace::session::Session>().store = Some(store);
             let source = viewer.output_source(cx).expect("a source");
             let copy = source
-                .choose_copy(dir.join("pages.pdf"), &Default::default())
+                .choose_copy(
+                    std::time::SystemTime::now(),
+                    dir.join("pages.pdf"),
+                    &Default::default(),
+                )
                 .unwrap();
             let shared = viewer.shared().unwrap().clone();
             shared.update(cx, |shared, cx| {
@@ -1374,6 +1428,41 @@ mod tests {
                 .text("errors.export.writeFailed");
             let detail = view.read(cx).editor.feedback_detail().unwrap_or_default();
             assert!(detail.contains(refused), "{detail}");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_completed_extract_name_collision_is_in_the_notice_title(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("extract-taken", cx);
+        cx.executor().allow_parking();
+        let dir = dir.canonicalize().unwrap();
+        let taken = dir.join("taken.pdf");
+        std::fs::write(&taken, b"original").unwrap();
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("store")).unwrap());
+            view.update(cx, |viewer, cx| {
+                let targets = viewer.page_targets();
+                viewer.extract_pages_with_options(targets, Default::default(), None, cx);
+            })
+        });
+        cx.simulate_new_path_selection(|_| Some(dir.join("taken")));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(taken).unwrap(), b"original");
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let toast = viewer
+                    .collect_toasts("t", &cx.entity(), cx)
+                    .into_iter()
+                    .find(|toast| toast.id.as_ref() == "viewer-editor-t")
+                    .unwrap();
+                let strings = &cx.global::<Settings>().active.strings;
+                assert_eq!(
+                    toast.title.as_ref(),
+                    strings.text("errors.export.nameTaken")
+                );
+            });
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1583,7 +1672,7 @@ mod tests {
         let seen = emitted.clone();
         cx.update(|_, cx| {
             cx.subscribe(&view, move |_, event, _| {
-                if matches!(event, super::super::TabEvent::DjvuTextLost(_)) {
+                if matches!(event, super::super::TabEvent::InsertLost(_)) {
                     seen.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -1596,7 +1685,7 @@ mod tests {
                 viewer.finish_page_op(
                     "insert",
                     Ok(Paged::Done {
-                        text_lost: Vec::new(),
+                        losses: Vec::new(),
                         change: crate::pilot_edit::Committed {
                             before: 0,
                             after: 1,
@@ -1623,9 +1712,9 @@ mod tests {
                 viewer.finish_page_op(
                     "insert",
                     Ok(Paged::Done {
-                        text_lost: vec![crate::pilot_edit::combine::LostText {
+                        losses: vec![crate::pilot_edit::combine::FileLoss {
                             file: "book.djvu".into(),
-                            pages: vec![1],
+                            lost: crate::pilot_edit::combine::Lost::Text(vec![1]),
                         }],
                         change: crate::pilot_edit::Committed {
                             before: 1,
@@ -1859,6 +1948,95 @@ mod tests {
                     viewer.rail_opening_page(),
                     Some(3),
                     "stale generation must reject captured ResetOpeningPage"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_op_failed_reports_app_and_temporary_disk_full(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("page-op-disk-full", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page_op_failed(
+                    "rotate",
+                    &Error::new("app-disk-full", "store full").with_reason(
+                        crate::engine::UserReason::AppDiskFull(std::path::PathBuf::from("/data")),
+                    ),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.disk.appFull")
+                );
+
+                viewer.page_op_failed(
+                    "rotate",
+                    &Error::new("temporary-disk-full", "scratch full").with_reason(
+                        crate::engine::UserReason::TemporaryDiskFull(std::path::PathBuf::from(
+                            "/tmp",
+                        )),
+                    ),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.disk.temporaryFull")
+                );
+
+                #[cfg(unix)]
+                let enospc = std::io::Error::from_raw_os_error(28);
+                #[cfg(windows)]
+                let enospc = std::io::Error::from_raw_os_error(112);
+                viewer.page_op_failed(
+                    "rotate",
+                    &Error::new("io", format!("write failed: {enospc}")),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.disk.full")
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn page_op_failed_reports_online_only_without_save_actions(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("page-op-online-only", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page_op_failed(
+                    "insert",
+                    &Error::new("online-only-part", "component read timed out"),
+                    cx,
+                );
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.file.partDownloadFailed")
+                );
+                assert!(
+                    viewer
+                        .editor
+                        .feedback_detail()
+                        .unwrap()
+                        .contains("component read timed out")
+                );
+                viewer.page_op_failed("insert", &Error::new("online-only", "remote.pdf"), cx);
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.file.onlineOnly")
+                );
+                let toast = viewer
+                    .collect_toasts("t", &cx.entity(), cx)
+                    .into_iter()
+                    .find(|t| t.id.as_ref() == "viewer-editor-t")
+                    .unwrap();
+                assert!(
+                    toast.actions.is_empty(),
+                    "non-save online-only notice must not attach Save Retry / Save As buttons"
                 );
             });
         });

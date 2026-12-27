@@ -493,12 +493,16 @@ impl CopyScope {
 }
 
 impl Options {
-    /// `getScanCleanupPageOverride` with document-wide `page_override_defaults`.
-    pub fn page(&self, page: u32) -> PageOverride {
+    /// `getScanCleanupPageOverride` with document-wide `page_override_defaults`, borrowed without cloning.
+    pub fn page_ref(&self, page: u32) -> &PageOverride {
         self.page_overrides
             .get(&page)
-            .cloned()
-            .unwrap_or_else(|| self.page_override_defaults.clone())
+            .unwrap_or(&self.page_override_defaults)
+    }
+
+    /// `getScanCleanupPageOverride` with document-wide `page_override_defaults`.
+    pub fn page(&self, page: u32) -> PageOverride {
+        self.page_ref(page).clone()
     }
 
     /// `PageOverride::same_geometry` on every page.

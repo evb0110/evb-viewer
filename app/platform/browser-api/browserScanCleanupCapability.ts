@@ -8,6 +8,7 @@ import {
     type IScanCleanupSettingsFile,
     type IScanCleanupSettingsReadRequest,
 } from '@contracts/scan-cleanup/scanCleanupSettings';
+import type { IEngineHold } from '@contracts/engine';
 import { createScanSession } from '@document-store/scanSession';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { parseDocumentRef } from '@contracts/documentRef';
@@ -30,6 +31,8 @@ export function getBrowserScanCleanupSupport(): IScanCleanupSupport {
     return { preview: engine, detection: engine, conversion: engine, calibration: engine };
 }
 const settingsListeners = new Set<Parameters<IScanCleanupCapability['onSettingsChanged']>[0]>();
+/** The finished conversions their host still keeps, by output, until the session publishes or releases them. */
+const holds = new WeakMap<Blob, { hold: IEngineHold; stored?: string }>();
 const session = createScanSession<Blob>({
     async withInput(request, signal, use) {
         const token = requireDocumentRevisionToken(request.documentRevision);
@@ -43,11 +46,22 @@ const session = createScanSession<Blob>({
         });
         return result;
     },
-    run: (job, inputs, signal, onProgress) => runBrowserEngine(job, inputs, { signal, onProgress }),
+    async run(job, inputs, signal, onProgress) {
+        const { output, report, hold } = await runBrowserEngine(job, inputs, { signal, onProgress, hold: job.kind === 'scan-convert' });
+        if (output && hold) {
+            holds.set(output, { hold });
+        }
+        return { output, report };
+    },
     async read(file, start, end) {
         return new Uint8Array(await file.slice(start, end).arrayBuffer());
     },
-    async release() {},
+    async release(output, failed) {
+        const held = holds.get(output);
+        if (held) {
+            await (failed ? held.hold.keep() : held.hold.release(held.stored ? { stored: held.stored } : 'discard'));
+        }
+    },
     async reserve(request) {
         return createBrowserDocumentRef(
             formatScanCleanupOutputName(
@@ -68,7 +82,12 @@ const session = createScanSession<Blob>({
             retention: 'transient',
             ref,
             memoryFallback: false,
+            unsaved: true,
         });
+        const held = holds.get(output);
+        if (held) {
+            held.stored = ref;
+        }
     },
 });
 onBrowserWorkingCopyClose(async (ref) => session.close(ref));

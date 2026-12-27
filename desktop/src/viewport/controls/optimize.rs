@@ -14,7 +14,8 @@ use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::{
     engine::Error,
-    jobs::{self, Stop},
+    jobs::{self, Stop, files},
+    output::pdf_copy::PdfCopy,
     pilot_edit::{
         PilotEdit,
         optimize::{
@@ -47,7 +48,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const DEFAULT_CUSTOM_DPI: u32 = 300;
@@ -86,6 +87,8 @@ enum PreviewContent {
     Ready {
         before: Arc<RenderImage>,
         after: Arc<RenderImage>,
+        before_partial: bool,
+        after_partial: bool,
         width: u32,
         height: u32,
     },
@@ -1237,10 +1240,11 @@ impl Viewer {
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let run_choice = choice.clone();
         let run_stop = stop.clone();
-        std::thread::spawn(move || {
+        crate::worker::run("evb-optimize", move |refused| {
             let _lease = lease;
             let progress = tx.clone();
-            let result = jobs::app()
+            let result = refused
+                .map_or_else(jobs::app, Err)
                 .map_err(|error| Some(Error::from(error)))
                 .and_then(|supervisor| {
                     optimize::optimize(
@@ -1254,6 +1258,18 @@ impl Viewer {
                             let _ = progress.unbounded_send(Ok((d, t)));
                         },
                     )
+                    .map_err(|error| {
+                        error.map(|mut error| {
+                            if crate::application::online::is_online_only_engine_error(
+                                &input,
+                                &error.code,
+                                &error.message,
+                            ) {
+                                error.code = "online-only".into();
+                            }
+                            error
+                        })
+                    })
                 });
             let _ = tx.unbounded_send(Err(Box::new(result)));
         });
@@ -1433,10 +1449,19 @@ impl Viewer {
             Err(Some(error)) => {
                 dialog.notice_detail = Some(error.to_string());
                 crate::app_log::error(&format!("optimization failed: {error}"));
+                let message_key = if let Some(key) = crate::shell::catalog::disk_full_key(&error) {
+                    key
+                } else if error.code == "online-only"
+                    || crate::application::online::is_cloud_error_message(&error.message)
+                {
+                    "errors.file.onlineOnly"
+                } else {
+                    "optimizePdf.notice.failed"
+                };
                 (
                     State::Notice(
                         "optimizePdf.notice.failedTitle",
-                        strings.text("optimizePdf.notice.failed").to_owned(),
+                        strings.text(message_key).to_owned(),
                         None,
                     ),
                     json!({"event": "optimize-failed", "code": error.code}),
@@ -1566,8 +1591,8 @@ impl Viewer {
             move |viewer, _, rendered, _| {
                 let event = match &rendered {
                     Ok((before, after)) => json!({"event": "optimize-preview", "page": page,
-                        "width": before.width(), "height": before.height(),
-                        "difference": optimize::difference(before, after)}),
+                        "width": before.image.width(), "height": before.image.height(),
+                        "difference": optimize::difference(&before.image, &after.image)}),
                     Err(error) => {
                         json!({"event": "optimize-preview", "page": page, "error": error.code})
                     }
@@ -1575,10 +1600,12 @@ impl Viewer {
                 viewer.record(event);
                 match rendered {
                     Ok((before, after)) => PreviewContent::Ready {
-                        width: before.width(),
-                        height: before.height(),
-                        before: image_of(before),
-                        after: image_of(after),
+                        width: before.image.width(),
+                        height: before.image.height(),
+                        before_partial: before.partial,
+                        after_partial: after.partial,
+                        before: image_of(before.image),
+                        after: image_of(after.image),
                     },
                     Err(_) => PreviewContent::Unavailable,
                 }
@@ -1618,8 +1645,9 @@ impl Viewer {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let chosen = response.await;
+            let closed = SystemTime::now();
             let _ = this.update(cx, |viewer, cx| {
-                viewer.finish_optimize_save_pick(chosen, source, cx);
+                viewer.finish_optimize_save_pick(chosen, closed, source, cx);
             });
         })
         .detach();
@@ -1628,12 +1656,13 @@ impl Viewer {
     fn finish_optimize_save_pick<E: std::fmt::Display>(
         &mut self,
         chosen: Result<Result<Option<PathBuf>, E>, futures::channel::oneshot::Canceled>,
+        closed: SystemTime,
         source: PathBuf,
         cx: &mut Context<Self>,
     ) {
         self.controls.set_picker(false);
         match chosen {
-            Ok(Ok(Some(path))) => self.optimize_write(path, source, cx),
+            Ok(Ok(Some(path))) => self.optimize_write(path, closed, source, cx),
             Ok(Ok(None)) => {
                 if let Some((_, dialog)) = self.optimize_dialog() {
                     dialog.is_saving = false;
@@ -1661,7 +1690,14 @@ impl Viewer {
         cx.notify();
     }
 
-    fn optimize_write(&mut self, destination: PathBuf, source: PathBuf, cx: &mut Context<Self>) {
+    /// `closed`: when the chooser gave `destination` to the reader.
+    fn optimize_write(
+        &mut self,
+        destination: PathBuf,
+        closed: SystemTime,
+        source: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         // PR-X07: re-check the source revision after the destination chooser closes.
         let current = self.shared().map(|shared| {
             let shared = shared.read(cx);
@@ -1694,39 +1730,28 @@ impl Viewer {
             .store
             .as_ref()
             .map(|store| store.root().to_path_buf());
-        let mut protected = vec![source.as_path()];
+        let mut protected = vec![source.clone()];
         if let Some(doc) = &self.document {
-            protected.push(doc.grant.path.as_path());
+            protected.push(doc.grant.path.clone());
         }
-        let copy = match store {
-            Some(store) => {
-                crate::output::pdf_copy::PdfCopy::select(destination, &protected, &store, &strings)
-            }
-            None => Err(crate::engine::Error::new(
-                "destination",
-                strings.text("errors.export.writeFailed"),
-            )),
-        };
-        let copy = match copy {
-            Ok(copy) => copy,
-            Err(error) => {
-                self.record(json!({"event": "optimize-save-failed", "code": error.code}));
-                if let Some((_, dialog)) = self.optimize_dialog() {
-                    dialog.is_saving = false;
-                    dialog.save_error = Some(error.message);
-                }
-                cx.notify();
-                return;
-            }
-        };
         // Fault 2: keep `State::Ready(candidate, made)` intact while writing so a failed save
         // never discards the candidate or forces re-optimization.
         if let Some((_, dialog)) = self.optimize_dialog() {
             dialog.is_saving = true;
             dialog.save_error = None;
         }
-        let task = cx.background_executor().spawn(async move {
-            let written = copy.write(&candidate.output.path, &strings);
+        let task = files::run(destination.clone(), cx.background_executor(), move || {
+            let protected: Vec<_> = protected.iter().map(PathBuf::as_path).collect();
+            let copy = match store {
+                Some(store) => {
+                    PdfCopy::select_since(closed, destination, &protected, &store, &strings)
+                }
+                None => Err(crate::engine::Error::new(
+                    "destination",
+                    strings.text("errors.export.writeFailed"),
+                )),
+            };
+            let written = copy.and_then(|copy| copy.write(&candidate.output.path, &strings));
             (
                 written.map(|path| (path, candidate.original, candidate.optimized)),
                 source,
@@ -3282,6 +3307,8 @@ impl Viewer {
             .rounded(s(tokens::CONTROL_RADIUS))
             .bg(rgba(palette.bg_muted));
 
+        // Keep both pictures the same size even if only one needs a warning.
+        let mut damaged = None;
         for (pane_ix, pane) in panes.into_iter().enumerate() {
             let mut figure = div()
                 .flex()
@@ -3292,11 +3319,11 @@ impl Viewer {
                 .h_full()
                 .gap(s(tokens::SPACE_SM));
 
+            let caption_key = match pane {
+                PreviewSide::Before => "optimizePdf.preview.before",
+                PreviewSide::After => "optimizePdf.preview.after",
+            };
             if preview.layout == PreviewLayout::SideBySide {
-                let caption_key = match pane {
-                    PreviewSide::Before => "optimizePdf.preview.before",
-                    PreviewSide::After => "optimizePdf.preview.after",
-                };
                 figure = figure.child(
                     div()
                         .w_full()
@@ -3313,13 +3340,22 @@ impl Viewer {
                 Some(PreviewContent::Ready {
                     before,
                     after,
+                    before_partial,
+                    after_partial,
                     width,
                     height,
                 }) => {
-                    let image = match pane {
-                        PreviewSide::Before => before.clone(),
-                        PreviewSide::After => after.clone(),
+                    let (image, partial) = match pane {
+                        PreviewSide::Before => (before.clone(), *before_partial),
+                        PreviewSide::After => (after.clone(), *after_partial),
                     };
+                    if partial {
+                        damaged = Some(if damaged.is_some() {
+                            "optimizePdf.preview.beforeAfter"
+                        } else {
+                            caption_key
+                        });
+                    }
                     let sel = match pane {
                         PreviewSide::Before => "optimize-preview-image-before",
                         PreviewSide::After => "optimize-preview-image-after",
@@ -3444,6 +3480,23 @@ impl Viewer {
             .gap(s(tokens::SPACE_3XL))
             .pt(s(tokens::SPACE_3XL))
             .child(toolbar)
+            .when_some(damaged, |el, side| {
+                let side = strings.text(side);
+                let notice = strings.text("common.pageImageIncomplete");
+                let message = format!("{side}: {notice}");
+                el.child(
+                    div()
+                        .id("optimize-preview-damage")
+                        .debug_selector(|| "optimize-preview-damage".into())
+                        .message(Voice::Alert, message.clone())
+                        .w_full()
+                        .flex_none()
+                        .text_size(s(tokens::TEXT_SIZE_BODY_SM))
+                        .text_color(theme.strong)
+                        .whitespace_normal()
+                        .child(message),
+                )
+            })
             .child(stage)
             .into_any_element()
     }
@@ -4195,7 +4248,7 @@ mod tests {
                     generation,
                 );
                 // Writing over `source` fails with a "destination" error in `optimize::save_copy`.
-                viewer.optimize_write(source.clone(), source.clone(), cx);
+                viewer.optimize_write(source.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4310,10 +4363,12 @@ mod tests {
         // Chooser returns `target` while it is absent.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(target.clone(), source.clone(), cx);
+                viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         // Controlled pause after choice: another writer creates `target` before promotion.
+        // chance-ok: the clock of the file system goes in steps, and the file must be newer than the choice
+        std::thread::sleep(Duration::from_millis(30));
         std::fs::write(&target, other_bytes).unwrap();
         cx.run_until_parked();
 
@@ -4329,7 +4384,7 @@ mod tests {
         let retry = dir.join("retry.pdf");
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(retry.clone(), source.clone(), cx);
+                viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4352,10 +4407,12 @@ mod tests {
         // Chooser returns `target` while it holds `approved_bytes`.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(target.clone(), source.clone(), cx);
+                viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         // Controlled pause after choice: another writer replaces `target`.
+        // chance-ok: the clock of the file system goes in steps, and the file must be newer than the choice
+        std::thread::sleep(Duration::from_millis(30));
         let replacement = dir.join("replacement-writer.pdf");
         std::fs::write(&replacement, other_bytes).unwrap();
         std::fs::rename(&replacement, &target).unwrap();
@@ -4373,7 +4430,7 @@ mod tests {
         let retry = dir.join("retry.pdf");
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(retry.clone(), source.clone(), cx);
+                viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4392,7 +4449,7 @@ mod tests {
 
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(source.clone(), source.clone(), cx);
+                viewer.optimize_write(source.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4404,7 +4461,7 @@ mod tests {
         let retry = dir.join("retry.pdf");
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(retry.clone(), source.clone(), cx);
+                viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4430,7 +4487,7 @@ mod tests {
 
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(target.clone(), source.clone(), cx);
+                viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4459,7 +4516,7 @@ mod tests {
 
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(target.clone(), source.clone(), cx);
+                viewer.optimize_write(target.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4472,7 +4529,7 @@ mod tests {
         let retry = dir.join("retry.pdf");
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.optimize_write(retry.clone(), source.clone(), cx);
+                viewer.optimize_write(retry.clone(), SystemTime::now(), source.clone(), cx);
             });
         });
         cx.run_until_parked();
@@ -4828,7 +4885,12 @@ mod tests {
                 // Explicit cancel stays silent and writes nothing.
                 viewer.optimize_dialog().unwrap().1.is_saving = true;
                 viewer.controls.set_picker(true);
-                viewer.finish_optimize_save_pick::<&str>(Ok(Ok(None)), source.clone(), cx);
+                viewer.finish_optimize_save_pick::<&str>(
+                    Ok(Ok(None)),
+                    SystemTime::now(),
+                    source.clone(),
+                    cx,
+                );
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 assert!(!dialog.is_saving);
                 assert_eq!(dialog.save_error, None);
@@ -4838,7 +4900,12 @@ mod tests {
                 // Portal error surfaces save_error and writes nothing.
                 viewer.optimize_dialog().unwrap().1.is_saving = true;
                 viewer.controls.set_picker(true);
-                viewer.finish_optimize_save_pick(Ok(Err("portal error")), source.clone(), cx);
+                viewer.finish_optimize_save_pick(
+                    Ok(Err("portal error")),
+                    SystemTime::now(),
+                    source.clone(),
+                    cx,
+                );
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
                 assert!(!dialog.is_saving);
                 assert_eq!(dialog.save_error.as_deref(), Some(expected_err.as_str()));
@@ -4854,6 +4921,7 @@ mod tests {
                 viewer.controls.set_picker(true);
                 viewer.finish_optimize_save_pick::<&str>(
                     Err(futures::channel::oneshot::Canceled),
+                    SystemTime::now(),
                     source.clone(),
                     cx,
                 );
@@ -4872,6 +4940,7 @@ mod tests {
                 viewer.optimize_dialog().unwrap().1.is_saving = true;
                 viewer.finish_optimize_save_pick::<&str>(
                     Ok(Ok(Some(stale_dest.clone()))),
+                    SystemTime::now(),
                     source.clone(),
                     cx,
                 );
@@ -4891,6 +4960,7 @@ mod tests {
                 viewer.controls.set_picker(true);
                 viewer.finish_optimize_save_pick::<&str>(
                     Ok(Ok(Some(dest.clone()))),
+                    SystemTime::now(),
                     source.clone(),
                     cx,
                 );
@@ -4910,6 +4980,7 @@ mod tests {
                 viewer.controls.set_picker(true);
                 viewer.finish_optimize_save_pick(
                     Ok(Err("late portal failure")),
+                    SystemTime::now(),
                     source.clone(),
                     cx,
                 );
@@ -4964,6 +5035,8 @@ mod tests {
                     PreviewContent::Ready {
                         before: img.clone(),
                         after: img,
+                        before_partial: false,
+                        after_partial: true,
                         width: 4,
                         height: 4,
                     },
@@ -4990,6 +5063,26 @@ mod tests {
         });
         for selector in selectors {
             assert!(cx.debug_bounds(selector).is_some(), "{selector} went blank");
+        }
+        // The notice stays with the old image during the next render, and
+        // follows only the damaged side when the reader switches views.
+        let notice = "optimize-preview-damage";
+        assert!(cx.debug_bounds(notice).is_some());
+        for side in [PreviewSide::Before, PreviewSide::After] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let (_, dialog) = viewer.optimize_dialog().unwrap();
+                    let preview = dialog.preview.as_mut().unwrap();
+                    preview.layout = PreviewLayout::BeforeAfter;
+                    preview.side = side;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            assert_eq!(
+                cx.debug_bounds(notice).is_some(),
+                side == PreviewSide::After
+            );
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -5032,6 +5125,8 @@ mod tests {
                     PreviewContent::Ready {
                         before: img.clone(),
                         after: img,
+                        before_partial: false,
+                        after_partial: false,
                         width: 4,
                         height: 4,
                     },
@@ -5114,6 +5209,83 @@ fn optimize_failure_uses_the_active_language(cx: &mut gpui::TestAppContext) {
         let state = &viewer.optimize_dialog().unwrap().1.state;
         assert!(
             matches!(state,State::Notice("optimizePdf.notice.failedTitle",message,None) if message==strings.text("optimizePdf.notice.failed"))
+        );
+
+        #[cfg(unix)]
+        let enospc = std::io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = std::io::Error::from_raw_os_error(112);
+        viewer.optimize_ran(
+            Err(Some(crate::engine::Error::new(
+                "io",
+                format!("write failed: {enospc}"),
+            ))),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let full_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(full_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.full"))
+        );
+        viewer.optimize_ran(
+            Err(Some(
+                crate::engine::Error::new("temporary-disk-full", "scratch full").with_reason(
+                    crate::engine::UserReason::TemporaryDiskFull(std::path::PathBuf::from("/tmp")),
+                ),
+            )),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let temp_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(temp_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.temporaryFull"))
+        );
+    });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn optimize_failure_distinguishes_app_disk_full_and_online_only(cx: &mut gpui::TestAppContext) {
+    use crate::shell::catalog::{Strings, language};
+    crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+        let strings = Strings::new(language("de"));
+        cx.global_mut::<Settings>().active.strings = strings.clone();
+        viewer.optimize_open(window, cx);
+        let generation = viewer.shared().unwrap().read(cx).generation;
+
+        #[cfg(unix)]
+        let enospc = std::io::Error::from_raw_os_error(28);
+        #[cfg(windows)]
+        let enospc = std::io::Error::from_raw_os_error(112);
+        viewer.optimize_ran(
+            Err(Some(
+                crate::engine::Error::new("app-disk-full", format!("store full: {enospc}"))
+                    .with_reason(crate::engine::UserReason::AppDiskFull(
+                        std::path::PathBuf::from("/app/data"),
+                    )),
+            )),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let app_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(app_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.disk.appFull")),
+            "app-disk-full must not be misreported as temporaryFull"
+        );
+
+        viewer.optimize_ran(
+            Err(Some(crate::engine::Error::new("online-only", "remote.pdf"))),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let cloud_state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(cloud_state, State::Notice("optimizePdf.notice.failedTitle", message, None) if message == strings.text("errors.file.onlineOnly")),
+            "online-only must report errors.file.onlineOnly"
         );
     });
 }

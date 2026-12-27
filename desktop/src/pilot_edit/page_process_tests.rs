@@ -65,7 +65,7 @@ fn numbered_with_notes(path: &Path, count: usize, opening: Option<usize>, notes:
     write_pdf(path, objects);
 }
 
-fn write_pdf(path: &Path, mut objects: Vec<String>) {
+pub(crate) fn write_pdf(path: &Path, mut objects: Vec<String>) {
     // An Info dictionary every rewrite must carry over unchanged.
     objects.push("<< /Title (Numbered fixture) /Author (EVB tests) >>".into());
     let info = objects.len();
@@ -145,6 +145,135 @@ fn current(check: &Check) -> PathBuf {
         .edits
         .working()
         .map_or_else(|| check.edits.source(), |lease| lease.path.clone())
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn combine_and_insert_name_the_signed_hybrid_input() {
+    use super::combine::{FileLoss, Lost, one_pdf};
+    let mut doc = check("cover", 1);
+    let contract = doc.source.with_file_name("contract.pdf");
+    write_pdf(&contract, vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /XFA 6 0 R /SigFlags 1 >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /P 3 0 R /Rect [20 20 80 40] /T (Approval) /V 5 0 R >>".into(),
+        "<< /Type /Sig /ByteRange [0 5 10 5] /Contents (sample) >>".into(),
+        "<< /Length 6 >>\nstream\n<xdp/>\nendstream".into(),
+    ]);
+    let expected = [Lost::Signature, Lost::Xfa].map(|lost| FileLoss {
+        file: "contract.pdf".into(),
+        lost,
+    });
+    assert_eq!(
+        one_pdf(&[doc.source.clone(), contract.clone()]).unwrap().2,
+        expected
+    );
+    let prefix = doc.source.with_file_name("another-cover.pdf");
+    numbered(&prefix, 2);
+    let op = PageOp::Insert {
+        after: 0,
+        sources: vec![prefix, contract],
+    };
+    let ticket = doc
+        .edits
+        .begin_pages(op, &doc.revision, boxes(&doc))
+        .unwrap();
+    let done = doc.edits.finish_pages(ticket.run()).unwrap();
+    assert!(matches!(done, Paged::Done {losses, ..} if losses == expected));
+    doc.edits.retire(true).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn disabled_form_actions_name_the_input_in_combine_and_insert() {
+    use super::combine::{FileLoss, Lost, one_pdf};
+    let mut doc = check_pdf("form", |path| {
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /CO [4 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /P 3 0 R /Rect [20 20 80 40] /T (Total) /V (30) /AA << /C 5 0 R /V 5 0 R /F 5 0 R >> >>".into(),
+            "<< /S /JavaScript /JS (event.value=event.target.name;) >>".into(),
+        ]);
+    });
+    let copy = doc.source.with_file_name("copy.pdf");
+    fs::copy(&doc.source, &copy).unwrap();
+    let expected = ["form.pdf", "copy.pdf"]
+        .into_iter()
+        .flat_map(|file| {
+            [Lost::Calculation, Lost::Formatting, Lost::Validation].map(|lost| FileLoss {
+                file: file.into(),
+                lost,
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        one_pdf(&[doc.source.clone(), copy.clone()]).unwrap().2,
+        expected
+    );
+    let op = PageOp::Insert {
+        after: 0,
+        sources: vec![copy],
+    };
+    let ticket = doc
+        .edits
+        .begin_pages(op, &doc.revision, boxes(&doc))
+        .unwrap();
+    let done = doc.edits.finish_pages(ticket.run()).unwrap();
+    assert!(matches!(done, Paged::Done {losses, ..} if losses == expected));
+    doc.edits.retire(true).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn unsafe_form_buttons_are_named_even_on_the_original_document() {
+    use super::combine::{FileLoss, Lost, one_pdf};
+    let mut doc = check_pdf("buttons", |path| {
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /P 3 0 R /Rect [20 20 80 40] /T (Button) /A << /S /SubmitForm /F (https://example.invalid/) /Flags 256 >> /AA << /D << /S /ResetForm /Fields [(Missing)] >> /U << /S /JavaScript /JS (this.resetForm();) >> >> >>".into(),
+        ]);
+    });
+    let copy = doc.source.with_file_name("second.pdf");
+    fs::copy(&doc.source, &copy).unwrap();
+    let expected = ["buttons.pdf", "second.pdf"]
+        .into_iter()
+        .flat_map(|file| {
+            [Lost::Submit, Lost::Reset, Lost::Button].map(|lost| FileLoss {
+                file: file.into(),
+                lost,
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        one_pdf(&[doc.source.clone(), copy.clone()]).unwrap().2,
+        expected
+    );
+    let english = crate::shell::catalog::Strings::new(crate::shell::catalog::language("en"));
+    let notice = crate::viewport::losses_in_files(&expected, &english);
+    for file in ["buttons.pdf", "second.pdf"] {
+        let line = notice.lines().find(|line| line.starts_with(file)).unwrap();
+        assert!(
+            line.contains("submission")
+                && line.contains("reset")
+                && line.contains("button actions"),
+            "{line}"
+        );
+    }
+    let op = PageOp::Insert {
+        after: 0,
+        sources: vec![copy],
+    };
+    let ticket = doc
+        .edits
+        .begin_pages(op, &doc.revision, boxes(&doc))
+        .unwrap();
+    let done = doc.edits.finish_pages(ticket.run()).unwrap();
+    assert!(matches!(done, Paged::Done {losses, ..} if losses == expected));
+    doc.edits.retire(true).unwrap();
 }
 
 /// A date that crosses midnight in UTC+4 must round trip as the same instant.
@@ -247,7 +376,7 @@ fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
     let saved = PilotEdit::read_annotations(&doc.source).unwrap();
     assert_eq!(saved.len(), 1);
     let object = |key: &str| saved[0].fields["image"][key].as_u64().unwrap();
-    let pixels = crate::viewport::read_saved_picture(
+    let (pixels, partial) = crate::viewport::read_saved_picture(
         doc.source.clone(),
         engine::file_revision(&doc.source).unwrap(),
         1,
@@ -255,6 +384,7 @@ fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
         8_000_000.,
     )
     .unwrap();
+    assert!(!partial);
     assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (60, 40));
     // BGRA: red, the first frame.
     let first = pixels.as_bytes(0).unwrap();
@@ -288,7 +418,7 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
         assert_eq!(saved.len(), 1);
         left.push(saved[0].fields["rect"]["left"].as_f64().unwrap());
         let object = |key: &str| saved[0].fields["image"][key].as_u64().unwrap();
-        let pixels = crate::viewport::read_saved_picture(
+        let (pixels, partial) = crate::viewport::read_saved_picture(
             doc.source.clone(),
             revision.clone(),
             1,
@@ -296,6 +426,7 @@ fn a_saved_picture_reads_back_before_and_after_a_move() {
             8_000_000.,
         )
         .unwrap();
+        assert!(!partial);
         assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (80, 40));
         let bytes = pixels.as_bytes(0).unwrap();
         let at = |x: usize, y: usize| &bytes[4 * (y * 80 + x)..][..4];
@@ -433,7 +564,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             assert_eq!(picture.fields["image"], before[0].fields["image"], "{case}");
         }
         let object = |key: &str| picture.fields["image"][key].as_u64().unwrap();
-        let pixels = crate::viewport::read_saved_picture(
+        let (pixels, partial) = crate::viewport::read_saved_picture(
             doc.source.clone(),
             engine::file_revision(&doc.source).unwrap(),
             1,
@@ -441,6 +572,7 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             8_000_000.,
         )
         .unwrap();
+        assert!(!partial);
         let pixels = pixels.as_bytes(0).unwrap();
         let at = |x: usize| &pixels[4 * (20 * 80 + x)..][..4];
         // BGRA.
@@ -1029,7 +1161,7 @@ fn page_one_is_index_zero_and_page_three_index_two() {
     let extract = |pages: Vec<u32>, path: PathBuf| -> Result<PathBuf, engine::Error> {
         let source = output_source(&check);
         let strings = Default::default();
-        let copy = source.choose_copy(path, &strings)?;
+        let copy = source.choose_copy(std::time::SystemTime::now(), path, &strings)?;
         let written = source.extract(
             pages,
             crate::output::ExtractOptions::default(),
@@ -1673,6 +1805,46 @@ fn painted_labels(path: &Path) {
         "x".repeat(size)
     ));
     write_pdf(path, objects);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_turns_a_moved_foreign_label_and_undo_saves_its_old_angle() {
+    let mut doc = check_pdf("turned-foreign", |path| {
+        let ink = "BT /Bold 16 Tf 8 20 Td (Label) Tj ET";
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Rotate 90 /Resources << >> /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /FreeText /P 3 0 R /NM (foreign) /Contents (Label) /Rect [70 120 230 180] /DA (/Bold 16 Tf 0 g) /AP << /N 5 0 R >> >>".into(),
+            format!("<< /Type /XObject /Subtype /Form /BBox [0 0 160 60] /Resources << /Font << /Bold 6 0 R >> >> /Length {} >>\nstream\n{ink}\nendstream", ink.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".into(),
+        ]);
+    });
+    let pages = boxes(&doc);
+    let id = "foreign";
+    let original = doc.edits.get(id).unwrap().fields["rect"].clone();
+    assert!(doc.edits.move_by(id, 0.1, 0.1).unwrap());
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let read = || PilotEdit::read_annotations(&doc.source).unwrap().remove(0);
+    let moved = read();
+    assert_ne!(moved.fields["rect"], original);
+    for (degrees, angle) in [(-90., 0), (90., 180)] {
+        assert!(
+            doc.edits
+                .change_selection([(id, super::AnnotationEdit::Turn(&pages, degrees))])
+                .unwrap()
+        );
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+        let turned = read();
+        assert_eq!(turned.fields["rotation"], angle);
+        assert_eq!(turned.fields["rect"], moved.fields["rect"]);
+        assert!(doc.edits.undo());
+        doc.edits.save(None, &doc.revision, &pages).unwrap();
+        let restored = read();
+        assert_eq!(restored.fields["rotation"], 90);
+        assert_eq!(restored.fields["rect"], moved.fields["rect"]);
+    }
 }
 
 #[test]
@@ -3031,7 +3203,7 @@ fn unscanned_annotations_survive_edits_save_delete_and_undo() {
             .unwrap();
     let revision = engine::file_revision(&source).unwrap();
     let mut edits = PilotEdit::new(source.clone(), Some(store));
-    let (entities, inventory, _) =
+    let (entities, _, inventory, _) =
         super::kinds::read_inventory(&source, COUNT, 1, &crate::jobs::Stop::default(), 1).unwrap();
     assert!(!inventory.complete);
     assert_eq!(entities.len(), 1);
@@ -3100,7 +3272,7 @@ fn large_book_includes_notes_after_page_two_thousand() {
     let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
     let source = root.join("large.pdf");
     numbered_with_notes(&source, COUNT, None, &[0, COUNT - 1]);
-    let (entities, inventory, _) = super::kinds::read_inventory(
+    let (entities, _, inventory, _) = super::kinds::read_inventory(
         &source,
         COUNT,
         1,
@@ -3684,7 +3856,7 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
             },
         )
         .unwrap(),
-        Paged::Done { text_lost, .. } if text_lost.is_empty()
+        Paged::Done { losses, .. } if losses.is_empty()
     ));
     let pages = boxes(&doc);
 
@@ -5403,30 +5575,93 @@ fn a_save_keeps_the_earlier_text_of_a_note_too_long_for_a_draft() {
     assert!(lost.is_empty(), "{lost:#?}");
 }
 
-/// The file's own annotations cannot be read, as one page lists more than the reader takes. What the reader
-/// adds is saved all the same, after every byte the file had.
-#[test]
-#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
-fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
-    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
-    let source = root.join("unreadable.pdf");
-    let list = "6 0 R ".repeat(100_001);
+fn pdf_with_third_page_notes(source: &Path, list: &str, extra: &str) {
     let sheet = |rest: &str| {
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >>{rest} >>")
     };
     write_pdf(
-        &source,
+        source,
         vec![
             "<< /Type /Catalog /Pages 2 0 R >>".into(),
             "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".into(),
             sheet(""),
             sheet(""),
             sheet(&format!(" /Annots [{list}]")),
-            "<< /Type /Annot /Subtype /Text /Rect [40 130 60 150] /Contents (Own) >>".into(),
+            format!(
+                "<< /Type /Annot /Subtype /Text /Rect [40 130 60 150] /Contents (Own) {extra} >>"
+            ),
         ],
     );
+}
+
+/// An oversized list skips only its page. Save must leave it intact and publish the new mark.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn new_annotations_survive_a_partial_inventory() {
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join("partial-list.pdf");
+    let list = "6 0 R ".repeat(100_001);
+    pdf_with_third_page_notes(&source, &list, "");
     let original = fs::read(&source).unwrap();
-    assert!(PilotEdit::read_annotations(&source).is_err());
+    let read = || {
+        let (entities, _, inventory, metadata) = super::kinds::read_inventory(
+            &source,
+            3,
+            1,
+            &crate::jobs::Stop::default(),
+            super::MAX_ANNOTATION_RECORDS,
+        )
+        .unwrap();
+        assert!(!inventory.complete);
+        assert_eq!(
+            inventory.omissions,
+            [super::InventoryOmission::UnreadablePages]
+        );
+        assert_eq!(inventory.unreadable_pages, [2]);
+        assert_eq!(inventory.scanned_page_count, 2);
+        (entities, inventory, metadata)
+    };
+    let (entities, inventory, metadata) = read();
+    assert!(entities.is_empty());
+    let revision = engine::file_revision(&source).unwrap();
+    let store = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("partial-list");
+    let mut edits = PilotEdit::new(source.clone(), Some(Store::open(&store).unwrap()));
+    let page = PageBox {
+        view_box: [0., 0., 300., 200.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    edits
+        .import_with_pages(entities, &revision, &[page; 3])
+        .unwrap();
+    edits.import_metadata(metadata);
+    edits.set_inventory(inventory);
+    edits.highlight(0, page, &[INK_QUAD]).unwrap();
+    let id = edits.live().next().unwrap().identity.id.clone();
+    edits.save(None, &revision, &[page; 3]).unwrap();
+    assert!(!edits.dirty());
+    assert!(fs::read(&source).unwrap().starts_with(&original));
+    let (saved, _, _) = read();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].page_index, 0);
+    assert_eq!(saved[0].identity.id, id);
+}
+
+/// An annotation object over the value ceiling fails the entire read. Recovered additions
+/// can still be appended without replacing any bytes of the original.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
+    let root = PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap());
+    let source = root.join("unreadable.pdf");
+    let list = "6 0 R ";
+    let extra = format!("/Vendor [{}]", "1 ".repeat(2_000_001));
+    pdf_with_third_page_notes(&source, list, &extra);
+    let original = fs::read(&source).unwrap();
+    assert_eq!(
+        PilotEdit::read_annotations(&source).unwrap_err().code,
+        "too-large"
+    );
 
     let revision = engine::file_revision(&source).unwrap();
     let store = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("unreadable");
@@ -5919,7 +6154,11 @@ fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
     assert!(supervisor.stop_all(false, std::time::Instant::now()));
     let extract = || {
         let source = output_source(&check);
-        let copy = source.choose_copy(chosen.clone(), &Default::default())?;
+        let copy = source.choose_copy(
+            std::time::SystemTime::now(),
+            chosen.clone(),
+            &Default::default(),
+        )?;
         source.extract(
             vec![0],
             crate::output::ExtractOptions::default(),
@@ -5947,7 +6186,9 @@ fn an_extraction_that_left_another_file_behind_is_uncertain() {
         let chosen = folder.join(if is_kept { "kept.pdf" } else { "hidden.pdf" });
         fs::write(&chosen, b"old-bytes").unwrap();
         let source = output_source(&check);
-        let copy = source.choose_copy(chosen, &Default::default()).unwrap();
+        let copy = source
+            .choose_copy(std::time::SystemTime::now(), chosen, &Default::default())
+            .unwrap();
         crate::output::pdf_copy::disturb_next_write(&folder, is_kept);
         let error = source
             .extract(

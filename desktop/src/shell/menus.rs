@@ -55,6 +55,21 @@ pub(crate) fn section_access_key(strings: &Strings, label: &str) -> Option<char>
     keys.chars().nth(index)
 }
 
+/// The words of a page command in the Pages menu and in More tools: it acts on the ticked pages, or
+/// with none ticked on the current page. The page's number stays out, so turning a page leaves the
+/// native menu alone.
+pub(crate) fn page_command_label(action: Action, selected: bool) -> &'static str {
+    match (action, selected) {
+        (Action::RotatePagesClockwise, true) => "menu.rotateClockwise",
+        (Action::RotatePagesClockwise, false) => "menu.rotateCurrentPageClockwise",
+        (Action::RotatePagesCounterclockwise, true) => "menu.rotateCounterclockwise",
+        (Action::RotatePagesCounterclockwise, false) => "menu.rotateCurrentPageCounterclockwise",
+        (Action::ExtractPages, true) => "menu.extractSelectedPages",
+        (Action::ExtractPages, false) => "menu.extractCurrentPage",
+        _ => action.descriptor().1,
+    }
+}
+
 pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     let label = |key: &'static str| strings.text(key).to_owned();
     let focus = ctx.focus;
@@ -172,6 +187,8 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action(label("menu.newTab"), commands::NewTab)
             .disabled(ctx.has_window && !enabled(Action::NewTab)),
+        MenuItem::action(label("menu.newWhiteboard"), commands::NewWhiteboard)
+            .disabled(ctx.has_window && !enabled(Action::NewWhiteboard)),
         MenuItem::action(label("menu.reopenClosedTab"), commands::ReopenClosedTab)
             .disabled(!ctx.focus.can_reopen_closed_tab),
         MenuItem::action(label("menu.closeTab"), commands::Close)
@@ -232,21 +249,25 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     );
 
     // Pages menu (`electron/menu.ts::getPagesMenu`).
-    let can_operate_on_selection = focus.total_pages > 0 && focus.selected_page_count > 0;
-    let can_delete = can_operate_on_selection && focus.selected_page_count < focus.total_pages;
+    let has_pages = focus.total_pages > 0;
+    let selected = focus.selected_page_count > 0;
+    let can_delete = selected && focus.selected_page_count < focus.total_pages;
     let mut items = vec![
         MenuItem::action(label("menu.insertPages"), commands::InsertPagesAfter)
             .disabled(!enabled(Action::InsertPagesAfter)),
         MenuItem::action(
-            label("menu.rotateClockwise"),
+            label(page_command_label(Action::RotatePagesClockwise, selected)),
             commands::RotatePagesClockwise,
         )
-        .disabled(!can_operate_on_selection || !enabled(Action::RotatePagesClockwise)),
+        .disabled(!has_pages || !enabled(Action::RotatePagesClockwise)),
         MenuItem::action(
-            label("menu.rotateCounterclockwise"),
+            label(page_command_label(
+                Action::RotatePagesCounterclockwise,
+                selected,
+            )),
             commands::RotatePagesCounterclockwise,
         )
-        .disabled(!can_operate_on_selection || !enabled(Action::RotatePagesCounterclockwise)),
+        .disabled(!has_pages || !enabled(Action::RotatePagesCounterclockwise)),
         MenuItem::action(label("toolbar.crop"), commands::Crop)
             .disabled(!enabled(Action::Reader(Command::Crop))),
         MenuItem::action(label("menu.equalizePageSizes"), commands::EqualizePageSizes)
@@ -254,8 +275,11 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::action(label("pageNumbering.numberPages"), commands::NumberPages)
             .disabled(!enabled(Action::NumberPages)),
         MenuItem::separator(),
-        MenuItem::action(label("menu.extractSelectedPages"), commands::ExtractPages)
-            .disabled(!can_operate_on_selection || !enabled(Action::ExtractPages)),
+        MenuItem::action(
+            label(page_command_label(Action::ExtractPages, selected)),
+            commands::ExtractPages,
+        )
+        .disabled(!has_pages || !enabled(Action::ExtractPages)),
         MenuItem::separator(),
         MenuItem::action(label("menu.deleteSelectedPages"), commands::DeletePages)
             .disabled(!can_delete || !enabled(Action::DeletePages)),
@@ -371,38 +395,47 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     }
     view_items.extend([
         MenuItem::separator(),
-        MenuItem::action(label("menu.splitEditorRight"), commands::SplitRight)
-            .disabled(!enabled(Action::SplitRight)),
-        MenuItem::action(label("menu.splitEditorDown"), commands::SplitDown)
-            .disabled(!enabled(Action::SplitDown)),
-        MenuItem::action(label("menu.newPaneRight"), commands::NewPaneRight)
-            .disabled(!ctx.has_window || !enabled(Action::NewPaneRight)),
-        MenuItem::action(label("menu.newPaneDown"), commands::NewPaneDown)
-            .disabled(!ctx.has_window || !enabled(Action::NewPaneDown)),
-        MenuItem::action(label("menu.maximizePane"), commands::MaximizePane)
-            .checked(focus.pane_maximized)
-            .disabled(!ctx.has_window || !enabled(Action::MaximizePane)),
-        MenuItem::separator(),
         MenuItem::action(label("annotations.penTabletMode"), commands::PenTabletMode)
             .checked(focus.pen_tablet_mode)
             .disabled(ctx.has_window && !enabled(Action::PenTabletMode)),
-        MenuItem::action(label("menu.newWhiteboard"), commands::NewWhiteboard)
-            .disabled(!enabled(Action::NewWhiteboard)),
     ]);
     menus.push(Menu::new(label("menu.view")).items(view_items));
 
-    // Annotate menu (`electron/menu.ts::getAnnotateMenu`).
+    // Annotate menu (`electron/menu.ts::getAnnotateMenu`), with every marking
+    // tool of the toolbar's Annotate list: the armed one is ticked.
+    let tool = |action: Action, item: Box<dyn gpui::Action>| {
+        let state = action.state(focus);
+        MenuItem::Action {
+            name: label(action.descriptor().1).into(),
+            action: item,
+            os_action: None,
+            checked: state.selected,
+            disabled: !state.enabled,
+        }
+    };
     menus.push(pdf_menu(
         "mobile.annotate",
         vec![
             MenuItem::action(label("toolbar.annotations"), commands::ToggleAnnotations)
                 .checked(focus.annotations_open)
                 .disabled(!enabled(Action::Edit)),
-            MenuItem::action(
-                label(Command::QuickNote.descriptor().1),
-                commands::QuickNote,
-            )
-            .disabled(!enabled(Action::Reader(Command::QuickNote))),
+            MenuItem::separator(),
+            tool(Action::Draw, Box::new(commands::Draw)),
+            tool(Action::TextBox, Box::new(commands::TextBox)),
+            tool(
+                Action::Reader(Command::QuickNote),
+                Box::new(commands::QuickNote),
+            ),
+            MenuItem::separator(),
+            tool(Action::Highlight, Box::new(commands::Highlight)),
+            tool(Action::Underline, Box::new(commands::Underline)),
+            tool(Action::StrikeOut, Box::new(commands::StrikeOut)),
+            tool(Action::Squiggly, Box::new(commands::Squiggly)),
+            MenuItem::separator(),
+            tool(Action::Rectangle, Box::new(commands::Rectangle)),
+            tool(Action::Circle, Box::new(commands::Circle)),
+            tool(Action::Line, Box::new(commands::Line)),
+            tool(Action::Arrow, Box::new(commands::Arrow)),
             MenuItem::separator(),
             MenuItem::action(label("menu.insertImageFromFile"), commands::InsertImage)
                 .disabled(!enabled(Action::Image)),
@@ -437,6 +470,18 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
             .disabled(!ctx.has_window || !enabled(Action::NextTab)),
         MenuItem::action(label("menu.previousTab"), commands::PreviousTab)
             .disabled(!ctx.has_window || !enabled(Action::PreviousTab)),
+        MenuItem::separator(),
+        MenuItem::action(label("menu.splitEditorRight"), commands::SplitRight)
+            .disabled(!enabled(Action::SplitRight)),
+        MenuItem::action(label("menu.splitEditorDown"), commands::SplitDown)
+            .disabled(!enabled(Action::SplitDown)),
+        MenuItem::action(label("menu.newPaneRight"), commands::NewPaneRight)
+            .disabled(!ctx.has_window || !enabled(Action::NewPaneRight)),
+        MenuItem::action(label("menu.newPaneDown"), commands::NewPaneDown)
+            .disabled(!ctx.has_window || !enabled(Action::NewPaneDown)),
+        MenuItem::action(label("menu.maximizePane"), commands::MaximizePane)
+            .checked(focus.pane_maximized)
+            .disabled(!ctx.has_window || !enabled(Action::MaximizePane)),
         MenuItem::separator(),
         MenuItem::action(
             label("menu.moveActiveTabToNewWindow"),
@@ -481,7 +526,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::submenu(Menu::new(label("menu.troubleshooting")).items([
             MenuItem::action(label("menu.taskManager"), commands::TaskManager),
             MenuItem::action(label("menu.showLog"), commands::ShowLog),
-            MenuItem::action(label("menu.saveLog"), commands::SaveLog),
+            MenuItem::action(label("menu.saveLog"), commands::SaveLog).disabled(focus.modal),
         ])),
         MenuItem::separator(),
     ];
@@ -903,6 +948,43 @@ mod tests {
     }
 
     #[test]
+    fn pane_commands_are_only_in_window_and_follow_the_active_pane() {
+        use Action::{MaximizePane, NewPaneDown, NewPaneRight, SplitDown, SplitRight};
+        let strings = Strings::default();
+        let panes = [
+            SplitRight,
+            SplitDown,
+            NewPaneRight,
+            NewPaneDown,
+            MaximizePane,
+        ];
+        for is_mac in [true, false] {
+            for maximized in [false, true] {
+                let mut ctx = pdf_context(is_mac);
+                ctx.focus.can_split = !maximized;
+                ctx.focus.pane_maximized = maximized;
+                ctx.focus.can_maximize_pane = !maximized;
+                let menus = build(ctx, &strings);
+                let mut found = Vec::new();
+                for menu in &menus {
+                    let mut items = Vec::new();
+                    collect_items(&menu.items, &mut items);
+                    for (_, item, disabled) in items {
+                        if let Some(action) = Action::from_gpui_action(item)
+                            && panes.contains(&action)
+                        {
+                            assert_eq!(menu.name.as_ref(), strings.text("menu.window"));
+                            assert_eq!(disabled, maximized && action != MaximizePane);
+                            found.push(action);
+                        }
+                    }
+                }
+                assert_eq!(found, panes);
+            }
+        }
+    }
+
+    #[test]
     fn window_menu_items_are_localized_across_all_nine_locales() {
         for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
             let strings = Strings::new(index);
@@ -946,7 +1028,7 @@ mod tests {
     }
 
     #[test]
-    fn pages_menu_disables_selection_commands_when_nothing_selected() {
+    fn pages_menu_acts_on_the_current_page_when_nothing_is_selected() {
         let strings = Strings::default();
         let disabled_for = |selected: usize, total: usize, action: Action| -> bool {
             let mut ctx = pdf_context(false);
@@ -967,9 +1049,9 @@ mod tests {
         };
 
         assert!(!disabled_for(0, 3, Action::InsertPagesAfter));
-        assert!(disabled_for(0, 3, Action::RotatePagesClockwise));
-        assert!(disabled_for(0, 3, Action::RotatePagesCounterclockwise));
-        assert!(disabled_for(0, 3, Action::ExtractPages));
+        assert!(!disabled_for(0, 3, Action::RotatePagesClockwise));
+        assert!(!disabled_for(0, 3, Action::RotatePagesCounterclockwise));
+        assert!(!disabled_for(0, 3, Action::ExtractPages));
         assert!(disabled_for(0, 3, Action::DeletePages));
 
         assert!(!disabled_for(1, 3, Action::InsertPagesAfter));
@@ -982,6 +1064,86 @@ mod tests {
         assert!(!disabled_for(3, 3, Action::RotatePagesCounterclockwise));
         assert!(!disabled_for(3, 3, Action::ExtractPages));
         assert!(disabled_for(3, 3, Action::DeletePages));
+    }
+
+    /// The Pages menu says what a click does: the ticked pages, or with none ticked the current page.
+    #[test]
+    fn pages_menu_names_the_pages_it_acts_on() {
+        for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            let name_for = |selected: usize, action: Action| -> String {
+                let mut ctx = pdf_context(false);
+                ctx.focus.selected_page_count = selected;
+                let menus = build(ctx, &strings);
+                let mut items = Vec::new();
+                collect_actions(&menus, &mut items);
+                items
+                    .iter()
+                    .find(|(_, a, _)| Action::from_gpui_action(*a) == Some(action))
+                    .map(|(name, _, _)| (*name).to_owned())
+                    .expect("page command present")
+            };
+            for action in [
+                Action::RotatePagesClockwise,
+                Action::RotatePagesCounterclockwise,
+                Action::ExtractPages,
+            ] {
+                let (current, ticked) = (name_for(0, action), name_for(2, action));
+                assert_ne!(current, ticked, "{code} {action:?}");
+                assert!(!current.starts_with("menu."), "{code}: {current}");
+            }
+            if *code == "en" {
+                assert_eq!(
+                    name_for(0, Action::RotatePagesClockwise),
+                    "Rotate Current Page Clockwise"
+                );
+            }
+        }
+    }
+
+    /// Every marking tool is in the Annotate menu, and the armed one alone is ticked there.
+    #[test]
+    fn annotate_menu_offers_every_tool_and_ticks_the_armed_one() {
+        let strings = Strings::default();
+        let tools = [
+            Action::Draw,
+            Action::TextBox,
+            Action::Reader(Command::QuickNote),
+            Action::Highlight,
+            Action::Underline,
+            Action::StrikeOut,
+            Action::Squiggly,
+            Action::Rectangle,
+            Action::Circle,
+            Action::Line,
+            Action::Arrow,
+        ];
+        for armed in tools {
+            let mut ctx = pdf_context(false);
+            ctx.focus.tool = Some(armed);
+            let menus = build(ctx, &strings);
+            let annotate = menus
+                .iter()
+                .find(|m| m.name.as_ref() == strings.text("mobile.annotate"))
+                .expect("Annotate menu present");
+            let mut offered = Vec::new();
+            for item in &annotate.items {
+                if let MenuItem::Action {
+                    action,
+                    checked,
+                    disabled,
+                    ..
+                } = item
+                    && let Some(action) = Action::from_gpui_action(action.as_ref())
+                    && tools.contains(&action)
+                {
+                    assert!(!disabled, "{action:?}");
+                    assert_eq!(*checked, action == armed, "{action:?} with {armed:?} armed");
+                    offered.push(action);
+                }
+            }
+            assert_eq!(offered, tools);
+        }
     }
 
     #[test]
@@ -1129,11 +1291,12 @@ mod tests {
                 "{code}"
             );
             for is_mac in [false, true] {
-                for start in [false, true] {
+                for (start, modal) in [(false, false), (true, false), (false, true), (true, true)] {
                     let mut context = pdf_context(is_mac);
                     if start {
                         context.focus = Focus::default();
                     }
+                    context.focus.modal = modal;
                     let menus = build(context, &strings);
                     let help = menus
                         .iter()
@@ -1148,7 +1311,7 @@ mod tests {
                     let (name, action, disabled) = actions[show + 1];
                     assert_eq!(name, strings.text("menu.saveLog"));
                     assert!(action.as_any().is::<commands::SaveLog>());
-                    assert!(!disabled);
+                    assert_eq!(disabled, modal);
                     assert_eq!(
                         crate::shell::menu_icons::gpui_action(action),
                         "ph:floppy-disk"
@@ -1259,6 +1422,54 @@ mod tests {
             }
             assert!(shown.contains(&strings.text("menu.services").to_owned()));
             assert!(shown.contains(&strings.text("menu.zoomWindow").to_owned()));
+        }
+    }
+
+    #[test]
+    fn new_whiteboard_lives_in_file_menu_below_new_tab_not_view_menu() {
+        let strings = Strings::default();
+        for is_mac in [true, false] {
+            for has_window in [true, false] {
+                let mut ctx = pdf_context(is_mac);
+                ctx.has_window = has_window;
+                if !has_window {
+                    ctx.focus = Focus::default();
+                }
+                let menus = build(ctx, &strings);
+                let file = menus
+                    .iter()
+                    .find(|m| m.name.as_ref() == strings.text("menu.file"))
+                    .expect("File menu present");
+                let mut file_actions = Vec::new();
+                collect_items(&file.items, &mut file_actions);
+                let new_tab = file_actions
+                    .iter()
+                    .position(|(_, a, _)| Action::from_gpui_action(*a) == Some(Action::NewTab))
+                    .expect("New Tab in File menu");
+                let (name, action, disabled) = file_actions[new_tab + 1];
+                assert_eq!(name, strings.text("menu.newWhiteboard"));
+                assert_eq!(
+                    Action::from_gpui_action(action),
+                    Some(Action::NewWhiteboard)
+                );
+                assert!(
+                    !disabled,
+                    "File > New Whiteboard must stay enabled (is_mac={is_mac}, has_window={has_window})"
+                );
+
+                let view = menus
+                    .iter()
+                    .find(|m| m.name.as_ref() == strings.text("menu.view"))
+                    .expect("View menu present");
+                let mut view_actions = Vec::new();
+                collect_items(&view.items, &mut view_actions);
+                assert!(
+                    view_actions.iter().all(
+                        |(_, a, _)| Action::from_gpui_action(*a) != Some(Action::NewWhiteboard)
+                    ),
+                    "View menu must not contain New Whiteboard (is_mac={is_mac})"
+                );
+            }
         }
     }
 

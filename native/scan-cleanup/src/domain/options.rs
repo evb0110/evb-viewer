@@ -632,6 +632,16 @@ pub struct CleanupOptions {
     #[serde(default)]
     #[serde(skip_serializing_if = "ManualContentBoxes::is_empty")]
     pub automatic_content_boxes: ManualContentBoxes,
+    /// Likely non-surplus content boxes used for matched-size voting. Never
+    /// trims pixels from the exported crop.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "ManualContentBoxes::is_empty")]
+    pub size_voting_content_boxes: ManualContentBoxes,
+    /// Annotations a reader sees on the page, on the page frame under its
+    /// rotation. The automatic content boxes reach over them.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub annotation_rects: Vec<NormalizedRect>,
     #[serde(default)]
     pub manual_zones: ManualZones,
     pub crop_content: bool,
@@ -737,6 +747,8 @@ impl Default for CleanupOptions {
             manual_content_boxes: ManualContentBoxes::default(),
             automatic_skew_degrees: AutomaticSkewDegrees::default(),
             automatic_content_boxes: ManualContentBoxes::default(),
+            size_voting_content_boxes: ManualContentBoxes::default(),
+            annotation_rects: Vec::new(),
             manual_zones: ManualZones::default(),
             crop_content: true,
             match_page_size: true,
@@ -790,6 +802,7 @@ impl CleanupOptions {
             && self.automatic_skew_degrees.is_empty()
             && self.manual_content_boxes.is_empty()
             && self.automatic_content_boxes.is_empty()
+            && self.size_voting_content_boxes.is_empty()
             && self.manual_zones.picture.is_empty()
             && self.manual_zones.fill.is_empty()
             && self.page_alignment != PageAlignment::Ink
@@ -951,8 +964,21 @@ impl CleanupOptions {
                 "automatic right content box",
                 self.automatic_content_boxes.right,
             ),
+            (
+                "size voting full content box",
+                self.size_voting_content_boxes.full,
+            ),
+            (
+                "size voting left content box",
+                self.size_voting_content_boxes.left,
+            ),
+            (
+                "size voting right content box",
+                self.size_voting_content_boxes.right,
+            ),
         ]
         .into_iter()
+        .chain((self.annotation_rects.iter()).map(|rect| ("annotation rectangle", Some(*rect))))
         .filter_map(|(label, rect)| rect.map(|rect| (label, rect)))
         {
             if ![rect.x, rect.y, rect.width, rect.height]
@@ -1254,6 +1280,7 @@ impl CleanupOptions {
         }
         let mut options = self.clone();
         options.automatic_content_boxes = ManualContentBoxes::default();
+        options.size_voting_content_boxes = ManualContentBoxes::default();
         Some(options)
     }
 
@@ -1284,6 +1311,31 @@ impl CleanupOptions {
         }
     }
 
+    /// Whether `half` has likely surplus excluded from matched-size voting
+    /// (with no manual box override), so fitting it must not shrink its spread neighbour.
+    pub(crate) fn has_size_voting_surplus(
+        &self,
+        half: PageHalf,
+        diagnostics: Option<&crate::protocol::manifest_v3::ContentDiagnostics>,
+    ) -> bool {
+        let (manual, voting) = match half {
+            PageHalf::Full => (
+                self.manual_content_boxes.full,
+                self.size_voting_content_boxes.full,
+            ),
+            PageHalf::Left => (
+                self.manual_content_boxes.left,
+                self.size_voting_content_boxes.left,
+            ),
+            PageHalf::Right => (
+                self.manual_content_boxes.right,
+                self.size_voting_content_boxes.right,
+            ),
+        };
+        manual.is_none()
+            && (voting.is_some() || diagnostics.is_some_and(|d| d.size_voting_bounds.is_some()))
+    }
+
     pub fn resolved_content_for(
         &self,
         half: PageHalf,
@@ -1304,6 +1356,38 @@ impl CleanupOptions {
                     normalized.height * analysis_height as f64,
                 ))
             })
+    }
+
+    /// The automatic `content` box of a leaf, reaching over the annotations
+    /// that stand on the leaf. An operator's own box stays as drawn. `region`
+    /// is the leaf on the page of `full` pixels; the boxes are leaf-local.
+    pub(crate) fn content_over_annotations(
+        &self,
+        half: PageHalf,
+        region: Rect,
+        (full_width, full_height): (usize, usize),
+        content: Rect,
+    ) -> Rect {
+        if (self.resolved_manual_content_for(half, full_width, full_height)).is_some() {
+            return content;
+        }
+        self.annotation_rects.iter().fold(content, |content, rect| {
+            let left = (rect.x * full_width as f64 - region.x).max(0.0);
+            let top = (rect.y * full_height as f64 - region.y).max(0.0);
+            let right = ((rect.x + rect.width) * full_width as f64 - region.x).min(region.width);
+            let bottom =
+                ((rect.y + rect.height) * full_height as f64 - region.y).min(region.height);
+            if right <= left || bottom <= top {
+                return content;
+            }
+            let (x, y) = (content.x.min(left), content.y.min(top));
+            Rect::new(
+                x,
+                y,
+                content.right().max(right) - x,
+                content.bottom().max(bottom) - y,
+            )
+        })
     }
 }
 

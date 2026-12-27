@@ -4,6 +4,7 @@ use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, applicatio
 use crate::application::update;
 use crate::bounded_json::shown;
 use crate::engine::XfaForm;
+use crate::shell::catalog::NoticeText;
 use crate::shell::status::{Message as _, Voice};
 use crate::shell::{
     commands::Focus,
@@ -19,6 +20,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
     Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
 };
+use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
 const RECENT_TABLE_INSET: f32 = 15.0;
@@ -449,6 +451,54 @@ fn track_button(el: impl IntoElement, id: &'static str, cx: &Context<Viewer>) ->
         .child(el)
 }
 
+type Press = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+fn press_with(press: &Press) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let press = press.clone();
+    move |event, window, cx| press(event, window, cx)
+}
+
+/// The group a toolbar button and the free strips above and below it light up as.
+fn press_group(id: &str) -> SharedString {
+    format!("toolbar-press-{id}").into()
+}
+
+/// The toolbar's whole height above and below `button` presses it. The button keeps its size and
+/// place.
+fn full_height_press(
+    button: gpui::Div,
+    id: &'static str,
+    press: Option<&Press>,
+    cx: &App,
+) -> gpui::Div {
+    let scale = cx.global::<Settings>().active.scale();
+    // The bar's bottom line takes a pixel.
+    let row = (crate::viewport::TOOLBAR * scale).round() - 1.0;
+    let gap = (row - (tokens::TOOLBAR_CONTROL_SIZE * scale).round()) / 2.0;
+    let strip = |place: &'static str| {
+        div()
+            .id(SharedString::from(format!("{id}-{place}")))
+            .absolute()
+            .left_0()
+            .right_0()
+            .h(px(gap))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+    };
+    div()
+        .group(press_group(id))
+        .relative()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .h(px(row))
+        .child(button)
+        .when_some(press, |cell, press| {
+            cell.child(strip("above").top_0().on_click(press_with(press)))
+                .child(strip("below").bottom_0().on_click(press_with(press)))
+        })
+}
+
 /// Lets a press on a toolbar menu's button take over from another open menu.
 fn menu_trigger(
     button: gpui::Div,
@@ -514,6 +564,12 @@ impl Viewer {
         let open = action == Action::Menu
             && (self.controls.dialog_kind() == Some("more-tools")
                 || self.menu_opened_by("menu", cx));
+        let press: Press = Rc::new(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+            if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                window.focus(&viewer.focus, cx);
+            }
+            viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
+        }));
         let mut button = if icons::svg(icon).is_some() {
             crate::ui::IconButton::new(id, icon, label.clone())
         } else {
@@ -533,30 +589,47 @@ impl Viewer {
         }))
         .icon_size(px(icon_size))
         .radius(px(radius))
-        .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
-            if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
-                window.focus(&viewer.focus, cx);
-            }
-            viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
-        }));
+        .hover_group(press_group(id))
+        .on_click(press_with(&press));
         if matches!(
             action,
             Action::Reader(Command::NavigateBack | Command::NavigateForward)
         ) {
             button = button.navigates();
         }
+        if action == Action::Reader(Command::NavigateBack)
+            && let Some(page) = self.back_target(cx)
+        {
+            let name = self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.labels.label(page))
+                .unwrap_or_else(|| page.to_string());
+            let tip = text(cx, "toolbar.navigateBackTo")
+                .replace("{page}", &format!("\u{2068}{name}\u{2069}"));
+            button = button.aria_description(tip.clone()).tooltip_text(tip);
+        }
         if state.toggles {
             button = button.pressed(state.selected);
         }
         if action == Action::Reader(Command::QuickNote) {
             let hint = if state.selected {
-                text(cx, "annotations.placeHint")
+                format!(
+                    "{}\n{}",
+                    text(cx, "annotations.placeHint"),
+                    text(cx, "annotations.pressAgainToStop")
+                )
             } else {
                 text(cx, "annotations.stickyDescription")
             };
             button = button.aria_description(hint.clone()).tooltip_text(hint);
         }
-        let button = track_button(button, diagnostic_id(action), cx);
+        let button = full_height_press(
+            track_button(button, diagnostic_id(action), cx),
+            id,
+            state.enabled.then_some(&press),
+            cx,
+        );
         if action == Action::Menu && state.enabled {
             let viewer = cx.entity().downgrade();
             return crate::ui::menu::switch_on_press(
@@ -588,6 +661,9 @@ impl Viewer {
         let is_split = self.tab.context.is_split;
         let open = self.tab.context.split_menu_open;
         let disabled = (!self.tab.context.can_split && !is_split) || self.tab.context.moving;
+        let press: Press = Rc::new(cx.listener(|_, _: &ClickEvent, _, cx| {
+            cx.emit(crate::viewport::TabEvent::ToggleSplitMenu);
+        }));
         let button = crate::ui::IconButton::new(id, "ph:square-split-horizontal", label)
             .selected(is_split)
             .open(open)
@@ -598,10 +674,14 @@ impl Viewer {
             .padding_x(px(tokens::TOOLBAR_BUTTON_PADDING * scale))
             .icon_size(px(tokens::TOOLBAR_ICON_SIZE * scale))
             .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
-                cx.emit(crate::viewport::TabEvent::ToggleSplitMenu);
-            }));
-        let button = track_button(button, id, cx);
+            .hover_group(press_group(id))
+            .on_click(press_with(&press));
+        let button = full_height_press(
+            track_button(button, id, cx),
+            id,
+            (!disabled).then_some(&press),
+            cx,
+        );
         if !disabled {
             let viewer = cx.entity().downgrade();
             return crate::ui::menu::switch_on_press(
@@ -646,11 +726,7 @@ impl Viewer {
         let primary_enabled = save_state.enabled && !focus.saving;
         let trigger_enabled = primary_enabled || save_as_state.enabled;
 
-        let save_label = if focus.save_failed {
-            text(cx, "status.saveFailed")
-        } else {
-            text(cx, "toolbar.save")
-        };
+        let save_label = text(cx, "toolbar.save");
         let save_shortcut = save.hint();
         let options_label = text(cx, "toolbar.saveOptions");
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
@@ -665,6 +741,12 @@ impl Viewer {
         } else {
             theme.text.opacity(0.86)
         };
+        let press: Press = Rc::new(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+            if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                window.focus(&viewer.focus, cx);
+            }
+            viewer.dispatch(save, Origin::Toolbar, save_state.target, window, cx);
+        }));
         let primary = track_button(
             crate::ui::IconButton::new("save", icon_name, save_label)
                 .shortcut(save_shortcut)
@@ -676,15 +758,15 @@ impl Viewer {
                 .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
                 .round_sides(true, false)
                 .icon_color(primary_ink)
-                .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
-                    if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
-                        window.focus(&viewer.focus, cx);
-                    }
-                    viewer.dispatch(save, Origin::Toolbar, save_state.target, window, cx);
-                })),
+                .hover_group(press_group("save"))
+                .on_click(press_with(&press)),
             "save",
             cx,
         );
+        let primary = full_height_press(primary, "save", primary_enabled.then_some(&press), cx);
+        let open_menu: Press = Rc::new(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+            viewer.open_save_menu(window, cx);
+        }));
 
         let trigger = crate::ui::IconButton::new("save-options", "ph:caret-down", options_label)
             .focus_handle(toolbar_button_focus(
@@ -700,17 +782,19 @@ impl Viewer {
             .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
             .round_sides(!primary_enabled && trigger_enabled, true)
             .open(self.menu_opened_by("save", cx))
-            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                viewer.open_save_menu(window, cx);
-            }));
-        let trigger = div()
-            .flex_none()
-            .child(trigger)
-            .when(trigger_enabled, |el| {
-                menu_trigger(el, "save", cx, |viewer, window, cx| {
-                    viewer.open_save_menu(window, cx)
-                })
-            });
+            .hover_group(press_group("save-options"))
+            .on_click(press_with(&open_menu));
+        let trigger = full_height_press(
+            div().flex_none().child(trigger),
+            "save-options",
+            trigger_enabled.then_some(&open_menu),
+            cx,
+        )
+        .when(trigger_enabled, |el| {
+            menu_trigger(el, "save", cx, |viewer, window, cx| {
+                viewer.open_save_menu(window, cx)
+            })
+        });
 
         div()
             .flex_none()
@@ -752,7 +836,13 @@ impl Viewer {
         let scale = cx.global::<Settings>().active.scale();
         let label = text(cx, key);
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
-        track_button(
+        let press: Press = Rc::new(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+            if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
+                window.focus(&viewer.focus, cx);
+            }
+            viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
+        }));
+        let button = track_button(
             crate::ui::IconButton::new(id, icon, label)
                 .shortcut(action.hint())
                 .focus_handle(toolbar_button_focus(id, state.enabled, window, cx))
@@ -761,16 +851,12 @@ impl Viewer {
                 .height(px(control_h))
                 .icon_size(px(15.0 * scale))
                 .radius(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
-                .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
-                    if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
-                        window.focus(&viewer.focus, cx);
-                    }
-                    viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
-                })),
+                .hover_group(press_group(id))
+                .on_click(press_with(&press)),
             id,
             cx,
-        )
-        .into_any_element()
+        );
+        full_height_press(button, id, state.enabled.then_some(&press), cx).into_any_element()
     }
 
     /// Computes stable `(minimum, preferred, group_minimum, group_preferred, current_w)`
@@ -799,10 +885,12 @@ impl Viewer {
         };
         let current_w = if show_total && labels_present {
             let labels = labels.unwrap();
+            let scale_factor_bits = window.scale_factor().to_bits();
             let mut cache = self.controls.label_width.borrow_mut();
-            let widest = if let Some((ranges, at_scale, width)) = cache.as_ref()
+            let widest = if let Some((ranges, at_scale, at_dpi, width)) = cache.as_ref()
                 && *at_scale == scale
-                && ranges.same_ranges(labels)
+                && *at_dpi == scale_factor_bits
+                && ranges.same_as(labels)
             {
                 *width
             } else {
@@ -820,7 +908,7 @@ impl Viewer {
                         break;
                     }
                 }
-                *cache = Some((labels.clone(), scale, width));
+                *cache = Some((labels.clone(), scale, scale_factor_bits, width));
                 width
             };
             widest.min(cap_w).max(ordinal_min_w).max(digit_w)
@@ -923,22 +1011,45 @@ impl Viewer {
                 - right
                 - task_chrome
                 - 2. * section_gap;
-            let style = gpui::TextStyle {
-                font_family: crate::ui::FONT.into(),
-                font_weight: gpui::FontWeight::MEDIUM,
-                ..Default::default()
+            let language = cx.global::<Settings>().active.strings.language;
+            let scale_bits = scale.to_bits();
+            let scale_factor_bits = window.scale_factor().to_bits();
+            let widths = match self.controls.task_label_widths.get() {
+                Some(cached)
+                    if cached.language == language
+                        && cached.scale_bits == scale_bits
+                        && cached.scale_factor_bits == scale_factor_bits =>
+                {
+                    cached.widths
+                }
+                _ => {
+                    let style = gpui::TextStyle {
+                        font_family: crate::ui::FONT.into(),
+                        font_weight: gpui::FontWeight::MEDIUM,
+                        ..Default::default()
+                    };
+                    let measured = ["mobile.annotate", "toolbar.scanAndOcr"].map(|key| {
+                        let label = text(cx, key);
+                        let run = style.to_run(label.len());
+                        f32::from(
+                            window
+                                .text_system()
+                                .shape_line(label.into(), px(13. * scale), &[run], None)
+                                .width
+                                .ceil(),
+                        )
+                    });
+                    self.controls
+                        .task_label_widths
+                        .set(Some(super::TaskLabelWidths {
+                            language,
+                            scale_bits,
+                            scale_factor_bits,
+                            widths: measured,
+                        }));
+                    measured
+                }
             };
-            let widths = ["mobile.annotate", "toolbar.scanAndOcr"].map(|key| {
-                let label = text(cx, key);
-                let run = style.to_run(label.len());
-                f32::from(
-                    window
-                        .text_system()
-                        .shape_line(label.into(), px(13. * scale), &[run], None)
-                        .width
-                        .ceil(),
-                )
-            });
             if widths.iter().sum::<f32>() <= available {
                 Some(TaskTriggers::Labels)
             } else {
@@ -1180,22 +1291,22 @@ impl Viewer {
                             .child(self.page.to_string()),
                     )
                 });
+            let press: Press = Rc::new(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                viewer.dispatch(page_action, Origin::Toolbar, page_state.target, window, cx);
+            }));
             if page_state.enabled {
                 display = display
                     .keyboard_control_fill(theme, theme.bar.hover)
-                    .control_states(theme.bar, false)
+                    .control_states_in_group(theme.bar, false, Some(press_group("page-navigation")))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                        viewer.dispatch(
-                            page_action,
-                            Origin::Toolbar,
-                            page_state.target,
-                            window,
-                            cx,
-                        );
-                    }));
+                    .on_click(press_with(&press));
             }
-            track_button(display.app_tooltip(tip, ""), "page-navigation", cx)
+            full_height_press(
+                track_button(display.app_tooltip(tip, ""), "page-navigation", cx),
+                "page-navigation",
+                page_state.enabled.then_some(&press),
+                cx,
+            )
         };
 
         let group = div()
@@ -1276,28 +1387,34 @@ impl Viewer {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             });
+        let press: Press = Rc::new(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+            viewer.toggle_zoom_popover(window, cx);
+        }));
         if enabled {
             display = if open {
                 display.keyboard_control(theme)
             } else {
                 display.keyboard_control_fill(theme, theme.bar.hover)
             }
-            .control_states(theme.bar, held)
+            .control_states_in_group(theme.bar, held, Some(press_group("actual-size")))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                viewer.toggle_zoom_popover(window, cx);
-            }));
+            .on_click(press_with(&press));
         }
-        let display =
-            track_button(display.app_tooltip(tip, ""), "actual-size", cx).when(enabled, |button| {
-                crate::ui::menu::switch_on_press(
-                    button,
-                    move |_| open,
-                    cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
-                        viewer.open_zoom_popover(window, cx);
-                    }),
-                )
-            });
+        let display = full_height_press(
+            track_button(display.app_tooltip(tip, ""), "actual-size", cx),
+            "actual-size",
+            enabled.then_some(&press),
+            cx,
+        )
+        .when(enabled, |button| {
+            crate::ui::menu::switch_on_press(
+                button,
+                move |_| open,
+                cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
+                    viewer.open_zoom_popover(window, cx);
+                }),
+            )
+        });
 
         div()
             .flex_none()
@@ -1442,11 +1559,6 @@ impl Viewer {
                 theme.primary
             } else {
                 theme.muted
-            };
-            let icon_name = if is_active {
-                icons::on(icon_name)
-            } else {
-                icon_name
             };
             let icon_el = icons::svg(icon_name).map(|data| {
                 let glyph = svg()
@@ -1764,7 +1876,7 @@ impl Viewer {
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             });
         if let Some(icon) = trigger.icon
-            && let Some(data) = icons::svg(if active_state { icons::on(icon) } else { icon })
+            && let Some(data) = icons::svg(icon)
         {
             btn = btn.child(
                 svg()
@@ -1790,21 +1902,26 @@ impl Viewer {
                     .text_color(theme.muted),
             );
         }
+        let (actions, id, key) = (trigger.actions, trigger.id, trigger.label_key);
+        let press: Press = Rc::new(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+            viewer.open_command_menu(actions, id, key, window, cx);
+        }));
         if enabled {
-            let (actions, id, key) = (trigger.actions, trigger.id, trigger.label_key);
             btn = btn
                 .keyboard_control(theme)
-                .control_states(theme.bar, held)
+                .control_states_in_group(theme.bar, held, Some(press_group(id)))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    viewer.open_command_menu(actions, id, key, window, cx);
-                }));
+                .on_click(press_with(&press));
         }
-        let btn = track_button(btn.app_tooltip(label, ""), trigger.id, cx);
+        let btn = full_height_press(
+            track_button(btn.app_tooltip(label, ""), id, cx),
+            id,
+            enabled.then_some(&press),
+            cx,
+        );
         if !enabled {
             return btn.into_any_element();
         }
-        let (actions, id, key) = (trigger.actions, trigger.id, trigger.label_key);
         menu_trigger(btn, id, cx, move |viewer, window, cx| {
             viewer.open_command_menu(actions, id, key, window, cx);
         })
@@ -2032,6 +2149,11 @@ impl Viewer {
                 .items_center()
                 .gap(px(tokens::TOOLBAR_SECTION_GAP * scale));
 
+            // The Hand and Text selection are one choice of two. A note is an action that ends, so
+            // it stands behind the divider, before the other annotation tools.
+            let mut note = layout
+                .interaction
+                .then(|| self.icon_control(Reader(QuickNote), None, false, focus, window, cx));
             if layout.interaction {
                 right = right
                     .child(
@@ -2044,14 +2166,6 @@ impl Viewer {
                             .child(self.icon_control(
                                 Reader(TextSelect),
                                 Some("ph:cursor-text"),
-                                false,
-                                focus,
-                                window,
-                                cx,
-                            ))
-                            .child(self.icon_control(
-                                Reader(QuickNote),
-                                None,
                                 false,
                                 focus,
                                 window,
@@ -2070,6 +2184,7 @@ impl Viewer {
                             .flex()
                             .items_center()
                             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                            .children(note.take())
                             .child(self.task_menu_trigger(
                                 TaskTrigger {
                                     id: "toolbar-annotate",
@@ -2112,6 +2227,7 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                .children(note.take())
                 .child(self.split_view_control("split-view", window, cx));
             if layout.fullscreen {
                 edges = edges.child(self.icon_control(
@@ -2280,6 +2396,12 @@ impl Viewer {
         self.notice_toasts("test", &entity, cx).into_iter().next()
     }
 
+    fn can_undo_annotation_removal(&self, generation: u64, cx: &App) -> bool {
+        self.shared()
+            .and_then(|shared| shared.read(cx).edits.as_ref())
+            .is_some_and(|edits| edits.generation() == generation && edits.can_undo())
+    }
+
     pub(in crate::viewport) fn notice_toasts(
         &self,
         tab_id: &str,
@@ -2288,6 +2410,50 @@ impl Viewer {
     ) -> Vec<ToastItem> {
         let mut items = Vec::new();
         let weak = viewer.downgrade();
+
+        if let Some(silent) = self.silent() {
+            let key = match (silent.arrives, silent.unsaved) {
+                (true, true) => "errors.workspace.fileArrivesDescription",
+                (true, false) => "errors.workspace.fileArrivesFileDescription",
+                (false, true) => "errors.workspace.driveSilentDescription",
+                (false, false) => "errors.workspace.driveSilentFileDescription",
+            };
+            let tone = if silent.arrives {
+                ToastTone::Info
+            } else {
+                ToastTone::Warning
+            };
+            let notice = text(cx, key).replace("{fileName}", &self.title(cx));
+            let mut item = ToastItem::new(format!("viewer-drive-{tab_id}"), tone, notice)
+                .lifetime(ToastLifetime::Persistent)
+                .dismissible(false);
+            if !silent.asking && !silent.arrives {
+                let retry_viewer = weak.clone();
+                let retry = move |_: &mut Window, cx: &mut App| {
+                    if let Some(viewer) = retry_viewer.upgrade() {
+                        crate::workspace::session::ask_drive_again(&viewer, cx);
+                    }
+                };
+                let label = text(cx, "common.retry");
+                item = item.action(ToastAction::new("retry-drive", label, retry).primary());
+            }
+            items.push(item);
+        }
+
+        if self.save_hangs(cx) {
+            let kept = self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).is_kept_beside_save());
+            let key = if kept {
+                "errors.save.takesLongKept"
+            } else {
+                "errors.save.takesLong"
+            };
+            let notice = text(cx, key).replace("{fileName}", &self.title(cx));
+            let id = format!("viewer-long-save-{tab_id}");
+            let item = ToastItem::new(id, ToastTone::Warning, notice);
+            items.push(item.lifetime(ToastLifetime::Persistent).dismissible(false));
+        }
 
         // Stable's XFA notice: it stays until closed or the document goes.
         if let Some(document) = &self.document
@@ -2315,6 +2481,118 @@ impl Viewer {
                     });
                 }),
             );
+        }
+
+        if let Some(notice) = self.controls.annotation_removed
+            && self.can_undo_annotation_removal(notice.generation, cx)
+        {
+            let seq = notice.seq;
+            let undo_viewer = weak.clone();
+            let dismiss_viewer = weak.clone();
+            let expire_viewer = weak.clone();
+            items.push(
+                ToastItem::new(
+                    format!("viewer-annotation-removed-{tab_id}"),
+                    ToastTone::Info,
+                    text(cx, "annotations.removed"),
+                )
+                .revision(seq)
+                .lifetime(ToastLifetime::SavedFile)
+                .action(
+                    ToastAction::new("undo", text(cx, "menu.undo"), move |_, cx| {
+                        let _ = undo_viewer.update(cx, |viewer, cx| {
+                            if let Some(notice) = viewer.controls.annotation_removed
+                                && notice.seq == seq
+                            {
+                                // Another pane can advance shared history after this toast renders.
+                                if viewer.can_undo_annotation_removal(notice.generation, cx) {
+                                    viewer.history(false, cx);
+                                }
+                                // Keep the action if a busy editor temporarily blocked Undo.
+                                if !viewer.can_undo_annotation_removal(notice.generation, cx) {
+                                    viewer.controls.annotation_removed = None;
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    })
+                    .primary(),
+                )
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                        if viewer
+                            .controls
+                            .annotation_removed
+                            .is_some_and(|n| n.seq == seq)
+                        {
+                            viewer.controls.annotation_removed = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_expire(move |cx| {
+                    let _ = expire_viewer.update(cx, |viewer, cx| {
+                        if viewer
+                            .controls
+                            .annotation_removed
+                            .is_some_and(|n| n.seq == seq)
+                        {
+                            viewer.controls.annotation_removed = None;
+                            cx.notify();
+                        }
+                    });
+                }),
+            );
+        }
+
+        if let Some(id) = self.controls.form_notice
+            && self.document.as_ref().is_some_and(|doc| doc.id == id)
+        {
+            let close = move |viewer: &gpui::WeakEntity<Viewer>, cx: &mut App| {
+                let _ = viewer.update(cx, |viewer, cx| {
+                    if viewer.controls.form_notice == Some(id) {
+                        viewer.controls.form_notice = None;
+                        cx.notify();
+                    }
+                });
+            };
+            let (dismissed, expired) = (weak.clone(), weak.clone());
+            let mut item = ToastItem::new(
+                format!("viewer-form-{tab_id}-{id}"),
+                ToastTone::Info,
+                text(cx, "annotations.formFieldTitle"),
+            )
+            // Long enough to reach the button.
+            .lifetime(ToastLifetime::Failure)
+            .on_dismiss(move |_, cx| close(&dismissed, cx))
+            .on_expire(move |cx| close(&expired, cx));
+            if self.can_annotate() {
+                let place = weak.clone();
+                item = item
+                    .description(text(cx, "annotations.formFieldDescription"))
+                    .action(ToastAction::new(
+                        "form-text-box",
+                        text(cx, "annotations.formFieldAction"),
+                        move |window, cx| {
+                            let _ = place.update(cx, |viewer, cx| {
+                                if viewer.controls.form_notice != Some(id)
+                                    || viewer.document.as_ref().is_none_or(|doc| doc.id != id)
+                                {
+                                    return;
+                                }
+                                viewer.controls.form_notice = None;
+                                cx.notify();
+                                if viewer.can_annotate()
+                                    && viewer.tool_in_hand(cx)
+                                        != Some(crate::viewport::editor::Tool::Text)
+                                {
+                                    viewer.platform(Action::TextBox, window, cx);
+                                }
+                            });
+                        },
+                    ));
+            }
+            items.push(item);
         }
 
         if let Some((reason, detail)) = self.controls.copy_notice.clone() {
@@ -2652,20 +2930,27 @@ impl Viewer {
                 )
             }
         };
-        if let Some(key) = notice_key
-            && matches!(
-                key,
-                "errors.save.originalChanged"
+        // Page failures use Unchanged and never offer a save action. A failed Save
+        // always asks for a fresh choice, even if a linked view has since saved.
+        let is_refused = matches!(
+            notice,
+            NoticeText::Key(key) | NoticeText::EditsOpen(key) if matches!(
+                *key,
+                "errors.file.onlineOnly"
+                    | "errors.save.originalChanged"
                     | "errors.save.fileChanged"
                     | "errors.save.fileReadOnly"
                     | "errors.save.permissionDenied"
                     | "errors.save.fileBusy"
+                    | "errors.save.driveSilent"
+                    | "errors.save.choiceTimedOut"
                     | "errors.save.writeFailed"
                     | "errors.save.otherFailure"
             )
-            && !self.editor.busy()
-            && self.shared().is_some()
-        {
+        );
+        // A copy that failed is asked for once more, not a Save As.
+        let failed_copy = is_refused && self.editor.is_copy_refused();
+        if is_refused && !failed_copy && !self.editor.busy() && self.shared().is_some() {
             let save_viewer = weak.clone();
             let target = self.document.as_ref().map(|doc| doc.id);
             item = item.action(
@@ -2686,6 +2971,38 @@ impl Viewer {
                 )
                 .primary(),
             );
+        }
+        if (failed_copy || notice_key == Some("errors.save.otherUnknown")) && !self.editor.busy() {
+            let (copy, again) = (weak.clone(), weak.clone());
+            // The notice can outlast its document and the attempt it tells of.
+            let told = self.told_failure();
+            item = item
+                .lifetime(ToastLifetime::Persistent)
+                .action(
+                    ToastAction::new(
+                        "save-new-copy",
+                        text(cx, "localPdf.saveCopy"),
+                        move |window, cx| {
+                            let _ = copy.update(cx, |viewer, cx| {
+                                if viewer.told_failure() == told {
+                                    viewer.ask_new_copy(window, cx);
+                                }
+                            });
+                        },
+                    )
+                    .primary(),
+                )
+                .action(ToastAction::new(
+                    "save-again",
+                    text(cx, "common.retry"),
+                    move |window, cx| {
+                        let _ = again.update(cx, |viewer, cx| {
+                            if viewer.told_failure() == told {
+                                viewer.save_again(window, cx);
+                            }
+                        });
+                    },
+                ));
         }
         if item.tone == ToastTone::Error && self.missed_reopen(cx) {
             let retry_viewer = weak.clone();
@@ -2853,6 +3170,7 @@ impl Viewer {
         scale: f32,
         main_width: f32,
         page_scrolls: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let dark = cx.global::<Settings>().active.dark;
@@ -2882,17 +3200,59 @@ impl Viewer {
         let strings = &cx.global::<Settings>().active.strings;
         let now_ms = crate::workspace::recent::current_time_ms();
         let compact_table = recent_table_is_compact(main_width, scale);
-        let narrow_controls = main_width <= 520.0 * scale;
-        let any_gone = session::has_gone_recent(cx);
-        // The search gives way to a third control, so the row never wraps.
-        let search_shrinks = narrow_controls || any_gone;
-
         let title = text(cx, "emptyState.recentFiles");
         let clear = text(cx, "emptyState.clearHistory");
         let clear_aria = text(cx, "emptyState.clearRecentFiles");
         let remove_gone = text(cx, "emptyState.removeUnavailable");
         let remove_gone_hint = text(cx, "emptyState.removeUnavailableHint");
-        let mut search_box = crate::ui::search_field(
+
+        let shape_width = |label: &str, font: SharedString, size: f32| -> f32 {
+            let style = gpui::TextStyle {
+                font_family: font,
+                ..Default::default()
+            };
+            let run = style.to_run(label.len());
+            f32::from(
+                window
+                    .text_system()
+                    .shape_line(label.to_owned().into(), px(size), &[run], None)
+                    .width
+                    .ceil(),
+            )
+        };
+        let rem = f32::from(window.rem_size());
+        // Horizontal padding (`px_2`), icon-label gap (`gap_1p5`), and icon width.
+        let button_chrome = rem * 1.375 + tokens::CONTROL_ICON_MD * scale;
+        let controls_gap = tokens::START_RECENT_CONTROLS_GAP * scale;
+        let header_gap = tokens::START_RECENT_HEADER_GAP * scale;
+        let search_min = tokens::START_SEARCH_MIN_WIDTH * scale;
+        let slack = 8.0 * scale;
+        let title_w = shape_width(
+            &title,
+            crate::ui::display_font(cx).into(),
+            tokens::TEXT_SIZE_DISPLAY * scale,
+        );
+        let remove_w = button_chrome
+            + shape_width(
+                &remove_gone,
+                crate::ui::FONT.into(),
+                tokens::TEXT_SIZE_UI * scale,
+            );
+        let clear_w = button_chrome
+            + shape_width(&clear, crate::ui::FONT.into(), tokens::TEXT_SIZE_UI * scale);
+        let text_buttons_w = remove_w + controls_gap + clear_w;
+
+        // Layout regimes depend only on available width and the active locale's measured label
+        // widths (never on `any_gone`), so Clear History stays in the exact same position when
+        // "Remove unavailable" appears or disappears, and buttons never overlap or overflow.
+        let icon_only_actions = main_width < text_buttons_w + slack;
+        let stacked_actions =
+            main_width < (search_min + controls_gap + text_buttons_w + slack).max(560.0 * scale);
+        let one_row_header = main_width
+            >= (title_w + header_gap + search_min + controls_gap + text_buttons_w + slack)
+                .max(800.0 * scale);
+        let any_gone = session::has_gone_recent(cx);
+        let search_box = crate::ui::search_field(
             &search,
             "recent-search",
             search_placeholder,
@@ -2900,114 +3260,173 @@ impl Viewer {
             cx,
         )
         .neutral_small();
-        if !search_shrinks {
-            search_box = search_box.width(px(tokens::START_SEARCH_WIDTH * scale));
-        }
-        let header = div()
-            .flex()
-            .flex_none()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(tokens::START_RECENT_HEADER_GAP * scale))
-            .pb(px(tokens::SPACE_MD * scale))
-            .child(
-                div()
-                    .id("recent-title")
-                    .heading(2)
-                    .aria_label(title.clone())
-                    .font_family(crate::ui::display_font(cx))
-                    .text_size(px(tokens::TEXT_SIZE_DISPLAY * scale))
-                    .font_weight(gpui::FontWeight::NORMAL)
-                    .text_color(theme.strong)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
-                    .child(
-                        div()
-                            .debug_selector(|| "recent-search-box".into())
-                            .when(search_shrinks, |d| {
-                                d.flex_1().min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
-                            })
-                            .when(!narrow_controls, |d| {
-                                d.max_w(px(tokens::START_SEARCH_WIDTH * scale))
-                            })
-                            .child(search_box),
-                    )
-                    .when(any_gone, |row| {
-                        row.child(
-                            div()
-                                .id("recent-remove-unavailable")
-                                .debug_selector(|| "recent-remove-unavailable".into())
-                                .role(Role::Button)
-                                .keyboard_control(theme)
-                                .aria_label(remove_gone.clone())
-                                .aria_description(remove_gone_hint.clone())
-                                .app_tooltip(remove_gone_hint, "")
+        let search_wrapper = (!entries.is_empty()).then(|| {
+            div()
+                .debug_selector(|| "recent-search-box".into())
+                .when(stacked_actions, |d| d.w_full())
+                .when(!stacked_actions, |d| {
+                    d.flex_1()
+                        .min_w(px(tokens::START_SEARCH_MIN_WIDTH * scale))
+                        .max_w(px(tokens::START_SEARCH_WIDTH * scale))
+                })
+                .child(search_box)
+        });
+
+        let action_buttons = |row: gpui::Div| {
+            row.when(any_gone, |row| {
+                let tooltip = if icon_only_actions {
+                    remove_gone.clone()
+                } else {
+                    remove_gone_hint.clone()
+                };
+                row.child(
+                    div()
+                        .id("recent-remove-unavailable")
+                        .debug_selector(|| "recent-remove-unavailable".into())
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(remove_gone.clone())
+                        .aria_description(remove_gone_hint.clone())
+                        .app_tooltip(tooltip, "")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_1p5()
+                        .h(px(tokens::CONTROL_HEIGHT_SM * scale))
+                        .px_2()
+                        .rounded_md()
+                        .text_size(px(tokens::TEXT_SIZE_UI * scale))
+                        .text_color(theme.muted)
+                        .whitespace_nowrap()
+                        .control_states(theme.bar.lifting(theme.text), false)
+                        .child(
+                            svg()
+                                .path("ph:x-circle")
+                                .size(px(tokens::CONTROL_ICON_MD * scale))
                                 .flex_none()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .text_size(px(tokens::TEXT_SIZE_UI * scale))
-                                .text_color(theme.muted)
-                                .whitespace_nowrap()
-                                .control_states(theme.bar.lifting(theme.text), false)
-                                .child(remove_gone)
-                                .on_click(|_: &ClickEvent, _, cx| {
-                                    session::remove_gone_recent(cx);
-                                }),
+                                .text_color(theme.muted),
                         )
-                    })
-                    .when(!entries.is_empty(), |row| {
-                        row.child(
+                        .when(!icon_only_actions, |b| b.child(remove_gone))
+                        .on_click(|_: &ClickEvent, _, cx| {
+                            session::remove_gone_recent(cx);
+                        }),
+                )
+            })
+            .when(!entries.is_empty(), |row| {
+                row.child(
+                    div()
+                        .id("clear-history")
+                        .debug_selector(|| "clear-history".into())
+                        .role(Role::Button)
+                        .keyboard_control(theme)
+                        .aria_label(clear_aria.clone())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_1p5()
+                        .h(px(tokens::CONTROL_HEIGHT_SM * scale))
+                        .px_2()
+                        .rounded_md()
+                        .text_size(px(tokens::TEXT_SIZE_UI * scale))
+                        .text_color(theme.text)
+                        .whitespace_nowrap()
+                        .control_states(theme.bar, false)
+                        .child(
+                            svg()
+                                .path("ph:trash")
+                                .size(px(tokens::CONTROL_ICON_MD * scale))
+                                .flex_none()
+                                .text_color(theme.muted),
+                        )
+                        .when(!icon_only_actions, |b| b.child(clear))
+                        .when(icon_only_actions, |b| b.app_tooltip(clear_aria.clone(), ""))
+                        .on_click(cx.listener(|viewer, click: &ClickEvent, window, cx| {
+                            // Ignore a rapid double click that could otherwise land on Clear.
+                            if click.click_count() > 1 {
+                                return;
+                            }
+                            viewer.dispatch(Action::ClearRecent, Origin::Toolbar, None, window, cx);
+                        })),
+                )
+            })
+        };
+
+        let title_el = div()
+            .id("recent-title")
+            .debug_selector(|| "recent-title".into())
+            .heading(2)
+            .aria_label(title.clone())
+            .flex_none()
+            .font_family(crate::ui::display_font(cx))
+            .text_size(px(tokens::TEXT_SIZE_DISPLAY * scale))
+            .font_weight(gpui::FontWeight::NORMAL)
+            .text_color(theme.strong)
+            .child(title);
+
+        let header = if one_row_header {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .gap(px(tokens::START_RECENT_HEADER_GAP * scale))
+                .pb(px(tokens::SPACE_MD * scale))
+                .child(title_el)
+                .child(action_buttons(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
+                        .children(search_wrapper),
+                ))
+        } else if !stacked_actions {
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap(px(tokens::SPACE_MD * scale))
+                .pb(px(tokens::SPACE_MD * scale))
+                .child(title_el)
+                .child(
+                    div()
+                        .flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
+                        .children(search_wrapper)
+                        .child(action_buttons(
                             div()
-                                .id("clear-history")
-                                .debug_selector(|| "clear-history".into())
-                                .role(Role::Button)
-                                .keyboard_control(theme)
-                                .aria_label(clear_aria.clone())
                                 .flex()
                                 .flex_none()
                                 .items_center()
-                                .gap_1p5()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .text_size(px(tokens::TEXT_SIZE_UI * scale))
-                                .text_color(theme.text)
-                                .whitespace_nowrap()
-                                .control_states(theme.bar, false)
-                                .child(
-                                    svg()
-                                        .path("ph:trash")
-                                        .size(px(tokens::CONTROL_ICON_MD * scale))
-                                        .flex_none()
-                                        .text_color(theme.muted),
-                                )
-                                .when(!narrow_controls, |b| b.child(clear))
-                                .when(narrow_controls, |b| b.app_tooltip(clear_aria.clone(), ""))
-                                .on_click(cx.listener(|viewer, click: &ClickEvent, window, cx| {
-                                    // This button moves under a double click on "Remove unavailable".
-                                    if click.click_count() > 1 {
-                                        return;
-                                    }
-                                    viewer.dispatch(
-                                        Action::ClearRecent,
-                                        Origin::Toolbar,
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                    }),
-            );
+                                .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale)),
+                        )),
+                )
+        } else {
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap(px(tokens::SPACE_MD * scale))
+                .pb(px(tokens::SPACE_MD * scale))
+                .child(title_el)
+                .children(search_wrapper)
+                .when(!entries.is_empty(), |col| {
+                    col.child(action_buttons(
+                        div()
+                            .flex()
+                            .w_full()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale)),
+                    ))
+                })
+        };
 
         let body: AnyElement = if load_failed && entries.is_empty() {
             let err_text = text(cx, "errors.recent.load");
@@ -3049,6 +3468,9 @@ impl Viewer {
                 )
                 .into_any_element()
         } else if filtered.is_empty() {
+            let hint = entries
+                .is_empty()
+                .then(|| text(cx, "emptyState.noRecentFilesHint"));
             let (icon, empty_key) = if entries.is_empty() {
                 ("ph:folder-open", "emptyState.noRecentFiles")
             } else {
@@ -3075,6 +3497,15 @@ impl Viewer {
                         .text_color(theme.dimmed.opacity(0.7)),
                 )
                 .child(text(cx, empty_key))
+                .when_some(hint, |body, hint| {
+                    body.child(
+                        div()
+                            .debug_selector(|| "recent-empty-hint".into())
+                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                            .text_center()
+                            .child(hint),
+                    )
+                })
                 .into_any_element()
         } else {
             let loc_width = (main_width * 0.28).clamp(112.0 * scale, 260.0 * scale);
@@ -3524,7 +3955,14 @@ impl Viewer {
         let subtitle = text(cx, "emptyState.openSubtitle");
         let start_layout = self.start_layout(scale, window, cx);
         let page_scrolls = self.recent_page_scrolls(window, cx);
-        let recent = self.start_recent(theme, scale, start_layout.main_width, page_scrolls, cx);
+        let recent = self.start_recent(
+            theme,
+            scale,
+            start_layout.main_width,
+            page_scrolls,
+            window,
+            cx,
+        );
         let open_panel = div()
             .id("start-open-panel")
             .flex()
@@ -3644,6 +4082,9 @@ impl Viewer {
         }
         if matches!(dialog.panel, Panel::MoreTools(_)) {
             return Some(self.more_tools_overlay(dialog, window, cx));
+        }
+        if let Panel::SaveLog(save_log) = &dialog.panel {
+            return Some(self.save_log_overlay(dialog, save_log, window, cx));
         }
         let entity = cx.entity();
         let dismiss = {
@@ -3858,18 +4299,35 @@ impl Viewer {
                             ],
                         )
                     }
-                    Panel::ConfirmClose { scope, changes, .. } => {
+                    Panel::ConfirmClose {
+                        scope,
+                        changes,
+                        save,
+                        ..
+                    } => {
                         let (title, mut description, rows) = if !without_save {
                             let (title, description) = self.confirm_close_copy(*scope, cx);
-                            (
-                                title,
-                                description,
-                                vec![
-                                    text(cx, "common.cancel"),
-                                    text(cx, "status.saveChanges"),
-                                    text(cx, "tabs.discardChanges"),
-                                ],
-                            )
+                            let mut rows = vec![text(cx, "common.cancel")];
+                            match save {
+                                super::CloseSave::Current => {
+                                    rows.push(text(cx, "status.saveChanges"))
+                                }
+                                super::CloseSave::Copy { original } => {
+                                    rows.push(text(cx, "status.retryCopy"));
+                                    if let Some(path) = original {
+                                        let name =
+                                            path.file_name().unwrap_or_default().to_string_lossy();
+                                        rows.push(
+                                            text(cx, "status.saveOriginal").replace(
+                                                "{name}",
+                                                &format!("\u{2068}{name}\u{2069}"),
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                            rows.push(text(cx, "tabs.discardChanges"));
+                            (title, description, rows)
                         } else if !changes.jobs.is_empty() {
                             let (title, description) = self.confirm_stop_copy(changes, cx);
                             (
@@ -3879,6 +4337,12 @@ impl Viewer {
                                     text(cx, "tabs.keepJobRunning"),
                                     text(cx, "tabs.closeAndStopJob"),
                                 ],
+                            )
+                        } else if changes.review.is_some() {
+                            (
+                                text(cx, "textReview.title"),
+                                String::new(),
+                                vec![text(cx, "common.cancel"), text(cx, "tabs.discardChanges")],
                             )
                         } else {
                             (
@@ -3890,6 +4354,12 @@ impl Viewer {
                         if !without_save && !changes.jobs.is_empty() {
                             description =
                                 format!("{description} {}", self.confirm_stop_copy(changes, cx).1);
+                        }
+                        if changes.review.is_some() {
+                            if !description.is_empty() {
+                                description.push(' ');
+                            }
+                            description.push_str(&text(cx, "textReview.draft"));
                         }
                         if changes.scan.is_some() {
                             if !description.is_empty() {
@@ -3933,17 +4403,19 @@ impl Viewer {
                 } else {
                     modal.body_description(description).close_ring(false)
                 };
+                let last = rows.len() - 1;
                 for (index, label) in rows.into_iter().enumerate() {
                     let button = match (clear || without_save, index) {
                         (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
-                        (false, 2) => crate::ui::DialogButton::new(
+                        (false, i) if i == last => crate::ui::DialogButton::new(
                             crate::ui::dialog::ButtonKind::DangerGhost,
                             label,
                             row(index),
                         )
                         .leading(),
+                        (false, 2) => crate::ui::DialogButton::secondary(label, row(index)),
                         _ => crate::ui::DialogButton::primary(label, row(index)),
                     };
                     modal = modal.button(button);
@@ -3958,7 +4430,8 @@ impl Viewer {
             | Panel::Password(_)
             | Panel::Unprotected(_)
             | Panel::Optimize(_)
-            | Panel::MoreTools(_) => {
+            | Panel::MoreTools(_)
+            | Panel::SaveLog(_) => {
                 unreachable!("rendered above")
             }
         }
@@ -4463,6 +4936,114 @@ mod tests {
             assert_eq!(annotate_widths[1] - annotate_widths[0], px(21.));
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn back_names_its_destination_and_returns_to_that_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("back-target", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_accessibility_activation();
+        cx.simulate_window_resize(handle, gpui::size(px(1600.), px(820.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("navigate-back").is_none());
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.jump_edge(true, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let back = cx.debug_bounds("navigate-back").expect("Back after a jump");
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Back to page \u{2068}1\u{2069}"));
+        cx.simulate_click(back.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).page), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn back_skips_the_top_page_even_when_the_indicator_shows_the_next_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::navigation;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("back-anchor", cx);
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_accessibility_activation();
+        cx.simulate_window_resize(handle, gpui::size(px(1600.), px(820.)));
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.executor().advance_clock(navigation::SETTLE);
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        settle(cx);
+        for earlier in [false, true] {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.continuous = true;
+                    viewer.set_view_mode(crate::layout::ViewMode::Single);
+                    viewer.zoom_to(super::super::Zoom::Manual(2.), viewer.centre());
+                    viewer.tab.history = navigation::History::default();
+                    viewer.jump(if earlier { 1 } else { 2 });
+                    cx.notify();
+                })
+            });
+            settle(cx);
+            if earlier {
+                cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.sidebar_jump(2, cx)));
+                settle(cx);
+            }
+            cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.sidebar_jump(3, cx)));
+            settle(cx);
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    // Leave just the bottom of page two above the visible part of page three.
+                    let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+                    viewer.scroll.top = rect.top + rect.height - 8.;
+                    cx.notify();
+                })
+            });
+            settle(cx);
+            cx.update(|window, cx| {
+                let viewer = view.read(cx);
+                assert_eq!((viewer.page, viewer.live_anchor().page), (3, 2));
+                let back = Action::Reader(Command::NavigateBack);
+                assert_eq!(back.state(viewer.focus_state(window, cx)).enabled, earlier);
+            });
+            if earlier {
+                let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+                assert!(tree.contains("Back to page \u{2068}1\u{2069}"));
+                let back = cx.debug_bounds("navigate-back").unwrap();
+                cx.simulate_click(back.center(), gpui::Modifiers::default());
+                cx.run_until_parked();
+                assert_eq!(cx.read(|cx| view.read(cx).page), 1);
+            } else {
+                assert!(cx.debug_bounds("navigate-back").is_none());
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn an_empty_recent_list_says_what_to_do_and_has_no_search(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::{chrome::ChromeViewerHost, tab::tests::test_options};
+        use crate::workspace::recent::Recent;
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+            application::install_test_workspace(cx);
+            let recent = Recent::load(None, false).unwrap();
+            session::install(None, None, recent, test_options(), (1280., 800.), cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let viewer = cx.new(|cx| Viewer::new(test_options(), "start".into(), window, cx));
+            ChromeViewerHost::new(viewer, window, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("recent-search").is_none());
+        assert!(cx.debug_bounds("recent-search-box").is_none());
+        assert!(cx.debug_bounds("recent-empty-hint").is_some());
     }
 
     #[gpui::test]
@@ -5502,6 +6083,7 @@ mod tests {
                     view.update(cx, |viewer, cx| {
                         viewer.show_panel(
                             Panel::ConfirmClose {
+                                save: crate::viewport::controls::CloseSave::Current,
                                 target: viewer.next_document,
                                 scope,
                                 changes: Default::default(),

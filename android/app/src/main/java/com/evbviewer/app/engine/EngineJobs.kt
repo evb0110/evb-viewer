@@ -28,6 +28,8 @@ internal fun File.jobDirectory(id: String): File {
     return File(this, id)
 }
 
+private val JOB_KINDS = setOf("images-to-pdf", "optimize", "scan-detect", "scan-convert", "djvu-to-pdf", "ocr")
+
 private fun File.resultFile(relative: String): File {
     val scratch = resolve("scratch")
     require(relative.isNotEmpty() && !File(relative).isAbsolute)
@@ -48,26 +50,75 @@ internal class EngineJobs(
     private var activeAttempt = 0L
     private val id get() = state?.getString("id")
     private val phase get() = state?.getString("phase")
+
+    // Same-length dot-prefixed sibling inside root: atomic in-place rename without mkdir,
+    // while keeping jobRoot non-empty so foreground startup still retries interrupted cleanup.
+    private fun disposedDirectory(key: String): File {
+        require(UUID.fromString(key).toString() == key)
+        return File(root, ".${key.drop(1)}")
+    }
+
+    private fun sweepDisposed() {
+        root.listFiles().orEmpty()
+            .filter { it.name.startsWith(".") && it.name != "." && it.name != ".." }
+            .forEach { it.deleteRecursively() }
+    }
+
     private fun save(next: JSONObject) {
         val file = root.jobDirectory(next.getString("id")).resolve("state.json")
         file.publish { it.write(next.toString().toByteArray()) }
         state = next
     }
 
-    fun recover() {
-        root.listFiles().orEmpty().filter { it.isDirectory }.forEach { dir ->
-            val file = dir.resolve("state.json")
-            if (!file.exists()) {
-                dir.deleteRecursively()
-                return@forEach
+    private fun readJob(dir: File): JSONObject {
+        val job = JSONObject(dir.resolve("state.json").readText())
+        require(root.jobDirectory(job.getString("id")) == dir)
+        require(job.getString("kind") in JOB_KINDS)
+        when (job.getString("phase")) {
+            "complete" -> {
+                val result = JSONObject(dir.resolve("result.json").readText())
+                require(!result.isNull("report"))
+                val output = result.get("output")
+                val size = job.getLong("size")
+                if (output == JSONObject.NULL) {
+                    require(size == 0L)
+                } else {
+                    require(output is String && dir.resultFile(output).length() == size)
+                }
             }
-            dir.listFiles().orEmpty().filter { it.extension == "part" }.forEach { it.delete() }
-            state = JSONObject(file.readText())
+            "queued", "running", "paused", "failed" -> Unit
+            else -> error("Unknown job phase")
+        }
+        return job
+    }
+
+    @Synchronized fun recover() {
+        // Only an atomic rename to a dot-prefixed entry inside root authorizes cleanup.
+        // Sweeping all dot-prefixed entries also clears interrupted deletes and legacy .discarded folders.
+        sweepDisposed()
+        if (state != null) return
+        // An unavailable manifest or result may be the last copy after input cleanup.
+        // Order determines which job to offer first, never which directories to delete.
+        val dirs = root.listFiles().orEmpty().filter { !it.name.startsWith(".") && it.isDirectory }
+            .sortedByDescending { it.resolve("state.json").lastModified() }
+        for (dir in dirs) {
+            val job = try {
+                readJob(dir)
+            } catch (_: Exception) {
+                continue
+            }
+            dir.listFiles().orEmpty().filter { it.name.startsWith("staging-") && it.extension == "part" }.forEach { it.delete() }
+            state = job
             if (phase == "running" || phase == "queued") pause(dir.name, "interrupted")
+            return
         }
     }
 
-    @Synchronized fun status() = state?.toString() ?: "{}"
+    @Synchronized fun status(): String {
+        // Foreground refresh retries unreadable jobs and offers the next retained job after acknowledgement.
+        if (state == null) recover()
+        return state?.toString() ?: "{}"
+    }
 
     @Synchronized fun submit(key: String) {
         check(state == null) { "Finish the current job first" }
@@ -75,17 +126,15 @@ internal class EngineJobs(
         val staged = root.parentFile!!.resolve("staging").jobDirectory(key)
         val job = JSONObject(staged.resolve("job.json").readText())
         val kind = job.getString("kind")
-        require(kind in setOf("images-to-pdf", "optimize", "scan-detect", "scan-convert", "djvu-to-pdf", "ocr"))
+        require(kind in JOB_KINDS)
         val count = job.getInt("count")
         require(count > 0 && (0 until count).all { staged.resolve("input-$it").length() > 0 })
+        // Keep incomplete jobs in staging, where the normal staging sweep can reclaim them.
+        val queued = JSONObject().put("id", key).put("kind", kind).put("phase", "queued")
+        staged.resolve("state.json").publish { it.write(queued.toString().toByteArray()) }
         root.mkdirs()
-        check(staged.renameTo(dir))
-        try {
-            save(JSONObject().put("id", key).put("kind", kind).put("phase", "queued"))
-        } catch (error: Exception) {
-            dir.deleteRecursively()
-            throw error
-        }
+        Files.move(staged.toPath(), dir.toPath(), ATOMIC_MOVE)
+        state = queued
     }
 
     @Synchronized fun resume(key: String) {
@@ -104,18 +153,19 @@ internal class EngineJobs(
 
     @Synchronized fun cancel(key: String): Boolean {
         if (key != id || phase !in setOf("running", "queued", "paused")) return false
-        val attempt = if (phase == "running") activeAttempt else 0L
-        activeAttempt = 0L
-        if (attempt > 0L) runtime.cancel(attempt)
         remove(key)
         return true
     }
 
     private fun remove(key: String) {
         val dir = root.jobDirectory(key)
-        check(dir.resolve("state.json").delete())
+        val disposed = disposedDirectory(key)
+        Files.move(dir.toPath(), disposed.toPath(), ATOMIC_MOVE)
+        val attempt = activeAttempt
+        activeAttempt = 0L
         state = null
-        dir.deleteRecursively()
+        if (attempt > 0L) runtime.cancel(attempt)
+        sweepDisposed()
     }
 
     @Synchronized fun acknowledge(key: String) {

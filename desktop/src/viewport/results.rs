@@ -32,9 +32,9 @@ const HIT_ROW: f32 = 100.;
 /// The icon beside the text of an empty panel.
 const EMPTY_ICON: f32 = 18.;
 /// The list's inset on each side (`app-scroll-region--balanced`).
-const GUTTER: f32 = 15.;
+pub(super) const GUTTER: f32 = 15.;
 /// Rows built beyond each edge of the list.
-const OVERSCAN: f32 = 400.;
+pub(super) const OVERSCAN: f32 = 400.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Row {
@@ -83,22 +83,15 @@ pub(super) fn preview(excerpt: &search::Excerpt) -> (String, Range<usize>) {
     if excerpt.prefix {
         text.push('…');
     }
-    text.push_str(&excerpt.before);
+    text.push_str(&search::text::joined(&excerpt.before));
     let start = text.len();
-    text.push_str(&excerpt.matched);
+    text.push_str(&search::text::joined(&excerpt.matched));
     let matched = start..text.len();
-    text.push_str(&excerpt.after);
+    text.push_str(&search::text::joined(&excerpt.after));
     if excerpt.suffix {
         text.push('…');
     }
     (text.replace(['\n', '\r', '\t'], " "), matched)
-}
-
-/// `--app-document-search-result-focus-ring`.
-fn focus_ring(cx: &gpui::App) -> Hsla {
-    let dark = cx.global::<Settings>().active.dark;
-    let palette = crate::ui::contrast::palette(dark);
-    rgba(palette.document_search_result_focus_ring).into()
 }
 
 fn preview_element(
@@ -176,7 +169,7 @@ fn preview_element(
 }
 
 /// Stable's warning about a search that could not see the whole document.
-fn incomplete_text(coverage: search::Coverage, strings: &Strings) -> Option<String> {
+fn incomplete_text(coverage: &search::Coverage, strings: &Strings) -> Option<String> {
     let fill = |key: &'static str| {
         strings
             .text(key)
@@ -264,7 +257,7 @@ fn cut_probe(
 }
 
 /// `DocumentPanelEmptyState.vue`.
-fn empty_state(
+pub(super) fn empty_state(
     icon: &'static str,
     title: &str,
     description: String,
@@ -307,6 +300,24 @@ fn empty_state(
                 ),
         )
         .into_any_element()
+}
+
+/// Where the current match stands in the whole document: its number, the
+/// matches known so far, and whether there can be more. None while searching.
+fn position(found: &Found) -> Option<(usize, usize, bool)> {
+    let hit = found
+        .current
+        .and_then(|index| found.results.get(index))
+        .filter(|_| !found.searching)?;
+    let known = found.results.last()?.match_index + 1;
+    Some(match found.total {
+        Some(total) => (hit.match_index + 1, total, false),
+        None => (
+            hit.match_index + 1,
+            known,
+            found.truncated || found.cancelled,
+        ),
+    })
 }
 
 /// Opens OCR for the document, in line with the text above it.
@@ -405,10 +416,11 @@ impl Viewer {
         // Stable says this only once the search is over.
         let incomplete = found
             .coverage
+            .as_ref()
             .filter(|_| !found.searching)
             .and_then(|coverage| incomplete_text(coverage, &strings));
         if !found.searching && !found.cancelled && found.results.is_empty() {
-            let wordless = found.coverage.is_some_and(|coverage| {
+            let wordless = found.coverage.as_ref().is_some_and(|coverage| {
                 coverage.wordless && coverage.pages_scanned == coverage.page_count
             }) && incomplete.is_none()
                 && Action::Reader(Command::Ocr)
@@ -436,18 +448,45 @@ impl Viewer {
             );
         }
 
-        let summary = if found.searching && found.results.is_empty() {
-            strings.text("searchResults.searching").to_owned()
+        // The number never shortens in a narrow panel, only the query after it.
+        let (count, query) = if found.searching && found.results.is_empty() {
+            (strings.text("searchResults.searching").to_owned(), None)
         } else if found.cancelled && found.results.is_empty() {
-            strings.text("searchResults.noResultsInCoverage").to_owned()
+            let text = strings.text("searchResults.noResultsInCoverage");
+            (text.to_owned(), None)
         } else {
-            format!(
-                "{} {}",
-                strings.count("searchResults.resultCount", found.results.len()),
-                strings
-                    .text("searchResults.forQuery")
-                    .replace("{query}", &found.query.text)
-            )
+            let count = match position(found) {
+                Some((current, total, partial)) => strings
+                    .text(if partial {
+                        "searchResults.positionPartial"
+                    } else {
+                        "searchResults.position"
+                    })
+                    .replace("{current}", &current.to_string())
+                    .replace("{total}", &total.to_string()),
+                None => strings.count("searchResults.resultCount", found.results.len()),
+            };
+            let query = strings
+                .text("searchResults.forQuery")
+                .replace("{query}", &format!("\u{2068}{}\u{2069}", found.query.text));
+            (count, Some(query))
+        };
+        let summary = match &query {
+            Some(query) => format!("{count} {query}"),
+            None => count.clone(),
+        };
+        let wrapped = found.wrapped.filter(|_| !found.searching).map(|forward| {
+            strings
+                .text(if forward {
+                    "searchResults.wrappedToFirst"
+                } else {
+                    "searchResults.wrappedToLast"
+                })
+                .to_owned()
+        });
+        let spoken = match &wrapped {
+            Some(wrapped) => format!("{summary}. {wrapped}"),
+            None => summary.clone(),
         };
         let progress = found
             .progress
@@ -483,7 +522,7 @@ impl Viewer {
         };
         let header = div()
             .id(id)
-            .message(voice, summary.clone())
+            .message(voice, spoken)
             .flex()
             .flex_none()
             .items_center()
@@ -499,17 +538,34 @@ impl Viewer {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .flex()
+                    .gap(px(tokens::SPACE_XS * scale))
                     .when(found.cut.contains("summary"), |d| {
-                        d.app_tooltip(summary.clone(), "")
+                        d.app_tooltip(summary, "")
                     })
-                    .child(cut_probe(
-                        cx.entity(),
-                        "summary".into(),
-                        vec![(summary.clone().into(), 0..0)],
-                        1,
-                    ))
-                    .child(summary),
+                    .child(
+                        div()
+                            .debug_selector(|| "search-position".into())
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(count),
+                    )
+                    .when_some(query, |d, query| {
+                        d.child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(cut_probe(
+                                    cx.entity(),
+                                    "summary".into(),
+                                    vec![(query.clone().into(), 0..0)],
+                                    1,
+                                ))
+                                .child(query),
+                        )
+                    }),
             )
             .when_some(progress, |header, (scanned, total)| {
                 header.child(
@@ -536,6 +592,11 @@ impl Viewer {
                 .flex_1()
                 .min_h_0()
                 .child(header)
+                .when_some(wrapped, |panel, text| {
+                    panel.child(
+                        caption(text, theme.muted).debug_selector(|| "search-wrapped".into()),
+                    )
+                })
                 .when_some(range, |panel, range| {
                     panel.child(caption(range, theme.dimmed))
                 })
@@ -700,7 +761,7 @@ impl Viewer {
             .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
             .border_2()
             .border_color(gpui::transparent_black())
-            .when(cursor && ring, |row| row.border_color(focus_ring(cx)))
+            .when(cursor && ring, |row| row.border_color(theme.primary))
             .rounded(px(tokens::CONTROL_RADIUS))
             .bg(muted)
             .control_states(theme.bar, false)
@@ -801,13 +862,14 @@ impl Viewer {
             .border_1()
             .border_color(gpui::transparent_black())
             .control_states(theme.bar, current)
-            .when(cursor && ring, |row| row.border_color(focus_ring(cx)))
+            .when(cursor && ring, |row| row.border_color(theme.primary))
             .map(crate::ui::navigation_cursor)
             .child(
                 div()
                     .flex_none()
                     .text_size(px(tokens::TEXT_SIZE_META * scale))
                     .line_height(px(16. * scale))
+                    .font_weight(hit_title_weight(current))
                     .text_color(if current { theme.primary } else { theme.muted })
                     .child(title),
             )
@@ -889,9 +951,17 @@ impl Viewer {
     }
 }
 
+fn hit_title_weight(current: bool) -> FontWeight {
+    if current {
+        FontWeight::SEMIBOLD
+    } else {
+        FontWeight::NORMAL
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Hit, Row, incomplete_text, preview, rows};
+    use super::{FontWeight, Hit, Row, Theme, hit_title_weight, incomplete_text, preview, rows};
     use crate::{search::Excerpt, shell::settings::Settings, viewport::Viewer};
     use gpui::{Entity, VisualTestContext, px};
     use std::collections::BTreeSet;
@@ -1057,6 +1127,19 @@ mod tests {
         assert_eq!(state(cx).1, Some(2));
         keys(cx, "down");
         assert_eq!((state(cx).0, state(cx).1), (Some(2), None));
+        let hit = cx.debug_bounds("search-hit-2").unwrap();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let theme = Theme::new(cx.global::<Settings>().active.dark);
+            assert!(
+                window.painted_quads().iter().any(|q| {
+                    q.bounds == hit.scale(window.scale_factor())
+                        && q.border_widths != gpui::Edges::default()
+                        && q.border_color == theme.primary
+                }),
+                "the keyboard cursor needs an opaque ring over the selected hit"
+            );
+        });
         keys(cx, "up up enter");
         assert_eq!(state(cx).2, BTreeSet::new());
         assert!(cx.debug_bounds("search-hit-0").is_some());
@@ -1079,26 +1162,28 @@ mod tests {
             pages_scanned: 1200,
             truncated: true,
             incomplete_text: true,
-            wordless: false,
+            ..Default::default()
         };
         let strings = cx.update(|_, cx| cx.global::<Settings>().active.strings.clone());
         assert_eq!(
-            incomplete_text(coverage, &strings).unwrap(),
+            incomplete_text(&coverage, &strings).unwrap(),
             "Only 1200 of 2000 pages were searched because the text index reached its size \
              limit. To continue, extract pages 1201\u{2013}2000 into a new PDF and search it. \
              Some text could not be read. Search results may be incomplete."
         );
-        let show = |cx: &mut VisualTestContext, coverage, searching: bool| {
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, cx| {
-                    let found = viewer.found_mut().unwrap();
-                    found.coverage = Some(coverage);
-                    found.searching = searching;
-                    cx.notify();
-                })
-            });
-            cx.run_until_parked();
-        };
+        let show =
+            |cx: &mut VisualTestContext, coverage: &crate::search::Coverage, searching: bool| {
+                let coverage = coverage.clone();
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        let found = viewer.found_mut().unwrap();
+                        found.coverage = Some(coverage);
+                        found.searching = searching;
+                        cx.notify();
+                    })
+                });
+                cx.run_until_parked();
+            };
         let status = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let nodes = cx.update(|window, _| crate::ui::a11y_nodes(window));
@@ -1112,10 +1197,10 @@ mod tests {
         };
         cx.simulate_accessibility_activation();
         // Not while the search still runs.
-        show(cx, coverage, true);
+        show(cx, &coverage, true);
         assert!(cx.debug_bounds("search-incomplete").is_none());
         assert!(status(cx).contains("search-status-running"));
-        show(cx, coverage, false);
+        show(cx, &coverage, false);
         // The final count is a new message, so Linux speaks it too.
         let settled = status(cx);
         assert!(settled.contains("search-status") && !settled.contains("running"));
@@ -1127,9 +1212,9 @@ mod tests {
             truncated: false,
             ..coverage
         };
-        show(cx, skipped, false);
+        show(cx, &skipped, false);
         assert_eq!(
-            incomplete_text(skipped, &strings).unwrap(),
+            incomplete_text(&skipped, &strings).unwrap(),
             "Some text could not be read. Search results may be incomplete."
         );
         assert!(cx.debug_bounds("search-incomplete").is_some());
@@ -1152,6 +1237,7 @@ mod tests {
                     truncated: false,
                     incomplete_text,
                     wordless,
+                    ..Default::default()
                 });
                 cx.notify();
             });
@@ -1208,6 +1294,25 @@ mod tests {
         let cut = cx.update(|_, cx| view.read(cx).found().unwrap().cut.clone());
         assert!(cut.contains("hit-1"), "{cut:?}");
         assert!(!cut.contains("hit-0") && !cut.contains("page-1"), "{cut:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn current_search_hit_header_uses_semibold_without_row_shift(cx: &mut gpui::TestAppContext) {
+        assert_eq!(hit_title_weight(true), FontWeight::SEMIBOLD);
+        assert_eq!(hit_title_weight(false), FontWeight::NORMAL);
+
+        cx.executor().allow_parking();
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-weight", cx);
+        panel(&view, cx);
+        let before_0 = cx.debug_bounds("search-hit-0").unwrap();
+        let before_1 = cx.debug_bounds("search-hit-1").unwrap();
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.select_match(1, cx)));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("search-hit-0").unwrap(), before_0);
+        assert_eq!(cx.debug_bounds("search-hit-1").unwrap(), before_1);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

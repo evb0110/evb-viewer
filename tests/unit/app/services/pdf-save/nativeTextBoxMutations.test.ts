@@ -10,6 +10,7 @@ import {
 } from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
 import type { IPdfAnnotationParseResult } from '@contracts/pdfAnnotationParseTypes';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { normalizePdfNativeMutationSet } from '@contracts/nativePdfMutations';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { requireEpochMs } from '@contracts/timestamps';
 import { cast } from '@tests/helpers/cast';
@@ -74,6 +75,26 @@ describe('native canonical text-box mutations', () => {
             planFor([textBox('offset-page-box')]),
         );
         expect(result?.[0]?.rect).toEqual(expectedRect.map((value) => expect.closeTo(value, 8)));
+    });
+
+    it.each([0, 180] as const)('keeps the intrinsic page frame when saving an imported label turned to %s°', async (rotation) => {
+        // Match the foreign label fixture used to check both native writers.
+        const entity = textBox('label', {
+            identity: { id: asAnnotationId('label'), pdfRef: '6 0 R' },
+            rect: { left: 0.05, top: 0.425, width: 0.8, height: 0.15 },
+            text: 'Label',
+            fontSize: 12,
+            color: '#000000',
+            rotation,
+        });
+        const textBoxes = await collectNativeTextBoxMutationsForSave(
+            documentWithPages(async () => ({ rotate: 90, view: [0, 0, 200, 100] })),
+            planFor([entity]),
+        );
+        const saved = normalizePdfNativeMutationSet({ textBoxes }, 'save').textBoxes?.[0];
+        expect(saved).toMatchObject({ annotationId: '6R', rotation, pageRotation: 90 });
+        expect(saved?.rect).toEqual([85, 5, 115, 85].map((value) => expect.closeTo(value, 8)));
+        expect(saved?.originalAppearance).toBeUndefined();
     });
 
     it('projects dirty canonical geometry, style, and compact object references', async () => {

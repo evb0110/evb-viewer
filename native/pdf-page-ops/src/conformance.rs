@@ -594,7 +594,7 @@ fn resolved_object<'a>(document: &'a Document, object: &'a Object) -> Result<&'a
     Err("PDF reference chain exceeded the conformance dereference limit".into())
 }
 
-fn dictionary_is_signature(document: &Document, dictionary: &Dictionary) -> bool {
+pub(crate) fn dictionary_is_signature(document: &Document, dictionary: &Dictionary) -> bool {
     let is_signature_dictionary = |candidate: &Dictionary| {
         candidate
             .get(b"Type")
@@ -610,6 +610,14 @@ fn dictionary_is_signature(document: &Document, dictionary: &Dictionary) -> bool
             .and_then(|value| resolved_object(document, value).ok())
             .and_then(|value| value.as_dict().ok())
             .is_some_and(is_signature_dictionary)
+}
+
+pub(crate) fn document_is_signed(document: &Document) -> bool {
+    document.objects.values().any(|object| match object {
+        Object::Dictionary(dictionary) => dictionary_is_signature(document, dictionary),
+        Object::Stream(stream) => dictionary_is_signature(document, &stream.dict),
+        _ => false,
+    })
 }
 
 fn required_dictionary<'a>(
@@ -1741,11 +1749,7 @@ fn pdf_conformance_facts_with_reader<'d>(
     let (pdfa_level, pdfa_metadata_reason) =
         read_catalog_pdfa_level(document, catalog, read_stream)?;
     Ok(PdfConformanceFacts {
-        is_signed: document.objects.values().any(|object| match object {
-            Object::Dictionary(dictionary) => dictionary_is_signature(document, dictionary),
-            Object::Stream(stream) => dictionary_is_signature(document, &stream.dict),
-            _ => false,
-        }),
+        is_signed: document_is_signed(document),
         is_encrypted: document
             .trailer
             .get(b"Encrypt")

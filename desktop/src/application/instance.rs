@@ -1,6 +1,9 @@
 //! The profile owns one local activation endpoint. The second process sends
 //! file URLs, for opening or for the Combine list, or the count of a refused batch, never command-line options.
 //! No network listener, periodic timer or stored document list is needed.
+pub(crate) mod handoff;
+#[cfg(test)]
+mod paired;
 mod predecessor;
 use crate::store::fsio;
 use futures::channel::mpsc::UnboundedSender;
@@ -14,7 +17,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -32,11 +35,13 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 const COMBINE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Instance {
-    predecessor: Option<predecessor::Claim>,
+    predecessor: Mutex<Option<predecessor::Claim>>,
+    is_released: AtomicBool,
     lock: File,
     stopping: Arc<AtomicBool>,
     endpoint: PathBuf,
     ready: PathBuf,
+    server: Option<Arc<handoff::Server>>,
 }
 
 fn activation_path(id: &str) -> PathBuf {
@@ -89,13 +94,22 @@ fn connect(endpoint: &Path, timeout: Duration) -> io::Result<UnixStream> {
         .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
-fn receive(mut stream: UnixStream, sender: &UnboundedSender<Activation>) -> io::Result<()> {
+fn receive(
+    mut stream: UnixStream,
+    sender: &UnboundedSender<Activation>,
+    server: Option<&Arc<handoff::Server>>,
+) -> io::Result<()> {
     deadline(&stream, TIMEOUT)?;
     let mut len = [0; 4];
     stream.read_exact(&mut len)?;
     #[cfg(unix)]
     if &len == b"STAR" {
         return predecessor::receive(stream, sender);
+    }
+    if &len == b"EVB1" {
+        return server
+            .ok_or_else(|| fsio::invalid("not Stable"))?
+            .receive(stream, sender);
     }
     let len = u32::from_le_bytes(len) as usize;
     if len > LIMIT {
@@ -173,11 +187,71 @@ fn forward(ready: &Path, paths: &[PathBuf], combine: bool) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) struct Startup {
+    phase: Arc<std::sync::OnceLock<handoff::Phase>>,
+    imported: bool,
+}
+
+impl Startup {
+    pub(super) fn confirm(self) {
+        let _ = self.phase.set(if self.imported {
+            handoff::Phase::Ready
+        } else {
+            handoff::Phase::Postponed
+        });
+    }
+}
+
 impl Instance {
+    pub(super) fn startup(&self, imported: bool) -> Option<Startup> {
+        Some(Startup {
+            phase: self.server.as_ref()?.phase.clone(),
+            imported,
+        })
+    }
+
     /// Only an installed owner also holds the predecessor's claim. Use its
     /// own profile path as the sole input to installed store selection.
     pub(crate) fn installed_profile(&self) -> Option<&Path> {
-        self.predecessor.as_ref().and(self.ready.parent())
+        let predecessor = self
+            .predecessor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        predecessor.as_ref().and(self.ready.parent())
+    }
+
+    /// Lets the next start have the profile. Only once: afterwards these files are that start's.
+    pub(crate) fn release(&self) {
+        if self.is_released.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let predecessor = self
+            .predecessor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(predecessor);
+        self.stopping.store(true, Ordering::Release);
+        let _ = fs::remove_file(&self.ready);
+        // Wakes the thread that listens, unless its queue is full: then it is awake or it hangs.
+        let _ = connect(&self.endpoint, Duration::from_millis(250));
+        let _ = fs::remove_file(&self.endpoint);
+        let _ = fs::remove_dir(self.endpoint.parent().unwrap());
+        // A fork in another thread, or a thread that hangs in a drive while the process ends, keeps the
+        // file open. Release the profile here, after removing the old endpoint, even then.
+        let _ = self.lock.unlock();
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn claim_for_test(profile: &Path) -> io::Result<Option<Self>> {
+        let (sender, _) = futures::channel::mpsc::unbounded();
+        Self::claim(profile, &[], false, sender)
+    }
+
+    /// Lets a child process keep the lock's file open, as a thread that hangs does.
+    #[cfg(all(test, unix))]
+    pub(crate) fn share_lock_for_test(&self) {
+        crate::store::testing::share_with_children(&self.lock);
     }
 
     /// None if the running app took the files, or the user chose to quit.
@@ -236,10 +310,12 @@ impl Instance {
         let endpoint = activation_path(&id);
         let stopping = Arc::new(AtomicBool::new(false));
         let mut owner = Self {
-            predecessor: None,
+            predecessor: Mutex::default(),
+            is_released: AtomicBool::new(false),
             lock,
             endpoint,
             ready,
+            server: None,
             stopping: stopping.clone(),
         };
         let listener = listen(&owner.endpoint);
@@ -264,12 +340,24 @@ impl Instance {
             if claim.is_none() {
                 return Ok(None);
             }
-            owner.predecessor = claim;
+            owner.predecessor = Mutex::new(claim);
         }
         let Some(listener) = listener else {
             return Ok(Some(owner));
         };
         fsio::write_atomic(&owner.ready, id.as_bytes())?;
+        if cfg!(test) || crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable {
+            owner.server = Some(Arc::new(handoff::Server {
+                owner: handoff::Peer {
+                    id,
+                    version: crate::version::APP_VERSION.to_owned(),
+                },
+                claim: owner.ready.clone(),
+                phase: Arc::default(),
+                admitted: Default::default(),
+            }));
+        }
+        let server = owner.server.clone();
         thread::Builder::new()
             .name("evb-activation".into())
             .spawn(move || {
@@ -282,7 +370,7 @@ impl Instance {
                         thread::sleep(Duration::from_millis(25));
                         continue;
                     };
-                    let _ = receive(stream, &sender);
+                    let _ = receive(stream, &sender, server.as_ref());
                 }
             })?;
         Ok(Some(owner))
@@ -291,16 +379,7 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        drop(self.predecessor.take());
-        self.stopping.store(true, Ordering::Release);
-        let _ = fs::remove_file(&self.ready);
-        // Wakes the thread that listens, unless its queue is full: then it is awake or it hangs.
-        let _ = connect(&self.endpoint, Duration::from_millis(250));
-        let _ = fs::remove_file(&self.endpoint);
-        let _ = fs::remove_dir(self.endpoint.parent().unwrap());
-        // A fork in another thread can keep the file open until exec. Release
-        // the profile here, after removing the old endpoint, even in that case.
-        let _ = self.lock.unlock();
+        self.release();
     }
 }
 
@@ -463,10 +542,12 @@ mod tests {
         let endpoint = activation_path(&fsio::random_hex(16));
         let hung = full_queue(&endpoint);
         let owner = Instance {
-            predecessor: None,
+            predecessor: Mutex::default(),
+            is_released: AtomicBool::new(false),
             lock: File::create(profile.join("native-instance.lock")).unwrap(),
             stopping: Arc::default(),
             ready: profile.join("native-instance"),
+            server: None,
             endpoint: endpoint.clone(),
         };
         soon(move || drop(owner));
@@ -491,7 +572,8 @@ mod tests {
         assert!(listen(&activation_path(&fsio::random_hex(16))).is_err());
         let (tx, _rx) = mpsc::unbounded();
         let owner = Instance::claim_as(&profile, &[], false, tx, true, &|_| false).unwrap();
-        assert!(owner.is_some());
+        assert!(owner.as_ref().unwrap().startup(true).is_none());
+        assert!(!profile.join("native-usable").exists());
         let (tx, _rx) = mpsc::unbounded();
         let second = Instance::claim_as(&profile, &[], false, tx, true, &|_| false)
             .err()

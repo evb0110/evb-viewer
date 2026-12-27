@@ -6,6 +6,8 @@ export type Coverage = { pageCount: number, pagesScanned: number, pagesWritten: 
 
 export type DetectOptions = { settings: object, };
 
+export type DisabledAction = { input: number, action: FormAction, };
+
 export type DjvuDocFileReport = { id: string, name: string, title: string, type: 'page' | 'include' | 'thumbnail' | 'shared-anno', pageNumber: number | null, size: number, };
 
 export type DjvuDocInfoReport = { pageCount: number, docType: 'single' | 'bundled' | 'indirect' | 'old-bundled' | 'old-indexed' | 'unknown', hasOutline: boolean, files: Array<DjvuDocFileReport>, sourceDpi: number, };
@@ -74,9 +76,15 @@ export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutatio
 
 export type Fingerprint = { bytes: number, sha256: string, };
 
+export type FormAction = "calculation" | "formatting" | "validation" | "submit" | "reset" | "button" | "signature" | "xfa" | "script" | "visibility" | "keystroke" | "import";
+
 export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number, reportSourceText?: boolean, };
 
-export type ImageReport = { pageCount: number, sourceTextLost?: Array<LostText>, };
+export type ImageReport = { pageCount: number, sourceTextLost?: Array<LostText>,
+/**
+ * The inputs, counted from 0, whose list of attached files could not be read in full.
+ */
+damagedAttachments?: Array<number>, disabledActions?: Array<DisabledAction>, };
 
 export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "djvu-read", "options": DjvuReadOptions } | { "kind": "fingerprint" } | { "kind": "ocr", "options": OcrOptions } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-operation", "options": PdfOptions } | { "kind": "scan-detect", "options": DetectOptions } | { "kind": "scan-convert", "options": ConvertOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions } | { "kind": "image-export", "options": ExportOptions };
 
@@ -129,7 +137,7 @@ export type OcrPreprocessingMode = "off" | "clean";
 
 export type OcrQualityProfile = "balanced" | "accurate" | "poor-scan";
 
-export type OcrReport = { outcome: OcrOutcome, pageCount: number, requestedPages: number, recognizedPages: number, neededModels: Array<string>, optionalModels: Array<string>, errors: Array<string>, diagnostics: Array<OcrDiagnostic>, omittedCount: number, resultSha256?: string, };
+export type OcrReport = { outcome: OcrOutcome, pageCount: number, requestedPages: number, recognizedPages: number, noTextPages?: number, keptPages?: number, neededModels: Array<string>, optionalModels: Array<string>, errors: Array<string>, diagnostics: Array<OcrDiagnostic>, omittedCount: number, resultSha256?: string, };
 
 export type OcrSupersessionPolicy = "missing-only" | "replace-evb" | "replace-all";
 
@@ -168,7 +176,7 @@ export type Request = { inputs: Array<string>, scratch: string, job: Job, cores?
 
 export type ScanReport = { pageCount: number, summary?: ScanSummary, preview?: JsonValue, resolvedPlanSha256?: string, placementAnchorSummary?: JsonValue, placementAnchors?: JsonValue, matchedSizeReview?: JsonValue, outputMappings: Array<JsonValue>, perPageStreamSizes: Array<JsonValue>, };
 
-export type ScanSummary = { sourceTextOmission?: JsonValue, inputPages: number, outputPages: number, spreadsSplit: number, offcutsDiscarded: number, deskewSkipped: number, cropSkipped: number, excludedPages: number, blankPagesSkipped: number, accessibilityTagsRemoved?: boolean, warnings: Array<string>, warningEvents: Array<JsonValue>, };
+export type ScanSummary = { sourceTextOmission?: JsonValue, annotationsOutsideCrop?: JsonValue, flatteningSkipped?: JsonValue, inputPages: number, outputPages: number, spreadsSplit: number, offcutsDiscarded: number, deskewSkipped: number, cropSkipped: number, excludedPages: number, blankPagesSkipped: number, accessibilityTagsRemoved?: boolean, warnings: Array<string>, warningEvents: Array<JsonValue>, };
 
 export type SearchExcerpt = { prefix: boolean, suffix: boolean, before: string, match: string, after: string, };
 

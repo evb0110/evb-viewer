@@ -1,6 +1,6 @@
 use crate::{
     policy::num,
-    source::{inspect, raster, CanvasAccumulator, Sheet},
+    source::{inspect, raster, CanvasAccumulator, PageRaster, Sheet},
     DetectOptions, Report, Result, WINDOW,
 };
 use evb_native_support::job::Host;
@@ -58,6 +58,7 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
             }
         }
     }
+    let annotations = s.normalized_annotations(s.view(m["alternateView"] == true), rotation);
     let mut plan = json!({"pageNumber":number,"rotationDegrees":rotation,"layoutClassification":m["layoutClassification"],"outputs":{}});
     for out in m["outputs"].as_array().into_iter().flatten() {
         let (mut w, mut h) = (num(&out["inputWidthPx"]), num(&out["inputHeightPx"]));
@@ -90,7 +91,76 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
             let (l, r) = edges("xPx", "widthPx", w);
             let (t, b) = edges("yPx", "heightPx", h);
             if r > l && b > t {
-                plan["outputs"][half]["contentBox"] = json!({"rotationDegrees":rotation,"xNormalized":l,"yNormalized":t,"widthNormalized":r-l,"heightNormalized":b-t});
+                let area = |[l, t, r, b]: [f64; 4]| json!({"rotationDegrees":rotation,"xNormalized":l,"yNormalized":t,"widthNormalized":r-l,"heightNormalized":b-t});
+                let printed = [l, t, r, b];
+                // The crop the pages get (`CleanupOptions::content_over_annotations`).
+                let leaf = [num(&region["xPx"]) / w, num(&region["yPx"]) / h];
+                let size = [num(&region["widthPx"]) / w, num(&region["heightPx"]) / h];
+                let whole = annotations.iter().fold(printed, |whole, mark| {
+                    let on_leaf = |i: usize| (mark[i] - leaf[i % 2]).clamp(0., size[i % 2]);
+                    let [l, t, r, b] = [0, 1, 2, 3].map(on_leaf);
+                    if r <= l || b <= t {
+                        return whole;
+                    }
+                    [
+                        whole[0].min(l),
+                        whole[1].min(t),
+                        whole[2].max(r),
+                        whole[3].max(b),
+                    ]
+                });
+                plan["outputs"][half]["contentBox"] = area(whole);
+                if whole != printed {
+                    plan["outputs"][half]["printedContentBox"] = area(printed);
+                }
+                let diag = &out["contentDiagnostics"];
+                let (sv, sh) = (&diag["sizeVotingBounds"], &diag["shippedBounds"]);
+                let (sv_w, sv_h, sh_w, sh_h) = (
+                    num(&sv["widthPx"]),
+                    num(&sv["heightPx"]),
+                    num(&sh["widthPx"]),
+                    num(&sh["heightPx"]),
+                );
+                if sv.is_object()
+                    && sh.is_object()
+                    && sv_w > 0.
+                    && sv_h > 0.
+                    && sh_w > 0.
+                    && sh_h > 0.
+                {
+                    let (sv_x, sv_y, sh_x, sh_y) = (
+                        num(&sv["xPx"]),
+                        num(&sv["yPx"]),
+                        num(&sh["xPx"]),
+                        num(&sh["yPx"]),
+                    );
+                    let proj = |v: f64, s0: f64, span: f64, p0: f64, p1: f64| {
+                        (p0 + (v - s0) / span * (p1 - p0)).clamp(p0, p1)
+                    };
+                    let vl = if (sv_x - sh_x).abs() < 0.5 {
+                        printed[0]
+                    } else {
+                        proj(sv_x, sh_x, sh_w, printed[0], printed[2])
+                    };
+                    let vt = if (sv_y - sh_y).abs() < 0.5 {
+                        printed[1]
+                    } else {
+                        proj(sv_y, sh_y, sh_h, printed[1], printed[3])
+                    };
+                    let vr = if ((sv_x + sv_w) - (sh_x + sh_w)).abs() < 0.5 {
+                        printed[2]
+                    } else {
+                        proj(sv_x + sv_w, sh_x, sh_w, printed[0], printed[2]).max(vl)
+                    };
+                    let vb = if ((sv_y + sv_h) - (sh_y + sh_h)).abs() < 0.5 {
+                        printed[3]
+                    } else {
+                        proj(sv_y + sv_h, sh_y, sh_h, printed[1], printed[3]).max(vt)
+                    };
+                    if vr > vl && vb > vt && [vl, vt, vr, vb] != printed {
+                        plan["outputs"][half]["sizeVotingContentBox"] = area([vl, vt, vr, vb]);
+                    }
+                }
             }
         }
     }
@@ -147,6 +217,7 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
             .enumerate()
             .map(|(i, s)| s.page(base + i, &options.settings, &V::Null, true))
             .collect::<Result<Vec<_>>>()?;
+        let cancel = host.cancel_flag();
         let metadata = job::analyze(
             host,
             &pages,
@@ -170,6 +241,7 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                     crate::policy::ANALYSIS,
                 )
             },
+            move |page_raster: PageRaster| page_raster.pixels_cancellable(cancel.as_deref()),
             |done| Ok(host.progress((base + done) as u32, count)?),
         )?;
         for (i, m) in metadata.iter().enumerate() {
@@ -202,25 +274,19 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
         )?;
     }
     file.flush()?;
-    // Calibration already visits the records twice. Tally each sheet once,
-    // then use the second pass to size and name cropped outputs.
+    // Calibration may visit the records twice. Tally each sheet once.
     let mut collect_sizes = options.settings["matchPageSize"] == true;
     let mut canvas_acc = CanvasAccumulator::new(false);
     let summary = crate::anchors::calibrate(&options.settings, |visit| {
-        let review = !collect_sizes && canvas_acc.begin_review();
         for i in 0..count {
             let bytes = host
                 .scratch(&format!("record-{i}"))?
                 .ok_or("Missing record")?;
             let record: V = serde_json::from_slice(&bytes)?;
-            if collect_sizes || review {
+            if collect_sizes {
                 let page =
                     sheets[i as usize].page(i as usize, &options.settings, &record, false)?;
-                if collect_sizes {
-                    canvas_acc.add(&page, &record);
-                } else {
-                    canvas_acc.add_review(&page, &record);
-                }
+                canvas_acc.add(&page, &record);
             }
             visit(i + 1, &record, None)?;
         }

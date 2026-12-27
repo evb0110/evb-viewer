@@ -56,8 +56,8 @@ fn assert_kept(result: &SaveResult, name: &str, bytes: &[u8]) {
     else {
         panic!("the other program's bytes were not kept: {result:?}");
     };
-    assert_eq!(kept.file_name().unwrap(), name);
-    assert_eq!(fs::read(kept).unwrap(), bytes);
+    assert_eq!(kept.kept.file_name().unwrap(), name);
+    assert_eq!(fs::read(&kept.kept).unwrap(), bytes);
 }
 
 #[test]
@@ -406,7 +406,7 @@ fn a_replaced_version_written_during_its_comparison_is_kept() {
         } else {
             changed(old)
         };
-        let kept = kept_original.map(|kept| fs::read(kept).unwrap());
+        let kept = kept_original.map(|kept| fs::read(&kept.kept).unwrap());
         assert_eq!(kept, Some(expected), "{case}");
     }
 }
@@ -446,7 +446,7 @@ fn a_change_between_the_replacement_and_the_acknowledgement_is_no_save() {
             "{case}"
         );
         // Right before the acknowledgement the version the document knows byte for byte is gone.
-        let kept = kept_original.map(|kept| fs::read(kept).unwrap());
+        let kept = kept_original.map(|kept| fs::read(&kept.kept).unwrap());
         let expected = (point == "s4-replaced").then(|| ORIGINAL.to_vec());
         assert_eq!(kept, expected, "{case}");
         assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]), "{case}");
@@ -530,7 +530,7 @@ fn a_new_file_under_another_time_is_judged_by_its_bytes() {
                         let SaveResult::Conflict { kept_original, .. } = result else {
                             panic!("{case}: {result:?}");
                         };
-                        let kept = kept_original.map(|kept| fs::read(kept).unwrap());
+                        let kept = kept_original.map(|kept| fs::read(&kept.kept).unwrap());
                         let expected =
                             (point != "s5-before-acknowledge").then(|| ORIGINAL.to_vec());
                         assert_eq!(kept, expected, "{case}");
@@ -683,7 +683,7 @@ fn a_change_while_the_new_file_is_compared_is_no_save() {
         else {
             panic!("{writes}, {marks}: {result:?}");
         };
-        assert_eq!(fs::read(kept).unwrap(), ORIGINAL);
+        assert_eq!(fs::read(&kept.kept).unwrap(), ORIGINAL);
         assert!(doc.state().dirty);
         let edited = concat(&[ORIGINAL, EDIT_A]);
         let expected = if writes { changed(&edited) } else { edited };
@@ -722,7 +722,7 @@ fn a_change_no_metadata_shows_while_the_new_file_is_compared_is_no_save() {
         let SaveResult::Conflict { kept_original, .. } = result else {
             panic!("{reading}: {result:?}");
         };
-        let kept = kept_original.map(|kept| fs::read(kept).unwrap());
+        let kept = kept_original.map(|kept| fs::read(&kept.kept).unwrap());
         assert_eq!(kept, (reading == 1).then(|| ORIGINAL.to_vec()), "{reading}");
         assert!(doc.state().dirty, "{reading}");
         let edited = concat(&[ORIGINAL, EDIT_A]);
@@ -851,7 +851,7 @@ fn a_restore_committed_before_directory_sync_failed_is_reported() {
     hooks::on("atomic-directory-sync", || {
         Err(io::Error::other(drill::Forced))
     });
-    let result = doc.restore(Some(second.id), first.id, DraftsAfter::Clear);
+    let result = doc.restore(Some(second.id), first.id, DraftsAfter::Clear, None);
     hooks::clear();
     assert_eq!(
         result.unwrap(),
@@ -872,7 +872,7 @@ fn a_restore_that_did_not_commit_fails_and_changes_nothing() {
     rewrite(&mut doc, EXTERNAL);
     let second = doc.state().current.unwrap();
     hooks::on("commit", || Err(io::Error::other(drill::Forced)));
-    let result = doc.restore(Some(second.id), first.id, DraftsAfter::Clear);
+    let result = doc.restore(Some(second.id), first.id, DraftsAfter::Clear, None);
     hooks::clear();
     assert!(result.is_err());
     assert_eq!(current_bytes(&doc), EXTERNAL);
@@ -1331,7 +1331,7 @@ fn a_change_after_an_undone_save_leaves_the_document_unsaved() {
             "{result:?}"
         );
         let expected = doc.state().current.map(|current| current.id);
-        let undone = doc.restore(expected, opened, DraftsAfter::Clear);
+        let undone = doc.restore(expected, opened, DraftsAfter::Clear, None);
         assert!(
             matches!(undone, Ok(RestoreResult::Committed(_))),
             "{undone:?}"

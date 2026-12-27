@@ -8,7 +8,8 @@
 //! apart, so every footprint component still prints as one component.
 
 use crate::mode_select::{
-    chroma::is_leaf_edge_strip, grayscale_percentile, LuminanceEvidence, BLANK_EDGE_DIFFERENCE,
+    chroma::is_leaf_edge_strip, grayscale_percentile, luminance_evidence, LuminanceEvidence,
+    BLANK_EDGE_DIFFERENCE,
 };
 use scan_primitives::{BinaryImage, Component, ComponentMap, GrayImage};
 
@@ -21,8 +22,29 @@ pub(crate) fn faint_stroke_masks(
     image: &GrayImage,
     luminance: LuminanceEvidence,
 ) -> [Option<BinaryImage>; 2] {
+    let (map, shallow, preserved) = strokes_above(image, luminance.mode_distance * 0.5, false);
+    split(&map, &shallow, preserved)
+}
+
+/// Light writing for the automatic crop, whatever the output mode. Beside the
+/// printed faint strokes it holds strokes up to three quarters as deep as the
+/// page's ink, which the crop's own threshold can miss, and single light
+/// letters, whose strokes are thick for their size. Those must be crisp:
+/// reverse-side letters have the same shape but soft edges.
+pub(crate) fn light_writing(image: &GrayImage) -> Option<BinaryImage> {
+    let limit = luminance_evidence(image).mode_distance * 0.75;
+    let (_, _, writing) = strokes_above(image, limit, true);
+    (writing.count_black() > 0).then_some(writing)
+}
+
+/// The mark census, which marks stay above `maximum_depth`, and the strokes
+/// among them.
+fn strokes_above(
+    image: &GrayImage,
+    maximum_depth: f64,
+    letters: bool,
+) -> (ComponentMap, Vec<bool>, BinaryImage) {
     let paper = grayscale_percentile(image, 0.7);
-    let maximum_depth = luminance.mode_distance * 0.5;
     // Ghost reverse-side show-through sits barely above the 12-level floor
     // (15-21 levels below paper), whereas genuine faint pencil notes and rings
     // reach at least ~24 levels below paper at their core. Require each
@@ -93,9 +115,12 @@ pub(crate) fn faint_stroke_masks(
             let width = component.right - component.left + 1;
             let height = component.bottom - component.top + 1;
             let minor = width.min(height);
-            if (widths[component.label as usize] as usize).saturating_mul(64)
-                > minor.saturating_mul(minor)
-            {
+            let stroke = widths[component.label as usize] as usize;
+            let letter = letters
+                && minor >= 8
+                && stroke.saturating_mul(25) <= minor.saturating_mul(minor)
+                && is_crisp(&map, component, image, paper);
+            if stroke.saturating_mul(64) > minor.saturating_mul(minor) && !letter {
                 continue;
             }
             let belongs = |x, y| map.label_at(x, y) == component.label;
@@ -115,7 +140,32 @@ pub(crate) fn faint_stroke_masks(
         }
         map.retain(|component| keep[component.label as usize])
     };
-    split(&map, &shallow, preserved)
+    (map, shallow, preserved)
+}
+
+/// Whether the steepest tenth of the mark's edges falls by at least three
+/// quarters of the mark's depth within one pixel to each side. Below 20 levels
+/// the paper's own grain passes for an edge, so a paler mark never counts.
+fn is_crisp(map: &ComponentMap, component: &Component, image: &GrayImage, paper: u8) -> bool {
+    let mut depths = Vec::with_capacity(component.area);
+    let mut contrasts = Vec::with_capacity(component.area);
+    // The caller admits no component on the image edge.
+    for y in component.top..=component.bottom {
+        for x in component.left..=component.right {
+            if map.label_at(x, y) != component.label {
+                continue;
+            }
+            depths.push(paper.saturating_sub(image.get(x, y)));
+            let around =
+                (y - 1..=y + 1).flat_map(|y| (x - 1..=x + 1).map(move |x| image.get(x, y)));
+            let (low, high) = around.fold((u8::MAX, 0), |(low, high), v| (low.min(v), high.max(v)));
+            contrasts.push(high.saturating_sub(low));
+        }
+    }
+    depths.sort_unstable();
+    contrasts.sort_unstable();
+    let at = component.area * 9 / 10;
+    depths[at] >= 20 && u16::from(contrasts[at]) * 4 >= u16::from(depths[at]) * 3
 }
 
 /// Rejects shallow 2D blobs formed by blurred reverse-side glyphs touching only

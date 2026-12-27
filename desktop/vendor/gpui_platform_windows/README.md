@@ -87,10 +87,28 @@ the start folder. `the_save_dialog_can_start_in_a_network_folder` covers it. Not
 **Ending in the Save dialog.** `src/platform.rs` sets the ending of the suggested name as the default one, so
 a name typed without an ending gets it. The viewer refused such a name.
 
+**Demand-driven vsync (EVB Viewer).** `src/vsync_wake.rs`, `src/platform.rs`, `src/window.rs`,
+`src/events.rs`, and `src/direct_manipulation.rs` park the `VSyncProvider` thread when every window
+is idle instead of waking at every screen refresh. `PlatformWindow::frame_waker` and
+`schedule_frame`, resizes, Direct Manipulation touchpad gestures/inertia, deferred re-entrant
+draws (both via `DrawCoordinator` and via a definite deferral check when GPUI's `draw_in_progress`
+returns before `Platform::thermal_state`, without retrying clean frames), display/resume
+broadcasts, and device-lost recovery re-arm the per-window request flag and wake the thread.
+Outstanding demand is preserved while a window is cloaked by DWM (for example, on an inactive
+virtual desktop), woke on uncloak via `EVENT_OBJECT_UNCLOAKED` with a targeted cloaked-demand
+recheck fallback, and invalidated on the first presentable transition. `draw_window` validates the
+current paint region before running frame work and the IME tail so a follow-up `RedrawWindow`
+arriving before the tail finishes is not cleared. `vsync_wake` (also included in the viewer's
+cross-platform tests), `an_idle_window_stops_painting_after_its_first_frame`,
+`resize_animation_and_stepped_blink_wake_the_frame_thread`,
+`cloaked_dirty_window_paints_on_uncloak_when_parked_and_with_active_peer`,
+`paint_pumped_during_synchronous_draw_gets_followup_and_clean_frame_does_not_spin`, and
+`invalidation_arriving_before_ime_tail_delivers_final_animation_frame` cover it.
+
 The test modules import Rust's built-in `test` attribute explicitly to
 avoid recursively expanding `gpui::test` from the wildcard import.
 Run the vendored tests on Windows from `desktop/` with
 `cargo test --locked -p evb-desktop -p gpui_platform_windows --lib -- hit_test_tests pen_tests wheel_tests
-ime_tests window_tests vsync test_broadcasts the_save_dialog --test-threads=1`. The window tests need a desktop.
+ime_tests window_tests vsync vsync_wake test_broadcasts the_save_dialog --test-threads=1`. The window tests need a desktop.
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.

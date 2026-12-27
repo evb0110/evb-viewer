@@ -1,16 +1,22 @@
 //! File-system steps of `nodeStorePort.ts` and `atomicReplace.ts`: durable writes, exclusive copies,
 //! moves into absent paths, and the bounded retry Windows needs while another reader holds a file.
 
+use super::witness;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// `WINDOWS_TRANSIENT_LOCK_RETRY_DELAYS_MS`.
 const WINDOWS_RETRY_DELAYS_MS: [u64; 5] = [10, 25, 50, 100, 200];
 
 pub fn random_hex(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
+    #[cfg(test)]
+    if let Some(byte) = FIXED_HEX.get() {
+        buffer.fill(byte);
+        return super::witness::hex(&buffer);
+    }
     getrandom::fill(&mut buffer).expect("the system random source is available");
     super::witness::hex(&buffer)
 }
@@ -58,6 +64,7 @@ fn is_windows_transient(error: &io::Error) -> bool {
 pub fn retry_windows<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut delays = WINDOWS_RETRY_DELAYS_MS.iter();
     loop {
+        super::reach::still_wanted()?;
         match operation() {
             Err(error) if is_windows_transient(&error) => match delays.next() {
                 Some(delay) => std::thread::sleep(Duration::from_millis(*delay)),
@@ -79,20 +86,41 @@ pub fn sync_file(file: &File) -> io::Result<()> {
 
 /// Makes `dir`'s entries durable. Windows cannot open a directory for flushing; NTFS journals entries.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    sync_dir_for(dir, dir)
+}
+
+fn sync_dir_for(dir: &Path, owner: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return Ok(());
     }
+    let _step = super::reach::step(owner);
     sync_file(&File::open(dir)?)
+}
+
+/// The result of `sync_dir`. Some file systems never flush a folder: a name there is as safe as any file.
+pub fn where_able(flushed: io::Result<()>) -> io::Result<()> {
+    match flushed {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        flushed => flushed,
+    }
 }
 
 pub fn sync_parent(path: &Path) {
     if let Some(parent) = path.parent() {
-        let _ = sync_dir(parent);
+        let _ = sync_dir_for(parent, path);
     }
 }
 
 /// Creates `dir` and its missing parents, each durably entered in its own parent.
 pub fn ensure_dir(dir: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
     match fs::create_dir(dir) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
@@ -149,24 +177,72 @@ pub fn private_file(options: &mut OpenOptions) -> &mut OpenOptions {
     options
 }
 
-/// `writeAtomic`: replaces `target` with `bytes` all-or-nothing, durable when it returns.
+/// Failure of an atomic replacement, telling a failure before `target` was replaced from a
+/// directory-flush failure after the new bytes already took `target`'s name.
+#[derive(Debug)]
+pub enum AtomicWriteError {
+    BeforeReplace(io::Error),
+    AfterReplace(io::Error),
+}
+
+impl AtomicWriteError {
+    pub fn into_io(self) -> io::Error {
+        match self {
+            Self::BeforeReplace(error) | Self::AfterReplace(error) => error,
+        }
+    }
+}
+
+/// `writeAtomic`: replaces `target`, one of our own files, with `bytes` all-or-nothing, durable when it returns.
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_with(target, bytes, &mut OpenOptions::new()).map_err(AtomicWriteError::into_io)
+}
+
+/// As `write_atomic`, distinguishing a failure before replacing `target` from a directory-flush
+/// failure after replacement.
+pub fn write_atomic_checked(target: &Path, bytes: &[u8]) -> Result<(), AtomicWriteError> {
     replace_with(target, bytes, &mut OpenOptions::new())
 }
 
 /// `write_atomic` of a file for this user alone.
 pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_with(target, bytes, private_file(&mut OpenOptions::new()))
+        .map_err(AtomicWriteError::into_io)
 }
 
-fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::Result<()> {
-    let parent = target.parent().ok_or_else(|| invalid("no parent"))?;
-    ensure_dir(parent)?;
+/// As `write_atomic`, in a folder of the user, which can be on a drive that never answers.
+pub fn write_atomic_on_drive(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    super::reach::still_wanted()?;
+    replace_file(target, bytes, &mut OpenOptions::new()).map_err(AtomicWriteError::into_io)
+}
+
+fn replace_with(
+    target: &Path,
+    bytes: &[u8],
+    options: &mut OpenOptions,
+) -> Result<(), AtomicWriteError> {
+    let _write = super::gate::write().map_err(AtomicWriteError::BeforeReplace)?;
+    replace_file(target, bytes, options)
+}
+
+fn replace_file(
+    target: &Path,
+    bytes: &[u8],
+    options: &mut OpenOptions,
+) -> Result<(), AtomicWriteError> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| AtomicWriteError::BeforeReplace(invalid("no parent")))?;
+    ensure_dir(parent).map_err(AtomicWriteError::BeforeReplace)?;
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", random_uuid()));
     let temp = parent.join(name);
+    let mut file = options
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(AtomicWriteError::BeforeReplace)?;
     let written = (|| {
-        let mut file = options.write(true).create_new(true).open(&temp)?;
         file.write_all(bytes)?;
         sync_file(&file)?;
         drop(file);
@@ -175,15 +251,35 @@ fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::R
     })();
     if let Err(error) = written {
         let _ = fs::remove_file(&temp);
-        return Err(error);
+        return Err(AtomicWriteError::BeforeReplace(error));
     }
     #[cfg(test)]
-    super::drill::point("atomic-directory-sync")?;
-    sync_dir(parent)
+    super::drill::point("atomic-directory-sync").map_err(AtomicWriteError::AfterReplace)?;
+    sync_dir_for(parent, target).map_err(AtomicWriteError::AfterReplace)
+}
+
+/// Lets `copy` make `target`, an absent file of our own. It can wait for a drive before it even creates its
+/// file, and the app or the next start can have a file of that name by then. So it copies under a name of its
+/// own, and the copy gets its place only while somebody waits for it and the store is still ours.
+fn place_copy(target: &Path, copy: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    super::reach::still_wanted()?;
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", random_uuid()));
+    let temp = target.with_file_name(name);
+    copy(&temp)?;
+    let placed = (|| {
+        let _write = super::gate::write()?;
+        rename_to_missing(&temp, target).or_else(|_| move_to_missing(&temp, target, false))
+    })();
+    if placed.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    placed
 }
 
 /// Copies `source` to the absent `target`, cloning where the platform can (APFS, Btrfs, XFS).
 pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
     match fs::symlink_metadata(target) {
         Ok(_) => {
             return Err(io::Error::new(
@@ -194,33 +290,122 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
         Err(error) if is_missing(&error) => {}
         Err(error) => return Err(error),
     }
-    if let Err(error) = fs::copy(source, target) {
-        let _ = fs::remove_file(target);
+    #[cfg(test)]
+    super::reach::drills::copy(source);
+    #[cfg(test)]
+    super::drill::point("copy-new-checked")?;
+    let mut created = false;
+    if let Err(error) = copy_bytes(source, target, &mut created) {
+        if created {
+            let _ = fs::remove_file(target);
+        }
         return Err(error);
     }
     Ok(())
 }
 
+/// So little is copied at once that others see soon that the copy goes on (`lease::beat`), also on a slow drive.
+const PIECE: usize = 64 << 10;
+/// Bytes that wait for one flush, separate from `PIECE` progress beats: first flush at 8 MiB,
+/// growing to 32 MiB on fast disks and never dropping below 8 MiB when a flush is slow.
+const FLUSHED: std::ops::RangeInclusive<usize> = (8 << 20)..=(32 << 20);
+
+fn next_flush_size(at_once: usize, elapsed: Duration) -> usize {
+    match elapsed.as_millis() {
+        ..50 => (at_once * 2).min(*FLUSHED.end()),
+        250.. => (at_once / 2).max(*FLUSHED.start()),
+        _ => at_once,
+    }
+}
+
+fn copy_bytes(source: &Path, target: &Path, created: &mut bool) -> io::Result<()> {
+    let mut from = File::open(source)?;
+    let permissions = from.metadata()?.permissions();
+    if clone(source, target).is_ok() {
+        *created = true;
+        // macOS has copied them, and a file locked in Finder takes none.
+        if fs::metadata(target)?.permissions() == permissions {
+            return Ok(());
+        }
+        return fs::set_permissions(target, permissions);
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(permissions.mode());
+    }
+    let mut to = options.open(target)?;
+    *created = true;
+    let mut piece = vec![0; PIECE];
+    let (mut unflushed, mut at_once) = (0, *FLUSHED.start());
+    loop {
+        super::reach::still_wanted()?;
+        let read = read_piece(&mut from, &mut piece)?;
+        if read == 0 {
+            break;
+        }
+        to.write_all(&piece[..read])?;
+        super::drill::point("piece-copied")?;
+        super::lease::beat();
+        unflushed += read;
+        if unflushed >= at_once {
+            let since = Instant::now();
+            // The system can tell of lost bytes only once: the last flush may succeed after it.
+            sync_file(&to)?;
+            super::lease::beat();
+            unflushed = 0;
+            at_once = next_flush_size(at_once, since.elapsed());
+        }
+    }
+    to.set_permissions(permissions)
+}
+
+/// Reads the next bytes, up to a piece, and shows others that this goes on. 0 at the end of the file.
+pub(super) fn read_piece(file: &mut File, into: &mut [u8]) -> io::Result<usize> {
+    let most = into.len().min(PIECE);
+    loop {
+        match file.read(&mut into[..most]) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            read => {
+                super::lease::beat();
+                return read;
+            }
+        }
+    }
+}
+
 /// `copyNewWorkingFile`: a private copy its owner can read and write, whatever the source's permissions.
 pub fn copy_new_working(source: &Path, target: &Path) -> io::Result<()> {
-    copy_new(source, target)?;
-    own(target)
+    place_copy(target, |target| {
+        copy_new(source, target)?;
+        own(target)
+    })
 }
 
 /// As `copy_new_working`, only where the disk shares the bytes instead of copying them.
 pub fn clone_new_working(source: &Path, target: &Path) -> io::Result<()> {
+    place_copy(target, |target| {
+        clone(source, target)?;
+        own(target)
+    })
+}
+
+fn clone(source: &Path, target: &Path) -> io::Result<()> {
     #[cfg(test)]
     if NO_CLONE.get() {
         return Err(io::ErrorKind::Unsupported.into());
     }
-    reflink_copy::reflink(source, target)?;
-    own(target)
+    reflink_copy::reflink(source, target)
 }
 
 #[cfg(test)]
 thread_local! {
     /// Makes this thread's disks ones that cannot clone.
     pub static NO_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Pins `random_hex` on this thread to a repeated byte for collision tests.
+    pub(super) static FIXED_HEX: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
 }
 
 /// Lets the owner of a new copy read, write and remove it.
@@ -272,6 +457,9 @@ fn own(target: &Path) -> io::Result<()> {
 /// tells: a file cannot be read or changes meanwhile, or (`Unsupported`) the volume does not show every change.
 pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
     use super::witness::{approval, path_stat, proves_unchanged, read_approved, same_as_file};
+    if [left, right].into_iter().any(super::reach::is_known_silent) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
     let read = |path| -> io::Result<_> {
         match entry(path) {
             Ok(found) if found.is_file() => path_stat(path),
@@ -319,6 +507,9 @@ pub fn is_proved_same_file(left: &Path, right: &Path) -> io::Result<bool> {
 /// path where the volume gives no ids. A second hard link does not show there, so before a removal or an
 /// overwrite `is_proved_same_file` is asked too.
 pub fn leads_to_one_file(left: &Path, right: &Path) -> bool {
+    if [left, right].into_iter().any(super::reach::is_known_silent) {
+        return left == right;
+    }
     let id = |path| {
         let stat = super::witness::path_stat(path).ok()??;
         Some((stat.dev, stat.told_ino()))
@@ -360,6 +551,8 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
 /// only of the content. Without `MOVEFILE_REPLACE_EXISTING` it refuses a name that is taken, and without
 /// `MOVEFILE_COPY_ALLOWED` it never copies.
 pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
+    let _step = super::reach::step(source);
     #[cfg(unix)]
     let moved = {
         use std::ffi::CString;
@@ -404,8 +597,59 @@ pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
 /// Windows starts with a rename it is asked to write through: after a link or a plain rename, a loss of power
 /// could take the new name back although the old version is already removed.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
+    move_by(source, target, keep_source_on_error, |source, target| {
+        super::reach::still_wanted()?;
+        fs::rename(source, target)
+    })
+}
+
+/// `move_to_missing` to a name that had no file yet. The last way makes an empty file there, which fails when
+/// another one has the name, also when a server just gave it to a file as its short one, and then replaces only
+/// that. A name that is taken is `AlreadyExists`. An empty file can stay after a crash, and what another program
+/// writes between the last look and the rename is lost.
+///
+/// Only for one that holds the lock of `target`: a Save As or an export to a new name, and `keep_original_beside`.
+/// The recovery of an unfinished export must not come to the last way: it leaves the files in place.
+pub fn move_to_new(source: &Path, target: &Path) -> io::Result<()> {
+    move_by(source, target, false, |source, target| {
+        super::reach::still_wanted()?;
+        let made = witness::stat(
+            &OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(target)?,
+        )?;
+        super::drill::point("move-reserved")?;
+        let is_ours = witness::path_stat(target)?.is_some_and(|now| {
+            now.size == 0 && (now.dev, now.told_ino()) == (made.dev, made.told_ino())
+        });
+        if !is_ours {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        // Each look above and below can have waited for the drive. The empty file stays then, as after a crash.
+        super::reach::still_wanted()?;
+        fs::rename(source, target).inspect_err(|_| {
+            // A share can answer with an error after it moved the file.
+            let is_empty = fs::symlink_metadata(target).is_ok_and(|meta| meta.len() == 0);
+            if is_empty
+                && fs::symlink_metadata(source).is_ok()
+                && super::reach::still_wanted().is_ok()
+            {
+                let _ = fs::remove_file(target);
+            }
+        })
+    })
+}
+
+fn move_by(
+    source: &Path,
+    target: &Path,
+    keep_source_on_error: bool,
+    last_way: fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
+    let _step = super::reach::step(source);
     // The inner result is final: a share can answer with an error after it moved the file.
     #[cfg(windows)]
     if let Ok(settled) = retry_windows(|| {
@@ -443,7 +687,7 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
                     )),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
                         super::drill::point("move-plain-rename")?;
-                        fs::rename(source, target)
+                        last_way(source, target)
                     }
                     Err(error) => Err(error),
                 }
@@ -460,6 +704,7 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
 /// Moves `source` to `target` in one step of the volume that never replaces a file. Unlike
 /// `move_to_missing` it fails on a volume without such a step.
 pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
+    let _step = super::reach::step(source);
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
@@ -475,11 +720,43 @@ pub fn create_from(source: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
-/// Removes a file or a directory tree; a missing path is not an error.
+/// Removes one of our own files or folders; a missing path is not an error.
 pub fn remove(path: &Path) -> io::Result<()> {
+    let _write = super::gate::write()?;
+    super::reach::still_wanted()?;
     let result = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => retry_windows(|| fs::remove_file(path)),
+        Ok(meta) if meta.is_dir() => {
+            super::reach::still_wanted()?;
+            let _step = super::reach::step(path);
+            fs::remove_dir_all(path)
+        }
+        Ok(_) => {
+            let _step = super::reach::step(path);
+            retry_windows(|| fs::remove_file(path))
+        }
+        Err(error) => Err(error),
+    };
+    match result {
+        Err(error) if !is_missing(&error) => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Removes a file on a drive of the user, which may never answer. A missing path is not an error;
+/// a folder at that name is refused and stays untouched.
+pub fn remove_on_drive(path: &Path) -> io::Result<()> {
+    super::reach::still_wanted()?;
+    let result = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "refused to remove a directory",
+            ));
+        }
+        Ok(_) => {
+            let _step = super::reach::step(path);
+            retry_windows(|| fs::remove_file(path))
+        }
         Err(error) => Err(error),
     };
     match result {
@@ -604,12 +881,20 @@ pub(crate) fn resolve_linked_directory(path: PathBuf) -> io::Result<PathBuf> {
 
 /// The spelling a destination is kept under: absolute, with its folder resolved once, so a folder reached
 /// through a symbolic link saves where the link pointed when the document was opened or saved as. The file
-/// name stays as given: a destination that is itself a link is refused at publication, as the old app does.
+/// name stays as given: a destination that is itself a link is refused at publication, as the old app does. Only the
+/// second, short name that Windows can have for a file gives way to the long one, which a Save would lose.
 pub fn resolve_destination(path: &Path) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
         return Ok(absolute);
     };
+    #[cfg(windows)]
+    let long = super::place::long_name(&absolute).ok().flatten();
+    #[cfg(windows)]
+    let name = long
+        .as_deref()
+        .filter(|long| long.to_lowercase() != name.to_string_lossy().to_lowercase())
+        .map_or(name, std::ffi::OsStr::new);
     Ok(match fs::canonicalize(parent) {
         Ok(parent) => plain(parent).join(name),
         Err(_) => absolute,
@@ -633,4 +918,95 @@ fn plain(path: PathBuf) -> PathBuf {
         }
     }
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::drill::testing as hooks;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    #[test]
+    fn copy_new_beats_every_64_kib_and_flushes_first_at_8_mib() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.bin");
+        let target = dir.path().join("copy.bin");
+        let failed_target = dir.path().join("failed.bin");
+        let bytes = vec![0x5a; 9 << 20];
+        fs::write(&source, &bytes).unwrap();
+
+        let pieces = Rc::new(Cell::new(0usize));
+        let flushes_at = Rc::new(RefCell::new(Vec::new()));
+        let piece_counter = pieces.clone();
+        let flush_pieces = pieces.clone();
+        let flush_log = flushes_at.clone();
+
+        NO_CLONE.set(true);
+        hooks::on("piece-copied", move || {
+            piece_counter.set(piece_counter.get() + 1);
+            Ok(())
+        });
+        hooks::on("full-sync", move || {
+            flush_log.borrow_mut().push(flush_pieces.get());
+            Ok(())
+        });
+        let copied = copy_new(&source, &target);
+        hooks::clear();
+        NO_CLONE.set(false);
+        copied.unwrap();
+
+        assert_eq!(pieces.get(), (9 << 20) / PIECE);
+        assert_eq!(*flushes_at.borrow(), vec![(8 << 20) / PIECE]);
+        assert_eq!(fs::read(&target).unwrap().len(), bytes.len());
+
+        // A flush error during copy fails the copy and removes the partial file.
+        NO_CLONE.set(true);
+        hooks::on("full-sync", || Err(io::Error::other("writeback lost")));
+        let failed = copy_new(&source, &failed_target);
+        hooks::clear();
+        NO_CLONE.set(false);
+        assert!(failed.is_err());
+        assert!(!failed_target.exists());
+    }
+
+    #[test]
+    fn copy_flush_schedule_starts_at_8_mib_grows_to_32_mib_and_never_drops_below_8_mib() {
+        let mib = |n: usize| n << 20;
+        assert_eq!(*FLUSHED.start(), mib(8));
+        assert_eq!(*FLUSHED.end(), mib(32));
+
+        let fast = Duration::from_millis(5);
+        assert_eq!(next_flush_size(mib(8), fast), mib(16));
+        assert_eq!(next_flush_size(mib(16), fast), mib(32));
+        assert_eq!(next_flush_size(mib(32), fast), mib(32));
+
+        let medium = Duration::from_millis(100);
+        assert_eq!(next_flush_size(mib(8), medium), mib(8));
+        assert_eq!(next_flush_size(mib(16), medium), mib(16));
+
+        let slow = Duration::from_secs(5);
+        assert_eq!(next_flush_size(mib(32), slow), mib(16));
+        assert_eq!(next_flush_size(mib(16), slow), mib(8));
+        assert_eq!(next_flush_size(mib(8), slow), mib(8));
+
+        let flushes_for_300_mib = |elapsed: Duration| {
+            let (mut remaining, mut unflushed, mut at_once, mut flushes) =
+                (mib(300), 0usize, *FLUSHED.start(), 0usize);
+            while remaining > 0 {
+                let read = remaining.min(PIECE);
+                remaining -= read;
+                unflushed += read;
+                if unflushed >= at_once {
+                    flushes += 1;
+                    unflushed = 0;
+                    at_once = next_flush_size(at_once, elapsed);
+                }
+            }
+            flushes
+        };
+        assert_eq!(flushes_for_300_mib(fast), 10);
+        assert_eq!(flushes_for_300_mib(medium), 37);
+        assert_eq!(flushes_for_300_mib(slow), 37);
+    }
 }

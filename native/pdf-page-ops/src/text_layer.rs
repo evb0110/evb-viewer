@@ -226,14 +226,8 @@ pub(crate) fn page_fonts(
     if let Ok(resources) = page_resources(document, page_id) {
         collect_fonts_from_resources(document, &resources, &mut fonts);
     }
-    let (direct_resources, inherited_resource_ids) = document.get_page_resources(page_id)?;
-    // A nearer resource dictionary shadows the inherited one with the same name.
-    for resource_id in inherited_resource_ids.into_iter().rev() {
-        if let Ok(resources) = document.get_dictionary(resource_id) {
-            collect_fonts_from_resources(document, resources, &mut fonts);
-        }
-    }
-    if let Some(resources) = direct_resources {
+    // A nearer resource dictionary shadows an inherited one with the same name.
+    for resources in collect_page_resources(document, page_id)?.into_iter().rev() {
         collect_fonts_from_resources(document, resources, &mut fonts);
     }
     Ok(fonts)
@@ -241,13 +235,7 @@ pub(crate) fn page_fonts(
 
 /// The page's effective /XObject resource dictionary, nearest first.
 pub(crate) fn page_xobjects(document: &Document, page_id: ObjectId) -> Result<Option<Dictionary>> {
-    let (direct, inherited) = document.get_page_resources(page_id)?;
-    let candidates = direct.into_iter().chain(
-        inherited
-            .into_iter()
-            .filter_map(|id| document.get_dictionary(id).ok()),
-    );
-    for resources in candidates {
+    for resources in collect_page_resources(document, page_id)? {
         if let Ok(xobjects) = resources.get(b"XObject") {
             if let Ok((_, Object::Dictionary(xobjects))) = document.dereference(xobjects) {
                 return Ok(Some(xobjects.clone()));
@@ -1184,6 +1172,41 @@ fn normalize_text_object_transforms(mut operations: &mut [ContentOperation]) {
     }
 }
 
+/// An open `/ActualText` span: where its `BDC` was written, and each glyph it
+/// has shown with whether the output page keeps it.
+struct ActualTextSpan {
+    start: usize,
+    glyphs: Vec<(Option<char>, bool)>,
+}
+
+impl ActualTextSpan {
+    /// Leaves an output page only its own part of a span that a page cut
+    /// divides, as when an OCR line runs across the fold. A string that does
+    /// not spell its glyphs one by one cannot be divided and stays whole:
+    /// repeating a word is better than losing the text of the page.
+    fn narrow(&self, begin: &mut ContentOperation) {
+        if self.glyphs.iter().all(|(_, kept)| *kept) {
+            return;
+        }
+        let Some(Object::Dictionary(property)) = begin.operands.last_mut() else {
+            return;
+        };
+        let whole = property
+            .get(b"ActualText")
+            .and_then(lopdf::decode_text_string);
+        let shown = self
+            .glyphs
+            .iter()
+            .map(|(character, _)| *character)
+            .collect::<Option<String>>();
+        if whole.is_ok_and(|whole| Some(whole) == shown) {
+            let kept = self.glyphs.iter().filter(|(_, kept)| *kept);
+            let kept: String = kept.filter_map(|(character, _)| *character).collect();
+            property.set("ActualText", lopdf::text_string(&kept));
+        }
+    }
+}
+
 pub(crate) fn text_operations_from_content(
     source: &Document,
     page_id: ObjectId,
@@ -1209,8 +1232,8 @@ pub(crate) fn text_operations_from_content(
     let mut graphics_stack = Vec::new();
     let mut text = TextFilterState::new();
     // Each source marked-content scope either owns an authoritative semantic
-    // span (output start, visibility), or is structural markup we omit.
-    let mut spans: Vec<Option<(usize, Option<bool>)>> = Vec::new();
+    // span, or is structural markup we omit.
+    let mut spans: Vec<Option<ActualTextSpan>> = Vec::new();
     normalize_text_object_transforms(&mut content.operations);
     for operation in content.operations {
         let rise = text.rise;
@@ -1226,11 +1249,10 @@ pub(crate) fn text_operations_from_content(
                 }
                 None => true,
             };
-            for (_, previous) in spans.iter_mut().flatten() {
-                if previous.is_some_and(|previous| previous != keep) {
-                    return Err("overlay-text cannot partition a source ActualText span".into());
+            if strict {
+                for span in spans.iter_mut().flatten() {
+                    span.glyphs.push((glyph.character, keep));
                 }
-                *previous = Some(keep);
             }
             Ok(keep)
         };
@@ -1251,7 +1273,10 @@ pub(crate) fn text_operations_from_content(
                 if let Ok(actual) = property.get(b"ActualText") {
                     let actual = source.resolved(actual)?.clone();
                     actual.as_str()?;
-                    spans.push(Some((operations.len(), None)));
+                    spans.push(Some(ActualTextSpan {
+                        start: operations.len(),
+                        glyphs: Vec::new(),
+                    }));
                     operations.push(ContentOperation::new(
                         "BDC",
                         vec!["Span".into(), dictionary! {"ActualText" => actual}.into()],
@@ -1265,10 +1290,11 @@ pub(crate) fn text_operations_from_content(
                 let span = spans
                     .pop()
                     .ok_or("overlay-text source has an unmatched EMC operator")?;
-                if let Some((start, visibility)) = span {
-                    if strict && visibility != Some(true) {
-                        operations.remove(start);
+                if let Some(span) = span {
+                    if strict && !span.glyphs.iter().any(|(_, kept)| *kept) {
+                        operations.remove(span.start);
                     } else {
+                        span.narrow(&mut operations[span.start]);
                         operations.push(ContentOperation::new("EMC", Vec::new()));
                     }
                 }
@@ -1849,6 +1875,7 @@ pub(crate) fn append_source_annotations<F: Fn(&Object) -> Result<Option<Object>>
     let view = resolve_page_view(target, target_page_id)?;
     let output_view = instruction.filter_to_output_page.then_some(view);
     let filter = match (instruction.source_region, output_view) {
+        (Some(region), Some(_)) if region.sole_output => None,
         (Some(region), Some(_)) => Some((region.matrix, validate_crop_rect(region.rect)?)),
         (_, view) => view.map(|view| (instruction.matrix, view)),
     };

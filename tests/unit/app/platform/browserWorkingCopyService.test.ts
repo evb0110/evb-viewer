@@ -293,6 +293,36 @@ describe('browser working-copy decryption', () => {
         await expect(browserDocumentStore.read(opened.workingPath)).resolves.toEqual(DECRYPTED_PDF);
     });
 
+    it.each(['output', 'source'] as const)('opens a finished %s as unsaved work and then recovers only its working copy', async (kind) => {
+        const { browserDocumentStore, openDocumentPaths } = await loadService();
+        const root = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'working-copy-result-'));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const durable = { port: createNodeStorePort(root), publication: browserPublication };
+        vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({
+            durable,
+            memory: { port: createMemoryStorePort(), publication: browserPublication },
+        });
+        const result = await browserDocumentStore.createStoredDocument('finished.pdf', DECRYPTED_PDF, {
+            ...PDF_SOURCE_OPTIONS,
+            kind,
+            unsaved: true,
+        });
+        const resultId = (await browserDocumentStore.requireEntry(result)).doc!.id;
+        // The process that finished it is gone: before a tab has it, the result itself is what startup keeps.
+        await browserDocumentStore.release(result);
+        expect((await collectDocuments(durable, async () => () => {})).unsaved).toEqual([resultId]);
+
+        const opened = await openDocumentPaths([result]);
+        if (opened?.kind !== 'pdf') {
+            throw new Error('Expected an opened result');
+        }
+        expect(opened.isGenerated).toBe(true);
+        const workingId = (await browserDocumentStore.requireEntry(opened.workingPath)).doc!.id;
+        await browserDocumentStore.release(opened.workingPath);
+        expect((await collectDocuments(durable, async () => () => {})).unsaved).toEqual([workingId]);
+        await expect(browserDocumentStore.read(opened.workingPath)).resolves.toEqual(DECRYPTED_PDF);
+    });
+
     it('returns a typed wrong-password result without changing the encrypted working copy', async () => {
         const { browserDocumentStore, decryptBrowserWorkingCopy } = await loadService();
         const workingPath = await browserDocumentStore.createStoredDocument('protected.pdf', ENCRYPTED_PDF, {

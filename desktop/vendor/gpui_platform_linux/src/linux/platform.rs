@@ -2,6 +2,7 @@ use std::{
     cell::RefCell,
     env,
     path::{Path, PathBuf},
+    pin::pin,
     rc::Rc,
     sync::Arc,
 };
@@ -52,6 +53,46 @@ pub(crate) const KEYRING_LABEL: &str = "zed-github-account";
 #[cfg(any(feature = "wayland", feature = "x11"))]
 const FILE_PICKER_PORTAL_MISSING: &str =
     "Couldn't open file picker due to missing xdg-desktop-portal implementation.";
+
+/// The answer to a file dialog. A portal that stops while the dialog is open never sends one.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+async fn portal_answer<T>(request: impl Future<Output = Result<T, ashpd::Error>>) -> Result<T> {
+    use futures::future::{Either, select};
+    match select(pin!(request), pin!(portal_stopped())).await {
+        Either::Left((Err(ashpd::Error::PortalNotFound(_)), _)) => {
+            Err(anyhow!(FILE_PICKER_PORTAL_MISSING))
+        }
+        Either::Left((answer, _)) => Ok(answer?),
+        Either::Right(_) => Err(anyhow!(
+            "The desktop portal stopped with its file dialog open"
+        )),
+    }
+}
+
+/// Completes when the portal leaves the session bus.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+async fn portal_stopped() {
+    use futures::StreamExt as _;
+    let watched: ashpd::zbus::Result<()> = async {
+        let connection = ashpd::zbus::Connection::session().await?;
+        let bus = ashpd::zbus::fdo::DBusProxy::new(&connection).await?;
+        let mut changes = bus
+            .receive_name_owner_changed_with_args(&[(0, "org.freedesktop.portal.Desktop")])
+            .await?;
+        while let Some(change) = changes.next().await {
+            // Not when it starts: the first request may do that.
+            if change.args()?.old_owner().is_some() {
+                return Ok(());
+            }
+        }
+        futures::future::pending().await
+    }
+    .await;
+    if let Err(err) = watched {
+        log::warn!("cannot watch the desktop portal: {err}");
+        futures::future::pending::<()>().await;
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct PlatformHandlers {
@@ -342,6 +383,11 @@ impl LinuxPlatform {
             pending_mode: RefCell::new(None),
             transition_waiter: RefCell::new(None),
         }
+    }
+
+    #[cfg(all(test, feature = "x11"))]
+    pub(crate) fn loop_handle(&self) -> LoopHandle<'static, ()> {
+        self.loop_handle.clone()
     }
 
     /// Connects in the initial mode, before the app finishes launching.
@@ -835,31 +881,24 @@ impl Platform for LinuxPlatform {
                     None => "Open File",
                 };
                 let filter = types.as_ref().map(|types| {
-                    types
-                        .globs()
-                        .fold(ashpd::desktop::file_chooser::FileFilter::new(&types.name), |filter, glob| {
-                            filter.glob(&glob)
-                        })
+                    types.globs().fold(
+                        ashpd::desktop::file_chooser::FileFilter::new(&types.name),
+                        |filter, glob| filter.glob(&glob),
+                    )
                 });
 
-                let request = match ashpd::desktop::file_chooser::OpenFileRequest::default()
+                let request = ashpd::desktop::file_chooser::OpenFileRequest::default()
                     .identifier(identifier.await)
                     .modal(true)
                     .title(title)
                     .accept_label(options.prompt.as_ref().map(gpui::SharedString::as_str))
                     .multiple(options.multiple)
                     .directory(options.directories)
-                    .filters(filter)
-                    .send()
-                    .await
-                {
+                    .filters(filter);
+                let request = match portal_answer(request.send()).await {
                     Ok(request) => request,
                     Err(err) => {
-                        let result = match err {
-                            ashpd::Error::PortalNotFound(_) => anyhow!(FILE_PICKER_PORTAL_MISSING),
-                            err => err.into(),
-                        };
-                        let _ = done_tx.send(Err(result));
+                        let _ = done_tx.send(Err(err));
                         return;
                     }
                 };
@@ -914,16 +953,10 @@ impl Platform for LinuxPlatform {
                         request_builder = request_builder.current_name(suggested_name.as_str());
                     }
 
-                    let request = match request_builder.send().await {
+                    let request = match portal_answer(request_builder.send()).await {
                         Ok(request) => request,
                         Err(err) => {
-                            let result = match err {
-                                ashpd::Error::PortalNotFound(_) => {
-                                    anyhow!(FILE_PICKER_PORTAL_MISSING)
-                                }
-                                err => err.into(),
-                            };
-                            let _ = done_tx.send(Err(result));
+                            let _ = done_tx.send(Err(err));
                             return;
                         }
                     };

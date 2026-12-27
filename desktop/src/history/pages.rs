@@ -157,6 +157,16 @@ impl PageMap {
         self.previous
     }
 
+    /// Pages of the original document absent from the result. Each source occurs at most once.
+    pub fn removed_count(&self) -> u32 {
+        self.previous
+            - self
+                .pages
+                .iter()
+                .filter(|slot| matches!(slot, Slot::From(_)))
+                .count() as u32
+    }
+
     /// The one-based pages of the result that are not a page of before as it was: added, or drawn
     /// anew in place.
     pub fn not_as_before(&self) -> Vec<u32> {

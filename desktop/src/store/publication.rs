@@ -7,10 +7,11 @@
 //! when it holds the bytes the document knows (`Original`). Size, time and file id can survive a change,
 //! so other bytes stay beside the file as "(original)".
 
+use super::kept_notices::{self, KeptCause, KeptOriginal};
 use super::lease;
 use super::manifest::PendingPublish;
 use super::replace::{self, PathState, Target};
-use super::{StoreError, access, attributes, drill, fsio, witness};
+use super::{StoreError, access, attributes, drill, fsio, reach, witness};
 use crate::bounded_json::is_place;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -25,12 +26,12 @@ pub enum Outcome {
         installed: Installed,
         /// The SHA-256 of the bytes this publication wrote, whatever the destination holds since.
         sha256: Option<String>,
-        kept_original: Option<PathBuf>,
+        kept_original: Option<KeptOriginal>,
         /// The volume refused the access rights the replaced file had of its own.
         lost_rights: bool,
     },
     Conflict {
-        kept_original: Option<PathBuf>,
+        kept_original: Option<KeptOriginal>,
     },
 }
 
@@ -90,13 +91,16 @@ pub enum Expected {
     /// As `Missing`, and the file is created in one step that replaces nothing. A volume that cannot do that
     /// answers with a conflict.
     New,
+    /// As `New`, for a name that this Save makes up (`lease::fresh`), with its lock if there is one. Nobody else can
+    /// know it before the file is there, and then its Save can be under way. So this one looks for nothing beside it.
+    Fresh(#[allow(dead_code, reason = "held, never read")] Option<lease::DestinationLock>),
     Version(String),
 }
 
 impl Expected {
     pub fn version(&self) -> Option<&str> {
         match self {
-            Self::Any | Self::Missing | Self::New => None,
+            Self::Any | Self::Missing | Self::New | Self::Fresh(_) => None,
             Self::Version(version) => Some(version),
         }
     }
@@ -104,7 +108,7 @@ impl Expected {
     fn matches(&self, found: Option<&str>) -> bool {
         match self {
             Self::Any => true,
-            Self::Missing | Self::New => found.is_none(),
+            Self::Missing | Self::New | Self::Fresh(_) => found.is_none(),
             Self::Version(expected) => witness::same(found, Some(expected)),
         }
     }
@@ -191,7 +195,7 @@ pub enum Destination {
 /// Judges the file at `path` by what was known of the baseline's bytes before: the content its witness
 /// carries, or `original`. Only `Same` allows naming the baseline anew. Bytes that are known always decide,
 /// by a read of the whole file: equal metadata counts only where nothing is known of them.
-pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Result<Destination> {
+pub fn judge(path: &Path, baseline: &str, original: Option<&Original>) -> io::Result<Destination> {
     judge_by(path, baseline, original, |known| known.compare(path))
 }
 
@@ -200,7 +204,7 @@ pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Res
 pub fn judge_to_show(
     path: &Path,
     baseline: &str,
-    original: Option<Original>,
+    original: Option<&Original>,
 ) -> io::Result<(Destination, Option<String>)> {
     let mut lasting = None;
     let found = judge_by(path, baseline, original, |known| {
@@ -212,15 +216,16 @@ pub fn judge_to_show(
 fn judge_by(
     path: &Path,
     baseline: &str,
-    original: Option<Original>,
+    original: Option<&Original>,
     mut compare: impl FnMut(&Original) -> io::Result<bool>,
 ) -> io::Result<Destination> {
-    let known = Original::of_version(Some(baseline)).or(original);
+    let version = Original::of_version(Some(baseline));
+    let known = version.as_ref().or(original);
     for _ in 0..2 {
         let Some(fact) = witness::path_fact(path)? else {
             return Ok(Destination::Missing);
         };
-        let Some(known) = &known else {
+        let Some(known) = known else {
             return Ok(if witness::same(Some(&fact), Some(baseline)) {
                 Destination::Same(fact)
             } else if witness::same_version(Some(&fact), Some(baseline)) {
@@ -281,30 +286,42 @@ pub struct Source<'a> {
 }
 
 /// What the publish records in the manifest before it changes anything: `reserve` names the staging file
-/// before it exists, `stage` the witness the destination is about to have.
+/// before it exists, `stage` the witness the destination is about to have. `owe` names a version about to be kept
+/// that the list of kept originals did not take, or with `false` one that did not get that name.
 pub struct Journal<'a> {
     pub reserve: &'a mut dyn FnMut(&Path) -> Result<(), StoreError>,
     pub stage: &'a mut dyn FnMut(&str) -> Result<(), StoreError>,
+    pub owe: Owe<'a>,
 }
+
+type Owe<'a> = &'a mut dyn FnMut(&Path, Option<(&Path, &str)>, KeptCause, bool) -> io::Result<()>;
 
 /// `fileWitness`.
 pub fn witness(destination: &Path, content: bool) -> io::Result<Option<String>> {
     witness::file_witness(destination, content)
 }
 
-/// Where a save moves the file it replaces until it knows whose bytes those were. The volume decides
-/// whether the usual name is too long, as limits differ: such a file gets a short name of its own.
-pub fn displaced_path(destination: &Path) -> PathBuf {
+fn displaced_name(destination: &Path, short: bool) -> String {
     let name = destination
         .file_name()
         .unwrap_or_default()
         .to_string_lossy();
-    let displaced = destination.with_file_name(format!(".{name}.evb-replaced"));
+    if short {
+        let digest = witness::hex(&Sha256::digest(name.as_bytes())[..8]);
+        format!(".{digest}.evb-replaced")
+    } else {
+        format!(".{name}.evb-replaced")
+    }
+}
+
+/// Where a save moves the file it replaces until it knows whose bytes those were. The volume decides
+/// whether the usual name is too long, as limits differ: such a file gets a short name of its own.
+pub fn displaced_path(destination: &Path) -> PathBuf {
+    let displaced = destination.with_file_name(displaced_name(destination, false));
     if !fsio::entry(&displaced).is_err_and(|error| fsio::is_name_refused(&error)) {
         return displaced;
     }
-    let digest = witness::hex(&Sha256::digest(name.as_bytes())[..8]);
-    destination.with_file_name(format!(".{digest}.evb-replaced"))
+    destination.with_file_name(displaced_name(destination, true))
 }
 
 /// Whether a publish to a place that cannot be told may have left a version of the file under a name that only
@@ -314,9 +331,26 @@ pub(super) fn may_have_left(destination: &str, temp: Option<&str>) -> bool {
     let Some(folder) = folder.filter(|folder| folder.to_str().is_some_and(is_place)) else {
         return true;
     };
+    let folder = folder.to_owned();
+    let temp = temp.filter(|temp| is_place(temp)).map(PathBuf::from);
+    if reach::is_known_silent(Path::new(destination)) || reach::is_known_silent(&folder) {
+        return true;
+    }
+    // A plain limit. The folder can answer from memory for ever while its list never comes.
+    let asked = folder.clone();
+    let left = reach::within(&asked, reach::BRIEF, move || {
+        holds_left(&folder, temp.as_deref())
+    });
+    left.unwrap_or_else(|| {
+        reach::give_up(&asked);
+        true
+    })
+}
+
+fn holds_left(folder: &Path, temp: Option<&Path>) -> bool {
     let is_left =
-        |path: &str| !fs::symlink_metadata(path).is_err_and(|error| fsio::is_missing(&error));
-    if temp.is_some_and(|temp| is_place(temp) && is_left(temp)) {
+        |path: &Path| !fs::symlink_metadata(path).is_err_and(|error| fsio::is_missing(&error));
+    if temp.is_some_and(is_left) {
         return true;
     }
     let is_moved_aside = |name: &str| {
@@ -339,11 +373,15 @@ pub(crate) fn name_with_suffix(file_name: &str, suffix: &str) -> io::Result<Stri
     name_within(MAX_PATH_COMPONENT_BYTES, file_name, suffix)
 }
 
-fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String> {
-    let extension = match file_name.rfind('.') {
+fn file_extension(file_name: &str) -> &str {
+    match file_name.rfind('.') {
         Some(dot) if dot > 0 && file_name != ".." => &file_name[dot..],
         _ => "",
-    };
+    }
+}
+
+fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String> {
+    let extension = file_extension(file_name);
     let stem = &file_name[..file_name.len() - extension.len()];
     let tail = format!("{suffix}{extension}");
     if tail.len() > limit {
@@ -363,10 +401,65 @@ fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String
 
 /// `keepOriginalBeside`: moves `source` to "<stem> (original)<ext>", then "(original 2)" and on, never over
 /// another file. A taken name that already is this file (a move a crash cut short) is used. Where the volume
-/// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes.
-pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf> {
+/// takes no name that long, the stem gives way: a name as long as that of `target` is one it takes. After too many
+/// free names that it could not get, it leaves `source` where it is.
+/// With a `cause` the list of kept originals has the name before the file does.
+pub fn keep_original_beside(
+    source: &Path,
+    target: &Path,
+    cause: Option<KeptCause>,
+) -> io::Result<KeptOriginal> {
+    keep_beside(source, target, cause, None, false)
+}
+
+/// The metadata and content witness of `source`, read undisturbed before an owed move is recorded.
+fn source_witness(source: &Path) -> io::Result<String> {
+    let Some(fact) = witness::path_fact(source)? else {
+        return Err(io::ErrorKind::NotFound.into());
+    };
+    let Some((content, _)) = witness::read_once(source, witness::content_of_file)? else {
+        return Err(replace::changed());
+    };
+    if witness::path_fact(source)?.as_deref() != Some(fact.as_str()) {
+        return Err(replace::changed());
+    }
+    Ok(format!("{fact} {content}"))
+}
+
+/// Whether `source` still holds `witness` and `kept` is absent in a reachable parent folder.
+fn failed_before_move(source: &Path, kept: &Path, witness: &str) -> bool {
+    let reachable = || {
+        kept.parent()
+            .is_some_and(|dir| !dir.as_os_str().is_empty() && fs::metadata(dir).is_ok())
+    };
+    if !reachable() {
+        return false;
+    }
+    let source_stayed = witness::path_fact(source)
+        .ok()
+        .flatten()
+        .is_some_and(|now| witness::same(Some(&now), Some(witness)));
+    let kept_missing =
+        fs::symlink_metadata(kept).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+    source_stayed && kept_missing && reachable()
+}
+
+/// Where the list takes nothing, `owe` gets the name before the file does. Without it, or when that fails too,
+/// `source` stays where it is; with `allow_left_owed` an owed notice naming `source` is returned instead of failing.
+fn keep_beside(
+    source: &Path,
+    target: &Path,
+    cause: Option<KeptCause>,
+    mut owe: Option<Owe<'_>>,
+    allow_left_owed: bool,
+) -> io::Result<KeptOriginal> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let mut limit = MAX_PATH_COMPONENT_BYTES;
+    let mut lost = 0;
+    let mut get_lost = |error| {
+        lost += 1;
+        if lost > 8 { Err(error) } else { Ok(()) }
+    };
     for copy in 1u32.. {
         let suffix = if copy == 1 {
             " (original)".to_string()
@@ -380,16 +473,89 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
             kept = target.with_file_name(name_within(limit, &name, &suffix)?);
             found = fsio::entry(&kept);
         }
-        let taken = found.is_ok();
         // One that is not proved to be this file, also because it cannot be read, is another file.
-        if !taken || fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
-            if taken {
-                fsio::remove(source)?;
-            } else {
-                fsio::move_to_missing(source, &kept, false)?;
-            }
-            return Ok(kept);
+        if found.is_ok() && !fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+            continue;
         }
+        // Held until the other name is gone: another Save may take this one as soon as it is there.
+        let _lock = match lease::beside(&kept) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                get_lost(error)?;
+                continue;
+            }
+            lock => lock?,
+        };
+        let mut owed = None;
+        let mut from_witness = None;
+        let mut notice = None;
+        if let Some(cause) = cause {
+            let (expected, written) = kept_notices::expect(target, source, &kept, cause);
+            if let Err(error) = written {
+                let written = match &mut owe {
+                    Some(owe) => source_witness(source).and_then(|witness| {
+                        owe(&kept, Some((source, &witness)), cause, true)?;
+                        from_witness = Some(witness);
+                        Ok(())
+                    }),
+                    None if allow_left_owed && expected.is_owed() => {
+                        return Ok(expected.at(source.to_owned()));
+                    }
+                    None => Err(error),
+                };
+                written?;
+                owed = Some(cause);
+            }
+            notice = Some(expected);
+            drill::point("kept-listed")?;
+        }
+        let finish = |notice: Option<KeptOriginal>, kept: PathBuf| {
+            let notice =
+                notice.unwrap_or_else(|| KeptOriginal::new(target, kept, KeptCause::OtherProgram));
+            if cause.is_some() && owed.is_none() {
+                kept_notices::established(&notice);
+            }
+            notice
+        };
+        if found.is_err() {
+            match fsio::move_to_new(source, &kept) {
+                Ok(()) => return Ok(finish(notice, kept)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    if let Some((owe, cause)) = owe.as_mut().zip(owed)
+                        && let Some(witness) = from_witness.as_deref()
+                        && failed_before_move(source, &kept, witness)
+                    {
+                        let _ = owe(&kept, Some((source, witness)), cause, false);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        // Again, now that no other Save can replace it before the other name is gone. A share can also say
+        // that the name is taken of the file that it has just moved.
+        if fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
+            drill::point("kept-proved")?;
+            fsio::remove_on_drive(source)?;
+            return Ok(finish(notice, kept));
+        }
+        if let Some(witness) = from_witness.as_deref() {
+            let source_stayed = witness::path_fact(source)
+                .ok()
+                .flatten()
+                .is_some_and(|now| witness::same(Some(&now), Some(witness)));
+            if !source_stayed {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+        }
+        if let Some(notice) = &notice {
+            kept_notices::take_back(notice);
+        }
+        if let Some((owe, cause)) = owe.as_mut().zip(owed)
+            && let Some(witness) = from_witness.as_deref()
+        {
+            owe(&kept, Some((source, witness)), cause, false)?;
+        }
+        get_lost(io::ErrorKind::AlreadyExists.into())?;
     }
     unreachable!("the copy counter is unbounded")
 }
@@ -406,8 +572,17 @@ fn settle_displaced(
     original: Option<&Original>,
     kept: Option<&attributes::Attributes>,
     staging: Option<&Path>,
-) -> io::Result<Option<PathBuf>> {
+    owe: Option<Owe<'_>>,
+) -> io::Result<Option<KeptOriginal>> {
     let displaced = displaced_path(destination);
+    // Without a Save that has just installed its bytes, it is one that failed or never finished.
+    let cause = match installed {
+        Some(_) => KeptCause::OtherProgram,
+        None => KeptCause::FailedSave,
+    };
+    // The Save is done, so the version may stay where it is. The record of the Save names it then.
+    let is_done = installed.is_some();
+    let keep_beside = || keep_beside(&displaced, destination, Some(cause), owe, is_done).map(Some);
     let Some(found) = witness::path_fact(&displaced)? else {
         return Ok(None);
     };
@@ -419,17 +594,17 @@ fn settle_displaced(
             }
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
             Err(_) if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) => {
-                fsio::remove(&displaced)?;
+                fsio::remove_on_drive(&displaced)?;
                 fsio::sync_parent(destination);
                 return Ok(None);
             }
             // Another file appeared at the destination meanwhile: never overwrite it.
-            Err(_) => return keep_original_beside(&displaced, destination).map(Some),
+            Err(_) => return keep_beside(),
         }
     }
     // In doubt it is another file: its bytes decide below, or it is kept.
     if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) {
-        fsio::remove(&displaced)?;
+        fsio::remove_on_drive(&displaced)?;
         fsio::sync_parent(destination);
         return Ok(None);
     }
@@ -452,16 +627,16 @@ fn settle_displaced(
         let removed =
             staging.filter(|staging| fsio::rename_to_missing(&displaced, staging).is_ok());
         drill::point("s5-set-aside")?;
-        fsio::remove(removed.unwrap_or(&displaced))?;
+        fsio::remove_on_drive(removed.unwrap_or(&displaced))?;
         fsio::sync_parent(destination);
         return Ok(None);
     }
-    keep_original_beside(&displaced, destination).map(Some)
+    keep_beside()
 }
 
 /// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
-fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
-    settle_displaced(destination, None, None, None, None, None)
+fn keep_displaced(destination: &Path, owe: Option<Owe<'_>>) -> io::Result<Option<KeptOriginal>> {
+    settle_displaced(destination, None, None, None, None, None, owe)
 }
 
 /// Whether the staging name holds nothing of anyone else's: missing, or the staged copy by `is_staged`, which
@@ -474,11 +649,83 @@ fn holds_only_staged(temp: &Path, is_staged: impl FnOnce(&str) -> bool) -> bool 
     }
 }
 
+fn sibling_name<'a>(destination: &Path, path: &'a Path) -> Option<&'a str> {
+    (destination.parent().is_some()
+        && destination.file_name().is_some()
+        && path.parent() == destination.parent()
+        && path != destination)
+        .then(|| path.file_name().and_then(|name| name.to_str()))
+        .flatten()
+}
+
+fn is_kept_name(destination: &Path, name: &str) -> bool {
+    let dest = destination
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let Some(stem) = name.strip_suffix(file_extension(&dest)) else {
+        return false;
+    };
+    let suffix = if stem.ends_with(" (original)") {
+        " (original)"
+    } else if let Some(idx) = stem.rfind(" (original ")
+        && let Some(num) = stem[idx..]
+            .strip_prefix(" (original ")
+            .and_then(|rest| rest.strip_suffix(')'))
+        && !num.starts_with('0')
+        && num.bytes().all(|b| b.is_ascii_digit())
+        && num.parse::<u32>().is_ok_and(|n| n >= 2)
+    {
+        &stem[idx..]
+    } else {
+        return false;
+    };
+    [MAX_PATH_COMPONENT_BYTES, dest.len()]
+        .into_iter()
+        .any(|limit| name_within(limit, &dest, suffix).is_ok_and(|kept| kept == name))
+}
+
+/// Whether `path` is a hidden source belonging to `record`: a sibling staging name or, for an
+/// installed record, either displaced-original name of its destination, never the destination itself.
+pub(super) fn owns_source(record: &PendingPublish, path: &Path) -> bool {
+    let destination = Path::new(&record.destination);
+    sibling_name(destination, path).is_some_and(|name| {
+        replace::is_sibling_temp_name(name)
+            || (record.is_installed()
+                && (name == displaced_name(destination, false)
+                    || name == displaced_name(destination, true)))
+    })
+}
+
+/// Whether `record.temp` at `path` belongs to `record`: a hidden source (`owns_source`), or a visible
+/// kept name of `record.destination` on an owed receipt carrying `kept_from`.
+pub(super) fn owns_temp(record: &PendingPublish, path: &Path) -> bool {
+    let destination = Path::new(&record.destination);
+    owns_source(record, path)
+        || (record.is_installed()
+            && record.is_owed()
+            && record.kept_from().is_some()
+            && sibling_name(destination, path).is_some_and(|name| is_kept_name(destination, name)))
+}
+
+/// Owned recovery files (`temp` and `kept_from`) of an owed record, for drive-silence checks.
+pub(super) fn owed_files(record: &PendingPublish) -> [Option<&Path>; 2] {
+    if !record.is_owed() {
+        return [None, None];
+    }
+    let temp = record.temp.as_deref().map(Path::new);
+    let from = record.kept_from().map(|(from, _)| Path::new(from));
+    [
+        temp.filter(|path| owns_temp(record, path)),
+        from.filter(|path| owns_source(record, path)),
+    ]
+}
+
 /// Result of settling an interrupted publish (`settleInterruptedPublish`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settled {
     pub witness: Option<String>,
-    pub kept_originals: Vec<PathBuf>,
+    pub kept_originals: Vec<KeptOriginal>,
 }
 
 /// `settleInterruptedPublish`: ends what an interrupted publish left at its destination and answers the
@@ -493,35 +740,53 @@ pub fn settle(
     record: &PendingPublish,
     mut expected: Option<&mut dyn FnMut() -> io::Result<String>>,
 ) -> io::Result<Settled> {
+    if let Some(temp) = record.temp.as_deref().map(Path::new)
+        && !owns_temp(record, temp)
+    {
+        return Err(fsio::invalid(
+            "staging file does not belong to this publication",
+        ));
+    }
+    if let Some((from, _)) = record.kept_from()
+        && !owns_source(record, Path::new(from))
+    {
+        return Err(fsio::invalid(
+            "kept version source does not belong to this publication",
+        ));
+    }
     let destination = Path::new(&record.destination);
-    let _lock = lease::lock_destination(destination);
+    let _lock = lease::lock_destination(destination)?;
     replace::recover(destination)?;
     let published = record.witness.as_deref();
     let folder = || match destination.parent() {
         // Windows also reports an unreachable share or drive as "not found". While the folder is away, a
         // missing file says nothing, and a staged save may have moved the original aside.
-        Some(folder) if published.is_some() => fs::metadata(folder).map(drop),
+        Some(folder)
+            if !folder.as_os_str().is_empty()
+                && (published.is_some() || record.is_owed() || record.is_installed()) =>
+        {
+            fs::metadata(folder).map(drop)
+        }
         _ => Ok(()),
     };
     folder()?;
     let mut kept_originals = Vec::new();
     let mut staging_removed = Ok(());
     if let Some(temp) = record.temp.as_deref().map(Path::new) {
-        let ours = temp.parent() == destination.parent()
-            && temp
-                .file_name()
-                .is_some_and(|name| replace::is_sibling_temp_name(&name.to_string_lossy()));
-        if ours && record.is_installed() {
+        if record.is_installed() {
             // A link that took the destination's place can lead to the staging name: nothing moves then.
             fsio::assert_no_symlink(destination)?;
+            // One that has its name for good is only owed to the list.
+            let is_named = !owns_source(record, temp);
             // The only name of these bytes, if another file took the destination's place since.
-            let is_same = match fsio::is_proved_same_file(temp, destination) {
-                // It would stay so at every start.
-                Err(error) if error.kind() == io::ErrorKind::Unsupported => false,
-                same => same?,
-            };
+            let is_same = !is_named
+                && match fsio::is_proved_same_file(temp, destination) {
+                    // It would stay so at every start.
+                    Err(error) if error.kind() == io::ErrorKind::Unsupported => false,
+                    same => same?,
+                };
             if is_same {
-                staging_removed = fsio::remove(temp);
+                staging_removed = fsio::remove_on_drive(temp);
             } else {
                 drill::point("settle-apart")?;
                 // A recorded name that this volume refuses may still exist on the original drive.
@@ -534,13 +799,93 @@ pub fn settle(
                         Err(error) => Err(error),
                     }
                 };
-                if regular_file(temp)? {
+                if is_named {
+                    if let Some((from_path, from_witness)) = record.kept_from() {
+                        let from = Path::new(from_path);
+                        let cause = record.kept_cause();
+                        let expected_content = witness::content_fact(from_witness);
+                        let holds_once =
+                            |path: &Path, expected: &str| -> io::Result<Option<bool>> {
+                                Ok(witness::read_once(path, |file, length| {
+                                    Ok(expected.starts_with(&format!("content-v2:{length}:"))
+                                        && witness::content_of_file(file, length)? == expected)
+                                })?
+                                .map(|(same, _)| same))
+                            };
+                        let same_as_temp = || match fsio::is_proved_same_file(temp, from) {
+                            Err(error) if error.kind() == io::ErrorKind::Unsupported => Ok(false),
+                            same => same,
+                        };
+                        let finish_linked =
+                            |kept_originals: &mut Vec<KeptOriginal>| -> io::Result<()> {
+                                if let Some(expected) = expected_content
+                                    && !witness::holds(from, expected)?
+                                {
+                                    return Err(replace::changed());
+                                }
+                                if !fsio::is_proved_same_file(temp, from).unwrap_or(false) {
+                                    return Err(replace::changed());
+                                }
+                                let (notice, written) =
+                                    kept_notices::expect(destination, temp, temp, cause);
+                                written?;
+                                if !fsio::is_proved_same_file(temp, from).unwrap_or(false) {
+                                    kept_notices::take_back(&notice);
+                                    return Err(replace::changed());
+                                }
+                                fsio::remove_on_drive(from)?;
+                                kept_originals.push(notice);
+                                Ok(())
+                            };
+                        let _kept_lock = lease::beside(temp)?;
+                        let temp_is_file = regular_file(temp)?;
+                        let temp_match = match expected_content {
+                            Some(expected) if temp_is_file => holds_once(temp, expected)?,
+                            _ => Some(false),
+                        };
+                        if temp_match == Some(true) {
+                            if same_as_temp()? {
+                                finish_linked(&mut kept_originals)?;
+                            } else {
+                                let (notice, written) =
+                                    kept_notices::expect(destination, temp, temp, cause);
+                                written?;
+                                kept_originals.push(notice);
+                            }
+                        } else if regular_file(from)? {
+                            let source_proved = match expected_content {
+                                Some(expected) => holds_once(from, expected)? == Some(true),
+                                None => witness::same(
+                                    witness::path_fact(from)?.as_deref(),
+                                    Some(from_witness),
+                                ),
+                            };
+                            if !source_proved {
+                                return Err(replace::changed());
+                            }
+                            if same_as_temp()? {
+                                finish_linked(&mut kept_originals)?;
+                            } else {
+                                regular_file(destination)?;
+                                let kept =
+                                    keep_beside(from, destination, Some(cause), None, false)?;
+                                kept_originals.push(kept);
+                            }
+                        } else if temp_match.is_none()
+                            || (expected_content.is_none() && temp_is_file)
+                        {
+                            return Err(replace::changed());
+                        }
+                    }
+                } else if regular_file(temp)? {
+                    let cause = record.kept_cause();
                     // An absent destination is safe too. A directory or other special entry is not.
                     regular_file(destination)?;
-                    kept_originals.push(keep_original_beside(temp, destination)?);
+                    let kept = keep_beside(temp, destination, Some(cause), None, false)?;
+                    kept_originals.push(kept);
                 }
             }
-        } else if ours {
+        } else {
             // Its content decides where that is known: it can have changed with its size and time as they were.
             let is_staged = |found: &str| match &mut expected {
                 _ if published.is_none() => true,
@@ -554,7 +899,7 @@ pub fn settle(
             };
             if holds_only_staged(temp, is_staged) {
                 // Another program may still hold it: that must not keep the original under its hidden name.
-                staging_removed = fsio::remove(temp);
+                staging_removed = fsio::remove_on_drive(temp);
             } else {
                 // An exchange left the version it displaced at the staging name: keep it, never delete it.
                 match fsio::move_to_missing(temp, &displaced_path(destination), false) {
@@ -566,10 +911,12 @@ pub fn settle(
                         if fsio::is_proved_same_file(&displaced_path(destination), temp)
                             .unwrap_or(false) =>
                     {
-                        fsio::remove(temp)?;
+                        fsio::remove_on_drive(temp)?;
                     }
                     Err(_) => {
-                        kept_originals.push(keep_original_beside(temp, destination)?);
+                        let cause = KeptCause::FailedSave;
+                        let kept = keep_beside(temp, destination, Some(cause), None, false)?;
+                        kept_originals.push(kept);
                     }
                 }
             }
@@ -586,7 +933,11 @@ pub fn settle(
     {
         installed_content = Some(content);
     }
-    kept_originals.extend(keep_displaced(destination)?);
+    // A name that is only owed says nothing of a file moved aside, and the reader may have chosen the
+    // destination because it is free.
+    if !record.is_owed() {
+        kept_originals.extend(keep_displaced(destination, None)?);
+    }
     let last = witness::path_fact(destination)?;
     folder()?;
     staging_removed?;
@@ -652,9 +1003,12 @@ pub fn publish(
     expected: &Expected,
     original: Option<&Original>,
     journal: Journal<'_>,
-    kept_originals: &mut Vec<PathBuf>,
+    kept_originals: &mut Vec<KeptOriginal>,
 ) -> Result<Outcome, StoreError> {
-    let _lock = lease::lock_destination(destination);
+    let is_fresh = matches!(expected, Expected::Fresh(_));
+    let _lock = (!is_fresh)
+        .then(|| lease::lock_destination(destination))
+        .transpose()?;
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
     // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
@@ -664,9 +1018,17 @@ pub fn publish(
         && replace::inspect(&displaced) == PathState::File
     {
         // The reader chose a free name: an old version put back there would refuse this Save.
-        kept_originals.push(keep_original_beside(&displaced, destination)?);
+        kept_originals.push(keep_beside(
+            &displaced,
+            destination,
+            Some(KeptCause::FailedSave),
+            Some(&mut *journal.owe),
+            false,
+        )?);
     }
-    kept_originals.extend(keep_displaced(destination)?);
+    if !is_fresh {
+        kept_originals.extend(keep_displaced(destination, Some(&mut *journal.owe))?);
+    }
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
     if !expected.is_at(destination, original)? {
@@ -696,6 +1058,7 @@ pub fn publish(
             Expected::Any => Target::Any,
             Expected::Missing => Target::Missing,
             Expected::New => Target::New,
+            Expected::Fresh(_) => Target::Fresh,
             Expected::Version(_) => {
                 backup = displaced_path(destination);
                 Target::BackUp(&backup)
@@ -733,14 +1096,19 @@ pub fn publish(
             stamp,
             compared: None,
         };
-        let kept_original = settle_displaced(
-            destination,
-            expected.version(),
-            Some(&mut installed),
-            original,
-            kept.as_ref(),
-            Some(&temp),
-        )?;
+        let kept_original = if is_fresh {
+            None
+        } else {
+            settle_displaced(
+                destination,
+                expected.version(),
+                Some(&mut installed),
+                original,
+                kept.as_ref(),
+                Some(&temp),
+                None,
+            )?
+        };
         Ok(if installed.witness().is_some() {
             Outcome::Published {
                 installed,
@@ -754,8 +1122,8 @@ pub fn publish(
     })();
     // The caller hears that this Save failed, so the version it moved aside gets a name of its own now. What
     // cannot be moved stays for `settle`.
-    if result.is_err() {
-        match keep_displaced(destination) {
+    if result.is_err() && !is_fresh {
+        match keep_displaced(destination, Some(&mut *journal.owe)) {
             Ok(kept) => kept_originals.extend(kept),
             Err(error) => {
                 stderr_line!(
@@ -778,7 +1146,7 @@ pub fn publish(
             })
         };
     if holds_only_staged(&temp, is_staged) {
-        let _ = drill::point("staged-removal").and_then(|()| fsio::remove(&temp));
+        let _ = drill::point("staged-removal").and_then(|()| fsio::remove_on_drive(&temp));
     }
     result
 }

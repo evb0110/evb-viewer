@@ -62,7 +62,7 @@ impl Target {
             ));
         }
         let destination = Destination::select(path, &source.protected(), source.store.root())
-            .map_err(|error| Failure::from(error).report(strings))?;
+            .map_err(|error| OutputNotice::selection_failure(path, error, strings))?;
         Ok(Self {
             source,
             form,

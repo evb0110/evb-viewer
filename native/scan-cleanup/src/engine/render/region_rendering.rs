@@ -85,7 +85,7 @@ pub(crate) fn render_detail_page(
         normalized_color = color_source_crop.cloned();
         source_crop
     };
-    let owned_crop = if options.output_mode == OutputMode::Bw {
+    let owned_crop = if options.output_mode == OutputMode::Bw || canonical_replay.is_some() {
         detail_ownership_crop(base_metadata, plan, processing_source)?
     } else {
         None
@@ -96,11 +96,14 @@ pub(crate) fn render_detail_page(
         OrthogonalRotation::Clockwise270 => OrthogonalRotation::Clockwise90,
         other => other,
     };
-    let cleaned_crop = owned_crop.as_ref().map(|owned| {
-        let mut upright = rotate_orthogonal(processing_source, rotation);
-        super::paper_cleanup::paint_owned_as_paper(&mut upright, None, owned);
-        rotate_orthogonal(&upright, unrotate)
-    });
+    let cleaned_crop = owned_crop
+        .as_ref()
+        .filter(|_| options.output_mode == OutputMode::Bw)
+        .map(|owned| {
+            let mut upright = rotate_orthogonal(processing_source, rotation);
+            super::paper_cleanup::paint_owned_as_paper(&mut upright, None, owned);
+            rotate_orthogonal(&upright, unrotate)
+        });
     let processing_source = cleaned_crop.as_ref().unwrap_or(processing_source);
     let processing_color = normalized_color.as_ref();
     let sampled_width = sampled_region.width.ceil().max(1.0) as usize;
@@ -132,6 +135,12 @@ pub(crate) fn render_detail_page(
     let mut mapped_color = processing_color.map(|source| {
         rasterize_inverse_area_rgb_with(source, sampled_width, sampled_height, map_output)
     });
+    let mapped_rail = |width, height| {
+        owned_crop.as_ref().map(|owned| {
+            let owned = rotate_binary_orthogonal(owned, unrotate);
+            render_binary_mask(&owned, width, height, map_output)
+        })
+    };
     if let Some((base_cleaned_gray, base_cleaned_color)) = canonical_replay {
         replay_canonical_detail_transfer(
             &mut mapped_gray,
@@ -140,6 +149,7 @@ pub(crate) fn render_detail_page(
             base_color_source,
             base_cleaned_gray,
             base_cleaned_color,
+            mapped_rail(sampled_width, sampled_height).as_ref(),
             sampled_region,
             scale,
             base_metadata,
@@ -163,6 +173,8 @@ pub(crate) fn render_detail_page(
     tile_options.manual_content_boxes = Default::default();
     tile_options.automatic_skew_degrees = Default::default();
     tile_options.automatic_content_boxes = Default::default();
+    tile_options.size_voting_content_boxes = Default::default();
+    tile_options.annotation_rects = Default::default();
     tile_options.manual_zones = Default::default();
     // The tile has already replayed illumination above. Preserve the base
     // leaf's optional B&W contrast decision without normalizing again or
@@ -257,9 +269,7 @@ pub(crate) fn render_detail_page(
                 binary.subtract(&mapped)
             };
         }
-        if let Some(owned) = owned_crop.as_ref() {
-            let owned = rotate_binary_orthogonal(owned, unrotate);
-            let mapped = render_binary_mask(&owned, binary.width(), binary.height(), map_output);
+        if let Some(mapped) = mapped_rail(binary.width(), binary.height()) {
             *binary = binary.subtract(&mapped);
         }
     }
@@ -981,7 +991,11 @@ fn assemble_region_result(
         warnings.push("Content crop was skipped because no content box was detected".into());
     }
     if let Some(auto) = &automatic_dewarp {
-        if auto.model.is_none() && auto.confidence < 0.6 {
+        if auto.fixed_depth_too_large {
+            warnings.push(
+                "The selected dewarp depth would stretch this page too much. Try a smaller depth or use automatic depth.".into(),
+            );
+        } else if auto.model.is_none() && auto.confidence < 0.6 {
             warnings.push(format!(
                 "Experimental automatic dewarp confidence {:.3} was below 0.6; no dewarp was applied",
                 auto.confidence
@@ -1073,7 +1087,10 @@ fn assemble_region_result(
             inverse_transform,
             dewarp_model: effective_dewarp,
             dewarp_mapping,
-            dewarp_confidence: automatic_dewarp.as_ref().map(|result| result.confidence),
+            dewarp_confidence: automatic_dewarp
+                .as_ref()
+                .filter(|result| !result.fixed_depth_too_large)
+                .map(|result| result.confidence),
             input_width: source.width(),
             input_height: source.height(),
             output_width,
@@ -1983,6 +2000,7 @@ fn detect_region_content(
     // paper texture into false content. Manual content/picture/fill zones have
     // already vetoed this verdict in prepare_analysis_page.
     let force_clean_blank = source_effectively_blank;
+    let page_size = (normalized.width(), normalized.height());
     let detected = if force_clean_blank {
         CachedContentDetection {
             detected_content: None,
@@ -1996,7 +2014,12 @@ fn detect_region_content(
         let top = manual.y.clamp(0.0, working_height.saturating_sub(1) as f64);
         let right = manual.right().clamp(left + 1.0, working_width as f64);
         let bottom = manual.bottom().clamp(top + 1.0, working_height as f64);
-        let source_content = Rect::new(left, top, right - left, bottom - top);
+        let source_content = options.content_over_annotations(
+            half,
+            region,
+            page_size,
+            Rect::new(left, top, right - left, bottom - top),
+        );
         let deskewed_content = transform_rect_bounds(source_content, local_deskew_forward);
         let output_content = if let Some(model) = &dewarp_model {
             map_rect_bounds(deskewed_content, |point| {
@@ -2066,7 +2089,12 @@ fn detect_region_content(
             let top = source.y.clamp(0.0, working_height.saturating_sub(1) as f64);
             let right = source.right().clamp(left + 1.0, working_width as f64);
             let bottom = source.bottom().clamp(top + 1.0, working_height as f64);
-            Some(Rect::new(left, top, right - left, bottom - top))
+            Some(options.content_over_annotations(
+                half,
+                region,
+                page_size,
+                Rect::new(left, top, right - left, bottom - top),
+            ))
         });
         let detected_content = match (dewarp_model.as_ref(), source_content_box) {
             (None, Some(source)) => Some(transform_rect_bounds(source, local_deskew_forward)),
@@ -4546,7 +4574,13 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
     let mut emitted_output_mode = options.output_mode;
     let detected_dark_background_mask = options
         .ocr_mode
-        .then(|| dark_background_ocr_mask(&rendered_source_gray))
+        .then(|| {
+            if options.ocr_polarity_only {
+                crate::bw::dark_background_ocr_polarity_mask(&rendered_source_gray, options.dpi)
+            } else {
+                dark_background_ocr_mask(&rendered_source_gray)
+            }
+        })
         .flatten();
     if options.ocr_polarity_only {
         // `preprocessing=off` still needs a raster Tesseract can read. This

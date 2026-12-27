@@ -14,6 +14,7 @@
 //! the command holds (the TypeScript `onDiscard`).
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 pub const MAX_COMMANDS: usize = 128;
 pub const MAX_COMMAND_BYTES: u64 = 32 * 1024 * 1024;
@@ -94,7 +95,8 @@ pub enum Outcome {
 
 #[derive(Clone)]
 pub struct Ledger<C> {
-    entries: Vec<Entry<C>>,
+    /// Shared with the copies of the history: one command can hold every annotation of a book.
+    entries: Vec<Arc<Entry<C>>>,
     /// The number of applied entries: the next Undo replays `entries[applied - 1]`.
     applied: usize,
     executing: bool,
@@ -112,7 +114,11 @@ impl<C> Default for Ledger<C> {
     }
 }
 
-impl<C> Ledger<C> {
+fn command<C: Clone>(entry: Arc<Entry<C>>) -> C {
+    Arc::unwrap_or_clone(entry).command
+}
+
+impl<C: Clone> Ledger<C> {
     /// Records a new command after the applied ones. A command recorded while an inverse runs is that
     /// inverse's echo and is returned at once, unrecorded.
     #[must_use]
@@ -120,18 +126,14 @@ impl<C> Ledger<C> {
         if self.executing {
             return vec![registration.command];
         }
-        let mut discarded: Vec<C> = self
-            .entries
-            .drain(self.applied..)
-            .map(|entry| entry.command)
-            .collect();
-        self.entries.push(Entry {
+        let mut discarded: Vec<C> = self.entries.drain(self.applied..).map(command).collect();
+        self.entries.push(Arc::new(Entry {
             key: self.next_key,
             source: registration.source,
             entities: registration.entities,
             bytes: registration.bytes.unwrap_or(DEFAULT_COMMAND_BYTES),
             command: registration.command,
-        });
+        }));
         self.next_key += 1;
         let mut retained: u64 = self.entries.iter().map(|entry| entry.bytes).sum();
         let mut oldest = 0;
@@ -141,7 +143,7 @@ impl<C> Ledger<C> {
             retained -= self.entries[oldest].bytes;
             oldest += 1;
         }
-        discarded.extend(self.entries.drain(..oldest).map(|entry| entry.command));
+        discarded.extend(self.entries.drain(..oldest).map(command));
         self.applied = self.entries.len();
         discarded
     }
@@ -152,7 +154,9 @@ impl<C> Ledger<C> {
     }
 
     pub fn commands_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut C> {
-        self.entries.iter_mut().map(|entry| &mut entry.command)
+        self.entries
+            .iter_mut()
+            .map(|entry| &mut Arc::make_mut(entry).command)
     }
 
     pub fn can_undo(&self) -> bool {
@@ -185,12 +189,9 @@ impl<C> Ledger<C> {
         if self.entries[index].key != key {
             return None;
         }
-        self.entries[index].bytes = update(&mut self.entries[index].command)?;
-        let discarded = self
-            .entries
-            .drain(self.applied..)
-            .map(|entry| entry.command)
-            .collect();
+        let entry = Arc::make_mut(&mut self.entries[index]);
+        entry.bytes = update(&mut entry.command)?;
+        let discarded = self.entries.drain(self.applied..).map(command).collect();
         Some(discarded)
     }
 
@@ -204,8 +205,9 @@ impl<C> Ledger<C> {
         }
         let rest: Vec<_> = self.entries.drain(start + 1..self.applied).collect();
         self.applied = start + 1;
-        let first = &mut self.entries[start];
+        let first = Arc::make_mut(&mut self.entries[start]);
         for entry in rest {
+            let entry = Arc::unwrap_or_clone(entry);
             first.bytes = join(&mut first.command, entry.command);
             if let (Some(ids), Some(more)) = (&mut first.entities, entry.entities) {
                 ids.extend(more);
@@ -280,7 +282,7 @@ impl<C> Ledger<C> {
             Outcome::NoWork => {
                 let retired = self.entries.remove(position);
                 self.applied = position.min(self.entries.len());
-                (false, Some(retired.command))
+                (false, Some(command(retired)))
             }
             Outcome::Done => {
                 self.applied = match ticket.direction {
@@ -296,7 +298,7 @@ impl<C> Ledger<C> {
     #[must_use]
     pub fn reset(&mut self) -> Vec<C> {
         self.applied = 0;
-        self.entries.drain(..).map(|entry| entry.command).collect()
+        self.entries.drain(..).map(command).collect()
     }
 
     /// Drops one source's commands; `None` drops every command.
@@ -315,10 +317,7 @@ impl<C> Ledger<C> {
             return Vec::new();
         };
         self.applied = self.applied.saturating_sub(position + 1);
-        self.entries
-            .drain(..=position)
-            .map(|entry| entry.command)
-            .collect()
+        self.entries.drain(..=position).map(command).collect()
     }
 
     /// A producer hard-removed these entities: only the commands of `source` that replay one of them
@@ -346,7 +345,7 @@ impl<C> Ledger<C> {
                 if index < self.applied {
                     removed_applied += 1;
                 }
-                discarded.push(entry.command);
+                discarded.push(command(entry));
             } else {
                 kept.push(entry);
             }
@@ -354,5 +353,53 @@ impl<C> Ledger<C> {
         self.entries = kept;
         self.applied = (self.applied - removed_applied).min(self.entries.len());
         discarded
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+
+    struct Counted(Rc<Cell<usize>>);
+
+    impl Clone for Counted {
+        fn clone(&self) -> Self {
+            self.0.set(self.0.get() + 1);
+            Self(self.0.clone())
+        }
+    }
+
+    /// Views hold copies of the history, so each edit copies the ledger.
+    #[test]
+    fn a_copy_of_the_ledger_shares_its_commands() {
+        let copies = Rc::new(Cell::new(0));
+        let mut ledger = Ledger::default();
+        for _ in 0..3 {
+            let command = Counted(copies.clone());
+            let discarded = ledger.register(Registration::new(Source::Annotation, command));
+            assert!(discarded.is_empty());
+        }
+        let _view = ledger.clone();
+        let command = Counted(copies.clone());
+        let _ = ledger.register(Registration::new(Source::Annotation, command));
+        assert_eq!(copies.get(), 0);
+    }
+
+    #[test]
+    fn join_applied_leaves_cloned_ledger_intact() {
+        let mut ledger = Ledger::default();
+        let _ = ledger.register(Registration::new(Source::Annotation, vec![1u8]));
+        let _ = ledger.register(Registration::new(Source::Annotation, vec![2u8]));
+        let _ = ledger.register(Registration::new(Source::Annotation, vec![3u8]));
+        let snapshot = ledger.clone();
+        ledger.join_applied(Some(0), |first, next| {
+            first.extend(next);
+            first.len() as u64
+        });
+        let joined: Vec<&Vec<u8>> = ledger.commands().collect();
+        assert_eq!(joined, vec![&vec![1u8], &vec![2u8, 3u8]]);
+        let preserved: Vec<&Vec<u8>> = snapshot.commands().collect();
+        assert_eq!(preserved, vec![&vec![1u8], &vec![2u8], &vec![3u8]]);
     }
 }

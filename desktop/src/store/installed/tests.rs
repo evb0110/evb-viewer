@@ -176,6 +176,33 @@ impl Drop for Copy {
 }
 
 #[test]
+fn a_full_profile_does_not_refuse_a_session_on_a_roomy_store() {
+    let copy = Copy::new();
+    copy.document("book");
+    copy.window("session", &["book"]);
+    let before = copy.files();
+    let chosen = Chosen::find_in(&copy.profile, None, &copy.state).unwrap();
+    let build = ReleaseTag::parse_version(VERSION).unwrap();
+    // The optional activation receipt cannot be written either.
+    hooks::on("manifest-temp-written", || {
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let result = prepare_in(&copy.profile, chosen, &build, |path| {
+        if path.ends_with("EVB Viewer") {
+            Ok(0)
+        } else {
+            plenty(path)
+        }
+    });
+    hooks::clear();
+    let prepared = result.unwrap();
+    assert_eq!(prepared.root, copy.root);
+    assert!(prepared.activation.is_none());
+    assert!(prepared.refused.is_empty());
+    assert_eq!(copy.files(), before);
+}
+
+#[test]
 fn no_space_or_unavailable_volume_prevents_an_intent_and_state_creation() {
     let copy = Copy::new();
     let build = ReleaseTag::parse_version(VERSION).unwrap();
@@ -1077,12 +1104,19 @@ fn an_interrupted_save_to_a_name_with_half_a_character_touches_nothing_beside_it
 /// A crash between the exchange and its cleanup leaves the version before the Save only in a hidden file.
 #[test]
 fn a_hidden_file_of_an_interrupted_save_to_an_unknown_place_is_named_once() {
-    for (folder, hidden, named) in [
-        ("files", Some(".half \u{fffd}.pdf.evb-replaced"), true),
-        ("files", Some(".0123456789abcdef.tmp"), true),
-        ("files", None, false),
-        // Nothing can tell what is in this one.
-        ("half \u{fffd}", None, true),
+    use crate::store::reach::drills;
+    for (folder, hidden, is_silent, named) in [
+        (
+            "files",
+            Some(".half \u{fffd}.pdf.evb-replaced"),
+            false,
+            true,
+        ),
+        ("files", Some(".0123456789abcdef.tmp"), false, true),
+        ("files", None, false, false),
+        // Nothing can tell what is in these. The second one does not hold the start.
+        ("half \u{fffd}", None, false, true),
+        ("files", None, true, true),
     ] {
         let copy = Copy::new();
         let dir = copy.document("book");
@@ -1101,7 +1135,10 @@ fn a_hidden_file_of_an_interrupted_save_to_an_unknown_place_is_named_once() {
         });
         let text = String::from_utf8(manifest::encode_bytes(&manifest)).unwrap();
         fs::write(&original, text.replace('\u{fffd}', r"\ud83d")).unwrap();
+        let drive = is_silent.then(|| drills::Dead::new(&files));
         assert!(copy.start().unwrap().0.is_empty());
+        drop(drive);
+        drills::next_start(&files);
         // Nothing of the document is left when the reader is told.
         let store = Store {
             root: copy.root.clone(),
@@ -1296,6 +1333,214 @@ fn a_refused_document_is_not_a_leftover() {
     let before = copy.files();
     checkpoints(&copy, refused).remove_leftovers();
     assert_eq!(copy.files(), before);
+}
+
+/// The bytes of two documents are only on drives that do not answer: one never tells whether the file is
+/// there, the other opens it and never delivers it. Those of the third are in the store, though its drive
+/// does not answer either.
+#[test]
+fn work_on_a_silent_drive_waits_untouched_and_the_other_work_is_offered() {
+    use crate::store::reach::drills::{Dead, next_start};
+    let copy = Copy::new();
+    let ids = ["far", "gone", "here", "near"];
+    let file = |id: &str| copy.base.join(id).join("same.pdf");
+    for id in ids {
+        let dir = copy.document(id);
+        fs::create_dir_all(file(id).parent().unwrap()).unwrap();
+        fs::write(file(id), b"first bytes").unwrap();
+        if ["far", "gone"].contains(&id) {
+            let record = dir.join("manifest.json");
+            let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+            manifest.current = None;
+            fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+        }
+    }
+    copy.window("one", &ids);
+    let drives = [
+        Dead::new(&file("far")),
+        Dead::in_reads(&file("gone")),
+        Dead::in_reads(&file("here")),
+    ];
+    let waiting_files = || {
+        let mut files = copy.files();
+        let is_open = |part: std::path::Component| {
+            ["here", "near"]
+                .map(std::ffi::OsStr::new)
+                .contains(&part.as_os_str())
+        };
+        files.retain(|path, _| !path.components().any(is_open));
+        files
+    };
+    let before = waiting_files();
+
+    let since = Instant::now();
+    let prepared = copy.prepare(None).unwrap();
+    // chance-ok: the limit is what is tested, and three drives that never answer cost only one
+    assert!(since.elapsed() < Duration::from_secs(20));
+    // Nothing says that they are damaged.
+    assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+    assert!(left_out::untold(&copy.root).is_empty());
+    let store = Store {
+        root: copy.root.clone(),
+        refused: prepared.refused.into(),
+        owner: None,
+    };
+    assert_eq!(
+        ids.map(|id| store.waits_for_drive(id)),
+        [true, true, false, false]
+    );
+    let checkpoints = Checkpoints::new(store.clone());
+    assert_eq!(checkpoints.plan_claim().unwrap().windows.len(), 1);
+    checkpoints.remove_leftovers();
+    for id in ["far", "gone"] {
+        assert!(DocumentDirectory::open(&store, id).is_err());
+    }
+    for id in ["here", "near"] {
+        let document = DocumentDirectory::open(&store, id).unwrap();
+        assert!(document.state().dirty && document.lease_current().is_some());
+        assert_eq!(document.is_away(), id == "here");
+    }
+    assert_eq!(waiting_files(), before);
+
+    // The drives answer late. Those who still asked them change nothing.
+    for drive in drives {
+        drive.answer();
+    }
+    // chance-ok: nothing tells that a late thread changes nothing; a short pause can only miss it
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(waiting_files(), before);
+    assert!(DocumentDirectory::open(&store, "far").is_err());
+
+    for id in ids {
+        next_start(&file(id));
+    }
+    // The first start is over.
+    drop(prepared.lock);
+    assert!(copy.prepare(None).unwrap().refused.is_empty());
+    for id in ids {
+        assert!(!store.waits_for_drive(id));
+        DocumentDirectory::open(&store, id).unwrap();
+    }
+}
+
+/// Twenty files whose metadata and open succeed but whose reads block—across a nonstandard mount
+/// path and two distinct alias folders—cost only one parallel startup wait rather than twenty
+/// serial waits, while a healthy slow file beside them still recovers.
+#[test]
+fn twenty_files_that_block_on_read_cost_one_wait_and_a_slow_healthy_file_recovers() {
+    use crate::store::reach::drills::{Dead, next_start};
+    let copy = Copy::new();
+    let folders = [
+        copy.base.join("data").join("books"),
+        copy.base.join("alias-a").join("books"),
+        copy.base.join("alias-b").join("books"),
+    ];
+    for folder in &folders {
+        fs::create_dir_all(folder).unwrap();
+    }
+
+    let mut ids = Vec::new();
+    let mut files = Vec::new();
+    let mut drives = Vec::new();
+    for index in 0..20usize {
+        let id = format!("dead-{index:02}");
+        let folder = if index < 10 {
+            &folders[0]
+        } else if index < 15 {
+            &folders[1]
+        } else {
+            &folders[2]
+        };
+        let path = folder.join(format!("book-{index:02}.pdf"));
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let dir = copy.document(&id);
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        manifest.destination = Some(path.to_string_lossy().into());
+        if index < 16 {
+            manifest.current = None;
+        } else {
+            manifest.pending_publish = Some(manifest::PendingPublish {
+                destination: path.to_string_lossy().into(),
+                witness: Some("size:9".into()),
+                temp: None,
+                baseline: None,
+                extra: Default::default(),
+            });
+        }
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+        drives.push(Dead::in_reads(&path));
+        ids.push(id);
+        files.push(path);
+    }
+
+    // One healthy slow file beside them whose recovery also needs its bytes.
+    let slow_id = "healthy-slow".to_owned();
+    let slow_file = folders[0].join("healthy-slow.pdf");
+    fs::write(&slow_file, b"%PDF-1.4 healthy\n").unwrap();
+    {
+        let dir = copy.document(&slow_id);
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        manifest.destination = Some(slow_file.to_string_lossy().into());
+        manifest.current = None;
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+    }
+    let slow_drive = Dead::in_reads(&slow_file);
+    let wake_slow = std::thread::spawn(move || {
+        // chance-ok: simulates a healthy slow read that finishes well before the 1.5s limit
+        std::thread::sleep(Duration::from_millis(300));
+        slow_drive.answer();
+    });
+
+    let all_ids: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once(slow_id.as_str()))
+        .collect();
+    copy.window("one", &all_ids);
+
+    let since = Instant::now();
+    let prepared = copy.prepare(None).unwrap();
+    let elapsed = since.elapsed();
+    wake_slow.join().unwrap();
+
+    // chance-ok: twenty blocking-read files must share one 1.5s parallel wait rather than twenty serial waits (~30s)
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "twenty blocking-read files should cost one parallel wait, took {elapsed:?}"
+    );
+    assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+
+    let store = Store {
+        root: copy.root.clone(),
+        refused: prepared.refused.into(),
+        owner: None,
+    };
+    for (index, id) in ids.iter().enumerate() {
+        assert!(
+            crate::store::reach::is_known_silent(&files[index]),
+            "blocking-read file {id} must be marked silent in the initial parallel batch"
+        );
+        if index < 16 {
+            assert!(store.waits_for_drive(id));
+        }
+    }
+    assert!(
+        !crate::store::reach::is_known_silent(&slow_file),
+        "healthy slow file beside dead reads must not be marked silent"
+    );
+    assert!(!store.waits_for_drive(&slow_id));
+    let slow_doc = DocumentDirectory::open(&store, &slow_id).unwrap();
+    assert!(!slow_doc.is_away());
+
+    for drive in drives {
+        drive.answer();
+    }
+    for file in files.iter().chain(std::iter::once(&slow_file)) {
+        next_start(file);
+    }
+    drop(prepared.lock);
 }
 
 #[test]
@@ -2532,4 +2777,1651 @@ fn a_share_without_a_full_sync_gets_no_second_copy_of_left_out_changes() {
     testing::clear();
     assert_eq!(first, second);
     assert_eq!(fs::read(first).unwrap(), b"unsaved");
+}
+
+#[test]
+fn an_unreadable_recovery_copy_is_named_as_unchecked_and_verified_later() {
+    let (copy, source, kept) = recovery_copy();
+    fs::write(&source, b"second draft").unwrap();
+    let readable = left_out::keep_changes(&copy.root, "book", "drafts-2.json", &source).unwrap();
+
+    // Every shipped language distinguishes unchecked copies from verified ones and names {path}.
+    for language in 0..crate::shell::catalog::LANGUAGES.len() {
+        let strings = crate::shell::catalog::Strings::new(language);
+        let checked_text = left_out::notice(&strings, "errors.workspace.changesLeftOut", &kept);
+        let unchecked_text =
+            left_out::notice(&strings, "errors.workspace.changesLeftOutUnchecked", &kept);
+        let place = format!("\u{2068}{}\u{2069}", kept.display());
+        assert!(
+            unchecked_text.contains(&place),
+            "{language}: {unchecked_text}"
+        );
+        assert_ne!(unchecked_text, checked_text, "{language}");
+    }
+
+    // A copy whose flush fails stays out of checked copies, is named in the unchecked group,
+    // is not marked told by `Untold::told`, and promotes once the check succeeds.
+    hooks::on("full-sync", || Err(io::ErrorKind::StorageFull.into()));
+    let mut untold = left_out::untold(&copy.root);
+    assert!(!untold.is_empty());
+    let notices = untold.notices(&copy.root, &crate::shell::catalog::Strings::new(0));
+    let expected_unchecked = left_out::notice(
+        &crate::shell::catalog::Strings::new(0),
+        "errors.workspace.changesLeftOutUnchecked",
+        &kept,
+    );
+    assert!(notices.contains(&expected_unchecked), "{notices:?}");
+    assert!(untold.take_copies(&copy.root).is_empty());
+    let mut unchecked = untold.take_unchecked_copies(&copy.root);
+    unchecked.sort();
+    let mut both = vec![kept.clone(), readable.clone()];
+    both.sort();
+    assert_eq!(unchecked, both);
+    assert_eq!(
+        left_out::verify_copies(&copy.root, &both),
+        (Vec::new(), both.clone())
+    );
+    hooks::clear();
+    assert_eq!(
+        left_out::verify_copies(&copy.root, &both),
+        (both.clone(), Vec::new())
+    );
+
+    // Real unreadable permissions on one copy split the two groups: the readable copy is checked
+    // while the unreadable one is named as unchecked and verified separately once readable again.
+    #[cfg(unix)]
+    {
+        mode(&kept, 0o000);
+        if fs::File::open(&kept).is_ok() {
+            // Running as root bypasses 0o000 file mode; restore and skip only the chmod check.
+            mode(&kept, 0o600);
+        } else {
+            let mut untold = left_out::untold(&copy.root);
+            let checked = untold.take_copies(&copy.root);
+            let unchecked = untold.take_unchecked_copies(&copy.root);
+            assert_eq!(checked, std::slice::from_ref(&readable));
+            assert_eq!(unchecked, std::slice::from_ref(&kept));
+            // Calling `told` must not settle an unchecked copy.
+            let raw_untold = left_out::untold(&copy.root);
+            raw_untold.told(&copy.root).unwrap();
+            assert_eq!(
+                left_out::untold(&copy.root).take_unchecked_copies(&copy.root),
+                std::slice::from_ref(&kept)
+            );
+            assert_eq!(
+                left_out::verify_copies(&copy.root, std::slice::from_ref(&kept)),
+                (Vec::new(), vec![kept.clone()])
+            );
+
+            mode(&kept, 0o600);
+            assert_eq!(
+                left_out::verify_copies(&copy.root, std::slice::from_ref(&kept)),
+                (vec![kept.clone()], Vec::new())
+            );
+            left_out::seen(&kept).unwrap();
+            assert_eq!(
+                left_out::verify_copies(&copy.root, std::slice::from_ref(&kept)),
+                (Vec::new(), Vec::new())
+            );
+        }
+    }
+
+    // A non-regular entry at the copy name is dropped from both groups.
+    fs::remove_file(&kept).unwrap();
+    fs::create_dir(&kept).unwrap();
+    assert_eq!(
+        left_out::verify_copies(&copy.root, std::slice::from_ref(&kept)),
+        (Vec::new(), Vec::new())
+    );
+}
+
+/// When the notice list refuses writes during a Save that keeps an earlier version, the owed record
+/// carries a visible kept name (and its hidden source) or the displaced name. Cutting the process
+/// after the owed record is written — before the move, after the move, or after an external-change
+/// Save — must not cause the next real start to refuse the document: it opens with its saved edits,
+/// both versions exist, and the notice is told once.
+#[test]
+fn an_owed_kept_record_opens_cleanly_at_the_next_start() {
+    use crate::store::kept_notices::{self, KeptCause};
+
+    #[derive(Clone, Copy, Debug)]
+    enum Cut {
+        BeforeMove,
+        AfterMove,
+        AfterOtherProgramSave,
+    }
+
+    for cut in [Cut::BeforeMove, Cut::AfterMove, Cut::AfterOtherProgramSave] {
+        let copy = Copy::new();
+        copy.open().unwrap();
+        kept_notices::begin(&copy.profile);
+        let list = kept_notices::path(&copy.profile);
+
+        let files = copy.base.join("files");
+        fs::create_dir(&files).unwrap();
+        let original = b"%PDF-1.4\noriginal bytes\n";
+        let edit = b"% edit\n";
+        let external = b"%PDF-1.4\nwritten by another program\n";
+        let edited: Vec<u8> = [original.as_slice(), edit.as_slice()].concat();
+        let book = files.join("Book.pdf");
+        fs::write(&book, original).unwrap();
+
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let mut document = DocumentDirectory::create(
+            &store,
+            Name::File("Book.pdf"),
+            Some("book".into()),
+            Init::Destination(&book),
+        )
+        .unwrap();
+        document
+            .mutate(None, Mutation::new(Change::Append(edit)))
+            .unwrap();
+        let state = document.state();
+        let book = PathBuf::from(state.destination.clone().unwrap());
+        let kept = book.with_file_name("Book (original).pdf");
+
+        // Block the notice list so Save records an owed kept version in `manifest.unsettled`.
+        fs::create_dir(&list).unwrap();
+        let dir = copy.root.join("documents/book");
+        let at_the_cut = copy.base.join("cut");
+        let expected_earlier: &[u8];
+        let expected_cause: KeptCause;
+        match cut {
+            Cut::BeforeMove => {
+                hooks::on("s4-replaced", || {
+                    Err(io::Error::other(crate::store::drill::Forced))
+                });
+                let (from, to) = (dir.clone(), at_the_cut.clone());
+                hooks::on("kept-listed", move || {
+                    fs::create_dir(&to)?;
+                    for name in fsio::list(&from)? {
+                        fs::copy(from.join(&name), to.join(&name))?;
+                    }
+                    Err(io::Error::other(crate::store::drill::Forced))
+                });
+                expected_earlier = original;
+                expected_cause = KeptCause::FailedSave;
+            }
+            Cut::AfterMove => {
+                hooks::on("s4-replaced", || {
+                    Err(io::Error::other(crate::store::drill::Forced))
+                });
+                expected_earlier = original;
+                expected_cause = KeptCause::FailedSave;
+            }
+            Cut::AfterOtherProgramSave => {
+                let changed = book.clone();
+                hooks::on("s4-checked", move || fs::write(&changed, external));
+                expected_earlier = external;
+                expected_cause = KeptCause::OtherProgram;
+            }
+        }
+
+        let saved = document.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        drop(document);
+
+        match cut {
+            Cut::BeforeMove => {
+                assert!(saved.is_err(), "{cut:?}: expected abort before move");
+                assert!(!kept.exists(), "{cut:?}: kept name must not exist yet");
+                fs::remove_dir_all(&dir).unwrap();
+                fs::rename(&at_the_cut, &dir).unwrap();
+            }
+            Cut::AfterMove => {
+                assert!(saved.is_err(), "{cut:?}: expected failed Save after move");
+                assert_eq!(fs::read(&kept).unwrap(), original, "{cut:?}");
+            }
+            Cut::AfterOtherProgramSave => {
+                assert!(
+                    matches!(
+                        saved,
+                        Ok(SaveResult::Saved {
+                            kept_original: Some(_),
+                            acknowledgment_error: None,
+                            ..
+                        })
+                    ),
+                    "{cut:?}: {saved:?}"
+                );
+            }
+        }
+
+        // Next start: list is writable again.
+        fs::remove_dir(&list).unwrap();
+        kept_notices::begin(&copy.profile);
+        let (refused, _) = copy.start().unwrap();
+        assert!(
+            refused.is_empty(),
+            "{cut:?}: start must not refuse owed kept record, refused={refused:?}"
+        );
+
+        let store = Store {
+            root: copy.root.clone(),
+            refused: refused.into(),
+            owner: None,
+        };
+        let mut opened = DocumentDirectory::open(&store, "book").unwrap();
+        assert!(!opened.state().dirty, "{cut:?}");
+        assert_eq!(fs::read(&book).unwrap(), edited, "{cut:?}");
+        assert_eq!(fs::read(&kept).unwrap(), expected_earlier, "{cut:?}");
+
+        let said = opened.take_kept_originals();
+        assert_eq!(said.len(), 1, "{cut:?}: {said:?}");
+        assert_eq!(said[0].kept, kept, "{cut:?}");
+        assert_eq!(said[0].cause, expected_cause, "{cut:?}");
+
+        let listed = kept_notices::find(&copy.profile, &book);
+        assert_eq!(listed.len(), 1, "{cut:?}: {listed:?}");
+        assert_eq!(listed[0].kept, kept, "{cut:?}");
+        assert_eq!(listed[0].cause, expected_cause, "{cut:?}");
+
+        // A further start does not repeat the notice.
+        drop(opened);
+        let (refused_again, _) = copy.start().unwrap();
+        assert!(refused_again.is_empty(), "{cut:?}");
+        let store_again = Store {
+            root: copy.root.clone(),
+            refused: refused_again.into(),
+            owner: None,
+        };
+        let mut reopened = DocumentDirectory::open(&store_again, "book").unwrap();
+        assert!(reopened.take_kept_originals().is_empty(), "{cut:?}");
+        assert_eq!(kept_notices::find(&copy.profile, &book).len(), 1, "{cut:?}");
+    }
+}
+
+/// Inspection still refuses an installed/owed record whose `temp` or `evbKeptFrom` source lies
+/// outside the destination's folder, or is a non-regular entry (directory or symlink).
+#[test]
+fn inspection_refuses_foreign_or_non_regular_owed_record_paths() {
+    use crate::store::kept_notices::KeptCause;
+
+    let copy = Copy::new();
+    let dir = copy.document("book");
+    let files = fs::canonicalize(&copy.base).unwrap().join("files");
+    let other = fs::canonicalize(&copy.base).unwrap().join("other");
+    fs::create_dir(&files).unwrap();
+    fs::create_dir(&other).unwrap();
+    let book = files.join("Book.pdf");
+    let kept = files.join("Book (original).pdf");
+    // Use a sibling staging source (not `displaced_path`) so inspection must validate `kept_from` itself.
+    let source = files.join(".0123456789abcdef.tmp");
+    fs::write(&book, b"%PDF-1.4\nbook\n").unwrap();
+
+    let manifest_path = dir.join("manifest.json");
+    let base_manifest = fs::read(&manifest_path).unwrap();
+    let write_owed = |owed: manifest::PendingPublish| {
+        let mut manifest = manifest::decode_bytes(&base_manifest).unwrap();
+        manifest.destination = Some(book.to_string_lossy().into_owned());
+        manifest.unsettled = Some(vec![owed]);
+        fs::write(&manifest_path, manifest::encode_bytes(&manifest)).unwrap();
+    };
+
+    // Temp in another folder is refused even when the record is installed.
+    write_owed(manifest::PendingPublish::owed(
+        book.to_string_lossy().into_owned(),
+        &other.join("Book (original).pdf"),
+        KeptCause::OtherProgram,
+        Some((&source, "file-v2:1:1:1:1")),
+    ));
+    copy.refuses_only("book");
+
+    // `kept_from` source in another folder is refused.
+    write_owed(manifest::PendingPublish::owed(
+        book.to_string_lossy().into_owned(),
+        &kept,
+        KeptCause::OtherProgram,
+        Some((&other.join(".Book.pdf.evb-replaced"), "file-v2:1:1:1:1")),
+    ));
+    copy.refuses_only("book");
+
+    // `kept_from` source that is a directory (not a regular file or missing) is refused.
+    fs::create_dir(&source).unwrap();
+    write_owed(manifest::PendingPublish::owed(
+        book.to_string_lossy().into_owned(),
+        &kept,
+        KeptCause::OtherProgram,
+        Some((&source, "file-v2:1:1:1:1")),
+    ));
+    copy.refuses_only("book");
+    fs::remove_dir(&source).unwrap();
+
+    // `kept_from` source that is a symlink is refused.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&book, &source).unwrap();
+        write_owed(manifest::PendingPublish::owed(
+            book.to_string_lossy().into_owned(),
+            &kept,
+            KeptCause::OtherProgram,
+            Some((&source, "file-v2:1:1:1:1")),
+        ));
+        copy.refuses_only("book");
+        fs::remove_file(&source).unwrap();
+    }
+
+    // Once both `temp` and `kept_from` are in the same folder and regular or missing, start accepts.
+    fs::write(&source, b"%PDF-1.4\nold\n").unwrap();
+    write_owed(manifest::PendingPublish::owed(
+        book.to_string_lossy().into_owned(),
+        &kept,
+        KeptCause::OtherProgram,
+        Some((&source, "file-v2:1:1:1:1")),
+    ));
+    assert!(copy.start().unwrap().0.is_empty());
+}
+
+/// An unrelated ordinary file in the same folder (or the destination itself, or another document's
+/// displaced/kept file) is refused as `kept_from` or `temp` and left untouched, while both long
+/// and short displaced names are accepted. A surviving source whose content does not match the
+/// recorded content witness is also refused, leaving both record and file alone.
+#[test]
+fn unrelated_same_folder_file_and_mismatched_source_content_are_refused() {
+    use crate::store::kept_notices::{self, KeptCause};
+    use crate::store::{publication, witness};
+    use sha2::{Digest, Sha256};
+
+    let copy = Copy::new();
+    let dir = copy.document("book");
+    let files = fs::canonicalize(&copy.base).unwrap().join("files");
+    fs::create_dir(&files).unwrap();
+    let book = files.join("Book.pdf");
+    let kept = files.join("Book (original).pdf");
+    let unrelated = files.join("Other.pdf");
+    let other_kept = files.join("Other (original).pdf");
+    let other_displaced = files.join(".Other.pdf.evb-replaced");
+    let displaced = publication::displaced_path(&book);
+    let short_digest = witness::hex(&Sha256::digest(b"Book.pdf")[..8]);
+    let short_displaced = files.join(format!(".{short_digest}.evb-replaced"));
+
+    let book_bytes = b"%PDF-1.4\nbook\n";
+    let unrelated_bytes = b"%PDF-1.4\nunrelated document\n";
+    fs::write(&book, book_bytes).unwrap();
+    fs::write(&unrelated, unrelated_bytes).unwrap();
+    fs::write(&other_kept, b"%PDF-1.4\nother kept\n").unwrap();
+    fs::write(&other_displaced, b"%PDF-1.4\nother displaced\n").unwrap();
+
+    let unrelated_witness = witness::file_witness(&unrelated, true).unwrap().unwrap();
+    let book_witness = witness::file_witness(&book, true).unwrap().unwrap();
+    let dest_text = book.to_string_lossy().into_owned();
+
+    let manifest_path = dir.join("manifest.json");
+    let base_manifest = fs::read(&manifest_path).unwrap();
+    let write_record = |record: manifest::PendingPublish| {
+        let mut manifest = manifest::decode_bytes(&base_manifest).unwrap();
+        manifest.destination = Some(dest_text.clone());
+        manifest.unsettled = Some(vec![record]);
+        fs::write(&manifest_path, manifest::encode_bytes(&manifest)).unwrap();
+    };
+
+    // Unrelated ordinary file in the same folder as `kept_from` (even with its exact real witness).
+    let bad_from = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &kept,
+        KeptCause::OtherProgram,
+        Some((&unrelated, &unrelated_witness)),
+    );
+    write_record(bad_from.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&bad_from, None).is_err());
+    assert_eq!(fs::read(&unrelated).unwrap(), unrelated_bytes);
+    assert!(!kept.exists());
+
+    // Unrelated ordinary file in the same folder as `temp` (with valid `kept_from`, without
+    // `kept_from`, and on a non-owed installed record).
+    let bad_temp_with_from = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &unrelated,
+        KeptCause::OtherProgram,
+        Some((&displaced, "file-v2:1:1:1:1")),
+    );
+    write_record(bad_temp_with_from.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&bad_temp_with_from, None).is_err());
+    assert_eq!(fs::read(&unrelated).unwrap(), unrelated_bytes);
+
+    let bad_temp_no_from = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &unrelated,
+        KeptCause::OtherProgram,
+        None,
+    );
+    write_record(bad_temp_no_from.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&bad_temp_no_from, None).is_err());
+    assert_eq!(fs::read(&unrelated).unwrap(), unrelated_bytes);
+
+    let bad_installed_temp = manifest::PendingPublish {
+        destination: dest_text.clone(),
+        temp: Some(unrelated.to_string_lossy().into_owned()),
+        ..Default::default()
+    }
+    .installed();
+    write_record(bad_installed_temp.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&bad_installed_temp, None).is_err());
+    assert_eq!(fs::read(&unrelated).unwrap(), unrelated_bytes);
+
+    // Destination itself is refused as `kept_from` and as `temp`.
+    let dest_as_from = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &kept,
+        KeptCause::OtherProgram,
+        Some((&book, &book_witness)),
+    );
+    write_record(dest_as_from.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&dest_as_from, None).is_err());
+    assert_eq!(fs::read(&book).unwrap(), book_bytes);
+
+    let dest_as_temp =
+        manifest::PendingPublish::owed(dest_text.clone(), &book, KeptCause::OtherProgram, None);
+    write_record(dest_as_temp.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&dest_as_temp, None).is_err());
+    assert_eq!(fs::read(&book).unwrap(), book_bytes);
+
+    // Another document's kept or displaced file in the same folder is refused.
+    let other_kept_temp = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &other_kept,
+        KeptCause::OtherProgram,
+        Some((&displaced, "file-v2:1:1:1:1")),
+    );
+    write_record(other_kept_temp.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&other_kept_temp, None).is_err());
+
+    let other_displaced_from = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &kept,
+        KeptCause::OtherProgram,
+        Some((&other_displaced, "file-v2:1:1:1:1")),
+    );
+    write_record(other_displaced_from.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&other_displaced_from, None).is_err());
+
+    let other_displaced_temp = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &other_displaced,
+        KeptCause::OtherProgram,
+        None,
+    );
+    write_record(other_displaced_temp.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&other_displaced_temp, None).is_err());
+
+    // A visible kept name without `kept_from` is refused.
+    let visible_without_from =
+        manifest::PendingPublish::owed(dest_text.clone(), &kept, KeptCause::OtherProgram, None);
+    write_record(visible_without_from.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&visible_without_from, None).is_err());
+
+    // Both long and short displaced names are accepted (as hidden `temp` and as `kept_from`).
+    for candidate in [&displaced, &short_displaced] {
+        write_record(manifest::PendingPublish::owed(
+            dest_text.clone(),
+            candidate,
+            KeptCause::OtherProgram,
+            None,
+        ));
+        assert!(copy.start().unwrap().0.is_empty(), "hidden {candidate:?}");
+
+        write_record(manifest::PendingPublish::owed(
+            dest_text.clone(),
+            &kept,
+            KeptCause::OtherProgram,
+            Some((candidate, "file-v2:1:1:1:1")),
+        ));
+        assert!(copy.start().unwrap().0.is_empty(), "from {candidate:?}");
+    }
+
+    // Surviving valid source whose content does not match the recorded content witness:
+    // settle refuses, leaving both the unsettled record and the source file untouched.
+    let actual_bytes = b"%PDF-1.4\nAAAA\n";
+    let expected_other_bytes = b"%PDF-1.4\nBBBB\n";
+    fs::write(&displaced, actual_bytes).unwrap();
+    let path_fact = witness::path_fact(&displaced).unwrap().unwrap();
+    let other_probe = files.join(".probe-other-bytes");
+    fs::write(&other_probe, expected_other_bytes).unwrap();
+    let other_content =
+        witness::content_of_path(&other_probe, expected_other_bytes.len() as u64).unwrap();
+    fs::remove_file(&other_probe).unwrap();
+
+    let mismatched = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &kept,
+        KeptCause::FailedSave,
+        Some((&displaced, &format!("{path_fact} {other_content}"))),
+    );
+    write_record(mismatched.clone());
+    kept_notices::begin(&copy.profile);
+    let (refused, _) = copy.start().unwrap();
+    assert!(
+        refused.is_empty(),
+        "valid paths pass inspection: {refused:?}"
+    );
+
+    let store = Store {
+        root: copy.root.clone(),
+        refused: refused.into(),
+        owner: None,
+    };
+    let mut opened = DocumentDirectory::open(&store, "book").unwrap();
+    assert_eq!(fs::read(&displaced).unwrap(), actual_bytes);
+    assert!(!kept.exists());
+    assert!(opened.take_kept_originals().is_empty());
+    assert!(kept_notices::find(&copy.profile, &book).is_empty());
+    assert_eq!(
+        opened.snapshot().unsettled.as_deref(),
+        Some(std::slice::from_ref(&mismatched)),
+        "refused settle must leave the owed record in manifest.unsettled"
+    );
+}
+
+/// Real-start coverage for owed kept-original receipts when the hidden source's metadata changes,
+/// when its content differs (or has no content witness), when a leftover receipt stays across open
+/// and Save, and when the visible copy is already present alongside a new hidden file of the same name.
+#[test]
+fn owed_receipt_handles_changed_source_metadata_content_mismatch_and_reused_hidden_name() {
+    use crate::store::directory::{
+        Change, Init, Mutation, MutationResult, Name, SaveOptions, SaveResult,
+    };
+    use crate::store::kept_notices::{self, KeptCause};
+    use crate::store::{publication, witness};
+    use std::time::{Duration, SystemTime};
+
+    let original = b"%PDF-1.4\noriginal version bytes\n";
+    let earlier_copy = b"%PDF-1.4\nearlier displaced copy\n";
+    let edit_a = b"% edit a\n";
+    let edit_b = b"% edit b\n";
+    let edited_a: Vec<u8> = [original.as_slice(), edit_a.as_slice()].concat();
+    let edited_ab: Vec<u8> = [edited_a.as_slice(), edit_b.as_slice()].concat();
+
+    // Produces a real owed receipt in `manifest.unsettled` with `manifest.pending_publish == None`:
+    // preflight `keep_displaced` records the owed move while the notice list is blocked, either cut
+    // right before the move (`after_move = false`) or finished alongside a completed Save (`true`).
+    let make_cut = |after_move: bool| {
+        let copy = Copy::new();
+        let list = kept_notices::path(&copy.profile);
+        kept_notices::begin(&copy.profile);
+        fs::create_dir_all(copy.root.join("documents")).unwrap();
+        let files = copy.base.join("files");
+        fs::create_dir(&files).unwrap();
+        let book = files.join("Book.pdf");
+        fs::write(&book, original).unwrap();
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let mut document = DocumentDirectory::create(
+            &store,
+            Name::File("Book.pdf"),
+            Some("book".into()),
+            Init::Destination(&book),
+        )
+        .unwrap();
+        document
+            .mutate(None, Mutation::new(Change::Append(edit_a)))
+            .unwrap();
+        let state = document.state();
+        let book = PathBuf::from(state.destination.clone().unwrap());
+        let kept = book.with_file_name("Book (original).pdf");
+        let displaced = publication::displaced_path(&book);
+        fs::write(&displaced, earlier_copy).unwrap();
+
+        fs::create_dir(&list).unwrap();
+        let dir = copy.root.join("documents/book");
+        let at_the_cut = copy.base.join("cut");
+        if !after_move {
+            let (from, to) = (dir.clone(), at_the_cut.clone());
+            hooks::on("kept-listed", move || {
+                fs::create_dir(&to)?;
+                for name in fsio::list(&from)? {
+                    fs::copy(from.join(&name), to.join(&name))?;
+                }
+                Err(io::Error::other(crate::store::drill::Forced))
+            });
+        }
+        let saved = document.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        drop(document);
+        if !after_move {
+            assert!(saved.is_err());
+            assert!(!kept.exists());
+            fs::remove_dir_all(&dir).unwrap();
+            fs::rename(&at_the_cut, &dir).unwrap();
+        } else {
+            assert!(
+                matches!(
+                    saved,
+                    Ok(SaveResult::Saved {
+                        acknowledgment_error: None,
+                        ..
+                    })
+                ),
+                "{saved:?}"
+            );
+            assert_eq!(fs::read(&kept).unwrap(), earlier_copy);
+            assert!(!displaced.exists());
+        }
+        let manifest =
+            manifest::decode_bytes(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        assert!(
+            manifest.pending_publish.is_none(),
+            "owed receipt must be the sole unsettled record"
+        );
+        assert_eq!(manifest.unsettled.as_ref().map(Vec::len), Some(1));
+        fs::remove_dir(&list).unwrap();
+        (copy, book, kept, displaced)
+    };
+
+    // 1. Only the hidden source's timestamp changed (content unchanged): moved once, one notice,
+    // and receipt retired.
+    {
+        let (copy, book, kept, displaced) = make_cut(false);
+        let manifest_path = copy.root.join("documents/book/manifest.json");
+        let before_manifest = manifest::decode_bytes(&fs::read(&manifest_path).unwrap()).unwrap();
+        let owed = &before_manifest.unsettled.as_ref().unwrap()[0];
+        let recorded_witness = owed.kept_from().unwrap().1.to_owned();
+
+        let earlier = SystemTime::now() - Duration::from_secs(120);
+        fs::File::options()
+            .write(true)
+            .open(&displaced)
+            .unwrap()
+            .set_modified(earlier)
+            .unwrap();
+        assert!(
+            !witness::same(
+                witness::path_fact(&displaced).unwrap().as_deref(),
+                Some(&recorded_witness),
+            ),
+            "mtime shift must invalidate metadata-only witness match"
+        );
+
+        kept_notices::begin(&copy.profile);
+        let (refused, _) = copy.start().unwrap();
+        assert!(refused.is_empty(), "{refused:?}");
+        let store = Store {
+            root: copy.root.clone(),
+            refused: refused.into(),
+            owner: None,
+        };
+        let mut opened = DocumentDirectory::open(&store, "book").unwrap();
+        let len = opened.state().current.unwrap().length;
+        assert_eq!(opened.read(0, len).unwrap(), edited_a);
+        assert!(!displaced.exists(), "hidden source must have been moved");
+        assert_eq!(fs::read(&kept).unwrap(), earlier_copy);
+        assert!(opened.snapshot().unsettled.is_none());
+        let said = opened.take_kept_originals();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].kept, kept);
+        assert_eq!(said[0].cause, KeptCause::FailedSave);
+        let listed = kept_notices::find(&copy.profile, &book);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].kept, kept);
+
+        drop(opened);
+        let (refused_again, _) = copy.start().unwrap();
+        assert!(refused_again.is_empty());
+        let store_again = Store {
+            root: copy.root.clone(),
+            refused: refused_again.into(),
+            owner: None,
+        };
+        let mut reopened = DocumentDirectory::open(&store_again, "book").unwrap();
+        assert!(reopened.take_kept_originals().is_empty());
+    }
+
+    // 2. Hidden source differs in metadata and content (and also when no content witness is stored):
+    // both files and the receipt stay, and the document still opens and saves normally.
+    for strip_content in [false, true] {
+        let (copy, book, kept, displaced) = make_cut(false);
+        let different = b"%PDF-1.4\ncompletely different bytes\n";
+        fs::write(&displaced, different).unwrap();
+        let manifest_path = copy.root.join("documents/book/manifest.json");
+        let mut before_manifest =
+            manifest::decode_bytes(&fs::read(&manifest_path).unwrap()).unwrap();
+        if strip_content {
+            let owed = &mut before_manifest.unsettled.as_mut().unwrap()[0];
+            let (from_path, from_witness) = owed.kept_from().unwrap();
+            let meta_only = from_witness
+                .split(' ')
+                .find(|part| part.starts_with("file-v2:"))
+                .unwrap()
+                .to_owned();
+            let from_path = PathBuf::from(from_path);
+            let cause = owed.kept_cause();
+            *owed = manifest::PendingPublish::owed(
+                owed.destination.clone(),
+                &kept,
+                cause,
+                Some((&from_path, &meta_only)),
+            );
+            fs::write(&manifest_path, manifest::encode_bytes(&before_manifest)).unwrap();
+        }
+        let expected_unsettled = before_manifest.unsettled.clone();
+
+        kept_notices::begin(&copy.profile);
+        let (refused, _) = copy.start().unwrap();
+        assert!(refused.is_empty(), "strip_content={strip_content}");
+        let store = Store {
+            root: copy.root.clone(),
+            refused: refused.into(),
+            owner: None,
+        };
+        let mut opened = DocumentDirectory::open(&store, "book").unwrap();
+        let len = opened.state().current.unwrap().length;
+        assert_eq!(opened.read(0, len).unwrap(), edited_a);
+        assert_eq!(fs::read(&book).unwrap(), original);
+        assert_eq!(fs::read(&displaced).unwrap(), different);
+        assert!(!kept.exists(), "strip_content={strip_content}");
+        assert!(opened.take_kept_originals().is_empty());
+        assert!(kept_notices::find(&copy.profile, &book).is_empty());
+        assert_eq!(
+            opened.snapshot().unsettled,
+            expected_unsettled,
+            "strip_content={strip_content}: receipt must remain deferred"
+        );
+
+        // The document with the leftover owed receipt still mutates and saves normally.
+        let before_edit = opened.state().current.map(|current| current.id);
+        let mutated = opened
+            .mutate(before_edit, Mutation::new(Change::Append(edit_b)))
+            .unwrap();
+        assert!(
+            matches!(mutated, MutationResult::Committed(_)),
+            "strip_content={strip_content}: {mutated:?}"
+        );
+        let state = opened.state();
+        let saved = opened
+            .save(SaveOptions {
+                expected: state.current.map(|current| current.id),
+                byte_revision: Some(state.byte_revision),
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        assert!(
+            matches!(
+                saved,
+                SaveResult::Saved {
+                    acknowledgment_error: None,
+                    ..
+                }
+            ),
+            "strip_content={strip_content}: {saved:?}"
+        );
+        assert!(!opened.state().dirty, "strip_content={strip_content}");
+        assert_eq!(fs::read(&book).unwrap(), edited_ab);
+    }
+
+    // 3. Visible copy is already there from the finished move, and a new hidden file later appeared
+    // under the same hidden name: visible copy settles first, notice is written, receipt retires,
+    // and the new hidden file stays untouched.
+    {
+        let (copy, book, kept, displaced) = make_cut(true);
+        let newer_hidden = b"%PDF-1.4\nnewer hidden file\n";
+        fs::write(&displaced, newer_hidden).unwrap();
+        let earlier = SystemTime::now() - Duration::from_secs(120);
+        fs::File::options()
+            .write(true)
+            .open(&kept)
+            .unwrap()
+            .set_modified(earlier)
+            .unwrap();
+
+        kept_notices::begin(&copy.profile);
+        let (refused, _) = copy.start().unwrap();
+        assert!(refused.is_empty(), "{refused:?}");
+        let store = Store {
+            root: copy.root.clone(),
+            refused: refused.into(),
+            owner: None,
+        };
+        let mut opened = DocumentDirectory::open(&store, "book").unwrap();
+        assert!(!opened.state().dirty);
+        assert_eq!(fs::read(&book).unwrap(), edited_a);
+        assert_eq!(fs::read(&kept).unwrap(), earlier_copy);
+        assert_eq!(
+            fs::read(&displaced).unwrap(),
+            newer_hidden,
+            "new hidden file under the reused name must stay untouched"
+        );
+        assert!(opened.snapshot().unsettled.is_none());
+        let said = opened.take_kept_originals();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].kept, kept);
+        assert_eq!(said[0].cause, KeptCause::FailedSave);
+        let listed = kept_notices::find(&copy.profile, &book);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].kept, kept);
+    }
+
+    // 4. Interrupted link-then-unlink move (hardlink alias at `displaced` pointing to `kept`):
+    // approved content check authorizes removing the hidden alias while keeping `kept`.
+    {
+        let (copy, book, kept, displaced) = make_cut(true);
+        if fs::hard_link(&kept, &displaced).is_ok() {
+            kept_notices::begin(&copy.profile);
+            let (refused, _) = copy.start().unwrap();
+            assert!(refused.is_empty(), "{refused:?}");
+            let store = Store {
+                root: copy.root.clone(),
+                refused: refused.into(),
+                owner: None,
+            };
+            let mut opened = DocumentDirectory::open(&store, "book").unwrap();
+            assert!(!opened.state().dirty);
+            assert!(
+                !displaced.exists(),
+                "hardlinked hidden alias must be removed"
+            );
+            assert_eq!(fs::read(&kept).unwrap(), earlier_copy);
+            assert!(opened.snapshot().unsettled.is_none());
+            let said = opened.take_kept_originals();
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert_eq!(said[0].kept, kept);
+            assert_eq!(said[0].cause, KeptCause::FailedSave);
+            let listed = kept_notices::find(&copy.profile, &book);
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_eq!(listed[0].kept, kept);
+        }
+    }
+}
+
+/// Linked-source cleanup holds the visible kept name across content approval and rechecks file identity
+/// directly before removing the hidden link: a competing in-app Save As or replacement during approval
+/// leaves both the hidden source and the owed receipt intact.
+#[test]
+fn linked_owed_cleanup_holds_visible_name_and_keeps_source_if_replaced() {
+    use crate::store::directory::{Change, Init, Mutation, Name, SaveOptions, SaveResult, Source};
+    use crate::store::kept_notices::{self, KeptCause};
+    use crate::store::{lease, publication};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let original = b"%PDF-1.4\noriginal version bytes\n";
+    let earlier_copy = b"%PDF-1.4\nearlier displaced copy\n";
+    let edit_a = b"% edit a\n";
+    let other_bytes = b"%PDF-1.4\nsecond writer bytes\n";
+
+    let make_linked_cut = || {
+        let copy = Copy::new();
+        let list = kept_notices::path(&copy.profile);
+        kept_notices::begin(&copy.profile);
+        fs::create_dir_all(copy.root.join("documents")).unwrap();
+        let files = copy.base.join("files");
+        fs::create_dir(&files).unwrap();
+        let book = files.join("Book.pdf");
+        fs::write(&book, original).unwrap();
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let mut document = DocumentDirectory::create(
+            &store,
+            Name::File("Book.pdf"),
+            Some("book".into()),
+            Init::Destination(&book),
+        )
+        .unwrap();
+        document
+            .mutate(None, Mutation::new(Change::Append(edit_a)))
+            .unwrap();
+        let state = document.state();
+        let book = PathBuf::from(state.destination.clone().unwrap());
+        let kept = book.with_file_name("Book (original).pdf");
+        let displaced = publication::displaced_path(&book);
+        fs::write(&displaced, earlier_copy).unwrap();
+
+        fs::create_dir(&list).unwrap();
+        let saved = document.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        assert!(
+            matches!(
+                saved,
+                Ok(SaveResult::Saved {
+                    acknowledgment_error: None,
+                    ..
+                })
+            ),
+            "{saved:?}"
+        );
+        drop(document);
+        fs::remove_dir(&list).unwrap();
+        let linked = fs::hard_link(&kept, &displaced).is_ok();
+        (copy, store, book, kept, displaced, linked)
+    };
+
+    // 1. A second in-app writer is running Save As onto the visible kept name while recovery runs:
+    // without the sibling lock, recovery approves `displaced` during the replacement and deletes the
+    // last link to `earlier_copy`; with the lock, recovery defers and preserves `displaced` and the receipt.
+    {
+        let (copy, store, book, kept, displaced, linked) = make_linked_cut();
+        if !linked {
+            return;
+        }
+        let mut other_doc = DocumentDirectory::create(
+            &store,
+            Name::File("Other.pdf"),
+            Some("other".into()),
+            Init::Source {
+                source: Source::Bytes(other_bytes),
+                imported: true,
+                open_only: false,
+                destination: None,
+            },
+        )
+        .unwrap();
+        let other_state = other_doc.state();
+
+        let (staged_tx, staged_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let kept_for_writer = kept.clone();
+        let profile_for_writer = copy.profile.clone();
+        let writer = std::thread::spawn(move || {
+            kept_notices::begin(&profile_for_writer);
+            hooks::on("s3-staged", move || {
+                let _ = staged_tx.send(());
+                let _ = resume_rx.recv();
+                Ok(())
+            });
+            let result = other_doc.save(SaveOptions {
+                expected: other_state.current.map(|current| current.id),
+                byte_revision: Some(other_state.byte_revision),
+                save_as: Some(&kept_for_writer),
+                save_as_expected: publication::Expected::Any,
+                ..SaveOptions::default()
+            });
+            hooks::clear();
+            let _ = done_tx.send(());
+            result
+        });
+
+        staged_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("second writer should hold kept destination lock at s3-staged");
+
+        // If recovery entered content approval without locking `kept`, let the second writer finish
+        // replacing `kept` right during `clock-wait` before recovery unlinks `displaced`.
+        let resume_in_hook = resume_tx.clone();
+        let done_rx = std::sync::Mutex::new(Some(done_rx));
+        hooks::on("clock-wait", move || {
+            let _ = resume_in_hook.send(());
+            if let Some(rx) = done_rx.lock().unwrap().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(10));
+            }
+            Ok(())
+        });
+
+        kept_notices::begin(&copy.profile);
+        let opened = DocumentDirectory::open(&store, "book").unwrap();
+        hooks::clear();
+
+        let _ = resume_tx.send(());
+        let writer_saved = writer.join().unwrap().unwrap();
+        assert!(
+            matches!(
+                writer_saved,
+                SaveResult::Saved {
+                    acknowledgment_error: None,
+                    ..
+                }
+            ),
+            "{writer_saved:?}"
+        );
+
+        assert_eq!(fs::read(&kept).unwrap(), other_bytes);
+        assert_eq!(
+            fs::read(&displaced).unwrap(),
+            earlier_copy,
+            "hidden link to the earlier version must not be deleted while another writer replaced kept"
+        );
+        assert_eq!(
+            opened.snapshot().unsettled.as_ref().map(Vec::len),
+            Some(1),
+            "owed receipt must stay deferred while kept is busy"
+        );
+        assert!(kept_notices::find(&copy.profile, &book).is_empty());
+        drop(opened);
+
+        // Once the competing Save As has finished, the next open recovers `displaced` beside `kept`.
+        let mut reopened = DocumentDirectory::open(&store, "book").unwrap();
+        let kept_2 = book.with_file_name("Book (original 2).pdf");
+        assert!(!displaced.exists());
+        assert_eq!(fs::read(&kept).unwrap(), other_bytes);
+        assert_eq!(fs::read(&kept_2).unwrap(), earlier_copy);
+        assert!(reopened.snapshot().unsettled.is_none());
+        let said = reopened.take_kept_originals();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].kept, kept_2);
+        assert_eq!(said[0].cause, KeptCause::FailedSave);
+    }
+
+    // 2. While recovery holds the visible kept name during content approval, another thread in the
+    // same app sees `kept` as busy.
+    {
+        let (copy, store, book, kept, displaced, linked) = make_linked_cut();
+        if !linked {
+            return;
+        }
+        let kept_for_probe = kept.clone();
+        let saw_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_busy_hook = saw_busy.clone();
+        hooks::on("clock-wait", move || {
+            let path = kept_for_probe.clone();
+            let busy = std::thread::spawn(move || {
+                lease::beside(&path)
+                    .is_err_and(|error| error.kind() == io::ErrorKind::AlreadyExists)
+            })
+            .join()
+            .unwrap();
+            saw_busy_hook.store(busy, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+
+        kept_notices::begin(&copy.profile);
+        let opened = DocumentDirectory::open(&store, "book").unwrap();
+        hooks::clear();
+        assert!(
+            saw_busy.load(std::sync::atomic::Ordering::SeqCst),
+            "visible kept name must be locked across content approval"
+        );
+        assert!(!displaced.exists());
+        assert_eq!(fs::read(&kept).unwrap(), earlier_copy);
+        assert!(opened.snapshot().unsettled.is_none());
+        assert_eq!(kept_notices::find(&copy.profile, &book).len(), 1);
+    }
+
+    // 3. Replacing `kept` directly during `is_proved_same_file` (1st `clock-wait`), during
+    // `witness::holds` (3rd `clock-wait`), or right after `kept-synced` fails the same-file recheck
+    // before `remove_on_drive`, leaving `displaced`, the receipt, and no notice.
+    for (label, hook, trigger_on) in [
+        ("same-file-check", "clock-wait", 1usize),
+        ("content-approval", "clock-wait", 3usize),
+        ("after-expect", "kept-synced", 1usize),
+    ] {
+        let (copy, store, book, kept, displaced, linked) = make_linked_cut();
+        if !linked {
+            return;
+        }
+        let kept_for_hook = kept.clone();
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen_hook = seen.clone();
+        hooks::on(hook, move || {
+            if seen_hook.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == trigger_on {
+                fs::remove_file(&kept_for_hook)?;
+                fs::write(&kept_for_hook, other_bytes)?;
+            }
+            Ok(())
+        });
+
+        kept_notices::begin(&copy.profile);
+        let opened = DocumentDirectory::open(&store, "book").unwrap();
+        hooks::clear();
+        assert!(
+            seen.load(std::sync::atomic::Ordering::SeqCst) >= trigger_on,
+            "case={label}: expected hook {hook} to fire at least {trigger_on} times"
+        );
+
+        assert_eq!(fs::read(&kept).unwrap(), other_bytes, "case={label}");
+        assert_eq!(
+            fs::read(&displaced).unwrap(),
+            earlier_copy,
+            "case={label}: hidden link must survive when kept was replaced before unlink"
+        );
+        assert_eq!(
+            opened.snapshot().unsettled.as_ref().map(Vec::len),
+            Some(1),
+            "case={label}: receipt must stay deferred"
+        );
+        assert!(
+            kept_notices::find(&copy.profile, &book).is_empty(),
+            "case={label}: notice must not remain when kept no longer links to source"
+        );
+        drop(opened);
+
+        let mut reopened = DocumentDirectory::open(&store, "book").unwrap();
+        let kept_2 = book.with_file_name("Book (original 2).pdf");
+        assert!(!displaced.exists(), "case={label}");
+        assert_eq!(fs::read(&kept).unwrap(), other_bytes, "case={label}");
+        assert_eq!(fs::read(&kept_2).unwrap(), earlier_copy, "case={label}");
+        assert!(reopened.snapshot().unsettled.is_none(), "case={label}");
+        let said = reopened.take_kept_originals();
+        assert_eq!(said.len(), 1, "case={label}: {said:?}");
+        assert_eq!(said[0].kept, kept_2, "case={label}");
+    }
+}
+
+/// A valid owed receipt whose visible recovery name has become a directory or a symlink must not
+/// cause startup inspection to refuse the whole document: the document still opens and saves
+/// normally, nothing at the recovery name is followed or overwritten, and the receipt stays
+/// deferred until the obstruction is cleared.
+#[test]
+fn obstructed_visible_name_on_owed_receipt_opens_document_and_defers_receipt() {
+    use crate::store::directory::{Change, Init, Mutation, Name, SaveOptions, SaveResult};
+    use crate::store::kept_notices::{self, KeptCause};
+    use crate::store::manifest::PendingPublish;
+
+    #[derive(Clone, Copy)]
+    enum Obstruction {
+        Dir,
+        #[cfg(unix)]
+        SymlinkToDest,
+        #[cfg(unix)]
+        SymlinkToSource,
+        #[cfg(unix)]
+        DanglingSymlink,
+    }
+
+    let cases: &[(&str, Obstruction, bool)] = &[
+        ("dir-with-witness", Obstruction::Dir, true),
+        ("dir-without-witness", Obstruction::Dir, false),
+        #[cfg(unix)]
+        (
+            "symlink-dest-with-witness",
+            Obstruction::SymlinkToDest,
+            true,
+        ),
+        #[cfg(unix)]
+        (
+            "symlink-dest-without-witness",
+            Obstruction::SymlinkToDest,
+            false,
+        ),
+        #[cfg(unix)]
+        (
+            "symlink-source-with-witness",
+            Obstruction::SymlinkToSource,
+            true,
+        ),
+        #[cfg(unix)]
+        (
+            "symlink-source-without-witness",
+            Obstruction::SymlinkToSource,
+            false,
+        ),
+        #[cfg(unix)]
+        ("dangling-symlink", Obstruction::DanglingSymlink, true),
+    ];
+
+    let original_bytes = b"%PDF-1.7\noriginal-doc\n";
+    let earlier_bytes = b"%PDF-1.7\nearlier-kept-copy\n";
+    let edit_a = b"%%edit-a\n";
+    let edit_b = b"%%edit-b\n";
+    let sentinel_bytes = b"must-stay-untouched";
+
+    for &(label, kind, with_content) in cases {
+        let copy = Copy::new();
+        fs::create_dir_all(copy.root.join("documents")).unwrap();
+        let files = copy.base.join("files");
+        fs::create_dir_all(&files).unwrap();
+        let book = fsio::resolve_destination(&files.join("Book.pdf")).unwrap();
+        fs::write(&book, original_bytes).unwrap();
+        let kept = book.with_file_name("Book (original).pdf");
+        let displaced = book.with_file_name(".0123456789abcdef.tmp");
+
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let mut doc = DocumentDirectory::create(
+            &store,
+            Name::File("Book.pdf"),
+            Some("book".into()),
+            Init::Destination(&book),
+        )
+        .unwrap();
+        let expected = doc.state().current.map(|current| current.id);
+        doc.mutate(expected, Mutation::new(Change::Append(edit_a)))
+            .unwrap();
+        drop(doc);
+
+        fs::write(&displaced, earlier_bytes).unwrap();
+        let from_witness = witness::file_witness(&displaced, with_content)
+            .unwrap()
+            .unwrap();
+        let record_path = copy.root.join("documents/book/manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record_path).unwrap()).unwrap();
+        manifest.unsettled = Some(vec![PendingPublish::owed(
+            book.to_string_lossy().into_owned(),
+            &kept,
+            KeptCause::FailedSave,
+            Some((&displaced, &from_witness)),
+        )]);
+        fs::write(&record_path, manifest::encode_bytes(&manifest)).unwrap();
+
+        let sentinel = kept.join("keep.txt");
+        match kind {
+            Obstruction::Dir => {
+                fs::create_dir(&kept).unwrap();
+                fs::write(&sentinel, sentinel_bytes).unwrap();
+            }
+            #[cfg(unix)]
+            Obstruction::SymlinkToDest => std::os::unix::fs::symlink(&book, &kept).unwrap(),
+            #[cfg(unix)]
+            Obstruction::SymlinkToSource => std::os::unix::fs::symlink(&displaced, &kept).unwrap(),
+            #[cfg(unix)]
+            Obstruction::DanglingSymlink => {
+                std::os::unix::fs::symlink(book.with_file_name("missing.pdf"), &kept).unwrap()
+            }
+        }
+
+        kept_notices::begin(&copy.profile);
+        let prepared = copy.prepare(None).unwrap();
+        assert!(
+            prepared.refused.is_empty(),
+            "case={label}: obstructed visible recovery name must not refuse the document: {:?}",
+            prepared.refused
+        );
+        let store = Store {
+            root: copy.root.clone(),
+            refused: prepared.refused.into(),
+            owner: None,
+        };
+        let mut opened = DocumentDirectory::open(&store, "book").unwrap();
+        assert!(opened.state().dirty, "case={label}");
+        assert_eq!(
+            opened.snapshot().unsettled.as_ref().map(Vec::len),
+            Some(1),
+            "case={label}: owed receipt must remain deferred"
+        );
+        assert!(opened.take_kept_originals().is_empty(), "case={label}");
+        assert_eq!(
+            fs::read(&displaced).unwrap(),
+            earlier_bytes,
+            "case={label}: hidden source must stay untouched"
+        );
+        assert_eq!(
+            fs::read(&book).unwrap(),
+            original_bytes,
+            "case={label}: destination must stay untouched"
+        );
+        match kind {
+            Obstruction::Dir => {
+                assert!(kept.symlink_metadata().unwrap().is_dir(), "case={label}");
+                assert_eq!(fs::read(&sentinel).unwrap(), sentinel_bytes, "case={label}");
+            }
+            #[cfg(unix)]
+            Obstruction::SymlinkToDest
+            | Obstruction::SymlinkToSource
+            | Obstruction::DanglingSymlink => {
+                assert!(
+                    kept.symlink_metadata().unwrap().file_type().is_symlink(),
+                    "case={label}"
+                );
+            }
+        }
+
+        // The opened document can still be mutated and saved normally.
+        let expected = opened.state().current.map(|current| current.id);
+        let saved = opened
+            .save(SaveOptions {
+                expected,
+                commit: Some(Mutation::new(Change::Append(edit_b))),
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        assert!(
+            matches!(saved, SaveResult::Saved { .. }),
+            "case={label}: save failed: {saved:?}"
+        );
+        assert_eq!(
+            fs::read(&book).unwrap(),
+            [original_bytes.as_slice(), edit_a, edit_b].concat(),
+            "case={label}"
+        );
+        assert_eq!(
+            fs::read(&displaced).unwrap(),
+            earlier_bytes,
+            "case={label}: save must leave hidden source untouched while obstructed"
+        );
+        drop(opened);
+
+        // Once the obstruction is removed, the next open settles the deferred owed receipt cleanly.
+        match kind {
+            Obstruction::Dir => fs::remove_dir_all(&kept).unwrap(),
+            #[cfg(unix)]
+            _ => fs::remove_file(&kept).unwrap(),
+        }
+        let mut recovered = DocumentDirectory::open(&store, "book").unwrap();
+        assert!(recovered.snapshot().unsettled.is_none(), "case={label}");
+        assert!(!displaced.exists(), "case={label}");
+        assert_eq!(fs::read(&kept).unwrap(), earlier_bytes, "case={label}");
+        let said = recovered.take_kept_originals();
+        assert_eq!(said.len(), 1, "case={label}: {said:?}");
+        assert_eq!(said[0].kept, kept, "case={label}");
+        assert_eq!(said[0].cause, KeptCause::FailedSave, "case={label}");
+    }
+
+    // Real checkpoint claim and leftover clean-up on a CLEAN saved document whose owed visible
+    // recovery name is obstructed by a folder: Start 1 keeps the directory and hidden version
+    // without offering a tab while removing an ordinary clean settled directory; after the folder
+    // is removed, Start 2 recovers and announces the version and removes the directory.
+    {
+        let copy = Copy::new();
+        fs::create_dir_all(copy.root.join("documents")).unwrap();
+        let files = copy.base.join("files");
+        fs::create_dir_all(&files).unwrap();
+        let book = fsio::resolve_destination(&files.join("Book.pdf")).unwrap();
+        let other = fsio::resolve_destination(&files.join("Other.pdf")).unwrap();
+        fs::write(&book, original_bytes).unwrap();
+        fs::write(&other, original_bytes).unwrap();
+        let kept = book.with_file_name("Book (original).pdf");
+        let displaced = book.with_file_name(".0123456789abcdef.tmp");
+
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let mut doc = DocumentDirectory::create(
+            &store,
+            Name::File("Book.pdf"),
+            Some("book".into()),
+            Init::Destination(&book),
+        )
+        .unwrap();
+        let expected = doc.state().current.map(|current| current.id);
+        let saved = doc
+            .save(SaveOptions {
+                expected,
+                commit: Some(Mutation::new(Change::Append(edit_a))),
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        assert!(matches!(saved, SaveResult::Saved { .. }), "{saved:?}");
+        assert!(!doc.state().dirty);
+        drop(doc);
+
+        let mut clean = DocumentDirectory::create(
+            &store,
+            Name::File("Other.pdf"),
+            Some("clean".into()),
+            Init::Destination(&other),
+        )
+        .unwrap();
+        let expected = clean.state().current.map(|current| current.id);
+        let saved = clean
+            .save(SaveOptions {
+                expected,
+                commit: Some(Mutation::new(Change::Append(edit_a))),
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        assert!(matches!(saved, SaveResult::Saved { .. }), "{saved:?}");
+        assert!(!clean.state().dirty);
+        drop(clean);
+
+        fs::write(&displaced, earlier_bytes).unwrap();
+        let from_witness = witness::file_witness(&displaced, true).unwrap().unwrap();
+        let record_path = copy.root.join("documents/book/manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record_path).unwrap()).unwrap();
+        manifest.unsettled = Some(vec![PendingPublish::owed(
+            book.to_string_lossy().into_owned(),
+            &kept,
+            KeptCause::FailedSave,
+            Some((&displaced, &from_witness)),
+        )]);
+        assert!(!manifest.is_dirty(), "owed receipt must not make doc dirty");
+        assert!(!manifest.is_settled());
+        fs::write(&record_path, manifest::encode_bytes(&manifest)).unwrap();
+        assert!(
+            !crate::workspace::checkpoint::holds_unsaved_work(&copy.root, "book"),
+            "clean document with owed receipt must not count as unsaved work"
+        );
+
+        let sentinel = kept.join("keep.txt");
+        fs::create_dir(&kept).unwrap();
+        fs::write(&sentinel, sentinel_bytes).unwrap();
+
+        kept_notices::begin(&copy.profile);
+        {
+            let prepared = copy.prepare(None).unwrap();
+            assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+            let cps = checkpoints(&copy, prepared.refused);
+            let claim = cps.plan_claim().unwrap();
+            cps.remove_leftovers();
+            assert!(claim.windows.is_empty(), "clean doc must not open a tab");
+            assert!(claim.kept_originals.is_empty());
+            assert!(kept_notices::find(&copy.profile, &book).is_empty());
+            assert!(
+                record_path.is_file(),
+                "clean unsettled directory must survive startup cleanup"
+            );
+            assert!(
+                !copy.root.join("documents/clean").exists(),
+                "ordinary clean settled directory must still be removed"
+            );
+            DocumentDirectory::remove_leftover(&cps.store, "book").unwrap();
+            assert!(record_path.is_file());
+            assert_eq!(fs::read(&displaced).unwrap(), earlier_bytes);
+            assert!(kept.symlink_metadata().unwrap().is_dir());
+            assert_eq!(fs::read(&sentinel).unwrap(), sentinel_bytes);
+        }
+
+        fs::remove_dir_all(&kept).unwrap();
+        {
+            let prepared = copy.prepare(None).unwrap();
+            assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+            let cps = checkpoints(&copy, prepared.refused);
+            let claim = cps.plan_claim().unwrap();
+            cps.remove_leftovers();
+            assert!(claim.windows.is_empty(), "clean doc must not open a tab");
+            assert!(
+                !copy.root.join("documents/book").exists(),
+                "settled clean directory must be removed once owed receipt settles"
+            );
+            assert!(!displaced.exists());
+            assert_eq!(fs::read(&kept).unwrap(), earlier_bytes);
+            assert_eq!(
+                fs::read(&book).unwrap(),
+                [original_bytes.as_slice(), edit_a].concat()
+            );
+            assert_eq!(claim.kept_originals.len(), 1, "{:?}", claim.kept_originals);
+            assert_eq!(claim.kept_originals[0].kept, kept);
+            assert_eq!(claim.kept_originals[0].cause, KeptCause::FailedSave);
+            let listed = kept_notices::find(&copy.profile, &book);
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_eq!(listed[0].kept, kept);
+            assert_eq!(listed[0].cause, KeptCause::FailedSave);
+        }
+
+        // Unreadable manifest must also stay under `remove_leftover` even without `leaves_alone`.
+        fs::create_dir_all(copy.root.join("documents/corrupt")).unwrap();
+        fs::write(copy.root.join("documents/corrupt/manifest.json"), b"{").unwrap();
+        DocumentDirectory::remove_leftover(&store, "corrupt").unwrap();
+        assert!(copy.root.join("documents/corrupt/manifest.json").is_file());
+    }
+}
+
+/// When an owed hidden source stalls while the document's destination answers, startup finishes in
+/// bounded time, defers only that receipt, and opens the document cleanly; a healthy receipt (also
+/// when either the hidden source or the visible copy is missing) settles as before.
+#[test]
+fn stalled_owed_source_defers_in_bounded_time_while_missing_or_healthy_settles() {
+    use crate::store::directory::{Change, Init, Mutation, Name};
+    use crate::store::kept_notices::{self, KeptCause};
+    use crate::store::manifest::PendingPublish;
+    use crate::store::publication;
+    use crate::store::reach::drills::{Dead, next_start};
+
+    let original_bytes = b"%PDF-1.7\noriginal-doc\n";
+    let earlier_bytes = b"%PDF-1.7\nearlier-kept-copy\n";
+    let edit_a = b"%%edit-a\n";
+
+    let setup_owed = |create_source: bool, create_visible: bool| {
+        let copy = Copy::new();
+        fs::create_dir_all(copy.root.join("documents")).unwrap();
+        let files = copy.base.join("files");
+        fs::create_dir_all(&files).unwrap();
+        let book = fsio::resolve_destination(&files.join("Book.pdf")).unwrap();
+        fs::write(&book, original_bytes).unwrap();
+        let kept = book.with_file_name("Book (original).pdf");
+        let displaced = publication::displaced_path(&book);
+
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let mut doc = DocumentDirectory::create(
+            &store,
+            Name::File("Book.pdf"),
+            Some("book".into()),
+            Init::Destination(&book),
+        )
+        .unwrap();
+        let expected = doc.state().current.map(|current| current.id);
+        doc.mutate(expected, Mutation::new(Change::Append(edit_a)))
+            .unwrap();
+        drop(doc);
+
+        fs::write(&displaced, earlier_bytes).unwrap();
+        let from_witness = witness::file_witness(&displaced, true).unwrap().unwrap();
+        if create_visible {
+            fs::write(&kept, earlier_bytes).unwrap();
+        }
+        if !create_source {
+            fs::remove_file(&displaced).unwrap();
+        }
+
+        let record_path = copy.root.join("documents/book/manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record_path).unwrap()).unwrap();
+        manifest.unsettled = Some(vec![PendingPublish::owed(
+            book.to_string_lossy().into_owned(),
+            &kept,
+            KeptCause::FailedSave,
+            Some((&displaced, &from_witness)),
+        )]);
+        fs::write(&record_path, manifest::encode_bytes(&manifest)).unwrap();
+        (copy, book, kept, displaced)
+    };
+
+    // 1. Stalled hidden source (metadata stall OR read-only stall) while destination answers.
+    for (label, read_only) in [("look-stall", false), ("read-stall", true)] {
+        let (copy, book, kept, displaced) = setup_owed(true, false);
+        let dead = if read_only {
+            Dead::in_reads(&displaced)
+        } else {
+            Dead::new(&displaced)
+        };
+
+        kept_notices::begin(&copy.profile);
+        let since = Instant::now();
+        let prepared = copy.prepare(None).unwrap();
+        // chance-ok: the limit is what is tested, and one silent owed source costs only one wait
+        assert!(
+            since.elapsed() < Duration::from_secs(20),
+            "case={label}: startup must finish in bounded time"
+        );
+        assert!(
+            prepared.refused.is_empty(),
+            "case={label}: {:?}",
+            prepared.refused
+        );
+        let store = Store {
+            root: copy.root.clone(),
+            refused: prepared.refused.into(),
+            owner: None,
+        };
+        assert!(
+            !store.waits_for_drive("book"),
+            "case={label}: document with answering destination must open"
+        );
+        assert!(
+            crate::store::reach::is_known_silent(&displaced),
+            "case={label}: stalled hidden source must be marked silent"
+        );
+        assert!(
+            !crate::store::reach::is_known_silent(&book),
+            "case={label}: answering destination must stay healthy"
+        );
+
+        let mut opened = store
+            .on_drive("book", |s| DocumentDirectory::open(s, "book"))
+            .unwrap();
+        assert!(opened.state().dirty, "case={label}");
+        assert_eq!(
+            opened.snapshot().unsettled.as_ref().map(Vec::len),
+            Some(1),
+            "case={label}: owed receipt must stay deferred while hidden source is silent"
+        );
+        assert!(opened.take_kept_originals().is_empty(), "case={label}");
+        assert!(displaced.exists(), "case={label}");
+        assert!(!kept.exists(), "case={label}");
+        drop(opened);
+
+        dead.answer();
+        next_start(&displaced);
+        let mut recovered = DocumentDirectory::open(&store, "book").unwrap();
+        assert!(recovered.snapshot().unsettled.is_none(), "case={label}");
+        assert!(!displaced.exists(), "case={label}");
+        assert_eq!(fs::read(&kept).unwrap(), earlier_bytes, "case={label}");
+        let said = recovered.take_kept_originals();
+        assert_eq!(said.len(), 1, "case={label}: {said:?}");
+        assert_eq!(said[0].kept, kept, "case={label}");
+    }
+
+    // 2. Guard: missing hidden source (completed move) and missing visible copy (cut before move)
+    // are both healthy and settle immediately without being marked silent.
+    for (label, create_source, create_visible) in [
+        ("missing-visible", true, false),
+        ("missing-source", false, true),
+    ] {
+        let (copy, _book, kept, displaced) = setup_owed(create_source, create_visible);
+        kept_notices::begin(&copy.profile);
+        let prepared = copy.prepare(None).unwrap();
+        assert!(
+            prepared.refused.is_empty(),
+            "case={label}: {:?}",
+            prepared.refused
+        );
+        let store = Store {
+            root: copy.root.clone(),
+            refused: prepared.refused.into(),
+            owner: None,
+        };
+        assert!(
+            !crate::store::reach::is_known_silent(&displaced),
+            "case={label}: missing or healthy source must never be marked silent"
+        );
+        assert!(
+            !crate::store::reach::is_known_silent(&kept),
+            "case={label}: missing or healthy visible copy must never be marked silent"
+        );
+        let mut opened = store
+            .on_drive("book", |s| DocumentDirectory::open(s, "book"))
+            .unwrap();
+        assert!(opened.snapshot().unsettled.is_none(), "case={label}");
+        assert!(!displaced.exists(), "case={label}");
+        assert_eq!(fs::read(&kept).unwrap(), earlier_bytes, "case={label}");
+        let said = opened.take_kept_originals();
+        assert_eq!(said.len(), 1, "case={label}: {said:?}");
+        assert_eq!(said[0].kept, kept, "case={label}");
+    }
 }

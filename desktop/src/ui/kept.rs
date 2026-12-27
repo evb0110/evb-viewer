@@ -134,25 +134,64 @@ impl<K, T> Kept<K, T> {
     /// as Undo/Redo/Reset that already know the answer for the current key) and
     /// cancels any older in-flight read.
     pub fn set_ready(&mut self, key: K, value: T) {
-        if let Some(cancel) = self.cancel.take() {
-            cancel();
-        }
+        self.cancel_pending();
         self.shown = Some((key, value));
-        self.wanted = None;
-        self.task = None;
-        self.loading.clear();
     }
 
     /// Clears all state: **only** for another document, a closed document, or a
     /// protected document — never for a new page, revision, or setting.
     pub fn forget(&mut self) {
-        if let Some(cancel) = self.cancel.take() {
-            cancel();
-        }
+        self.cancel_pending();
         self.shown = None;
+    }
+
+    fn start_request<E: 'static>(
+        &mut self,
+        key: K,
+        cancel: Option<Box<dyn FnOnce()>>,
+        cx: &mut Context<E>,
+    ) -> bool
+    where
+        K: PartialEq,
+    {
+        if self.wanted.as_ref() == Some(&key) {
+            return false;
+        }
+        if self
+            .shown
+            .as_ref()
+            .is_some_and(|(shown_key, _)| shown_key == &key)
+        {
+            if self.wanted.is_some() {
+                self.cancel_pending();
+                cx.notify();
+            }
+            return false;
+        }
+        if let Some(prev_cancel) = self.cancel.take() {
+            prev_cancel();
+        }
+        self.wanted = Some(key);
+        self.cancel = cancel;
+        self.loading.active(true, cx);
+        true
+    }
+
+    fn finish_expected(&mut self, expected: K, value: Option<T>) -> bool
+    where
+        K: PartialEq,
+    {
+        if self.wanted.as_ref() != Some(&expected) {
+            return false;
+        }
+        if let Some(value) = value {
+            self.shown = Some((expected, value));
+        }
         self.wanted = None;
         self.task = None;
+        self.cancel = None;
         self.loading.clear();
+        true
     }
 
     /// Starts a blocking background read for `key` if `key` is not already
@@ -201,25 +240,9 @@ impl<K, T> Kept<K, T> {
         Slot: Fn(&mut E) -> Option<&mut Self> + 'static,
         Map: FnOnce(&mut E, &K, R, &mut Context<E>) -> T + 'static,
     {
-        if self.wanted.as_ref() == Some(&key) {
+        if !self.start_request(key.clone(), None, cx) {
             return false;
         }
-        if self
-            .shown
-            .as_ref()
-            .is_some_and(|(shown_key, _)| shown_key == &key)
-        {
-            if self.wanted.is_some() {
-                self.cancel_pending();
-                cx.notify();
-            }
-            return false;
-        }
-        if let Some(cancel) = self.cancel.take() {
-            cancel();
-        }
-        self.wanted = Some(key.clone());
-        self.loading.active(true, cx);
         let bg = cx.background_executor().spawn(read());
         let expected = key;
         self.task = Some(cx.spawn(async move |owner, cx| {
@@ -230,13 +253,8 @@ impl<K, T> Kept<K, T> {
                 }
                 let value = map(owner, &expected, raw, cx);
                 if let Some(kept) = slot(owner)
-                    && kept.wanted.as_ref() == Some(&expected)
+                    && kept.finish_expected(expected, Some(value))
                 {
-                    kept.shown = Some((expected, value));
-                    kept.wanted = None;
-                    kept.task = None;
-                    kept.cancel = None;
-                    kept.loading.clear();
                     cx.notify();
                 }
             });
@@ -263,25 +281,9 @@ impl<K, T> Kept<K, T> {
         Slot: Fn(&mut E) -> Option<&mut Self> + 'static,
         Map: FnOnce(&mut E, &K, R, &mut Window, &mut Context<E>) -> T + 'static,
     {
-        if self.wanted.as_ref() == Some(&key) {
+        if !self.start_request(key.clone(), None, cx) {
             return false;
         }
-        if self
-            .shown
-            .as_ref()
-            .is_some_and(|(shown_key, _)| shown_key == &key)
-        {
-            if self.wanted.is_some() {
-                self.cancel_pending();
-                cx.notify();
-            }
-            return false;
-        }
-        if let Some(cancel) = self.cancel.take() {
-            cancel();
-        }
-        self.wanted = Some(key.clone());
-        self.loading.active(true, cx);
         let bg = cx.background_executor().spawn(async move { read() });
         let expected = key;
         self.task = Some(cx.spawn_in(window, async move |owner, cx| {
@@ -292,13 +294,8 @@ impl<K, T> Kept<K, T> {
                 }
                 let value = map(owner, &expected, raw, window, cx);
                 if let Some(kept) = slot(owner)
-                    && kept.wanted.as_ref() == Some(&expected)
+                    && kept.finish_expected(expected, Some(value))
                 {
-                    kept.shown = Some((expected, value));
-                    kept.wanted = None;
-                    kept.task = None;
-                    kept.cancel = None;
-                    kept.loading.clear();
                     cx.notify();
                 }
             });
@@ -341,26 +338,9 @@ impl<K, T> Kept<K, T> {
         Read: FnOnce(P) -> R + Send + 'static,
         Map: FnOnce(&mut E, &K, R, &mut Context<E>) -> Option<T> + 'static,
     {
-        if self.wanted.as_ref() == Some(&key) {
+        if !self.start_request(key.clone(), cancel, cx) {
             return false;
         }
-        if self
-            .shown
-            .as_ref()
-            .is_some_and(|(shown_key, _)| shown_key == &key)
-        {
-            if self.wanted.is_some() {
-                self.cancel_pending();
-                cx.notify();
-            }
-            return false;
-        }
-        if let Some(prev_cancel) = self.cancel.take() {
-            prev_cancel();
-        }
-        self.wanted = Some(key.clone());
-        self.cancel = cancel;
-        self.loading.active(true, cx);
         let expected = key;
         self.task = Some(cx.spawn(async move |owner, cx| {
             if let Some(delay) = delay {
@@ -374,25 +354,16 @@ impl<K, T> Kept<K, T> {
                     Stage::Read(input) => Some(input),
                     Stage::Ready(value) => {
                         if let Some(kept) = slot(owner)
-                            && kept.wanted.as_ref() == Some(&expected)
+                            && kept.finish_expected(expected.clone(), Some(value))
                         {
-                            kept.shown = Some((expected.clone(), value));
-                            kept.wanted = None;
-                            kept.task = None;
-                            kept.cancel = None;
-                            kept.loading.clear();
                             cx.notify();
                         }
                         None
                     }
                     Stage::Cancel => {
                         if let Some(kept) = slot(owner)
-                            && kept.wanted.as_ref() == Some(&expected)
+                            && kept.finish_expected(expected.clone(), None)
                         {
-                            kept.wanted = None;
-                            kept.task = None;
-                            kept.cancel = None;
-                            kept.loading.clear();
                             cx.notify();
                         }
                         None
@@ -412,15 +383,8 @@ impl<K, T> Kept<K, T> {
                 }
                 let landed = map(owner, &expected, raw, cx);
                 if let Some(kept) = slot(owner)
-                    && kept.wanted.as_ref() == Some(&expected)
+                    && kept.finish_expected(expected, landed)
                 {
-                    if let Some(value) = landed {
-                        kept.shown = Some((expected, value));
-                    }
-                    kept.wanted = None;
-                    kept.task = None;
-                    kept.cancel = None;
-                    kept.loading.clear();
                     cx.notify();
                 }
             });
@@ -436,26 +400,10 @@ impl<K, T> Kept<K, T> {
     where
         K: PartialEq,
     {
-        if self.wanted.as_ref() == Some(&key) {
+        if !self.start_request(key, None, cx) {
             return false;
         }
-        if self
-            .shown
-            .as_ref()
-            .is_some_and(|(shown_key, _)| shown_key == &key)
-        {
-            if self.wanted.is_some() {
-                self.cancel_pending();
-                cx.notify();
-            }
-            return false;
-        }
-        if let Some(cancel) = self.cancel.take() {
-            cancel();
-        }
-        self.wanted = Some(key);
         self.task = None;
-        self.loading.active(true, cx);
         true
     }
 
@@ -466,15 +414,7 @@ impl<K, T> Kept<K, T> {
     where
         K: PartialEq,
     {
-        if self.wanted.as_ref() != Some(&key) {
-            return false;
-        }
-        self.shown = Some((key, value));
-        self.wanted = None;
-        self.task = None;
-        self.cancel = None;
-        self.loading.clear();
-        true
+        self.finish_expected(key, Some(value))
     }
 
     #[cfg(test)]

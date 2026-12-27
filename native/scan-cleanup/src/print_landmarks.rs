@@ -204,6 +204,10 @@ fn median(mut values: Vec<f64>) -> f64 {
 /// A line's left edge is its leftmost column's start and its right edge its
 /// rightmost column's end, however wide the gaps between its columns.
 fn text_lines(ink: &BinaryImage, x_height: f64) -> Vec<Line> {
+    let height = ink.height();
+    if height == 0 {
+        return Vec::new();
+    }
     let map = ComponentMap::from_binary(ink);
     let glyph = |component: &Component| {
         let component_height = (component.bottom + 1 - component.top) as f64;
@@ -214,7 +218,6 @@ fn text_lines(ink: &BinaryImage, x_height: f64) -> Vec<Line> {
             && component_width <= 6.0 * x_height
     };
     let glyphs: Vec<&Component> = map.components().iter().filter(|c| glyph(c)).collect();
-    let height = ink.height();
     let mut core = vec![false; height];
     let half_core = (0.35 * x_height).max(1.0);
     for component in &glyphs {
@@ -225,7 +228,10 @@ fn text_lines(ink: &BinaryImage, x_height: f64) -> Vec<Line> {
             *flag = true;
         }
     }
-    let mut bands: Vec<(usize, usize)> = Vec::new();
+    // Contiguous runs of `core` are disjoint and strictly ordered by y, so
+    // each row maps to at most one band index.
+    let mut band_of_y = vec![u32::MAX; height];
+    let mut band_count = 0usize;
     let mut y = 0;
     while y < height {
         if !core[y] {
@@ -236,32 +242,58 @@ fn text_lines(ink: &BinaryImage, x_height: f64) -> Vec<Line> {
         while y < height && core[y] {
             y += 1;
         }
-        bands.push((start, y));
+        band_of_y[start..y].fill(band_count as u32);
+        band_count += 1;
     }
-    let mut lines = Vec::new();
-    for (start, end) in bands {
-        let members: Vec<&Component> = glyphs
-            .iter()
-            .copied()
-            .filter(|component| {
-                let centre = (component.top + component.bottom) / 2;
-                centre >= start && centre < end
-            })
-            .collect();
-        if members.len() < 2 {
+    if band_count == 0 {
+        return Vec::new();
+    }
+    struct BandAcc {
+        left: usize,
+        right: usize,
+        top: usize,
+        bottom: usize,
+        heights: Vec<f64>,
+    }
+    let mut accs: Vec<BandAcc> = (0..band_count)
+        .map(|_| BandAcc {
+            left: usize::MAX,
+            right: 0,
+            top: usize::MAX,
+            bottom: 0,
+            heights: Vec::new(),
+        })
+        .collect();
+    for component in &glyphs {
+        let centre = (component.top + component.bottom) / 2;
+        if centre >= height {
             continue;
         }
-        let mut heights: Vec<f64> = members
-            .iter()
-            .map(|component| (component.bottom + 1 - component.top) as f64)
-            .collect();
-        heights.sort_by(f64::total_cmp);
+        let band = band_of_y[centre];
+        if band == u32::MAX {
+            continue;
+        }
+        let acc = &mut accs[band as usize];
+        acc.left = acc.left.min(component.left);
+        acc.right = acc.right.max(component.right);
+        acc.top = acc.top.min(component.top);
+        acc.bottom = acc.bottom.max(component.bottom);
+        acc.heights
+            .push((component.bottom + 1 - component.top) as f64);
+    }
+    let mut lines = Vec::new();
+    for mut acc in accs {
+        if acc.heights.len() < 2 {
+            continue;
+        }
+        acc.heights.sort_by(f64::total_cmp);
+        let glyph_height = acc.heights[acc.heights.len() / 2];
         lines.push(Line {
-            left: members.iter().map(|c| c.left).min().unwrap_or(0),
-            right: members.iter().map(|c| c.right).max().unwrap_or(0),
-            top: members.iter().map(|c| c.top).min().unwrap_or(start),
-            bottom: members.iter().map(|c| c.bottom).max().unwrap_or(end),
-            glyph_height: heights[heights.len() / 2],
+            left: acc.left,
+            right: acc.right,
+            top: acc.top,
+            bottom: acc.bottom,
+            glyph_height,
         });
     }
     lines
@@ -529,5 +561,98 @@ mod tests {
             (left.x_normalized * 1200.0 - 720.0).abs() <= 1.0,
             "body_left should remain on the verse margin (720): {left:?}"
         );
+    }
+
+    #[test]
+    fn text_lines_band_index_matches_linear_scan() {
+        let mut ink = BinaryImage::new(1200, 1800);
+        for line in 0..80 {
+            let y0 = 60 + line * 21;
+            let count = if line == 37 { 1 } else { 32 + (line % 9) };
+            for glyph in 0..count {
+                let x0 = 80 + glyph * 24;
+                let h = 10 + (glyph + line) % 4;
+                for y in y0..y0 + h {
+                    for x in x0..x0 + 6 {
+                        ink.set(x, y, true);
+                    }
+                }
+            }
+        }
+        let x_height = 11.0;
+        let actual = text_lines(&ink, x_height);
+
+        // Reference O(G * B) scan.
+        let map = ComponentMap::from_binary(&ink);
+        let glyphs: Vec<&Component> = map
+            .components()
+            .iter()
+            .filter(|component| {
+                let component_height = (component.bottom + 1 - component.top) as f64;
+                let component_width = (component.right + 1 - component.left) as f64;
+                component.area >= 3
+                    && component_height >= 0.4 * x_height
+                    && component_height <= 3.5 * x_height
+                    && component_width <= 6.0 * x_height
+            })
+            .collect();
+        let height = ink.height();
+        let mut core = vec![false; height];
+        let half_core = (0.35 * x_height).max(1.0);
+        for component in &glyphs {
+            let centre = (component.top + component.bottom) as f64 * 0.5;
+            let from = (centre - half_core).floor().max(0.0) as usize;
+            let to = ((centre + half_core).ceil() as usize).min(height - 1);
+            for flag in &mut core[from..=to] {
+                *flag = true;
+            }
+        }
+        let mut expected = Vec::new();
+        let mut y = 0;
+        while y < height {
+            if !core[y] {
+                y += 1;
+                continue;
+            }
+            let start = y;
+            while y < height && core[y] {
+                y += 1;
+            }
+            let end = y;
+            let members: Vec<&Component> = glyphs
+                .iter()
+                .copied()
+                .filter(|component| {
+                    let centre = (component.top + component.bottom) / 2;
+                    centre >= start && centre < end
+                })
+                .collect();
+            if members.len() < 2 {
+                continue;
+            }
+            let mut heights: Vec<f64> = members
+                .iter()
+                .map(|component| (component.bottom + 1 - component.top) as f64)
+                .collect();
+            heights.sort_by(f64::total_cmp);
+            expected.push(Line {
+                left: members.iter().map(|c| c.left).min().unwrap_or(0),
+                right: members.iter().map(|c| c.right).max().unwrap_or(0),
+                top: members.iter().map(|c| c.top).min().unwrap_or(start),
+                bottom: members.iter().map(|c| c.bottom).max().unwrap_or(end),
+                glyph_height: heights[heights.len() / 2],
+            });
+        }
+
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(actual.len(), 79);
+        for (got, want) in actual.iter().zip(&expected) {
+            assert_eq!(got.left, want.left);
+            assert_eq!(got.right, want.right);
+            assert_eq!(got.top, want.top);
+            assert_eq!(got.bottom, want.bottom);
+            assert_eq!(got.glyph_height.to_bits(), want.glyph_height.to_bits());
+        }
+        assert!(text_lines(&BinaryImage::new(10, 0), x_height).is_empty());
     }
 }

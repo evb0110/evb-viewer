@@ -94,15 +94,23 @@ impl DirectManipulationHandler {
         self.scale_factor.set(scale_factor);
     }
 
-    pub fn on_pointer_hit_test(&self, wparam: WPARAM) {
+    pub fn on_pointer_hit_test(&self, wparam: WPARAM) -> bool {
         unsafe {
             let pointer_id = wparam.loword() as u32;
             let mut pointer_type = POINTER_INPUT_TYPE::default();
             if GetPointerType(pointer_id, &mut pointer_type).is_ok() && pointer_type == PT_TOUCHPAD
             {
-                self.viewport.SetContact(pointer_id).log_err();
+                return self.viewport.SetContact(pointer_id).log_err().is_some();
             }
+            false
         }
+    }
+
+    pub fn is_active(&self) -> bool {
+        matches!(
+            unsafe { self.viewport.GetStatus() },
+            Ok(DIRECTMANIPULATION_RUNNING | DIRECTMANIPULATION_INERTIA)
+        )
     }
 
     pub fn update(&self) {

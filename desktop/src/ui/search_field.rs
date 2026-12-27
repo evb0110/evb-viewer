@@ -428,12 +428,14 @@ impl RenderOnce for FieldFrame {
                 .gap(px(SPACE_3XS))
                 .children(self.trailing);
             if show_clear && let Some(clear_label) = self.clear_label {
+                let clear_id = format!("{}-clear", self.id);
                 let field_for_clear = self.field.clone();
                 let on_clear = self.on_clear;
                 let focus_after_clear = focus_handle;
                 cluster = cluster.child(
                     div()
                         .id((self.id, "clear"))
+                        .debug_selector(move || clear_id.clone())
                         .role(Role::Button)
                         .aria_label(clear_label.clone())
                         .app_tooltip(clear_label, "")

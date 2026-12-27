@@ -54,8 +54,9 @@ describe('private legacy recovery', () => {
         const sandbox = await createSandbox(join(root, 'sandbox'));
         const command = join(root, 'failed adapter');
         await writeFile(command, '#!/bin/sh\nexit 23\n', { mode: 0o700 });
-        await expect(writeFixture(sandbox, 'graceful-quit', command)).rejects.toThrow('write failed (23)');
-        await expect(writeFixture(sandbox, 'saved-then-crash', command)).rejects.toThrow('write failed (23)');
+        const adapter = { command: '/bin/sh', args: [command] };
+        await expect(writeFixture(sandbox, 'graceful-quit', adapter)).rejects.toThrow('write failed (23)');
+        await expect(writeFixture(sandbox, 'saved-then-crash', adapter)).rejects.toThrow('write failed (23)');
     });
 
     it.skipIf(process.platform === 'win32')('rejects premature exit, a self-kill and mismatched crash markers', async () => {
@@ -63,7 +64,7 @@ describe('private legacy recovery', () => {
         const command = join(root, 'misbehaving adapter');
         const run = async (body: string) => {
             await writeFile(command, `#!/bin/sh\n${body}\n`, { mode: 0o700 });
-            return writeFixture(sandbox, 'saved-then-crash', command);
+            return writeFixture(sandbox, 'saved-then-crash', { command: '/bin/sh', args: [command] });
         };
         await expect(run('exit 0')).rejects.toThrow('exited before the parent');
         await expect(run('kill -KILL "$$"')).rejects.toThrow('write failed (SIGKILL)');
@@ -82,7 +83,9 @@ describe('private legacy recovery', () => {
         const command = join(root, 'stalled adapter');
         const incomplete = 'ROUNDTRIP-RESULT {"writer":"native","scenario":"saved-then-crash","end":"crash"}';
         await writeFile(command, `#!/bin/sh\nprintf '%s' '${incomplete}'\nexec sleep 10\n`, { mode: 0o700 });
-        await expect(writeFixture(sandbox, 'saved-then-crash', command, 500)).rejects.toThrow('write timed out');
+        await expect(writeFixture(sandbox, 'saved-then-crash', { command: '/bin/sh', args: [command] }, 500)).rejects.toThrow(
+            'write timed out',
+        );
     });
 
     it('recovers edits after Save As, draft binding, both recent paths and the longer redo prefix', async () => {
@@ -155,7 +158,10 @@ describe('private legacy recovery', () => {
             const env = `RT_FAULT=${fault} TSX_TSCONFIG_PATH='${join(REPO_ROOT, 'tsconfig.base.json')}'`;
             await writeFile(command, `#!/bin/sh\nexec env ${env} ${quoted} "$@"\n`, { mode: 0o700 });
             // One label that was accepted, then opened again and typed into.
-            return runScenario(join(root, 'exchange'), 'draft-text-box-reopened-crash', { label: fault, [side]: command });
+            return runScenario(join(root, 'exchange'), 'draft-text-box-reopened-crash', {
+                label: fault,
+                [side]: { command: '/bin/sh', args: [command] },
+            });
         }
 
         it.each(['reader', 'writer'] as const)(

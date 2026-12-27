@@ -322,6 +322,8 @@ pub(super) struct SettingsPage {
     pub(super) about: Option<AboutFrom>,
     /// The next frame scrolls to Keyboard Shortcuts, once its place is known.
     show_shortcuts: Cell<bool>,
+    /// The next frame scrolls to EVB Assistant, once its place is known.
+    show_assistant: Cell<bool>,
     synced_language: usize,
     last_author: String,
     #[cfg(test)]
@@ -334,6 +336,10 @@ pub(super) struct SettingsPage {
 }
 
 impl SettingsPage {
+    pub(super) fn provider_modal_open(&self, cx: &App) -> bool {
+        self.assistant.read(cx).modal.is_some()
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<Viewer>) -> Self {
         let active = &cx.global::<Settings>().active;
         let author_text = active.author_name.clone();
@@ -447,6 +453,7 @@ impl SettingsPage {
             shortcuts_open: false,
             about: None,
             show_shortcuts: Cell::new(false),
+            show_assistant: Cell::new(false),
             synced_language: lang_idx,
             last_author: author_text,
             #[cfg(test)]
@@ -686,7 +693,7 @@ impl Viewer {
     }
 
     /// Brings the open Settings page to About, its last section.
-    #[cfg(any(test, not(target_os = "macos")))]
+    #[cfg(test)]
     pub(crate) fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.controls.settings_page {
             page.about = None;
@@ -711,6 +718,16 @@ impl Viewer {
             page.shortcuts_open = true;
             page.search.update(cx, |s, cx| s.clear(window, cx));
             page.show_shortcuts.set(true);
+            cx.notify();
+        }
+    }
+
+    /// Brings the open Settings page to EVB Assistant.
+    pub(crate) fn show_assistant_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.controls.settings_page {
+            page.about = None;
+            page.search.update(cx, |s, cx| s.clear(window, cx));
+            page.show_assistant.set(true);
             cx.notify();
         }
     }
@@ -934,11 +951,7 @@ impl Viewer {
                 .control_states(theme.bar.lifting(theme.text), is_active)
                 .child(
                     svg()
-                        .path(if is_active {
-                            crate::shell::icons::on(icon)
-                        } else {
-                            icon
-                        })
+                        .path(icon)
                         .size(px(tokens::ICON_SIZE_LG * scale))
                         .flex_none()
                         .text_color(icon_color),
@@ -1106,7 +1119,8 @@ impl Viewer {
             .filter(|_| page_scrolls && active == StartRailSection::Settings)
             .map(|page| page.scroll.clone());
         let shell = if let Some(scroll) = settings_scroll {
-            div()
+            // The bar sits beside the scroll area: as its child it would scroll away.
+            let area = div()
                 .id("settings-scroll")
                 .debug_selector(|| "settings-scroll".into())
                 .size_full()
@@ -1115,8 +1129,8 @@ impl Viewer {
                 .justify_center()
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
-                .child(shell.h_auto().flex_none())
-                .vertical_scrollbar(&scroll)
+                .child(shell.h_auto().flex_none());
+            ui::vertical_scrollbar(div().relative().size_full().child(area), &scroll)
                 .into_any_element()
         } else if page_scrolls || active == StartRailSection::Combine {
             // The scroll area spans the pane: wrapping the shell itself would drop
@@ -1274,7 +1288,9 @@ impl Viewer {
 
         if let Some(error_key) = settings.error {
             let error_message = t(match error_key {
-                "errors.settings.storageUnavailable" => "errors.settings.load",
+                "errors.settings.storageUnavailable" | "errors.settings.fileUnusable" => {
+                    "errors.settings.load"
+                }
                 key => key,
             });
             let retry_label = t("common.retry");
@@ -1920,7 +1936,9 @@ impl Viewer {
                     .tab_stop(ix == selected_ix.unwrap_or(0));
                 let handles = page.swatches.clone();
                 let hex_val = crate::shell::settings::parse_hex_rrggbb(swatch).unwrap_or(0);
-                let aria = t("settings.annotationColorLabel").replace("{color}", swatch);
+                let name =
+                    super::super::editor::color_name(swatch).map_or_else(|| swatch.to_owned(), t);
+                let aria = t("settings.annotationColorLabel").replace("{color}", &name);
                 let choose = move |ix: usize, cx: &mut App| {
                     if can_edit_settings(cx) {
                         Settings::set_preference(
@@ -1937,6 +1955,7 @@ impl Viewer {
                     crate::ui::swatch::swatch(id, fill, selected, size, theme)
                         .role(Role::RadioButton)
                         .aria_label(aria)
+                        .app_tooltip(name, "")
                         .aria_selected(selected)
                         .aria_toggled(if selected {
                             gpui::Toggled::True
@@ -2028,7 +2047,7 @@ impl Viewer {
         // 4. Pen Tablet
         let pen_title = t("settings.penTablet");
         let pen_mode_label = t("annotations.penTabletMode");
-        let pen_mode_desc = t("annotations.penTabletModeDescription");
+        let pen_mode_desc = t("annotations.penTabletModeHelp");
         if matches_query(&query, &[&pen_title, &pen_mode_label, &pen_mode_desc]) {
             let mode_row = switch_with_help(
                 ui::Switch::new("settings-pen-tablet-mode", active.pen_tablet_mode)
@@ -2461,12 +2480,12 @@ impl Viewer {
             two_col,
             display_font,
         };
-        sections.extend(settings_assistant::render_sections(
-            &page.assistant,
-            &query,
-            assistant_layout,
-            cx,
-        ));
+        let assistant_sections =
+            settings_assistant::render_sections(&page.assistant, &query, assistant_layout, cx);
+        if !assistant_sections.is_empty() && page.show_assistant.take() {
+            page.scroll.scroll_to_top_of_item(sections.len());
+        }
+        sections.extend(assistant_sections);
 
         // 8. About (Stable `SettingsContent.vue`: version + Nightly badge +
         // description and "Open About and Acknowledgements →" button).
@@ -2655,7 +2674,14 @@ impl Viewer {
                 if page_scrolls {
                     main.child(bands)
                 } else {
-                    main.child(bands.vertical_scrollbar(&page.scroll))
+                    // The bar sits beside the scroll area: as its child it would scroll away. The
+                    // frame takes over the bleed, so the bar keeps the area's right edge.
+                    let bleed = ui::focus_ring_bleed(scale);
+                    let frame = div().relative().flex().flex_col().flex_1().min_h_0();
+                    main.child(ui::vertical_scrollbar(
+                        frame.mx(-bleed).child(bands.mx_0()),
+                        &page.scroll,
+                    ))
                 }
             })
             .into_any_element();
@@ -2900,6 +2926,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn save_log_respects_the_provider_confirmation(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("provider-save-log", cx);
+        let profile = tempfile::tempdir().unwrap();
+        cx.update(|_, cx| {
+            crate::assistant::runtime::install_with(
+                Some(profile.path().to_owned()),
+                false,
+                Vec::new(),
+                cx,
+            )
+        });
+        open_on_empty_tab(&view, cx);
+        cx.simulate_input("codex");
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, window, cx| {
+            let assistant = viewer
+                .controls
+                .settings_page
+                .as_ref()
+                .unwrap()
+                .assistant
+                .clone();
+            assistant.update(cx, |state, cx| state.confirm_remove(window, cx));
+            assert!(assistant.read(cx).modal.is_some());
+            viewer.open_save_log_dialog(window, cx);
+            assert_eq!(viewer.dialog_kind(), None);
+            assert!(viewer.menu_focus(window, cx).0.modal);
+            assistant.update(cx, |state, cx| state.close_modal(window, cx));
+            assert!(!viewer.menu_focus(window, cx).0.modal);
+            viewer.open_save_log_dialog(window, cx);
+            assert_eq!(viewer.dialog_kind(), Some("save-log"));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_click_on_a_provider_setting_keeps_the_keyboard_there(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("provider-focus", cx);
         cx.simulate_resize(gpui::size(px(1280.), px(800.)));
@@ -2977,6 +3039,49 @@ mod tests {
         assert!(cx.debug_bounds("settings-scroll").is_none());
         let grid = cx.debug_bounds("settings-grid").unwrap();
         assert!(grid.bottom() <= px(760.), "{grid:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The scrollbar stays beside the settings while its thumb is dragged, in a tall window (the
+    /// list scrolls) and in a short one (the whole page does).
+    #[gpui::test]
+    fn the_thumb_follows_the_pointer_through_the_settings(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("settings-thumb", cx);
+        let none = gpui::Modifiers::none();
+        for (window_size, area) in [
+            (gpui::size(px(1024.), px(760.)), "settings-grid"),
+            (gpui::size(px(480.), px(320.)), "settings-scroll"),
+        ] {
+            cx.simulate_resize(window_size);
+            open_on_empty_tab(&view, cx);
+            let scroll = cx.read(|cx| {
+                let page = view.read(cx).controls.settings_page.as_ref().unwrap();
+                page.scroll.clone()
+            });
+            scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = cx.debug_bounds(area).unwrap();
+            let end = scroll.max_offset().y;
+            assert!(end > px(100.), "{area}: {end:?}");
+            let shown = f32::from(bounds.size.height);
+            // The library's thumb is never shorter than 48 px.
+            let free = shown - (shown * shown / (shown + f32::from(end))).max(48.0);
+            // Inside the thumb, whether or not the area bleeds out for a focus ring.
+            let x = bounds.right() - px(9.);
+            let at = |share: f32| gpui::point(x, bounds.top() + px(12.0 + free * share));
+            cx.simulate_mouse_move(at(0.0), None::<gpui::MouseButton>, none);
+            cx.simulate_mouse_down(at(0.0), gpui::MouseButton::Left, none);
+            for share in [0.05, 0.25, 0.5, 0.75, 1.0, 0.6, 0.3, 0.0, 0.4] {
+                cx.simulate_mouse_move(at(share), gpui::MouseButton::Left, none);
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(20));
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let moved = -scroll.offset().y / end;
+                assert!((moved - share).abs() < 0.06, "{area}: {moved} at {share}");
+            }
+            cx.simulate_mouse_up(at(0.4), gpui::MouseButton::Left, none);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3780,6 +3885,7 @@ mod tests {
             "about.thirdPartyNoticesLinkLabel",
             "errors.settings.load",
             "errors.settings.storageUnavailable",
+            "errors.settings.fileUnusable",
             "errors.settings.save",
             "djvu.bannerHint",
             "djvu.convertToPdf",
@@ -3789,7 +3895,7 @@ mod tests {
             "menu.paste",
             "menu.selectAll",
             "annotations.penTabletMode",
-            "annotations.penTabletModeDescription",
+            "annotations.penTabletModeHelp",
             "zoom.fitWidth",
             "zoom.fitHeight",
             "zoom.singlePage",
@@ -3815,6 +3921,7 @@ mod tests {
             "menu.removeUnavailableRecentFiles",
             "errors.recent.restore",
             "emptyState.noRecentFiles",
+            "emptyState.noRecentFilesHint",
             "emptyState.noSearchResults",
             "emptyState.columnName",
             "emptyState.columnLocation",

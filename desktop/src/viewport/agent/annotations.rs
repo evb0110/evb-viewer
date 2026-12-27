@@ -329,7 +329,13 @@ impl Viewer {
             )
         })?;
         let value = change(&mut edits).map_err(|error| error.message)?;
-        self.commit_edits(edits, cx);
+        if !self.commit_edits(edits, cx) {
+            return Err(if crate::application::update::sealed(cx) {
+                "EVB Viewer is restarting to install an update. Nothing was changed.".into()
+            } else {
+                "The edit could not be applied right now.".into()
+            });
+        }
         self.record(json!({"event": event, "source": "agent"}));
         cx.notify();
         Ok(value)
@@ -639,8 +645,9 @@ impl Viewer {
                 };
                 match tool {
                     None => {
-                        if let Some(armed) = self.editor.tool {
-                            self.arm(armed, cx);
+                        if self.editor.tool.is_some() || self.area_armed {
+                            self.end_tool();
+                            cx.notify();
                         }
                     }
                     Some(tool) if self.editor.tool != Some(tool) => {

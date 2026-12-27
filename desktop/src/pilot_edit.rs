@@ -20,8 +20,10 @@ use crate::{
             Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation, Name,
             SaveOptions, SaveResult, Source,
         },
-        kept_notices::{KeptCause, KeptOriginal},
+        kept_notices::KeptOriginal,
+        lease,
         publication::{Destination, Expected},
+        reach,
     },
 };
 use base64::Engine as _;
@@ -67,7 +69,7 @@ pub use step::{Place, Step, StepDone, StepTicket};
 #[cfg(test)]
 mod combine_process_tests;
 #[cfg(test)]
-mod page_process_tests;
+pub(crate) mod page_process_tests;
 #[cfg(test)]
 mod protected_process_tests;
 #[cfg(test)]
@@ -100,7 +102,7 @@ fn modified_at() -> String {
 #[cfg(test)]
 thread_local! {
     /// Walks over the live annotations on this thread.
-    static LIVE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LIVE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn entity(kind: Kind, page_index: u32, author: Option<String>, fields: Value) -> Entity {
@@ -135,6 +137,13 @@ pub struct Appearance {
     pub document: String,
 }
 
+impl Appearance {
+    /// What a slice calls it, once the engine holds it.
+    fn name(&self) -> String {
+        format!("sha256:{}", self.digest)
+    }
+}
+
 /// A FreeText note as the accessible page reads it: one-based page, PDF rectangle.
 #[derive(Clone)]
 pub struct Note {
@@ -162,6 +171,20 @@ fn compact_reference(pdf_ref: &str) -> Option<String> {
     })
 }
 
+/// Puts the preview at `index` of a slice's documents in place of its saved label, or adds a new one.
+fn preview_entry(label: &Entity, index: usize) -> Value {
+    let saved = label
+        .identity
+        .pdf_ref
+        .as_deref()
+        .and_then(compact_reference);
+    let (action, id) = match saved {
+        Some(reference) => ("replace", reference),
+        None => ("append", label.identity.id.clone()),
+    };
+    json!({"action":action, "id":id, "appearanceDocument":index, "appearanceIndex":0})
+}
+
 /// What one Save did, for the user.
 #[derive(Debug, PartialEq)]
 pub enum Saved {
@@ -183,9 +206,16 @@ struct Slot {
     sample: std::sync::OnceLock<String>,
     store: Option<Store>,
     directory: Mutex<Option<DocumentDirectory>>,
+    /// What the views show of `directory`, as the last worker left it. A worker can hold `directory` for as
+    /// long as a drive takes, and the window thread never waits for that. None before the first one.
+    shown: Mutex<Option<Shown>>,
+    /// The last view closed while a worker made the directory. That worker removes it.
+    left: AtomicBool,
+    /// The file as it opened, with its folder resolved.
+    real: Option<PathBuf>,
     /// The file as it opened, held open: when its name leaves the folder before the first edit, the
     /// directory is made from these bytes and the edits stay savable (with Save As).
-    opened: Option<Mutex<File>>,
+    opened: Option<store::held::Held>,
     originals: std::sync::OnceLock<original_labels::Originals>,
     /// The metadata of `opened` at that moment, and its content witness once a worker has read it. None
     /// after a crash when the file is not proven to be the version the edits are on.
@@ -214,52 +244,189 @@ struct Slot {
     unplaced: AtomicBool,
 }
 
+/// What a view needs of a document's directory.
+struct Shown {
+    /// None: the file the document was opened from.
+    destination: Option<PathBuf>,
+    published_destination: bool,
+    directory: Option<String>,
+    requires_save_as: bool,
+    pages_missing: bool,
+    working: Option<store::lease::ReadLease>,
+    version: Option<String>,
+    /// The byte revision, as a Save names it.
+    token: String,
+}
+
+impl Shown {
+    fn again(&self) -> Self {
+        Self {
+            destination: self.destination.clone(),
+            published_destination: self.published_destination,
+            directory: self.directory.clone(),
+            requires_save_as: self.requires_save_as,
+            pages_missing: self.pages_missing,
+            working: self.working.as_ref().map(store::lease::ReadLease::again),
+            version: self.version.clone(),
+            token: self.token.clone(),
+        }
+    }
+
+    fn projection(self, source: &Path) -> DocumentProjection {
+        DocumentProjection {
+            destination: self.destination.unwrap_or_else(|| source.to_owned()),
+            published_destination: self.published_destination,
+            directory: self.directory,
+            requires_save_as: self.requires_save_as,
+            pages_missing: self.pages_missing,
+            working: self.working,
+            version: self.version,
+        }
+    }
+}
+
+/// The directory in the hands of a worker. The views see what it left when it ends.
+struct Held<'a> {
+    slot: &'a Slot,
+    /// None only while it drops.
+    directory: Option<std::sync::MutexGuard<'a, Option<DocumentDirectory>>>,
+}
+
+impl std::ops::Deref for Held<'_> {
+    type Target = Option<DocumentDirectory>;
+
+    fn deref(&self) -> &Self::Target {
+        self.directory.as_ref().expect("held")
+    }
+}
+
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.directory.as_mut().expect("held")
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let Some(directory) = self.directory.take() else {
+            return;
+        };
+        if std::thread::panicking() {
+            return;
+        }
+        let shown = self.slot.look(&directory);
+        *self.slot.shown.lock().unwrap() = Some(shown);
+        drop(directory);
+        // Only now: a close that found the directory held has set this before it looked again.
+        if self.slot.left.load(Ordering::SeqCst)
+            && let Ok(directory) = self.slot.directory.try_lock()
+        {
+            self.slot.left.store(false, Ordering::SeqCst);
+            let mut held = self.slot.held(directory);
+            if let Some(directory) = held.take()
+                && let Err(error) = directory.remove()
+            {
+                log::warn!("Cannot remove a closed document's recovery data: {error}");
+            }
+        }
+    }
+}
+
+/// The directory of a closed document whose last Save is not settled. Settling it asks the drive.
+pub struct Unsettled(DocumentDirectory);
+
+impl Unsettled {
+    /// A file of the drive that settling asks.
+    pub fn file(&self) -> PathBuf {
+        let manifest = self.0.snapshot();
+        let records = manifest.pending_publish.iter();
+        let mut records = records.chain(manifest.unsettled.iter().flatten());
+        records
+            .next()
+            .map_or_else(PathBuf::new, |record| PathBuf::from(&record.destination))
+    }
+
+    /// Settles the Save and removes the directory. Answers the versions the Save left beside their files.
+    /// Only for a worker.
+    pub fn settle(self) -> Result<Vec<KeptOriginal>, Error> {
+        self.0.remove().map_err(store_error)
+    }
+}
+
 impl Slot {
+    fn store(&self) -> Result<&Store, Error> {
+        let store = self.store.as_ref();
+        store.ok_or_else(|| Error::new("store", "No document store for this session"))
+    }
+
+    /// The directory for work on it, which can take long: only for a worker.
+    fn hold(&self) -> Held<'_> {
+        self.held(self.directory.lock().unwrap())
+    }
+
+    fn held<'a>(
+        &'a self,
+        directory: std::sync::MutexGuard<'a, Option<DocumentDirectory>>,
+    ) -> Held<'a> {
+        Held {
+            slot: self,
+            directory: Some(directory),
+        }
+    }
+
+    /// What the views show now. Waits for no worker.
+    fn shown(&self) -> Shown {
+        match self.directory.try_lock() {
+            Ok(directory) => self.look(&directory),
+            Err(std::sync::TryLockError::WouldBlock) => match &*self.shown.lock().unwrap() {
+                Some(shown) => shown.again(),
+                None => self.look(&None),
+            },
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                panic!("a worker failed with the document's directory")
+            }
+        }
+    }
+
     /// Keeps a copy of the stored draft, of which not everything came back, before an edit replaces it.
     fn keep_draft_copy(&self) -> Result<(), String> {
-        let (Some(store), Some(directory)) = (&self.store, &*self.directory.lock().unwrap()) else {
+        let (Some(store), Some(directory)) = (&self.store, &*self.hold()) else {
             return Ok(());
         };
         keep_draft_copies(store, directory)
     }
 
-    fn projection(&self, source: &Path) -> DocumentProjection {
-        let slot = self.directory.lock().unwrap();
-        self.projection_locked(source, &slot)
-    }
-
-    fn projection_locked(
-        &self,
-        source: &Path,
-        slot: &Option<DocumentDirectory>,
-    ) -> DocumentProjection {
+    fn look(&self, slot: &Option<DocumentDirectory>) -> Shown {
         let unplaced = self.unplaced.load(Ordering::Relaxed);
         let Some(document) = slot.as_ref() else {
-            return DocumentProjection {
-                destination: source.to_owned(),
+            return Shown {
+                destination: None,
                 published_destination: true,
                 directory: None,
                 requires_save_as: unplaced,
                 pages_missing: false,
                 working: None,
                 version: self.fact.clone(),
+                token: "0:0".to_owned(),
             };
         };
         let state = document.state();
         let published_destination = state.destination.is_some();
-        let working = self.working_lease(document);
-        DocumentProjection {
-            destination: state
-                .destination
-                .map_or_else(|| source.to_owned(), PathBuf::from),
+        Shown {
+            destination: state.destination.map(PathBuf::from),
             published_destination,
             directory: Some(state.id),
             requires_save_as: unplaced
                 || !published_destination
                 || state.protected_original.is_some(),
             pages_missing: document.snapshot().pages_missing(),
-            working,
+            working: self.working_lease(document),
             version: state.baseline,
+            token: format!(
+                "{}:{}",
+                state.current.map_or(0, |current| current.id),
+                state.byte_revision
+            ),
         }
     }
 
@@ -272,11 +439,10 @@ impl Slot {
         .flatten()
     }
 
-    /// The bytes that were opened, through the handle that has been open since. Each copy needs
-    /// exclusive access to the file cursor.
-    fn opened_bytes(&self) -> Result<std::sync::MutexGuard<'_, File>, Error> {
+    /// The bytes that were opened, through the handle that has been open since.
+    fn opened_bytes(&self) -> Result<store::held::Bytes<'_>, Error> {
         use std::io::Seek;
-        let mut file = self.opened.as_ref().ok_or_else(changed)?.lock().unwrap();
+        let mut file = self.opened.as_ref().ok_or_else(changed)?.bytes()?;
         if store::witness::metadata_fact(&file).ok() != self.fact
             && content(&mut file).ok().as_ref() != Some(self.content.get().ok_or_else(changed)?)
         {
@@ -338,6 +504,10 @@ impl Slot {
         let Some(path) = manifest.destination.clone().map(PathBuf::from) else {
             return Ok(None);
         };
+        if directory.is_away() {
+            self.replaced.store(true, Ordering::Relaxed);
+            return Ok(None);
+        }
         let baseline = manifest.baseline.clone().unwrap_or_default();
         // Revision 1 without a file: no Save has replaced the bytes `content` is of.
         let as_opened = manifest.current.is_none()
@@ -457,6 +627,12 @@ impl Slot {
                 kept: Kept::Destination(fact),
             });
         }
+        if directory.is_away() {
+            return Err(Error::new(
+                "drive-silent",
+                "The drive of this file does not answer.",
+            ));
+        }
         let mut opened = self.opened_bytes()?;
         let scratch = Scratch::create()?;
         let path = scratch.path().join("opened.pdf");
@@ -471,11 +647,11 @@ impl Slot {
     /// that leaves `room`. The document stays usable meanwhile: only the ends hold the directory.
     fn keep_copy(&self, room: fn(&Path, u64) -> bool) -> Result<(), Error> {
         let (id, destination, baseline, copy) = {
-            let mut slot = self.directory.lock().unwrap();
-            let Some(directory) = slot.as_mut() else {
+            let slot = self.hold();
+            let Some(directory) = slot.as_ref() else {
                 return Ok(());
             };
-            if directory.snapshot().current.is_some() || directory.clone_destination().is_ok() {
+            if directory.snapshot().current.is_some() {
                 return Ok(());
             }
             let manifest = directory.snapshot();
@@ -503,7 +679,7 @@ impl Slot {
         };
         let kept = (|| {
             if copy_version(Path::new(&destination), &baseline, &copy, room, wanted)? {
-                let mut slot = self.directory.lock().unwrap();
+                let mut slot = self.hold();
                 if mine(&slot)
                     && let Some(directory) = slot.as_mut()
                 {
@@ -526,7 +702,7 @@ fn copy_version(
     room: fn(&Path, u64) -> bool,
     wanted: impl Fn() -> bool,
 ) -> Result<bool, Error> {
-    use std::io::{Read, Write};
+    use std::io::Read;
     /// How much waits for the disk at once: a close and other programs wait no longer than that.
     const SYNC_BYTES: usize = 16 << 20;
     let mut source = File::open(source)?;
@@ -535,9 +711,13 @@ fn copy_version(
             .is_ok_and(|fact| store::witness::is_version(&fact, baseline))
     };
     let folder = target.parent().unwrap_or(target);
-    if !same(&source) || !room(folder, source.metadata()?.len()) {
+    if !same(&source) {
         return Ok(false);
     }
+    let mut left = source.metadata()?.len();
+    let Some(mut space) = store::CopySpace::reserve(folder, left, room) else {
+        return Ok(false);
+    };
     let mut target = File::create_new(target)?;
     let mut buffer = vec![0; 1 << 20];
     let mut unsynced = 0;
@@ -549,15 +729,22 @@ fn copy_version(
         if read == 0 {
             break;
         }
-        target.write_all(&buffer[..read])?;
+        let Some(remaining) = left.checked_sub(read as u64) else {
+            return Ok(false);
+        };
+        left = remaining;
+        space.write(&mut target, &buffer[..read])?;
         unsynced += read;
         if unsynced >= SYNC_BYTES {
             store::fsio::sync_file(&target)?;
+            if !space.fits(folder, room) {
+                return Ok(false);
+            }
             unsynced = 0;
         }
     }
     store::fsio::sync_file(&target)?;
-    Ok(same(&source))
+    Ok(left == 0 && same(&source))
 }
 
 /// A fingerprint of the pages `page` finds: edits fit another version of the file while it is the same.
@@ -637,6 +824,7 @@ fn edits_fit(
                 .values()
                 .map(|note| note.annotation().page_index),
         )
+        .chain(recovered.review.page_indices())
         .chain(recovered.late.iter().map(late_edits::LateEdit::page_index))
         .collect();
     // Bookmarks, labels and the opening page name pages of the whole document.
@@ -656,6 +844,8 @@ pub enum Unrecovered {
     /// Another program replaced the file, no copy of the opened version exists, and the pages of the
     /// edits differ, cannot be told from others, or were never described.
     OtherPages,
+    /// The drive of their file does not answer.
+    Silent,
     Failed(String),
 }
 
@@ -836,6 +1026,8 @@ pub struct PilotEdit {
     paging: bool,
     /// How many pages the Assistant took out since the last Save, for the next write of the drafts.
     removed_by_assistant: u32,
+    /// In transit to or from the draft writer. The shared document owns live review edits.
+    pub(crate) review: crate::ocr::review::Drafts,
     /// How the change that made `bytes` current affected page order.
     moved: Option<(u64, PageChange)>,
     /// Recovered work that waits for the read of the bytes.
@@ -1341,73 +1533,142 @@ fn ensure_directory<'a>(
     revision: &str,
 ) -> Result<&'a mut DocumentDirectory, Error> {
     if slot.is_none() {
-        let store = document
-            .store
-            .as_ref()
-            .ok_or_else(|| Error::new("store", "No document store for this session"))?;
-        let name = source
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "document.pdf".into());
-        let moved = matches!(std::fs::metadata(source), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
-        // A second view opened after the replacement names the new file, not the one the edits are on.
-        let other = !moved
-            && (engine::file_revision(source)? != revision
-                || document.opened.as_ref().is_some_and(|file| {
-                    engine::handle_revision(&file.lock().unwrap())
-                        .is_ok_and(|opened| opened != revision)
-                }))
-            && document.unchanged(source).is_none();
-        let created = if moved || other {
-            // The file was moved, deleted or replaced after it opened: its bytes are still the open
-            // handle's, and the edits go on a copy of them. A replaced file stays the destination, so
-            // Save finds the conflict; without a file Save asks for Save As.
-            let mut opened = document.opened_bytes()?;
-            let destination = other
-                .then(|| store::fsio::resolve_destination(source))
-                .transpose()?
-                .map(|path| path.to_string_lossy().into_owned());
-            document.replaced.store(true, Ordering::Relaxed);
-            let mut copy = |out: &mut File| std::io::copy(&mut *opened, out).map(drop);
-            DocumentDirectory::create(
-                store,
-                Name::File(&name),
-                None,
-                Init::Source {
-                    source: Source::Writer(&mut copy),
-                    imported: other,
-                    open_only: !other,
-                    destination,
-                },
-            )
-        } else {
-            DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source))
-                .map(|mut directory| {
-                    // At once where that is free; `keep_copy` handles the other disks.
-                    if directory.clone_destination().is_err() {
-                        document.describe_known(&mut directory);
-                    }
-                    directory
-                })
-        };
-        *slot = Some(created.map_err(store_error)?);
+        *slot = Some(create_directory(document, source, revision)?);
     }
     Ok(slot.as_mut().unwrap())
 }
 
+/// As `ensure_directory`, for a draft: the edits are stored whether the drive of their file answers or not.
+/// Without an answer the directory names the version that was opened, and what became of the file is found
+/// out by the next one who needs it.
+fn ensure_draft_directory(
+    slot: &mut Option<DocumentDirectory>,
+    document: &Arc<Slot>,
+    source: &Path,
+    revision: &str,
+) -> Result<(), Error> {
+    if slot.is_some() {
+        return Ok(());
+    }
+    let created = {
+        let (document, file, revision) = (document.clone(), source.to_owned(), revision.to_owned());
+        store::reach::within(source, store::reach::BRIEF, move || {
+            create_directory(&document, &file, &revision)
+        })
+    };
+    *slot = Some(match created {
+        Some(Ok(created)) => created,
+        // The bytes that were opened are gone, which an answer of the drive says.
+        Some(Err(error)) if error.code == changed().code => return Err(error),
+        Some(Err(_)) | None => {
+            let fact = document.fact.clone().ok_or_else(changed)?;
+            let destination = document.real.as_deref().unwrap_or(source);
+            let init = Init::Opened(destination, fact);
+            DocumentDirectory::create(
+                document.store()?,
+                Name::File(&file_name(source)),
+                None,
+                init,
+            )
+            .map_err(store_error)?
+        }
+    });
+    Ok(())
+}
+
+fn file_name(source: &Path) -> String {
+    source.file_name().map_or_else(
+        || "document.pdf".into(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn create_directory(
+    document: &Slot,
+    source: &Path,
+    revision: &str,
+) -> Result<DocumentDirectory, Error> {
+    let store = document.store()?;
+    let name = file_name(source);
+    let moved = matches!(std::fs::metadata(source), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    // A second view opened after the replacement names the new file, not the one the edits are on.
+    let other = !moved
+        && (engine::file_revision(source)? != revision
+            || document.opened.as_ref().is_some_and(|file| {
+                engine::handle_revision(&file.file()).is_ok_and(|opened| opened != revision)
+            }))
+        && document.unchanged(source).is_none();
+    let created = if moved || other {
+        // The file was moved, deleted or replaced after it opened: its bytes are still the open
+        // handle's, and the edits go on a copy of them. A replaced file stays the destination, so
+        // Save finds the conflict; without a file Save asks for Save As.
+        let mut opened = document.opened_bytes()?;
+        let destination = other
+            .then(|| store::fsio::resolve_destination(source))
+            .transpose()?
+            .map(|path| path.to_string_lossy().into_owned());
+        document.replaced.store(true, Ordering::Relaxed);
+        let mut copy = |out: &mut File| std::io::copy(&mut *opened, out).map(drop);
+        DocumentDirectory::create(
+            store,
+            Name::File(&name),
+            None,
+            Init::Source {
+                source: Source::Writer(&mut copy),
+                imported: other,
+                open_only: !other,
+                destination,
+            },
+        )
+    } else {
+        DocumentDirectory::create(store, Name::File(&name), None, Init::Destination(source)).map(
+            |mut directory| {
+                // At once where that is free; `keep_copy` handles the other disks.
+                if directory.clone_destination().is_err() {
+                    document.describe_known(&mut directory);
+                }
+                directory
+            },
+        )
+    };
+    created.map_err(store_error)
+}
+
+/// The file of a document as it was when it opened. The edits keep it to compare and copy these bytes later.
+pub struct OpenedFile {
+    file: store::held::Held,
+    real: Option<PathBuf>,
+    fact: Option<String>,
+}
+
+impl OpenedFile {
+    pub fn open(path: &Path) -> Option<Self> {
+        let file = File::open(path).ok()?;
+        let fact = store::witness::metadata_fact(&file).ok();
+        let real = store::fsio::resolve_destination(path).ok();
+        Some(Self {
+            file: store::held::Held::new(file),
+            real,
+            fact,
+        })
+    }
+}
+
 impl PilotEdit {
+    /// Asks the drive of `source`: the window thread uses `on` with what a worker opened.
     pub fn new(source: PathBuf, store: Option<Store>) -> Self {
-        let opened = File::open(&source).ok();
-        Self::with_opened(source, store, opened)
+        let opened = OpenedFile::open(&source);
+        Self::on(source, store, opened)
     }
 
-    fn with_opened(source: PathBuf, store: Option<Store>, opened: Option<File>) -> Self {
+    /// The edits of the file at `source`, which `opened` holds.
+    pub fn on(source: PathBuf, store: Option<Store>, opened: Option<OpenedFile>) -> Self {
+        let (opened, real, fact) =
+            opened.map_or((None, None, None), |it| (Some(it.file), it.real, it.fact));
         Self {
             source,
             document: Arc::new(Slot {
-                fact: opened
-                    .as_ref()
-                    .and_then(|file| store::witness::metadata_fact(file).ok()),
+                fact,
                 content: Default::default(),
                 sample: Default::default(),
                 revision_bytes: Default::default(),
@@ -1418,10 +1679,13 @@ impl PilotEdit {
                 copied: Default::default(),
                 uncertain: Default::default(),
                 unplaced: Default::default(),
-                opened: opened.map(Mutex::new),
+                opened,
                 originals: Default::default(),
                 store,
                 directory: Mutex::new(None),
+                shown: Default::default(),
+                left: Default::default(),
+                real,
             }),
             history: Arc::default(),
             unpublished: false,
@@ -1433,6 +1697,7 @@ impl PilotEdit {
             bytes: 0,
             paging: false,
             removed_by_assistant: 0,
+            review: Default::default(),
             moved: None,
             late: Vec::new(),
             is_partly_recovered: false,
@@ -1504,6 +1769,23 @@ impl PilotEdit {
         }
     }
 
+    /// `opened_sha256` while a Save runs: with a handle of its own the Save never waits for it. `None` once
+    /// the file has been replaced.
+    pub fn sha256_beside_save(&self) -> impl FnOnce(&str) -> Option<String> + Send + 'static {
+        let (source, fact) = (self.source.clone(), self.document.fact.clone());
+        move |revision| {
+            let mut file = File::open(source).ok()?;
+            let is_opened = |file: &File| {
+                store::witness::metadata_fact(file).ok() == fact
+                    && engine::handle_revision(file).is_ok_and(|now| now == revision)
+            };
+            let sha256 = is_opened(&file)
+                .then(|| crate::preview_cache::hash_reader(&mut file).ok())
+                .flatten()?;
+            is_opened(&file).then_some(sha256)
+        }
+    }
+
     /// Keeps the opened bytes with the first stored edits: they tell a file another program only touched
     /// from one it changed, and after a crash the edits still have their pages. Where no copy can be, the
     /// directory describes the opened version instead. Copies or reads the whole file where the disk
@@ -1522,8 +1804,7 @@ impl PilotEdit {
             return;
         }
         let copied = || {
-            let directory = slot.directory.lock().unwrap();
-            directory
+            slot.hold()
                 .as_ref()
                 .is_none_or(|directory| directory.snapshot().current.is_some())
         };
@@ -1551,7 +1832,7 @@ impl PilotEdit {
             .map(|pages| (pages, page_marks(&self.source)))
             .filter(|_| is_opened());
         let (pages, marks) = described.unzip();
-        if let Some(directory) = slot.directory.lock().unwrap().as_mut()
+        if let Some(directory) = slot.hold().as_mut()
             && directory.snapshot().current.is_none()
             && let Err(error) =
                 directory.describe_opened(content, pages.as_deref(), marks.flatten().as_deref())
@@ -1578,7 +1859,7 @@ impl PilotEdit {
     /// Reads the annotations the bytes at `path` hold; runs the engine, so call it on a worker.
     #[allow(dead_code)]
     pub fn read_annotations(path: &Path) -> Result<Vec<Entity>, Error> {
-        kinds::read(path, &Stop::default())
+        kinds::read_with_inventory(path, 0, &Stop::default()).map(|(entities, _, _)| entities)
     }
 
     pub(crate) fn inventory(&self) -> Option<&AnnotationInventory> {
@@ -1640,6 +1921,24 @@ impl PilotEdit {
         self.import_with_pages(entities, revision, &[])
     }
 
+    /// Records the PDF object references of parent annotations whose reply thread
+    /// contains a locked reply or unreadable reply `/F` flags.
+    pub fn set_locked_reply_refs(&mut self, refs: BTreeSet<String>) {
+        Arc::make_mut(&mut self.history).set_locked_reply_refs(refs);
+    }
+
+    /// Whether `entity` carries a locked reply in the source PDF.
+    pub(crate) fn has_locked_reply(&self, entity: &Entity) -> bool {
+        self.history.annotations().has_locked_reply(entity)
+    }
+
+    /// Whether the live annotation `id` carries a locked reply in the source PDF.
+    #[cfg(test)]
+    pub(crate) fn has_locked_reply_id(&self, id: &str) -> bool {
+        self.get(id)
+            .is_some_and(|entity| self.has_locked_reply(entity))
+    }
+
     /// As `import`, using `pages` for PDF-rounding reconciliation at the file border (Borders 1 & 2).
     pub fn import_with_pages(
         &mut self,
@@ -1692,11 +1991,12 @@ impl PilotEdit {
         tab: &str,
         page: impl Fn(u32) -> Option<PageBox>,
     ) -> Result<(Self, NoteDrafts), Unrecovered> {
-        let mut edits = if directory.snapshot().destination.is_some() {
+        let mut edits = if directory.snapshot().destination.is_some() && !directory.is_away() {
             Self::new(source, Some(store.clone()))
         } else {
-            // A generated document's proposed filename does not name its opened bytes.
-            Self::with_opened(source, Some(store.clone()), None)
+            // A generated document's proposed filename does not name its opened bytes, and a drive that
+            // does not answer has none.
+            Self::on(source, Some(store.clone()), None)
         };
         edits.unpublished = directory.snapshot().needs_publication();
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
@@ -1802,6 +2102,7 @@ impl PilotEdit {
             edits.generation = recovered.generation;
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
+            edits.review = recovered.review;
             notes = recovered.notes;
             edits.late = recovered.late;
             edits.is_partly_recovered = recovered.unread;
@@ -1814,8 +2115,14 @@ impl PilotEdit {
             .finish_recovery()
             .map_err(|error| error.to_string())?;
         Arc::make_mut(&mut edits.history).set_revision(history_revision(&directory));
-        *edits.document.directory.lock().unwrap() = Some(directory);
+        *edits.document.hold() = Some(directory);
         Ok((edits, notes))
+    }
+
+    /// Recovered edits keep `store`, and the profile with it, from now on.
+    pub(crate) fn keep_store(&mut self, store: Store) {
+        let slot = Arc::get_mut(&mut self.document).expect("recovered edits have one owner");
+        slot.store = Some(store);
     }
 
     /// Whether recovered edits show on a version of the file other than the one they were made on.
@@ -1827,6 +2134,13 @@ impl PilotEdit {
     /// app was away.
     pub fn on_earlier_version(&self) -> bool {
         self.document.on_earlier_version
+    }
+
+    /// Whether recovered edits show on the store's copy because the drive of their file does not answer.
+    pub fn is_away(&self) -> bool {
+        let shown = self.document.shown();
+        shown.directory.is_some()
+            && (shown.destination.as_deref()).is_some_and(store::reach::is_known_silent)
     }
 
     /// Generates the display previews recovered notes need; the engine runs, so call it on a worker.
@@ -1891,7 +2205,7 @@ impl PilotEdit {
     }
 
     pub(crate) fn projection(&self) -> DocumentProjection {
-        self.document.projection(&self.source)
+        self.document.shown().projection(&self.source)
     }
 
     pub(crate) fn shares_store(&self, other: &Self) -> bool {
@@ -1923,9 +2237,7 @@ impl PilotEdit {
     /// refused publication, or when another program replaced the file. The view then shows what the next
     /// Save would publish.
     pub fn working(&self) -> Option<store::lease::ReadLease> {
-        let document = self.document.directory.lock().unwrap();
-        let document = document.as_ref()?;
-        self.document.working_lease(document)
+        self.document.shown().working
     }
 
     /// Zero-based page. Quads are in PDF user space, TL TR BL BR.
@@ -2230,6 +2542,13 @@ impl PilotEdit {
     }
 
     fn check_thread_delete(&self, entity: &Entity) -> Result<(), Error> {
+        if self.has_locked_reply(entity) {
+            return Err(Error::new(
+                "read-only",
+                "This comment has a locked reply in the file, so it cannot be deleted.",
+            )
+            .with_reason(crate::engine::UserReason::LockedReply));
+        }
         if entity.identity.pdf_ref.is_some() && self.inventory().is_some_and(|read| !read.complete)
         {
             return Err(Error::new(
@@ -2241,9 +2560,14 @@ impl PilotEdit {
         Ok(())
     }
 
+    /// Whether `id` may be deleted from this history, returning the refusal reason if not.
+    pub(crate) fn check_delete(&self, id: &str) -> Result<(), Error> {
+        self.check_thread_delete(self.editable_entity(id)?)
+    }
+
     /// Deletes a live annotation as one undoable command.
     pub fn remove(&mut self, id: &str) -> Result<(), Error> {
-        self.check_thread_delete(self.editable_entity(id)?)?;
+        self.check_delete(id)?;
         Arc::make_mut(&mut self.history)
             .delete(id, now())
             .map_err(|error| Error::new("history", error))?;
@@ -2280,9 +2604,22 @@ impl PilotEdit {
 
     /// Saved sticky notes the bytes hold unchanged. A note's writer gives it no appearance, and the view
     /// engine draws none for it, so the view draws its icon (pdf.js does in the predecessor).
-    pub fn note_icons(&self) -> impl Iterator<Item = &Entity> {
-        self.live()
+    pub fn note_icons_on(&self, page_index: u32) -> impl Iterator<Item = &Entity> {
+        self.on_page(page_index)
             .filter(|entity| entity.kind == Kind::Note && !entity.is_dirty())
+    }
+
+    /// The live annotations of zero-based `page_index`, in history order.
+    pub fn on_page(&self, page_index: u32) -> impl Iterator<Item = &Entity> {
+        self.history.annotations().on_page(page_index)
+    }
+
+    /// The live pictures the bytes do not hold as they are now: the view paints them itself.
+    pub fn changed_pictures(&self) -> impl Iterator<Item = &Entity> {
+        self.history
+            .annotations()
+            .pictures()
+            .filter(|entity| entity.is_dirty())
     }
 
     /// The live annotations the bytes hold.
@@ -2326,8 +2663,17 @@ impl PilotEdit {
     /// The pending annotations the view paints itself: every changed annotation but a FreeText note whose
     /// engine preview shows it. The engine's slice hides what they replace.
     pub fn overlays(&self) -> impl Iterator<Item = &Entity> {
-        self.pending()
-            .filter(|entity| entity.kind != Kind::TextBox || self.preview(entity).is_none())
+        self.live().filter(|entity| self.overlaid(entity))
+    }
+
+    /// The `overlays` of zero-based `page_index`.
+    pub fn overlays_on(&self, page_index: u32) -> impl Iterator<Item = &Entity> {
+        self.on_page(page_index)
+            .filter(|entity| self.overlaid(entity))
+    }
+
+    fn overlaid(&self, entity: &Entity) -> bool {
+        entity.is_dirty() && (entity.kind != Kind::TextBox || self.preview(entity).is_none())
     }
 
     /// Captures the source for this committed field value. Run the returned shaper on a worker.
@@ -2346,16 +2692,12 @@ impl PilotEdit {
             let mut note = Arc::unwrap_or_clone(draft.base);
             // Finishing a recovered editor writes the text again, also after its box was removed.
             note.deleted = false;
-            let same = crate::history::semantic::same_field;
-            let changed = !same(
-                note.kind,
-                "text",
-                note.fields.get("text"),
-                Some(&Value::String(draft.text.clone())),
-            ) || draft
-                .style
-                .iter()
-                .any(|(key, value)| !same(note.kind, key, note.fields.get(key), Some(value)));
+            let keeps_paint = crate::history::semantic::keeps_label_paint;
+            let changed = !keeps_paint(&note, "text", &Value::String(draft.text.clone()))
+                || draft
+                    .style
+                    .iter()
+                    .any(|(key, value)| !keeps_paint(&note, key, value));
             if changed {
                 note.fields.remove("recoveryData");
             }
@@ -2642,6 +2984,7 @@ impl PilotEdit {
     /// Keeps a result of the old app unsaved while the store has no copy of it.
     pub fn set_unplaced(&self) {
         self.document.unplaced.store(true, Ordering::Relaxed);
+        drop(self.document.hold());
     }
 
     /// Live annotations the working bytes do not hold yet.
@@ -2804,6 +3147,20 @@ impl PilotEdit {
         !ids.is_empty()
     }
 
+    /// The page with nothing on it but `label` as it is now, and the preview that slice names.
+    /// None while the label waits for its preview.
+    pub(crate) fn label_slice(&self, label: &Entity) -> Option<(Value, Option<Arc<Appearance>>)> {
+        if !label.is_dirty() {
+            let id = compact_reference(label.identity.pdf_ref.as_deref()?)?;
+            return Some((json!({"intent":"display", "annotationId":id}), None));
+        }
+        let pdf = self.preview(label)?;
+        let entry = preview_entry(label, 0);
+        let slice = json!({"intent":"display", "annotationId":entry["id"],
+            "edits":{"documents":[pdf.name()], "entries":[entry]}});
+        Some((slice, Some(pdf.clone())))
+    }
+
     /// One page's edits for the view engine, from its `removed` references and its `changed` or hidden
     /// annotations in history order: a saved annotation removed or painted over by the view is
     /// deleted from the slice, a FreeText preview replaces its saved note or appends a new one.
@@ -2838,7 +3195,7 @@ impl PilotEdit {
                 }
                 continue;
             };
-            let name = format!("sha256:{}", pdf.digest);
+            let name = pdf.name();
             let index = documents
                 .iter()
                 .position(|known| *known == name)
@@ -2846,12 +3203,7 @@ impl PilotEdit {
                     documents.push(name);
                     documents.len() - 1
                 });
-            let (action, id) = match saved {
-                Some(reference) => ("replace", reference),
-                None => ("append", entity.identity.id.clone()),
-            };
-            entries.push(json!({"action":action, "id":id,
-                "appearanceDocument":index, "appearanceIndex":0}));
+            entries.push(preview_entry(entity, index));
         }
         (!entries.is_empty()).then(|| {
             json!({"intent":"display",
@@ -2890,7 +3242,7 @@ impl PilotEdit {
         notes: &NoteDrafts,
         permit: &std::sync::Weak<()>,
     ) -> (Result<Option<String>, Error>, Option<DocumentProjection>) {
-        let unsaved = self.dirty() || !notes.is_empty();
+        let unsaved = self.dirty() || !notes.is_empty() || self.review.pending().is_some();
         let held = |slot: &Option<DocumentDirectory>| {
             slot.as_ref()
                 .is_some_and(DocumentDirectory::holds_unsaved_work)
@@ -2917,11 +3269,11 @@ impl PilotEdit {
     ) -> (Result<Option<String>, Error>, Option<DocumentProjection>) {
         let document = self.document.clone();
         let source = self.source.clone();
-        let mut slot = document.directory.lock().unwrap();
+        let mut slot = document.hold();
         let created_here = slot.is_none();
         let result = change(self, &mut slot);
         let projection =
-            (created_here && slot.is_some()).then(|| document.projection_locked(&source, &slot));
+            (created_here && slot.is_some()).then(|| document.look(&slot).projection(&source));
         (result, projection)
     }
 
@@ -2943,11 +3295,17 @@ impl PilotEdit {
         }
         // A real-app drill holds a draft write in flight while the system ends the session (W42).
         crate::store::drill::delay_at("drafts");
-        let pending = self.history.pending() || !notes.is_empty();
+        let pending =
+            self.history.pending() || !notes.is_empty() || self.review.pending().is_some();
         if slot.is_none() && !pending {
             return Ok(None);
         }
-        let document = ensure_directory(slot, &self.document, &self.source, revision)?;
+        ensure_draft_directory(slot, &self.document, &self.source, revision)?;
+        // The document can have closed while its drive was asked.
+        if permit.strong_count() == 0 {
+            return Ok(named(slot));
+        }
+        let document = slot.as_mut().expect("the directory of the draft");
         // A page or OCR worker may have committed new bytes before the UI
         // has settled its history. Keep the drafts from that transaction.
         if history_revision(document) != self.history.revision() {
@@ -3004,18 +3362,51 @@ impl PilotEdit {
 
     /// Removes the document's directory when its last view closes: always after the reader discarded the
     /// unsaved work, otherwise only when the store holds nothing unsettled (an unacknowledged publish stays
-    /// for the next start to settle, and so does a change the disk did not confirm). Answers the versions an unfinished Save left beside their files.
+    /// for the next start to settle, and so does a change the disk did not confirm). Answers the versions an
+    /// unfinished Save left beside their files. Can ask the drive: the window thread uses `close`.
     pub fn retire(&self, discarded: bool) -> Result<Vec<KeptOriginal>, Error> {
-        let mut slot = self.document.directory.lock().unwrap();
-        if slot
+        let (mut kept, unsettled) = self.close(discarded)?;
+        if let Some(unsettled) = unsettled {
+            kept.extend(unsettled.settle()?);
+        }
+        Ok(kept)
+    }
+
+    /// As `retire`, without asking a drive or waiting for one. A directory whose last Save is not settled
+    /// comes back marked as discarded: a worker settles it, or else the next start.
+    pub fn close(&self, discarded: bool) -> Result<(Vec<KeptOriginal>, Option<Unsettled>), Error> {
+        let slot = &self.document;
+        let mut held = match slot.directory.try_lock() {
+            Ok(directory) => slot.held(directory),
+            Err(_)
+                if (slot.shown.lock().unwrap().as_ref())
+                    .is_some_and(|shown| shown.directory.is_some()) =>
+            {
+                // Only the store is written now: a Save or a page operation keeps the document open.
+                slot.hold()
+            }
+            Err(_) => {
+                slot.left.store(true, Ordering::SeqCst);
+                let Ok(directory) = slot.directory.try_lock() else {
+                    return Ok((Vec::new(), None));
+                };
+                slot.left.store(false, Ordering::SeqCst);
+                slot.held(directory)
+            }
+        };
+        if held
             .as_mut()
             .is_some_and(|document| document.may_go(discarded))
-            && let Some(document) = slot.take()
+            && let Some(document) = held.take()
         {
-            self.document.copied.store(false, Ordering::Relaxed);
-            return document.remove().map_err(store_error);
+            slot.copied.store(false, Ordering::Relaxed);
+            if document.snapshot().is_settled() {
+                return Ok((document.remove().map_err(store_error)?, None));
+            }
+            let document = document.discard().map_err(store_error)?;
+            return Ok((Vec::new(), Some(Unsettled(document))));
         }
-        Ok(Vec::new())
+        Ok((Vec::new(), None))
     }
 
     /// S1 for Save, or Save As to `save_as`, against the byte revision `revision` the view read, whose
@@ -3053,17 +3444,7 @@ impl PilotEdit {
                 "Choose a new file name to save a copy.",
             ));
         }
-        let token = match self.document.directory.lock().unwrap().as_ref() {
-            Some(document) => {
-                let state = document.state();
-                format!(
-                    "{}:{}",
-                    state.current.map_or(0, |current| current.id),
-                    state.byte_revision
-                )
-            }
-            None => "0:0".to_owned(),
-        };
+        let token = self.document.shown().token;
         let pending = Arc::make_mut(&mut self.history).begin_save(Some(token));
         // The plan holds what the working bytes lack: deletions of saved objects and every live change.
         let (deleted, written): (Vec<Entity>, Vec<Entity>) = pending
@@ -3172,10 +3553,14 @@ pub(crate) fn label_height(lines: usize) -> f64 {
 // The history fingerprint intentionally rounds geometry and excludes imported
 // appearance data. Neither is interchangeable when adopting a display PDF.
 fn same_label_paint(current: &Entity, prepared: &Entity) -> bool {
-    current.page_index == prepared.page_index
+    same_label_fields(current, prepared)
         && current.author == prepared.author
+        && current.fields.get("rect") == prepared.fields.get("rect")
+}
+
+fn same_label_fields(current: &Entity, prepared: &Entity) -> bool {
+    current.page_index == prepared.page_index
         && [
-            "rect",
             "rotation",
             "text",
             "fontSize",
@@ -3185,6 +3570,16 @@ fn same_label_paint(current: &Entity, prepared: &Entity) -> bool {
         ]
         .iter()
         .all(|&key| current.fields.get(key) == prepared.fields.get(key))
+}
+
+/// Whether two states of a label differ at most in where on the page it stands.
+pub(crate) fn same_label(a: &Entity, b: &Entity) -> bool {
+    same_label_fields(a, b)
+        && kinds::bounds(a)
+            .zip(kinds::bounds(b))
+            .is_some_and(|(a, b)| {
+                (a.width - b.width).abs() < 1e-6 && (a.height - b.height).abs() < 1e-6
+            })
 }
 
 /// The same portable shaper that writes the PDF supplies the line count and
@@ -3346,7 +3741,7 @@ impl SaveTicket {
                 left_out: Vec::new(),
             };
         }
-        let mut slot = document.directory.lock().unwrap();
+        let mut slot = document.hold();
         crate::store::drill::delay_at("save-run");
         let mut kept_pictures = Vec::new();
         let (outcome, result, kept_originals) =
@@ -3622,6 +4017,30 @@ fn publish(
     repair: bool,
     optimize_lossless: bool,
 ) -> (Outcome, Result<Saved, Error>, Vec<KeptOriginal>) {
+    let target = save_as
+        .map(Path::to_owned)
+        .or_else(|| document.state().destination.map(PathBuf::from));
+    // The drive can answer by now. What the start left waiting there must have ended too: it could still
+    // rename or remove the file this Save writes. A name that is made up is nobody's.
+    if !matches!(save_as_expected, Expected::Fresh(_))
+        && let Some(target) = &target
+        && let Err(error) = lease::is_free(target)
+    {
+        return (Outcome::Unwritten, Err(write_error("", &error)), Vec::new());
+    }
+    if let Some(target) = target
+        && reach::is_known_silent(&target)
+        && (!reach::ask_again(std::slice::from_ref(&target)) || reach::is_silent(&target))
+    {
+        let error = Error::new("drive-silent", "The drive of this file does not answer.");
+        return (Outcome::Unwritten, Err(error), Vec::new());
+    }
+    // A Save As away from a drive that went silent does without the old file. `document.is_away` knows then.
+    if let (Some(target), Some(own)) = (save_as, document.state().destination)
+        && target != Path::new(&own)
+    {
+        reach::is_silent(Path::new(&own));
+    }
     let base = match slot.base(document) {
         Ok(base) => base,
         Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
@@ -3789,12 +4208,9 @@ fn publish(
             ..
         }) => {
             slot.replaced.store(false, Ordering::Relaxed);
-            if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push(KeptOriginal::new(
-                    dest,
-                    kept.clone(),
-                    KeptCause::OtherProgram,
-                ));
+            let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
+            if let Some(kept) = kept_original {
+                kept_originals.push(kept);
             }
             (
                 Outcome::Published(
@@ -3807,7 +4223,7 @@ fn publish(
                     },
                 ),
                 // The window also shows `kept_originals`, so that notice is not lost.
-                Ok(match (kept_original, acknowledgment_error) {
+                Ok(match (kept_path, acknowledgment_error) {
                     _ if lost_rights => Saved::LostRights,
                     (Some(kept), _) => Saved::KeptOriginal(kept),
                     (None, Some(_)) => Saved::Unacknowledged,
@@ -3817,18 +4233,15 @@ fn publish(
             )
         }
         Ok(SaveResult::Conflict { kept_original, .. }) => {
-            if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push(KeptOriginal::new(
-                    dest,
-                    kept.clone(),
-                    KeptCause::OtherProgram,
-                ));
+            let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
+            if let Some(kept) = kept_original {
+                kept_originals.push(kept);
             }
             (
                 unsaved(bindings),
                 Err(Error::new(
                     "conflict",
-                    match kept_original {
+                    match kept_path {
                         Some(kept) => format!(
                             "The file changed in another program; its version was kept as {}. Use Save As.",
                             kept.file_name().unwrap_or_default().to_string_lossy()
@@ -3920,7 +4333,7 @@ fn write(
             Err(lost_picture(input, written, pages, &error, stop).unwrap_or(error))
         })
         .map_err(|error| match slot {
-            // The engine writes a whole new copy there first.
+            // A copy needs scratch space, but the engine also reads the original.
             Some(_) if error.user_reason.is_none() && !stopped() => {
                 let needed = std::fs::metadata(input).map_or(0, |file| file.len());
                 name_full_disk(error, &std::env::temp_dir(), needed)
@@ -3933,16 +4346,8 @@ fn write(
 /// the real error.
 fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
     if is_full_disk(&error.message) {
-        return Error::new(
-            "temporary-disk-full",
-            format!(
-                "Nothing was written. Your edits are still open. {}",
-                error.message
-            ),
-        )
-        .with_reason(crate::engine::UserReason::TemporaryDiskFull(
-            folder.to_owned(),
-        ));
+        // The child process did not say which file failed.
+        return Error::new("disk-full", error.message);
     }
     if store::installed::available_space(folder).is_ok_and(|free| free < needed) {
         error.message = format!(
@@ -3954,9 +4359,24 @@ fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
     error
 }
 
+/// A failure creating a scratch directory under `crate::jobs::root()` positively
+/// identifies the temporary volume when the OS reports full disk or quota.
+pub(crate) fn scratch_error(error: std::io::Error) -> Error {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    ) {
+        Error::new("temporary-disk-full", error).with_reason(
+            crate::engine::UserReason::TemporaryDiskFull(crate::jobs::root()),
+        )
+    } else {
+        error.into()
+    }
+}
+
 /// The engine is another process: of its I/O error only the text comes back, which ends with the number
 /// the system gave.
-fn is_full_disk(message: &str) -> bool {
+pub(crate) fn is_full_disk(message: &str) -> bool {
     use std::io::{Error, ErrorKind::*};
     message
         .rsplit_once("(os error ")
@@ -4200,14 +4620,29 @@ fn bindings(report: &Value, written: &[Entity]) -> Result<Vec<Binding>, Error> {
     Ok(bindings)
 }
 
-fn write_error_code(error: &std::io::Error) -> &'static str {
+pub(crate) fn write_error_code(error: &std::io::Error) -> &'static str {
+    use crate::application::online;
     use std::io::ErrorKind::*;
+    if let Some(code) = online::cloud_io_code(error) {
+        return code;
+    }
     match error.kind() {
         _ if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) => "file-busy",
         ResourceBusy | ExecutableFileBusy | WouldBlock => "file-busy",
         PermissionDenied | ReadOnlyFilesystem => "permission-denied",
         StorageFull | QuotaExceeded => "disk-full",
+        TimedOut => "drive-silent",
         _ => "publication",
+    }
+}
+
+/// `error`, which kept a Save from writing, after the words `lead`.
+fn write_error(lead: &str, error: &std::io::Error) -> Error {
+    let message = format!("{lead}{error}");
+    match store::name_locks::unknown(error) {
+        Some(folder) => Error::new("save-unknown", message)
+            .with_reason(crate::engine::UserReason::SaveUnknown(folder.to_owned())),
+        None => Error::new(write_error_code(error), message),
     }
 }
 
@@ -4225,16 +4660,47 @@ fn save_error(error: StoreError, target: Option<&Path>, baseline: Option<&str>) 
     {
         return Error::new("file-busy", cause);
     }
+    let target_rofs = matches!(
+        &error,
+        StoreError::Publication(failure)
+            if failure.external_write_committed == Some(false)
+            && matches!(
+                &failure.cause,
+                StoreError::Io(cause) if cause.kind() == std::io::ErrorKind::ReadOnlyFilesystem
+            )
+    );
+    let target_online_only = full_store(&error).is_none()
+        && matches!(
+            &error,
+            StoreError::Publication(failure)
+                if failure.external_write_committed == Some(false)
+                && matches!(
+                    &failure.cause,
+                    StoreError::Io(cause)
+                        if matches!(write_error_code(cause), "publication" | "drive-silent")
+                        && target.is_some_and(|path| {
+                            crate::application::online::is_online_only_failure(path, cause)
+                        })
+                )
+        );
     let mut error = store_error(error);
     // As in Stable, distinguish an unwritable file from its folder only
     // after a denial. The store's probe never creates or truncates.
     if error.code == "permission-denied"
+        && !target_rofs
         && target.is_some_and(|path| {
-            store::publication::assert_writable(path)
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+            if crate::application::online::is_online_only(path) {
+                std::fs::symlink_metadata(path).is_ok_and(|meta| meta.permissions().readonly())
+            } else {
+                store::publication::assert_writable(path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+            }
         })
     {
         error.code = "file-read-only".into();
+    }
+    if target_online_only && matches!(error.code.as_str(), "publication" | "drive-silent") {
+        error.code = "online-only".into();
     }
     error
 }
@@ -4281,13 +4747,10 @@ pub(crate) fn store_error(error: StoreError) -> Error {
             "The file cannot be saved there. Choose another folder.",
         ),
         StoreError::Publication(failure) => match failure.external_write_committed {
-            Some(false) => Error::new(
-                match &failure.cause {
-                    StoreError::Io(error) => write_error_code(error),
-                    _ => "publication",
-                },
-                format!("Nothing was written. {}", failure.cause),
-            ),
+            Some(false) => match &failure.cause {
+                StoreError::Io(error) => write_error("Nothing was written. ", error),
+                cause => Error::new("publication", format!("Nothing was written. {cause}")),
+            },
             _ => Error::new(
                 "publication",
                 format!("The save may not have completed. {}", failure.cause),
@@ -4746,5 +5209,83 @@ mod save_as_optimize_tests {
             "expected complexity error, got: {}",
             err.message
         );
+    }
+
+    #[test]
+    fn save_error_reports_online_only_for_recall_failure_without_hiding_local_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cloud.pdf");
+        std::fs::write(&target, b"%PDF-1.4\n").unwrap();
+        let recall_timeout = || {
+            StoreError::publication(
+                StoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "cloud recall timed out",
+                )),
+                Some(false),
+                None,
+            )
+        };
+        // Any other file is on a drive that does not answer.
+        assert_eq!(
+            save_error(recall_timeout(), Some(&target), None).code,
+            "drive-silent"
+        );
+        // Online-only placeholder recall failure reports online-only.
+        let _online = crate::application::online::FakeOnline::mark(&target);
+        assert_eq!(
+            save_error(recall_timeout(), Some(&target), None).code,
+            "online-only"
+        );
+        // Uncertain publication outcome stays uncertain even for an online-only target.
+        let uncertain = StoreError::publication(
+            StoreError::Io(std::io::Error::other("interrupted")),
+            None,
+            None,
+        );
+        let mapped = save_error(uncertain, Some(&target), None);
+        assert_eq!(
+            mapped.user_reason,
+            Some(crate::engine::UserReason::PublicationUncertain)
+        );
+    }
+
+    #[test]
+    fn save_error_does_not_rewrite_store_readonly_or_permission_errors_to_online_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cloud.pdf");
+        std::fs::write(&target, b"%PDF-1.4\n").unwrap();
+        let _online = crate::application::online::FakeOnline::mark(&target);
+
+        assert_eq!(
+            save_error(
+                StoreError::Invalid("bad manifest".into()),
+                Some(&target),
+                None
+            )
+            .code,
+            "store"
+        );
+        let rofs = StoreError::publication(
+            StoreError::Io(std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem)),
+            Some(false),
+            None,
+        );
+        assert_eq!(
+            save_error(rofs, Some(&target), None).code,
+            "permission-denied"
+        );
+        let denied = StoreError::publication(
+            StoreError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            Some(false),
+            None,
+        );
+        assert_ne!(save_error(denied, Some(&target), None).code, "online-only");
+        let full = StoreError::publication(
+            StoreError::Io(std::io::Error::from(std::io::ErrorKind::StorageFull)),
+            Some(false),
+            None,
+        );
+        assert_eq!(save_error(full, Some(&target), None).code, "disk-full");
     }
 }

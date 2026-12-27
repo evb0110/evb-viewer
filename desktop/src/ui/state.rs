@@ -1,6 +1,6 @@
 //! The one look of a control's state. Gray is now: the pointer is on it, it is pressed, or its
-//! menu is open. Blue is on: it stays that way until it is changed. What is on also has blue
-//! ink and [`shell::icons::on`](crate::shell::icons::on), so colour is never the only sign.
+//! menu is open. Blue is on: it stays that way until it is changed, with blue ink and a quiet
+//! soft blue fill. In a contrast theme it also gets a thin inset frame.
 //!
 //! The current row of a list and the current page are "on" too: one soft blue shape in
 //! round corners with bold blue text, never a stripe.
@@ -110,6 +110,20 @@ impl StateColors {
         Self::new(fills, p)
     }
 
+    /// A control on a tinted note header: hover and pressed darken the header so
+    /// both normal and delete icons stay readable in either mode.
+    pub fn note_header(dark: bool, p: &Palette) -> Self {
+        if contrast::active() {
+            return Self::row(p);
+        }
+        let (hover, pressed) = if dark {
+            (0x00000078, 0x000000b4)
+        } else {
+            (0x00000012, 0x00000022)
+        };
+        Self::new([hover, pressed, hover, pressed], p)
+    }
+
     /// The text and icon take `ink` under the pointer.
     pub fn lifting(mut self, ink: Hsla) -> Self {
         self.hover_ink = Some(ink);
@@ -177,6 +191,16 @@ impl StateColors {
 /// `KeyboardControl` and lies over all of them.
 pub trait ControlStates: StatefulInteractiveElement + Styled + FluentBuilder {
     fn control_states(self, colors: StateColors, held: impl Into<Held>) -> Self {
+        self.control_states_in_group(colors, held, None)
+    }
+
+    /// Include a toolbar button's extra hit area in the same hover and press states.
+    fn control_states_in_group(
+        self,
+        colors: StateColors,
+        held: impl Into<Held>,
+        group: Option<gpui::SharedString>,
+    ) -> Self {
         let held = held.into();
         let touched = move |style: StyleRefinement, fill| {
             let style = style.bg(fill);
@@ -189,8 +213,14 @@ pub trait ControlStates: StatefulInteractiveElement + Styled + FluentBuilder {
             Held::On => colors.mark_on(el),
             _ => el.when_some(colors.rest(held), |el, fill| el.bg(fill)),
         })
-        .hover(move |style| touched(style, colors.under_pointer(held)))
-        .active(move |style| touched(style, colors.pressed))
+        .when_some(group, |el, group| {
+            el.group_hover(group.clone(), |style| {
+                touched(style, colors.under_pointer(held))
+            })
+            .group_active(group, |style| touched(style, colors.pressed))
+        })
+        .hover(|style| touched(style, colors.under_pointer(held)))
+        .active(|style| touched(style, colors.pressed))
     }
 }
 
@@ -415,7 +445,12 @@ mod tests {
                     blue(states.hover) <= 0 && blue(states.pressed) <= 0,
                     "{name}"
                 );
-                assert!(blue(states.on) >= 5 && blue(states.on_hover) >= 5, "{name}");
+                assert!(blue(states.on) >= 2 && blue(states.on_hover) >= 2, "{name}");
+                assert!(
+                    blue(states.on) - blue(states.pressed) >= 5
+                        && blue(states.on_hover) - blue(states.pressed) >= 5,
+                    "{name}"
+                );
             }
         });
     }

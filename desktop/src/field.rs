@@ -189,6 +189,39 @@ struct Composition {
     marked: Range<usize>,
 }
 
+#[derive(Default)]
+struct ActiveCompositions(Vec<gpui::WeakEntity<Field>>);
+
+impl gpui::Global for ActiveCompositions {}
+
+/// Whether any composing [`Field`] still holds its window's logical focus.
+pub(crate) fn any_composing(cx: &mut App) -> bool {
+    let fields: Vec<_> = cx
+        .try_global::<ActiveCompositions>()
+        .map(|active| {
+            active
+                .0
+                .iter()
+                .filter_map(gpui::WeakEntity::upgrade)
+                .filter(|field| {
+                    let field = field.read(cx);
+                    field.composition.is_some() && !field.disabled
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    !fields.is_empty()
+        && cx.windows().into_iter().any(|window| {
+            window
+                .update(cx, |_, window, cx| {
+                    fields
+                        .iter()
+                        .any(|field| field.read(cx).focus_handle.is_focused(window))
+                })
+                .unwrap_or(false)
+        })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Probe,
@@ -347,8 +380,14 @@ impl Field {
         field
     }
 
-    /// Replaces the field's text without pushing an undo step (for external
-    /// page/zoom resyncs or resetting an invalid custom zoom value).
+    /// Compare linked edits against the committed paragraph, ignoring live preedit text.
+    pub(crate) fn paragraph_text(&self) -> &str {
+        self.composition
+            .as_ref()
+            .map_or(&self.text, |c| &c.before.text)
+    }
+
+    /// Replaces the field's text without pushing an undo step.
     pub(crate) fn sync_text(
         &mut self,
         text: &str,
@@ -356,6 +395,11 @@ impl Field {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        // A linked paragraph now has a different base. Its shared draft owns Undo.
+        if self.mode == Mode::Paragraph {
+            self.undo.clear();
+            self.redo.clear();
+        }
         self.drag = DragMode::None;
         self.text = text.to_owned();
         self.composition = None;
@@ -892,7 +936,6 @@ impl Field {
         );
     }
 
-    #[cfg(test)]
     pub(crate) fn is_read_only(&self) -> bool {
         self.read_only
     }
@@ -1052,6 +1095,12 @@ impl Field {
     }
 
     fn cancel_password(&mut self, _: &CancelPassword, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.cancel_composition(window, cx) {
+            cx.propagate();
+        }
+    }
+
+    fn cancel_search(&mut self, _: &CancelSearch, window: &mut Window, cx: &mut Context<Self>) {
         if !self.cancel_composition(window, cx) {
             cx.propagate();
         }
@@ -2028,8 +2077,8 @@ impl Field {
 }
 
 impl EntityInputHandler for Field {
-    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.takes_input()
+    fn accepts_text_input(&self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.takes_input() && !crate::application::update::sealed(cx)
     }
 
     fn text_for_range(
@@ -2082,7 +2131,7 @@ impl EntityInputHandler for Field {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode == Mode::Pending || self.read_only {
+        if self.mode == Mode::Pending || self.read_only || crate::application::update::sealed(cx) {
             return;
         }
         if self.mode == Mode::Probe {
@@ -2101,7 +2150,11 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled || self.read_only || self.mode == Mode::Pending {
+        if self.disabled
+            || self.read_only
+            || self.mode == Mode::Pending
+            || crate::application::update::sealed(cx)
+        {
             return;
         }
         let range = range_utf16
@@ -2129,7 +2182,11 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled || self.read_only || self.mode == Mode::Pending {
+        if self.disabled
+            || self.read_only
+            || self.mode == Mode::Pending
+            || crate::application::update::sealed(cx)
+        {
             return;
         }
         let range = range_utf16
@@ -2154,6 +2211,10 @@ impl EntityInputHandler for Field {
                 before: self.snapshot(),
                 marked,
             });
+            let weak = cx.entity().downgrade();
+            let list = &mut cx.default_global::<ActiveCompositions>().0;
+            list.retain(|f| f.is_upgradable() && f.entity_id() != weak.entity_id());
+            list.push(weak);
         }
         self.typing = false;
         self.drag = DragMode::None;
@@ -2371,6 +2432,7 @@ impl Render for Field {
             .on_action(cx.listener(Self::cancel_page))
             .on_action(cx.listener(Self::cancel_zoom))
             .on_action(cx.listener(Self::cancel_password))
+            .on_action(cx.listener(Self::cancel_search))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -3370,6 +3432,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn local_undo_and_redo_cannot_revert_a_linked_paragraph(cx: &mut TestAppContext) {
+        let (field, cx) =
+            cx.add_window_view(|_, cx| Field::paragraph("Helo Wold", "Paragraph".into(), 300., cx));
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.set_text("Help Wold", window, cx);
+                field.set_text("Help Words", window, cx);
+                field.undo(&Undo, window, cx);
+                assert_eq!(field.text(), "Help Wold");
+
+                field.sync_text("Help Word", false, None, cx);
+                field.redo(&Redo, window, cx);
+                assert_eq!(field.text(), "Help Word");
+                field.undo(&Undo, window, cx);
+                assert_eq!(field.text(), "Help Word");
+            });
+        });
+    }
+
+    #[gpui::test]
     fn preedit_cancellation_restores_replaced_text_and_preserves_redo(cx: &mut TestAppContext) {
         let (field, cx) = cx.add_window_view(|_, cx| Field::probe(cx));
         cx.update(|window, cx| {
@@ -3703,6 +3785,29 @@ mod tests {
                 field.replace_and_mark_text_in_range(Some(0..7), "語", None, window, cx);
                 field.by_word(true, false, window, cx);
                 assert_eq!(field.caret(), (3, 3));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn pasting_clipboard_with_text_and_image_inserts_text_into_field(cx: &mut TestAppContext) {
+        use gpui::{ClipboardEntry, ClipboardString, Image, ImageFormat};
+
+        cx.update(install);
+        let (field, cx) = cx.add_window_view(|_, cx| Field::note("", "Text".into(), cx));
+        cx.update(|window, cx| {
+            window.focus(&field.focus_handle(cx), cx);
+            cx.write_to_clipboard(ClipboardItem {
+                entries: vec![
+                    ClipboardEntry::String(ClipboardString::new(
+                        "https://example.com/figure.png".into(),
+                    )),
+                    ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3, 4])),
+                ],
+            });
+            field.update(cx, |field, cx| {
+                field.paste_from_clipboard(window, cx);
+                assert_eq!(field.text, "https://example.com/figure.png");
             });
         });
     }

@@ -27,6 +27,7 @@ import {
     recordScanCleanupCompletedOutput,
     pruneScanCleanupGeneratedOutputs,
 } from '@electron/features/scan-cleanup/public/generatedOutputs';
+import { createCompletedOutputClaims } from '@electron/features/scan-cleanup/completedOutputClaims';
 import { createScanCleanupSettingsStore } from '@electron/features/scan-cleanup/createScanCleanupSettingsStore';
 
 import { getAppTempDir } from '@electron/utils/appTempDir';
@@ -38,6 +39,7 @@ const settingsStore = createScanCleanupSettingsStore({
     filePath: join(app.getPath('userData'), SCAN_CLEANUP_SETTINGS_FILE_NAME),
     onSettingsChanged: broadcastGlobalPreferences,
 });
+const completedOutputClaims = createCompletedOutputClaims();
 const logger = createLogger('scan-cleanup-scratch');
 const settingsLogger = createLogger('scan-cleanup-settings');
 
@@ -140,7 +142,12 @@ function createSession(sender: WebContents) {
         },
         async publish(output, path) {
             await rename(output, path);
-            allowOpenPath(path, sender);
+            // This window opens its own result, so no other window may take it from the journal first.
+            // One that closed during the rename has released its claims already; its result stays claimable.
+            if (!sender.isDestroyed()) {
+                allowOpenPath(path, sender);
+                completedOutputClaims.claim(path, sender.id);
+            }
             await recordScanCleanupCompletedOutput(path).catch((error: unknown) => logger.warn('Could not journal completed scan', error));
         },
     });
@@ -169,6 +176,7 @@ function api({ sender }: Pick<IpcMainInvokeEvent, 'sender'>) {
         sessions.set(id, session);
         sender.once('destroyed', () => {
             session?.close();
+            completedOutputClaims.release(id);
             sessions.delete(id);
         });
     }
@@ -195,8 +203,15 @@ const featureBindings = {
     subscribeJob: (context, jobId, owner) => api(context).subscribeJob(jobId, owner),
     reconnectJob: (context, jobId, owner) => api(context).reconnectJob(jobId, owner),
     pruneGeneratedOutputs: () => pruneScanCleanupGeneratedOutputs({ isOutputLive: isWorkingCopyOriginalPathRegistered }),
-    getPendingCompletedOutputs: async ({ sender }) => {
-        const paths = await getPendingScanCleanupCompletedOutputs();
+    getPendingCompletedOutputs: async (context) => {
+        const { sender } = context;
+        const pending = await getPendingScanCleanupCompletedOutputs();
+        if (sender.isDestroyed()) {
+            return [];
+        }
+        // The session releases this window's claims when it closes.
+        api(context);
+        const paths = pending.filter((path) => completedOutputClaims.claim(path, sender.id));
         for (const path of paths) {
             allowOpenPath(path, sender);
         }

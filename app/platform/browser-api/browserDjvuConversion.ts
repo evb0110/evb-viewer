@@ -4,6 +4,7 @@ import { uniq } from 'es-toolkit/array';
 import type { IDjvuConvertOptions, IDjvuInfo, IDjvuProgress, IDjvuSizeEstimate } from '@contracts/electronApiDjvu';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { TDocumentRef } from '@contracts/documentRef';
+import { storeEngineResult } from '@contracts/engine';
 import { createJobId, type TJobId } from '@contracts/shared';
 import { browserDocumentStore, isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
 import type { IDjvuWorker } from '@app/platform/browser-api/browserDjvuWorkerClient';
@@ -86,7 +87,8 @@ async function publishPdf(outputPath: TDocumentRef, token: TDocumentRevisionToke
     const { saveHandle, saveName } = await browserDocumentStore.getSaveTarget(outputPath);
     signal.throwIfAborted();
     if (!saveHandle) {
-        await browserDocumentStore.write(outputPath, pdf, { opened: true, expectedDocumentRevisionToken: token });
+        // No file has it, so it stays unsaved and recoverable until the workspace has its own copy.
+        await browserDocumentStore.write(outputPath, pdf, { expectedDocumentRevisionToken: token });
         // Keep the output classification until the workspace opens this copy.
         await browserDocumentStore.setRetention(outputPath, 'durable');
         return;
@@ -273,7 +275,7 @@ export async function runBrowserDjvuConversion(
             };
         }
         reportProgress('converting', 0);
-        const { report, output } = await runBrowserEngine<'djvu-to-pdf'>(
+        const { report, output, hold } = await runBrowserEngine<'djvu-to-pdf'>(
             {
                 kind: 'djvu-to-pdf',
                 options: {
@@ -289,15 +291,19 @@ export async function runBrowserDjvuConversion(
             {
                 signal,
                 onProgress: (done, total) => reportProgress('converting', Math.round((done * 98) / total)),
+                hold: true,
             },
         );
-        if (!output) {
-            throw new Error('DjVu conversion did not produce a PDF');
-        }
-        signal.throwIfAborted();
-        await browserDocumentStore.assertDocumentRevisionCurrent(djvuPath, token);
-        reportProgress('assembling', 99);
-        await publishPdf(outputPath, destinationToken, output, signal);
+        await storeEngineResult(hold, signal, async () => {
+            if (!output) {
+                throw new Error('DjVu conversion did not produce a PDF');
+            }
+            signal.throwIfAborted();
+            await browserDocumentStore.assertDocumentRevisionCurrent(djvuPath, token);
+            reportProgress('assembling', 99);
+            await publishPdf(outputPath, destinationToken, output, signal);
+        });
+        await hold?.release({ stored: outputPath });
         reportProgress('assembling', 100);
         return {
             success: true as const,

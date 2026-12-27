@@ -3234,6 +3234,99 @@ fn overlay_keeps_a_link_whose_destination_no_output_shows_and_drops_only_the_des
     }
 }
 
+/// The contents of every annotation on the one output page made from the left
+/// half of a sheet, when `sole_output` says whether the rest was cut off
+/// automatically.
+fn annotations_beside_a_kept_half(sole_output: bool) -> Vec<String> {
+    let name = |part: &str| format!("kept-half-{sole_output}-{part}");
+    let source = path(&name("source"), "pdf");
+    let input = path(&name("target"), "pdf");
+    let output = path(&name("output"), "pdf");
+    let inspected = path(&name("inspected"), "pdf");
+    let instructions = path(&name("instructions"), "json");
+    let mut document = save_single_page(&source, Vec::new(), Dictionary::new());
+    let page_id = document.get_pages()[&1];
+    let mut annotations = Vec::new();
+    for (half, x) in [("left", 40), ("right", 150)] {
+        annotations.push(document.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Text", "P" => page_id,
+            "Rect" => vec![x.into(), 80.into(), (x + 12).into(), 92.into()],
+            "Contents" => Object::string_literal(format!("{half} note")),
+        }));
+        annotations.push(document.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Highlight", "P" => page_id,
+            "Rect" => vec![x.into(), 40.into(), (x + 30).into(), 52.into()],
+            "QuadPoints" => vec![
+                x.into(), 52.into(), (x + 30).into(), 52.into(),
+                x.into(), 40.into(), (x + 30).into(), 40.into(),
+            ],
+            "Contents" => Object::string_literal(format!("{half} mark")),
+        }));
+    }
+    document.get_dictionary_mut(page_id).unwrap().set(
+        "Annots",
+        annotations
+            .into_iter()
+            .map(Object::Reference)
+            .collect::<Vec<_>>(),
+    );
+    document.save(&source).unwrap();
+    let mut target = save_single_page(&input, Vec::new(), Dictionary::new());
+    let target_page = target.get_pages()[&1];
+    target
+        .get_dictionary_mut(target_page)
+        .unwrap()
+        .set("MediaBox", vec![0.into(), 0.into(), 100.into(), 120.into()]);
+    target.save(&input).unwrap();
+    write(
+        &instructions,
+        serde_json::to_vec(&serde_json::json!({"pages": [{
+            "sourcePageIndex": 0, "outputPageIndex": 0, "matrix": [1, 0, 0, 1, 0, 0],
+            "filterToOutputPage": true,
+            "sourceRegion": {
+                "rect": {"x": 0, "y": 0, "width": 100, "height": 120},
+                "matrix": [1, 0, 0, -1, 0, 120],
+                "soleOutput": sole_output,
+            },
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let result = run_overlay_text_with_qpdf(&input, &source, &output, &instructions);
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+    let compact = Command::new(qpdf_path())
+        .arg(&output)
+        .arg(&inspected)
+        .output()
+        .unwrap();
+    assert!(compact.status.success());
+    let saved = Document::load(&inspected).unwrap();
+    // Every object of the file, so a mark that no page lists counts too.
+    let mut contents = saved
+        .objects
+        .values()
+        .filter_map(|object| object.as_dict().ok()?.get(b"Contents").ok()?.as_str().ok())
+        .map(|text| String::from_utf8(text.to_vec()).unwrap())
+        .collect::<Vec<_>>();
+    contents.sort();
+    for file in [source, input, output, inspected, instructions] {
+        let _ = remove_file(file);
+    }
+    contents
+}
+
+#[test]
+fn overlay_keeps_comments_of_an_automatic_offcut_and_drops_those_of_a_refused_half() {
+    assert_eq!(
+        annotations_beside_a_kept_half(true),
+        ["left mark", "left note", "right mark", "right note"]
+    );
+    assert_eq!(
+        annotations_beside_a_kept_half(false),
+        ["left mark", "left note"]
+    );
+}
+
 #[test]
 fn overlay_keeps_a_seam_note_and_its_reply_on_the_page_that_owns_it() {
     // The left source region owns a note centred at x=99.5, but the left
@@ -4856,11 +4949,24 @@ fn canonical_text_box_geometry_defaults_only_an_absent_rotation() {
             };
             assert_eq!(
                 result.is_ok(),
-                !invalid,
+                overlay || !invalid,
                 "{}",
                 String::from_utf8_lossy(&result.error)
             );
-            if invalid {
+            if invalid && overlay {
+                // The box is carried over as an ordinary text annotation.
+                let copied = Document::load(&output).unwrap();
+                let boxes: Vec<_> = copied
+                    .objects
+                    .values()
+                    .filter_map(|object| object.as_dict().ok())
+                    .filter(|entry| {
+                        entry.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"FreeText")
+                    })
+                    .collect();
+                assert_eq!(boxes.len(), 1);
+                assert!(!boxes[0].has(b"EVBTextGeometry"));
+            } else if invalid {
                 assert_eq!(fs::read(&output).unwrap(), previous);
             } else {
                 run_text_box_command(&output, &parsed, None);
@@ -6006,7 +6112,7 @@ fn overlay_text_filters_reordered_rtl_glyphs_at_their_own_positions() {
 }
 
 #[test]
-fn overlay_text_preserves_source_actual_text_and_refuses_partial_semantic_spans() {
+fn overlay_text_preserves_source_actual_text_whole_when_a_cut_cannot_divide_it() {
     for named in [false, true] {
         for nested in [false, true] {
             let source = path("actual-source", "pdf");
@@ -6041,19 +6147,82 @@ fn overlay_text_preserves_source_actual_text_and_refuses_partial_semantic_spans(
             let result = run_overlay_text(&input, &source, &output, &instructions);
             assert!(result.is_ok());
             assert_eq!(pdftotext_page(&output, 1, &[]).stdout, source_text.stdout);
-            // One semantic string describes both glyphs across the seam.
+            // One semantic string describes both glyphs across the seam, and
+            // no glyph says which half of it is which.
             save_half_pages(&input, 1);
             let result = run_overlay_text(&input, &source, &output, &instructions);
             assert!(result.is_ok());
             let report: serde_json::Value = serde_json::from_slice(&result.data).unwrap();
-            assert_eq!(report["textOmittedSourcePages"], serde_json::json!([1]));
+            assert!(report["textOmittedSourcePages"].is_null());
             let saved = pdftotext_page(&output, 1, &[]);
             assert!(saved.status.success());
-            assert!(!String::from_utf8_lossy(&saved.stdout).contains('X'));
+            assert!(String::from_utf8_lossy(&saved.stdout).contains("Recognized"));
             for file in [source, input, output, instructions] {
                 remove_file(file).unwrap();
             }
         }
+    }
+}
+
+#[test]
+fn overlay_text_divides_an_actual_text_line_that_crosses_the_page_cut() {
+    let source = path("cut-line-source", "pdf");
+    let input = path("cut-line-input", "pdf");
+    let output = path("cut-line-output", "pdf");
+    let instructions = path("cut-line-instructions", "json");
+    // An OCR line written glyph by glyph under one /ActualText, over the seam
+    // at x=100, and an ordinary line on each page.
+    let hex = |text: &str| text.bytes().map(|b| format!("{b:02X}")).collect::<String>();
+    let mut content = String::from("BT /F1 10 Tf 3 Tr ");
+    for (text, x, y) in [
+        ("leftonly", 10, 80),
+        ("abcdefgh", 76, 50),
+        ("rightonly", 110, 20),
+    ] {
+        content += &format!("/Span << /ActualText <{}> >> BDC ", hex(text));
+        for (index, letter) in text.chars().enumerate() {
+            content += &format!("1 0 0 1 {} {y} Tm ({letter}) Tj ", x + 6 * index);
+        }
+        content += "EMC ";
+    }
+    content += "ET";
+    let to_unicode = |doc: &mut Document| {
+        let rows = (b'a'..=b'z')
+            .map(|code| format!("<{code:02X}> <00{code:02X}>\n"))
+            .collect::<String>();
+        doc.add_object(Stream::new(
+            Dictionary::new(),
+            format!("/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange 26 beginbfchar\n{rows}endbfchar endcmap end end").into_bytes(),
+        ))
+    };
+    let mut doc = save_single_page(&source, content.into_bytes(), Dictionary::new());
+    let map = to_unicode(&mut doc);
+    let page = doc.get_pages()[&1];
+    doc.get_dictionary_mut(page).unwrap().set(
+        "Resources",
+        dictionary! {"Font" => dictionary! {"F1" => dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Courier", "ToUnicode" => map,
+        }}},
+    );
+    doc.save(&source).unwrap();
+    save_half_pages(&input, 2);
+    write(&instructions, r#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0,1,0,0],"filterToOutputPage":true},{"sourcePageIndex":0,"outputPageIndex":1,"matrix":[1,0,0,1,-100,0],"filterToOutputPage":true}]}"#).unwrap();
+    let result = run_overlay_text(&input, &source, &output, &instructions);
+    assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+    let report: serde_json::Value = serde_json::from_slice(&result.data).unwrap();
+    assert!(report["textOmittedSourcePages"].is_null(), "{report}");
+    for (page, words) in [(1, "leftonly abcd"), (2, "efgh rightonly")] {
+        let text = pdftotext_page(&output, page, &[]);
+        assert!(text.status.success());
+        let text = String::from_utf8_lossy(&text.stdout);
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>().join(" "),
+            words,
+            "page {page}"
+        );
+    }
+    for file in [source, input, output, instructions] {
+        remove_file(file).unwrap();
     }
 }
 

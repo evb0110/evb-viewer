@@ -5,6 +5,7 @@ import path from 'node:path';
 import { assertPublishUpdaterMetadataPolicy } from './policy.mjs';
 import { androidAssetNames, assertAndroidReleaseAssets } from './androidReleaseArtifacts.mjs';
 import {
+    assertDesktopAssetSize,
     builtDesktopApp,
     nativeMarker,
     nativeMarkerFile,
@@ -28,6 +29,7 @@ for (const name of required) {
     if (!files.includes(name)) {
         throw new Error(`Missing final release asset: ${name}`);
     }
+    assertDesktopAssetSize(name, statSync(path.join(artifactsDir, name)).size);
 }
 const androidTag = `v${version}`;
 const allowed = new Set([
