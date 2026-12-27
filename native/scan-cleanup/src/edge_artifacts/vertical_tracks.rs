@@ -963,8 +963,10 @@ fn grain_support(
     // can interrupt one band. Correlated grain persists for several rows.
     let raw = search.raw;
     let mut texture = 0;
+    let mut neighbours = false;
     let mut extents = [0, 0];
     for (side, sign) in [-1, 1].into_iter().enumerate() {
+        let mut previous = false;
         for d in 1..=reach.min(raw.width() / 4) {
             let dx = sign * d as isize;
             let dark = |y| raw.get(center(y).saturating_add_signed(dx), y) < 128;
@@ -978,11 +980,14 @@ fn grain_support(
                 break;
             }
             let flips = (1..h).filter(|&y| dark(y) != dark(y - 1)).count();
-            texture += usize::from(flips * 20 >= h);
+            let grain = flips * 20 >= h;
+            neighbours |= previous && grain;
+            previous = grain;
+            texture += usize::from(grain);
             extents[side] = d;
         }
     }
-    if texture < 3 {
+    if texture < 3 && !neighbours {
         return;
     }
     for y in 0..h {

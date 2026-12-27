@@ -1710,3 +1710,72 @@ fn divider_bar_grain_is_cut_support_only() {
         }
     }
 }
+
+#[test]
+fn divider_bar_narrow_grain_beside_print() {
+    let mut missed = Vec::new();
+    for (w, h, mid, left, right, slope) in [
+        (1290, 1102, 648, 2, 4, 0.0),
+        (1222, 1045, 622, 2, 2, 0.0),
+        (1317, 1078, 648, 9, 4, -0.007),
+    ] {
+        let axis = |y: usize| {
+            (mid as isize + (slope * (y as f64 - h as f64 / 2.)).round() as isize) as usize
+        };
+        let mut sheet = GrayImage::new(w, h, 255);
+        for y in 0..h {
+            let x = axis(y);
+            let row = sheet.row_mut(y);
+            row[x - left..=x + right].fill(0);
+            // Two neighbours change tone 70–145 times. A scratch interrupts
+            // the otherwise solid left shoulder in the first band.
+            if left == 9 && y < 125 {
+                row[x - 7..x - 4].fill(255);
+            }
+            // Sparse pinholes break false diagonal paths through the solid shoulder.
+            if left == 9 && y % 55 == 8 {
+                row[x - left..x - 1].fill(255);
+                row[x + 2] = 255;
+            }
+            if y % 16 < 5 {
+                row[x + right - 1] = 255;
+            }
+            if y % 26 < 8 {
+                row[x + right] = 255;
+            }
+            if (69..h - 70).contains(&y) && y % 47 < 11 {
+                for i in 0..40 {
+                    for a in [x - left - 8 - i * 12, x + right + 3 + i * 12] {
+                        row[a..a + 6].fill(0);
+                    }
+                }
+            }
+        }
+        let ink = super::local_ink(&sheet, 150.);
+        let owner = super::detect_vertical_tracks(&super::TrackSearch {
+            raw: &sheet,
+            ink: &ink,
+            dpi: 150.,
+            binding_hints: &[if left == 9 { 655. } else { mid as f64 }],
+            seam_supported: false,
+            color: None,
+            outer_sides: [true, true],
+            manual_protected: None,
+            x_height_px: Some(11.),
+        });
+        let support = owner.cutter_support_mask(w, h);
+        let mut blocked = 0;
+        for y in 0..h {
+            let x = axis(y);
+            let edge = x + right;
+            blocked += usize::from(sheet.get(edge, y) == 0 && !support.get(edge, y));
+            if sheet.get(edge + 3, y) == 0 {
+                assert!(!support.get(edge + 3, y) && !support.get(x - left - 3, y));
+            }
+        }
+        if blocked > 0 || !owner.same_fold {
+            missed.push((w, blocked, owner.divider_x, owner.same_fold));
+        }
+    }
+    assert!(missed.is_empty(), "{missed:?}");
+}
