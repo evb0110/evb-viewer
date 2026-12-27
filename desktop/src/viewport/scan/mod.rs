@@ -5986,13 +5986,20 @@ mod tests {
         //    bounded scan renders, immediate first/phase/end updates, and immediate cancel.
         crate::ui::motion::set_software_for_test(Some(true));
         let pages: Vec<u32> = (1..=100).collect();
-        let serial = visual.update(|_, cx| {
-            shared.update(cx, |doc, cx| {
-                let serial = doc.scan.begin_run(pages.clone(), Options::default()).serial;
-                cx.notify();
-                serial
+        visual.simulate_accessibility_activation();
+        let begin = |visual: &mut gpui::VisualTestContext| {
+            visual.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    let serial = doc.scan.begin_run(pages.clone(), Options::default()).serial;
+                    cx.notify();
+                    (
+                        serial,
+                        doc.scan_sender_for_test(serial, scan_view.downgrade(), cx),
+                    )
+                })
             })
-        });
+        };
+        let (serial, send) = begin(&mut visual);
         visual.run_until_parked();
         // Let one-shot `tab_busy_loading` 300 ms reveal timers fire before measuring progress ticks.
         visual
@@ -6010,36 +6017,43 @@ mod tests {
         let before_reader_notifies =
             visual.read(|cx| reader_view.read(cx).scan_progress_notify_count());
 
-        let mut had_progress = false;
+        let tick = |step| crate::engine::Progress {
+            completed: step,
+            total: 100,
+            phase: Some(if step < 50 { "measuring" } else { "converting" }.to_owned()),
+            page: (step >= 50).then_some(step),
+            input: None,
+            pages: None,
+        };
         let mut spring_frames = 0usize;
         for step in 1..=100u32 {
-            let phase = if step < 50 { "measuring" } else { "converting" };
-            let progress = crate::engine::Progress {
-                completed: step,
-                total: 100,
-                phase: Some(phase.to_owned()),
-                page: (step >= 50).then_some(step),
-                input: None,
-                pages: None,
-            };
-            visual.update(|_, cx| {
-                shared.update(cx, |doc, cx| {
-                    let (changed, urgent) =
-                        doc.apply_scan_run_progress(serial, &progress, &mut had_progress);
-                    if changed {
-                        doc.notify_scan_progress_for_test(urgent, cx);
-                    }
+            let before = visual.read(|cx| scan_view.read(cx).render_count());
+            if step == 50 {
+                // The phase changes before its first page receipt. Drain both together.
+                send(crate::engine::Progress {
+                    page: None,
+                    ..tick(step)
                 });
-            });
+            }
+            send(tick(step));
             visual.run_until_parked();
 
-            // Page 1, the phase transition at page 50, and page 100 must notify immediately.
-            if step == 1 {
+            if matches!(step, 1 | 50 | 100) {
                 assert_eq!(
-                    visual.read(|cx| scan_view.read(cx).render_count()) - before_scan_renders,
+                    visual.read(|cx| scan_view.read(cx).render_count()) - before,
                     1,
-                    "first progress tick must paint immediately"
+                    "progress tick {step} must paint immediately"
                 );
+                let tree = visual.update(|window, _| window.debug_a11y_tree_json().unwrap());
+                let label = match step {
+                    1 => "Preparing document",
+                    50 => "Cleaning pages",
+                    _ => "Building PDF",
+                };
+                assert!(tree.contains(label), "missing {label} at {step}");
+                if step < 100 {
+                    assert!(tree.contains(&format!("{step} of 100 pages")));
+                }
             }
 
             visual
@@ -6129,18 +6143,43 @@ mod tests {
         });
         visual.run_until_parked();
 
+        // Cancel during a real cooldown, before the second update can paint.
+        let (pending_serial, pending) = begin(&mut visual);
+        visual.run_until_parked();
+        pending(tick(1));
+        visual.run_until_parked();
+        let first = visual.read(|cx| scan_view.read(cx).scan_progress_notify_count());
+        pending(tick(2));
+        visual.run_until_parked();
+        visual.read(|cx| {
+            assert_eq!(shared.read(cx).scan.run.as_ref().unwrap().done, 2);
+            assert_eq!(scan_view.read(cx).scan_progress_notify_count(), first);
+        });
+        visual.update(|_, cx| shared.update(cx, |doc, cx| doc.stop_scan_run(cx)));
+        visual.run_until_parked();
+        visual
+            .background_executor
+            .advance_clock(std::time::Duration::from_millis(250));
+        visual.run_until_parked();
+        assert_eq!(
+            visual.read(|cx| scan_view.read(cx).scan_progress_notify_count()),
+            first
+        );
+        visual.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.scan
+                    .end_run(pending_serial, crate::scan::review::RunEnd::Stopped);
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+
         // 2. Alternating benchmark (7 pairs): before-style (unthrottled SharedDocument::cx.notify
         //    + hardware glide) vs after (throttled ScanProgressChanged + software no-glide) across
         //    a 100-page / 2-second cleanup stream.
         let mut measure = |optimized: bool| -> (usize, usize, usize, usize, f64) {
             crate::ui::motion::set_software_for_test(Some(optimized));
-            let serial = visual.update(|_, cx| {
-                shared.update(cx, |doc, cx| {
-                    let serial = doc.scan.begin_run(pages.clone(), Options::default()).serial;
-                    cx.notify();
-                    serial
-                })
-            });
+            let (serial, send) = begin(&mut visual);
             visual.run_until_parked();
             visual
                 .background_executor
@@ -6151,7 +6190,6 @@ mod tests {
             let sc0 = visual.read(|cx| scan_view.read(cx).shared_changed_count());
             let r0 = visual.read(|cx| reader_view.read(cx).render_count());
             let mut anim_frames = 0usize;
-            let mut had = false;
             let start = std::time::Instant::now();
             for step in 1..=100u32 {
                 let progress = crate::engine::Progress {
@@ -6162,19 +6200,17 @@ mod tests {
                     input: None,
                     pages: None,
                 };
-                visual.update(|_, cx| {
-                    shared.update(cx, |doc, cx| {
-                        if optimized {
-                            let (changed, urgent) =
-                                doc.apply_scan_run_progress(serial, &progress, &mut had);
-                            if changed {
-                                doc.notify_scan_progress_for_test(urgent, cx);
+                if optimized {
+                    send(progress);
+                } else {
+                    visual.update(|_, cx| {
+                        shared.update(cx, |doc, cx| {
+                            if doc.scan.run_progress(serial, &progress) {
+                                cx.notify();
                             }
-                        } else if doc.scan.run_progress(serial, &progress) {
-                            cx.notify();
-                        }
+                        });
                     });
-                });
+                }
                 visual.run_until_parked();
                 visual
                     .background_executor

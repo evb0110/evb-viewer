@@ -286,7 +286,7 @@ impl SharedDocument {
             cx,
         );
         let place = self.work_lane(basis.file_revision.is_none());
-        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let (tx, rx) = futures::channel::mpsc::unbounded();
         let (cancel, done) = files::run(place, cx.background_executor(), move || {
             crate::store::drill::delay_at("scan-run");
             let progress = tx.clone();
@@ -340,6 +340,19 @@ impl SharedDocument {
         })
         .cancellable();
         self.scan_run = Some(cancel);
+        Self::receive_scan_run(serial, generation, partial, source, rx, Some(done), cx);
+        cx.notify();
+    }
+
+    fn receive_scan_run(
+        serial: u64,
+        generation: u64,
+        partial: bool,
+        source: gpui::WeakEntity<crate::viewport::Viewer>,
+        mut rx: futures::channel::mpsc::UnboundedReceiver<Ran>,
+        done: Option<files::Cancellable<()>>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             let _done = done;
             let mut had_progress = false;
@@ -390,7 +403,6 @@ impl SharedDocument {
             }
         })
         .detach();
-        cx.notify();
     }
 
     /// Applies one cleanup progress update to `self.scan` and reports `(changed, urgent)`.
@@ -441,11 +453,16 @@ impl SharedDocument {
         (true, urgent)
     }
 
-    /// Notifies scan progress subscribers through the shared throttle (used by tests to drive the
-    /// exact production path without spawning an engine process).
     #[cfg(test)]
-    pub(crate) fn notify_scan_progress_for_test(&mut self, urgent: bool, cx: &mut Context<Self>) {
-        self.scan_progress.notify(urgent, cx);
+    pub(crate) fn scan_sender_for_test(
+        &self,
+        serial: u64,
+        source: gpui::WeakEntity<crate::viewport::Viewer>,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(crate::engine::Progress) + use<> {
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        Self::receive_scan_run(serial, self.generation, false, source, rx, None, cx);
+        move |progress| tx.unbounded_send(Ran::Progress(progress)).unwrap()
     }
 
     #[cfg(test)]
