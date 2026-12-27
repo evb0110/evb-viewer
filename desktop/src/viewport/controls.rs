@@ -2703,13 +2703,15 @@ impl Viewer {
         if action == DeleteAnnotation
             && self.editor.composing()
             && let Some((_, edits)) = self.edit_snapshot()
-            && self
+            && let Some(error) = self
                 .editor
                 .selected
                 .iter()
-                .any(|id| edits.has_locked_reply_id(id))
+                .filter(|id| edits.get(id).is_some())
+                .find_map(|id| edits.check_delete(id).err())
         {
-            self.editor.feedback_key("errors.annotation.lockedReply");
+            self.editor
+                .feedback_error("errors.annotation.delete", &error);
             cx.notify();
             return;
         }
