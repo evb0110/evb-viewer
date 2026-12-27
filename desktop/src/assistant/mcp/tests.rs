@@ -108,7 +108,21 @@ fn compact_discovery_does_not_allow_invalid_actions() {
         let (_, example) = message.split_once("Example: ").unwrap();
         validate_tool("evb_read_action", &serde_json::from_str(example).unwrap()).unwrap();
     }
-    assert!(validate_tool("evb_read_action", &json!({"id":"file.save","input":{}})).is_err());
+    let refused = tool(&cx, "evb_read_action", json!({"id":"file.save","input":{}}));
+    assert_eq!(refused["isError"], true);
+    let message = refused["structuredContent"]["message"].as_str().unwrap();
+    assert!(message.contains("evb_run_action") && !message.contains("Example:"));
+    let described = tool(
+        &cx,
+        "evb_describe_capability",
+        json!({"id":"bookmarks.delete"}),
+    );
+    assert!(
+        described["structuredContent"]["exampleNote"]
+            .as_str()
+            .unwrap()
+            .contains("bookmarks.read")
+    );
 }
 
 #[test]
@@ -1457,4 +1471,177 @@ fn truncated_coverage_and_empty_requested_pages_never_report_complete() {
 
     let empty_requested = super::requested_pages_text_status(&[], &[]);
     assert_eq!(empty_requested["status"], "unknown");
+}
+
+#[test]
+fn external_markup_refuses_a_misspelled_page() {
+    refused_markup(json!({"text":"ffi","pgae":2}), "pgae");
+}
+
+#[test]
+fn external_markup_refuses_a_fractional_occurrence() {
+    refused_markup(
+        json!({"text":"ffi","occurrence":1.5}),
+        "positive whole number",
+    );
+}
+
+#[test]
+fn external_bad_markup_kind_never_defaults_to_highlight() {
+    refused_markup(json!({"text":"ffi","markup":3}), "markup");
+}
+
+#[test]
+fn external_invalid_bookmark_selectors_leave_the_outline_untouched() {
+    let items = vec![
+        json!({"title":"First","pageIndex":0}),
+        json!({"title":"Second","pageIndex":1}),
+    ];
+    let revision = bookmarks::revision(&items);
+    for (id, input, field) in [
+        (
+            "bookmarks.delete_batch",
+            json!({"paths":[[-1]],"revision":revision}),
+            "paths",
+        ),
+        (
+            "bookmarks.set_style",
+            json!({"path":[0],"bold":true,"revision":revision.to_string()}),
+            "revision",
+        ),
+    ] {
+        let fake = Fake::new(vec![tab("a", "sample.pdf", "r1")]);
+        *fake.bookmarks.lock().unwrap() = items.clone();
+        let cx = Context {
+            identity: &identity(),
+            caller: Caller::External,
+            workspace: &fake,
+            cancel: &Cancel::default(),
+        };
+        let before = fake.view.lock().unwrap().clone();
+        let result = tool(&cx, "evb_run_action", json!({"id":id,"input":input}));
+        assert_eq!(*fake.bookmarks.lock().unwrap(), items);
+        assert_eq!(*fake.view.lock().unwrap(), before, "{result}");
+        assert!(fake.applied.lock().unwrap().is_empty());
+        assert!(
+            result["structuredContent"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(field),
+            "{result}"
+        );
+        let valid =
+            json!({"id":"bookmarks.delete_batch","input":{"paths":[[0]],"revision":revision}});
+        let removed = tool(&cx, "evb_run_action", valid);
+        assert_eq!(*fake.bookmarks.lock().unwrap(), items[1..], "{removed}");
+    }
+}
+
+fn refused_markup(input: Value, expected: &str) {
+    let fake = Fake::new(vec![tab("a", "sample.pdf", "before")]);
+    let corpus: Value = serde_json::from_str(include_str!("../../selection/engine.json")).unwrap();
+    *fake.page_data.lock().unwrap() = Some(corpus["plain"].clone());
+    fake.page_texts.lock().unwrap().insert(1, "office".into());
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    let before = fake.view.lock().unwrap().clone();
+    let result = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id":"annotation.mark_text","input":input}),
+    );
+    assert_eq!(*fake.view.lock().unwrap(), before, "{result}");
+    assert!(fake.applied.lock().unwrap().is_empty(), "{result}");
+    let message = result["structuredContent"]["message"].as_str().unwrap();
+    assert!(message.contains(expected), "{message}");
+}
+
+#[test]
+fn external_page_and_occurrence_are_positive_whole_numbers() {
+    let fake = Fake::new(vec![tab("a", "sample.pdf", "r1")]);
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    for n in [json!(2.7), json!(0), json!(-3), json!("2.7")] {
+        for (name, args) in [
+            ("evb_go_to_page", json!({"page":n})),
+            (
+                "evb_run_action",
+                json!({"id":"view.go_to_page","input":{"page":n}}),
+            ),
+            (
+                "evb_run_action",
+                json!({"id":"annotation.mark_text","input":{"text":"ffi","occurrence":n}}),
+            ),
+        ] {
+            let result = tool(&cx, name, args);
+            assert!(
+                result["structuredContent"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("positive whole number")),
+                "{result}"
+            );
+        }
+    }
+    assert!(fake.applied.lock().unwrap().is_empty());
+    for n in [json!(2.0), json!("2")] {
+        assert_eq!(
+            tool(&cx, "evb_go_to_page", json!({"page":n}))["structuredContent"]["page"],
+            2
+        );
+        let call = json!({"id":"annotation.mark_text","input":{"text":"ffi","occurrence":n}});
+        assert_eq!(
+            validate_tool("evb_run_action", &call).unwrap()["input"]["occurrence"],
+            2
+        );
+    }
+}
+
+#[test]
+fn every_input_schema_uses_supported_keywords() {
+    fn visit(schema: &Value) {
+        for (key, value) in schema.as_object().unwrap() {
+            match key.as_str() {
+                "properties" => value.as_object().unwrap().values().for_each(visit),
+                "allOf" | "anyOf" | "oneOf" => value.as_array().unwrap().iter().for_each(visit),
+                "additionalProperties" if value.is_boolean() => {}
+                "items" | "additionalProperties" | "if" | "then" => visit(value),
+                "pattern" => assert_eq!(value, r"\S"),
+                "propertyNames" => assert_eq!(*value, json!({"type":"string"})),
+                "type" | "const" | "minimum" | "maximum" | "minItems" | "maxItems"
+                | "uniqueItems" | "required" | "description" | "enum" => {}
+                _ => panic!("Unsupported MCP schema keyword: {key}"),
+            }
+        }
+    }
+    for tool in &contract().tools {
+        visit(&tool["inputSchema"]);
+    }
+}
+
+#[test]
+fn action_constraints_reject_incomplete_or_ambiguous_writes() {
+    for (id, input) in [
+        ("annotation.delete", json!({"stableKey":"  "})),
+        ("bookmarks.set_style", json!({"path":[0]})),
+        ("bookmarks.delete_batch", json!({"paths":[[]],"revision":1})),
+        ("ocr.start", json!({"languages":["eng","eng"]})),
+        (
+            "ocr.start",
+            json!({"languages":["eng","fra","spa","por","ita"]}),
+        ),
+        ("ocr.start", json!({"supersessionPolicy":"replace-all"})),
+    ] {
+        assert!(
+            validate_tool("evb_run_action", &json!({"id":id,"input":input})).is_err(),
+            "{id} {input}"
+        );
+    }
 }
