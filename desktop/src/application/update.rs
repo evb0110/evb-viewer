@@ -2592,7 +2592,14 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 owner.download_failed = false;
                 owner.last_error = None;
                 owner.clear_toast();
+                let mut clear_restart = false;
                 if let Source::Mock(mock) = &mut owner.source {
+                    clear_restart = matches!(
+                        mock.state,
+                        StateSummary::Preserving { .. }
+                            | StateSummary::Held { .. }
+                            | StateSummary::Rechecking { .. }
+                    );
                     mock.state = match &mock.state {
                         StateSummary::Preserving { version }
                         | StateSummary::Held { version, .. } => StateSummary::Ready {
@@ -2600,6 +2607,9 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                         },
                         _ => StateSummary::Idle,
                     };
+                }
+                if clear_restart {
+                    session::clear_update_restart(cx);
                 }
             }
         }
@@ -2876,6 +2886,7 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
             session::present_restart_held(cx);
         }
         InstallStep::Recheck(job) => {
+            session::close_updates_dialog(cx);
             session::seal_for_update_restart(cx);
             cx.global_mut::<Owner>().check_origin = Origin::Manual;
             let (tx, mut rx) = mpsc::unbounded();

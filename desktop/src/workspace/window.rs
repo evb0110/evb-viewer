@@ -903,7 +903,22 @@ impl WorkspaceWindow {
                         return;
                     }
                     if crate::application::update::sealed(cx) {
-                        cx.stop_propagation();
+                        let key = event.keystroke.key.as_str();
+                        let m = event.keystroke.modifiers;
+                        let can_cancel = crate::application::update::Command::Cancel.enabled(cx);
+                        let allow_cancel = can_cancel
+                            && !m.modified()
+                            && matches!(key, "enter" | "space" | "escape");
+                        let allow_quit = can_cancel
+                            && key == "q"
+                            && if cfg!(target_os = "macos") {
+                                m.platform && !m.control && !m.alt && !m.shift
+                            } else {
+                                m.control && !m.platform && !m.alt && !m.shift
+                            };
+                        if !allow_cancel && !allow_quit {
+                            cx.stop_propagation();
+                        }
                         return;
                     }
                     let handled = weak_workspace
@@ -6581,42 +6596,7 @@ impl Render for WorkspaceWindow {
             field::Copy => Action::Copy,
         );
 
-        root.on_action(cx.listener(|w, _: &field::Undo, window, cx| {
-            if !crate::application::update::sealed(cx)
-                && let Some(viewer) = w.active_viewer().cloned()
-            {
-                viewer.update(cx, |viewer, cx| viewer.handle_undo_redo(false, window, cx));
-            }
-        }))
-        .on_action(cx.listener(|w, _: &field::Redo, window, cx| {
-            if !crate::application::update::sealed(cx)
-                && let Some(viewer) = w.active_viewer().cloned()
-            {
-                viewer.update(cx, |viewer, cx| viewer.handle_undo_redo(true, window, cx));
-            }
-        }))
-        .on_action(cx.listener(|w, _: &field::Paste, window, cx| {
-            if !crate::application::update::sealed(cx)
-                && let Some(viewer) = w.active_viewer().cloned()
-            {
-                viewer.update(cx, |viewer, cx| viewer.handle_paste(window, cx));
-            }
-        }))
-        .on_action(cx.listener(|w, _: &field::NextMatch, _, cx| {
-            if !crate::application::update::sealed(cx)
-                && let Some(viewer) = w.active_viewer().cloned()
-            {
-                viewer.update(cx, |viewer, cx| viewer.step_match(true, cx));
-            }
-        }))
-        .on_action(cx.listener(|w, _: &field::PreviousMatch, _, cx| {
-            if !crate::application::update::sealed(cx)
-                && let Some(viewer) = w.active_viewer().cloned()
-            {
-                viewer.update(cx, |viewer, cx| viewer.step_match(false, cx));
-            }
-        }))
-        .on_action(
+        root.on_action(
             cx.listener(|w, _: &NewTab, window, cx| w.run_guarded(Action::NewTab, window, cx)),
         )
         .on_action(cx.listener(|w, _: &ReopenClosedTab, window, cx| {
@@ -6634,33 +6614,6 @@ impl Render for WorkspaceWindow {
         .on_action(cx.listener(|w, _: &NewPaneDown, window, cx| {
             w.run_guarded(Action::NewPaneDown, window, cx)
         }))
-        .on_action(cx.listener(|w, _: &commands::CloseOtherTabs, window, cx| {
-            if !crate::application::update::sealed(cx) {
-                w.close_relative_tabs(true, window, cx);
-            }
-        }))
-        .on_action(
-            cx.listener(|w, _: &commands::CloseTabsToRight, window, cx| {
-                if !crate::application::update::sealed(cx) {
-                    w.close_relative_tabs(false, window, cx);
-                }
-            }),
-        )
-        .on_action(cx.listener(|w, _: &commands::RevealInFolder, _, cx| {
-            if !crate::application::update::sealed(cx) {
-                w.reveal_active_in_folder(cx);
-            }
-        }))
-        .on_action(cx.listener(|w, _: &SplitRight, window, cx| {
-            if !crate::application::update::sealed(cx) {
-                w.split_linked_or_blank(Direction::Right, window, cx);
-            }
-        }))
-        .on_action(cx.listener(|w, _: &SplitDown, window, cx| {
-            if !crate::application::update::sealed(cx) {
-                w.split_linked_or_blank(Direction::Down, window, cx);
-            }
-        }))
         .on_action(cx.listener(|w, _: &MoveTabToNewWindow, window, cx| {
             w.run_guarded(Action::MoveTabToNewWindow, window, cx)
         }))
@@ -6676,32 +6629,69 @@ impl Render for WorkspaceWindow {
         .on_action(cx.listener(|w, _: &commands::CloseWindow, window, cx| {
             w.run_guarded(Action::CloseWindow, window, cx)
         }))
-        .on_action(cx.listener(|_, _: &commands::Minimize, window, cx| {
-            if !crate::application::update::sealed(cx) {
-                window.minimize_window();
-            }
+        .on_action(cx.listener(|_, _: &commands::Minimize, window, _| {
+            window.minimize_window();
         }))
-        .on_action(cx.listener(|_, _: &commands::ZoomWindow, window, cx| {
-            if !crate::application::update::sealed(cx) {
+        // GPUI 0.3 dispatches actions per concrete TypeId with no untyped window
+        // interceptor; window-only actions with no global fallback are unbound while sealed.
+        .when(!sealed, |root| {
+            root.on_action(cx.listener(|w, _: &field::Undo, window, cx| {
+                if let Some(viewer) = w.active_viewer().cloned() {
+                    viewer.update(cx, |viewer, cx| viewer.handle_undo_redo(false, window, cx));
+                }
+            }))
+            .on_action(cx.listener(|w, _: &field::Redo, window, cx| {
+                if let Some(viewer) = w.active_viewer().cloned() {
+                    viewer.update(cx, |viewer, cx| viewer.handle_undo_redo(true, window, cx));
+                }
+            }))
+            .on_action(cx.listener(|w, _: &field::Paste, window, cx| {
+                if let Some(viewer) = w.active_viewer().cloned() {
+                    viewer.update(cx, |viewer, cx| viewer.handle_paste(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|w, _: &field::NextMatch, _, cx| {
+                if let Some(viewer) = w.active_viewer().cloned() {
+                    viewer.update(cx, |viewer, cx| viewer.step_match(true, cx));
+                }
+            }))
+            .on_action(cx.listener(|w, _: &field::PreviousMatch, _, cx| {
+                if let Some(viewer) = w.active_viewer().cloned() {
+                    viewer.update(cx, |viewer, cx| viewer.step_match(false, cx));
+                }
+            }))
+            .on_action(cx.listener(|w, _: &commands::CloseOtherTabs, window, cx| {
+                w.close_relative_tabs(true, window, cx);
+            }))
+            .on_action(
+                cx.listener(|w, _: &commands::CloseTabsToRight, window, cx| {
+                    w.close_relative_tabs(false, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|w, _: &commands::RevealInFolder, _, cx| {
+                w.reveal_active_in_folder(cx);
+            }))
+            .on_action(cx.listener(|w, _: &SplitRight, window, cx| {
+                w.split_linked_or_blank(Direction::Right, window, cx);
+            }))
+            .on_action(cx.listener(|w, _: &SplitDown, window, cx| {
+                w.split_linked_or_blank(Direction::Down, window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &commands::ZoomWindow, window, _| {
                 window.zoom_window();
-            }
-        }))
-        .on_action(cx.listener(|w, action: &MoveTabToWindow, window, cx| {
-            if !crate::application::update::sealed(cx) {
+            }))
+            .on_action(cx.listener(|w, action: &MoveTabToWindow, window, cx| {
                 w.move_active_tab_to_window(action.window, window, cx);
-            }
-        }))
-        .on_action(cx.listener(|w, action: &MergeWindowInto, window, cx| {
-            if crate::application::update::sealed(cx) {
-                return;
-            }
-            let target = session::workspaces(cx)
-                .into_iter()
-                .find(|h| h.window_id().as_u64() == action.window);
-            if let Some(target) = target {
-                w.merge_into(target, window, cx);
-            }
-        }))
+            }))
+            .on_action(cx.listener(|w, action: &MergeWindowInto, window, cx| {
+                let target = session::workspaces(cx)
+                    .into_iter()
+                    .find(|h| h.window_id().as_u64() == action.window);
+                if let Some(target) = target {
+                    w.merge_into(target, window, cx);
+                }
+            }))
+        })
         .on_mouse_up(
             MouseButton::Middle,
             cx.listener(|workspace, _, _, _| {
@@ -6725,12 +6715,24 @@ impl Render for WorkspaceWindow {
         .children(ui::menu_layer(&self.split_menu, cx))
         .child(ui::toast_layer(&self.toasts, cx))
         .when(sealed, |root| {
-            let text = cx
-                .global::<Settings>()
-                .active
-                .strings
-                .text("updates.restartingStatus")
-                .to_owned();
+            let can_cancel = crate::application::update::Command::Cancel.enabled(cx);
+            let strings = &cx.global::<Settings>().active.strings;
+            let text = strings.text("updates.restartingStatus").to_owned();
+            let mut dialog = ui::Dialog::new(&self.seal_focus, text).keyboard(false);
+            if can_cancel {
+                let cancel_label = strings
+                    .text(crate::application::update::Command::Cancel.label(cx))
+                    .to_owned();
+                dialog = dialog.selected(Some(0)).button(ui::DialogButton::secondary(
+                    cancel_label,
+                    |_, cx| {
+                        crate::application::update::perform(
+                            crate::application::update::Command::Cancel,
+                            cx,
+                        );
+                    },
+                ));
+            }
             root.child(
                 gpui::deferred(
                     div()
@@ -6743,7 +6745,11 @@ impl Render for WorkspaceWindow {
                             window.prevent_default();
                             cx.stop_propagation();
                         })
-                        .capture_any_mouse_up(|_, window, cx| {
+                        .on_mouse_up(MouseButton::Right, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_mouse_up(MouseButton::Middle, |_, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
                         })
@@ -6758,11 +6764,24 @@ impl Render for WorkspaceWindow {
                         })
                         .on_drop(|_: &gpui::ExternalPaths, _, cx| cx.stop_propagation())
                         .on_drop(|_: &DraggedTab, _, cx| cx.stop_propagation())
-                        .on_key_down(|_, window, cx| {
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            if can_cancel
+                                && !event.is_held
+                                && !event.keystroke.modifiers.modified()
+                                && matches!(
+                                    event.keystroke.key.as_str(),
+                                    "enter" | "space" | "escape"
+                                )
+                            {
+                                crate::application::update::perform(
+                                    crate::application::update::Command::Cancel,
+                                    cx,
+                                );
+                            }
                             window.prevent_default();
                             cx.stop_propagation();
                         })
-                        .child(ui::Dialog::new(&self.seal_focus, text).keyboard(false)),
+                        .child(dialog),
                 )
                 .with_priority(300),
             )

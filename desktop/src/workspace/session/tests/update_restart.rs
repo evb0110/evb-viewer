@@ -1049,7 +1049,7 @@ fn update_restart_cover_blocks_all_window_input_restores_focus_and_clears_on_eve
     let place_before = view.read(|cx| viewer.read(cx).place_for_test());
 
     // Seal the window and draw the cover.
-    gpui::TestAppContext::update(&mut view, |cx| {
+    gpui::TestAppContext::update(&view, |cx| {
         test_support::set_state(
             StateSummary::Rechecking {
                 version: "0.2.1".into(),
@@ -1059,7 +1059,7 @@ fn update_restart_cover_blocks_all_window_input_restores_focus_and_clears_on_eve
         seal_for_update_restart(cx);
     });
     view.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(view.read(|cx| sealed(cx)));
+    assert!(view.read(sealed));
     let cover_bounds = view
         .debug_bounds("update-restart-cover")
         .expect("window-wide cover must mount while sealed");
@@ -1078,7 +1078,7 @@ fn update_restart_cover_blocks_all_window_input_restores_focus_and_clears_on_eve
     );
 
     // Keys under the cover: navigation/shortcut keys change nothing.
-    view.simulate_keystrokes("down escape cmd-n");
+    view.simulate_keystrokes("down cmd-n");
     view.run_until_parked();
     assert_eq!(
         view.read(|cx| handle.read(cx).unwrap().agent_tabs().1.len()),
@@ -1086,9 +1086,25 @@ fn update_restart_cover_blocks_all_window_input_restores_focus_and_clears_on_eve
         "keys under cover must not open a tab"
     );
 
+    // Minimize stays allowed while sealed; window-only editing/layout actions are unbound.
+    view.update(|window, cx| {
+        assert!(
+            window.is_action_available(&commands::Minimize, cx),
+            "Minimize must stay available while sealed"
+        );
+        assert!(
+            !window.is_action_available(&crate::workspace::actions::SplitRight, cx),
+            "SplitRight must be unbound while sealed"
+        );
+        assert!(
+            !window.is_action_available(&commands::ZoomWindow, cx),
+            "ZoomWindow must be unbound while sealed"
+        );
+    });
+
     // Menu commands under the cover: workspace & reader actions change nothing.
     view.update(|window, cx| {
-        window.dispatch_action(Box::new(super::super::actions::NewTab), cx);
+        window.dispatch_action(Box::new(crate::workspace::actions::NewTab), cx);
         window.dispatch_action(Box::new(commands::Save), cx);
         window.dispatch_action(Box::new(commands::SetOpeningPage), cx);
         window.dispatch_action(Box::new(crate::field::Undo), cx);
@@ -1136,13 +1152,20 @@ fn update_restart_cover_blocks_all_window_input_restores_focus_and_clears_on_eve
         "wheel under cover must not scroll"
     );
 
-    // External/system file activation while sealed is not queued for the departing app.
-    gpui::TestAppContext::update(&mut view, |cx| {
-        crate::application::submit(vec![dropped.clone()], cx)
+    // External/system file activation once the install can no longer be cancelled (Exiting)
+    // is not queued for the departing app.
+    gpui::TestAppContext::update(&view, |cx| {
+        test_support::set_state(
+            StateSummary::Exiting {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        crate::application::submit(vec![dropped.clone()], cx);
     });
     assert!(
-        gpui::TestAppContext::update(&mut view, crate::application::queued_for_test).is_empty(),
-        "system file activation while sealed must not queue files"
+        view.read(crate::application::queued_for_test).is_empty(),
+        "system file activation once non-cancellable must not queue files"
     );
 
     // Cover disappears and focus returns to where it was on every exit from Rechecking.
@@ -1167,7 +1190,7 @@ fn update_restart_cover_blocks_all_window_input_restores_focus_and_clears_on_eve
         ),
         ("60s time limit", StateSummary::Idle),
     ] {
-        gpui::TestAppContext::update(&mut view, |cx| {
+        gpui::TestAppContext::update(&view, |cx| {
             test_support::set_state(
                 StateSummary::Rechecking {
                     version: "0.2.1".into(),
@@ -1181,7 +1204,7 @@ fn update_restart_cover_blocks_all_window_input_restores_focus_and_clears_on_eve
             view.debug_bounds("update-restart-cover").is_some(),
             "{label}: cover must appear while Rechecking"
         );
-        gpui::TestAppContext::update(&mut view, |cx| {
+        gpui::TestAppContext::update(&view, |cx| {
             clear_update_restart(cx);
             test_support::set_state(exit_state, cx);
         });
@@ -1254,7 +1277,7 @@ fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestApp
 
     // Start a restart while Japanese preedit is active: preservation must hold, seal must not
     // close, and rendering must never discard the composition.
-    let ready = gpui::TestAppContext::update(&mut view, |cx| {
+    let ready = gpui::TestAppContext::update(&view, |cx| {
         let ready = Rc::new(Cell::new(None));
         let done = ready.clone();
         begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
@@ -1269,7 +1292,7 @@ fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestApp
         Some(false),
         "active Japanese composition must hold update preservation"
     );
-    assert!(!view.read(|cx| sealed(cx)));
+    assert!(!view.read(sealed));
     view.update(|window, cx| {
         let marked = field.update(cx, |f, cx| f.marked_text_range(window, cx));
         assert!(
@@ -1280,7 +1303,7 @@ fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestApp
     });
 
     // Cancel the restart and draw again: the Japanese preedit survives intact.
-    gpui::TestAppContext::update(&mut view, |cx| {
+    gpui::TestAppContext::update(&view, |cx| {
         clear_update_restart(cx);
         test_support::set_state(
             StateSummary::Ready {
@@ -1301,7 +1324,163 @@ fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestApp
     view.update(|window, cx| {
         field.update(cx, |f, cx| f.unmark_text(window, cx));
     });
-    assert!(!view.read(|cx| has_document_composition(cx)));
+    assert!(!view.read(has_document_composition));
+
+    std::fs::remove_dir_all(&profile.root).unwrap();
+}
+
+/// While an update handoff is still cancellable (`Rechecking`), the cover shows the existing
+/// Cancel button reachable by pointer and keyboard (Enter, Space, Escape); cancelling opens the
+/// seal, restores focus, keeps any note draft whole, and lets typing resume. Once non-cancellable
+/// (`Exiting`), the button disappears and neither Escape/Enter/Space nor clicks cancel it.
+/// Menu Quit while cancellable cancels the install and starts Quit as on main.
+#[gpui::test]
+fn cover_cancel_by_pointer_and_keys_non_cancellable_and_menu_quit(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::pilot_edit::NoteDraft;
+    use crate::workspace::actions::Quit;
+
+    let profile = Profile::new("w45-seal-cover-cancel-quit");
+    let writes = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        test_support::install_mock(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        let (_, seed) = profile.changed("one.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        writes
+    });
+    settle(&writes, &profile.checkpoints, cx);
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+
+    // Open a note draft and type into it so focus is inside the draft field.
+    view.update(|window, cx| {
+        window.activate_window();
+        let mut note = NoteDraft::sticky(0, PAGE, [40., 120.], "#ffd400").unwrap();
+        note.text = "Draft".into();
+        viewer.update(cx, |viewer, cx| {
+            viewer.edit_draft_for_test(note, window, cx)
+        });
+        window.draw(cx).clear(cx);
+    });
+    view.run_until_parked();
+
+    // Pointer click and keyboard (Enter, Space, Escape) all cancel through the cover, restore
+    // focus to the draft, keep its text whole, and allow typing again.
+    for (how, suffix) in [
+        ("click", "1"),
+        ("enter", "2"),
+        ("space", "3"),
+        ("escape", "4"),
+    ] {
+        gpui::TestAppContext::update(&view, |cx| {
+            test_support::set_state(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            seal_for_update_restart(cx);
+        });
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let cancel_btn = view
+            .debug_bounds("dialog-button-0")
+            .expect("cancellable cover must show Cancel button");
+        match how {
+            "click" => view.simulate_click(cancel_btn.center(), gpui::Modifiers::none()),
+            key => view.simulate_keystrokes(key),
+        }
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            !view.read(sealed),
+            "{how}: Cancel through cover must open seal"
+        );
+        assert!(
+            view.debug_bounds("update-restart-cover").is_none(),
+            "{how}: cover must disappear after Cancel"
+        );
+        view.simulate_input(suffix);
+        view.run_until_parked();
+        let text = view.read(|cx| viewer.read(cx).note_draft(cx).unwrap().text);
+        assert!(
+            text.ends_with(suffix),
+            "{how}: typing must work again into the intact draft, got {text:?}"
+        );
+    }
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).note_draft(cx).unwrap().text),
+        "Draft1234",
+        "draft must remain completely intact across every cancel"
+    );
+
+    // Non-cancellable handoff (Exiting): no Cancel button, keys and clicks do nothing, and Quit
+    // does not start a competing quit flow.
+    gpui::TestAppContext::update(&view, |cx| {
+        test_support::set_state(
+            StateSummary::Exiting {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        seal_for_update_restart(cx);
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let cover = view
+        .debug_bounds("update-restart-cover")
+        .expect("cover must show during Exiting");
+    assert!(
+        view.debug_bounds("dialog-button-0").is_none(),
+        "non-cancellable cover must have no Cancel button"
+    );
+    view.simulate_keystrokes("escape enter space");
+    view.simulate_click(cover.center(), gpui::Modifiers::none());
+    gpui::TestAppContext::update(&view, |cx| cx.dispatch_action(&Quit));
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.read(sealed), "non-cancellable cover must stay sealed");
+    assert!(
+        view.debug_bounds("update-restart-cover").is_some(),
+        "non-cancellable cover must stay visible"
+    );
+    assert!(
+        !view.read(is_quitting),
+        "Quit while non-cancellable must not start a competing quit flow"
+    );
+
+    // Menu Quit while cancellable (`Rechecking`) cancels the install and starts Quit as on main.
+    gpui::TestAppContext::update(&view, |cx| {
+        test_support::set_state(
+            StateSummary::Rechecking {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        seal_for_update_restart(cx);
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.read(sealed));
+    gpui::TestAppContext::update(&view, |cx| cx.dispatch_action(&Quit));
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        !view.read(sealed),
+        "menu Quit while cancellable must cancel the install and open seal"
+    );
+    assert!(
+        view.debug_bounds("update-restart-cover").is_none(),
+        "cover must disappear when Quit cancels the install"
+    );
+    assert!(
+        view.read(is_quitting),
+        "menu Quit while cancellable must proceed to quit as on main"
+    );
 
     std::fs::remove_dir_all(&profile.root).unwrap();
 }

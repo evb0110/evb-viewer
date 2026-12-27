@@ -655,10 +655,14 @@ impl Viewer {
                     .rename
                     .as_ref()
                     .is_some_and(|rename| rename.field.read(cx).is_composing())
-                    || sidebar
-                        .numbering
-                        .as_ref()
-                        .is_some_and(|numbering| numbering.opening_field().read(cx).is_composing())
+                    || sidebar.numbering.as_ref().is_some_and(|numbering| {
+                        numbering
+                            .opening_field()
+                            .read(cx)
+                            .field()
+                            .read(cx)
+                            .is_composing()
+                    })
             })
             || self
                 .editor

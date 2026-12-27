@@ -1109,6 +1109,16 @@ impl Viewer {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn edit_draft_for_test(
+        &mut self,
+        note: NoteDraft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_draft(note, window, cx);
+    }
+
     pub fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
         self.editor.note_draft(cx)
     }
