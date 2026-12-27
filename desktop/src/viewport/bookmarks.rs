@@ -1503,6 +1503,12 @@ impl Viewer {
         }
     }
 
+    pub(super) fn clear_active_bookmark(&mut self) {
+        if let Some(outline) = self.outline() {
+            outline.active = None;
+        }
+    }
+
     fn outline(&mut self) -> Option<&mut Outline> {
         self.tab
             .sidebar
@@ -3275,14 +3281,14 @@ impl Viewer {
 
     fn go_to_bookmark(&mut self, row: &Row, cx: &mut Context<Self>) {
         if let Some(page) = row.page {
-            if let Some(outline) = self.outline() {
-                outline.active = Some(row.path.clone());
-            }
             match row.page_y_ratio {
                 Some(ratio) if ratio > 0.0 => {
                     self.jump_to_page_fraction(page as usize + 1, ratio, cx)
                 }
                 _ => self.sidebar_jump(page as usize + 1, cx),
+            }
+            if let Some(outline) = self.outline() {
+                outline.active = Some(row.path.clone());
             }
             self.record(json!({
                 "event": "bookmark-followed",
@@ -6773,6 +6779,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn clicked_bookmark_stays_current_through_landing(cx: &mut gpui::TestAppContext) {
+        use crate::layout::ViewMode::{FacingFirstSingle, Single};
+        let items = vec![
+            json!({"title":"Low","pageIndex":1,"pageYRatio":0.95,"items":[]}),
+            json!({"title":"Right","pageIndex":2,"pageYRatio":0.4,"items":[]}),
+            json!({"title":"Last","pageIndex":3,"pageYRatio":0.95,"items":[]}),
+        ];
+        let (dir, view, cx) = outline_tab("bookmark-landings", items, cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(500.)));
+        let mut current = Vec::new();
+        for (mode, id) in [
+            (Single, "bookmark-row-0"),
+            (FacingFirstSingle, "bookmark-row-1"),
+            (Single, "bookmark-row-2"),
+        ] {
+            view.update(cx, |viewer, cx| {
+                viewer.view_mode = mode;
+                viewer.continuous = true;
+                viewer.zoom = crate::viewport::Zoom::FitWidth;
+                viewer.jump(1);
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let mut landing = None;
+            for _ in 0..2 {
+                press_on(id, cx);
+                for _ in 0..3 {
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                }
+                let scroll = cx.read(|cx| view.read(cx).scroll);
+                assert!(scroll.top > 0., "{id}");
+                assert_eq!(*landing.get_or_insert(scroll), scroll, "{id}");
+                current.push(marked(&view, cx).unwrap_or_default());
+            }
+            if id == "bookmark-row-0" {
+                view.update(cx, |viewer, cx| {
+                    viewer.scroll_by(0., 80.);
+                    cx.notify();
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                assert_eq!(marked(&view, cx).as_deref(), Some("Right"));
+            }
+        }
+        assert_eq!(current, ["Low", "Low", "Right", "Right", "Last", "Last"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn selecting_a_page_only_bookmark_keeps_the_current_place_once(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = outline_tab("bookmark-keep-place", five(), cx);
         cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(500.)));
@@ -6784,6 +6838,13 @@ mod tests {
                 viewer.scroll.top = rect.top + rect.height * 0.45;
                 viewer.scroll
             })
+        });
+        click(&view, "B", gpui::Modifiers::none(), cx);
+        assert_eq!(cx.read(|cx| view.read(cx).scroll), before);
+        view.update(cx, |viewer, _| {
+            viewer.jump(3);
+            viewer.jump(2);
+            viewer.scroll = before;
         });
         click(&view, "B", gpui::Modifiers::none(), cx);
         assert_eq!(cx.read(|cx| view.read(cx).scroll), before);

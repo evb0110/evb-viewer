@@ -2718,4 +2718,369 @@ mod tests {
             .unwrap();
         assert!(waiter.join().unwrap().is_ok());
     }
+
+    #[test]
+    fn shared_reader_retires_abandoned_lease_only_on_its_own_cancellation_not_newer_local_reply() {
+        let mut queue = Queue::default();
+        let (tx_a, rx_a) = mpsc::channel();
+        let sender_a = Arc::new(tx_a);
+        let (tx_b, rx_b) = mpsc::channel();
+        let sender_b = Arc::new(tx_b);
+
+        let policy = Policy {
+            in_flight: 2,
+            ..Policy::for_memory(Some(8 << 30))
+        };
+        let mut ledger_a = Ledger::new(policy);
+        let mut ledger_b = Ledger::new(policy);
+        let mut tiles_a = Tiles::<u32>::default();
+        let mut tiles_b = Tiles::<u32>::default();
+
+        let make_key = |doc: u64, page: u32| {
+            let mut k = key(doc);
+            k.page = page;
+            k
+        };
+        let x_b = make_key(2, 1);
+        let x_a = make_key(1, 1);
+        let y_a = make_key(1, 2);
+        let x_bytes = x_a.bytes();
+        let y_bytes = y_a.bytes();
+
+        // Pane B queues tile X first on the shared reader.
+        tiles_b.plan(vec![x_b.clone()], &mut ledger_b);
+        assert_eq!(
+            tiles_b.next_visible_request(1, &ledger_b),
+            Some(x_b.clone())
+        );
+        queue.submit(
+            demand_for(1, false),
+            Interest {
+                sender: sender_b.clone(),
+                generation: 1,
+                wanted: true,
+            },
+        );
+
+        // Before the reader drains, Pane A requests Y (local gen 1) then X (local gen 2).
+        // A's request for X joins B's earlier batch, so shared reader order is X, Y while
+        // Pane A's local generation order is Y (1), X (2).
+        tiles_a.plan(vec![y_a.clone(), x_a.clone()], &mut ledger_a);
+        assert_eq!(
+            tiles_a.next_visible_request(1, &ledger_a),
+            Some(y_a.clone())
+        );
+        queue.submit(
+            demand_for(2, false),
+            Interest {
+                sender: sender_a.clone(),
+                generation: 1,
+                wanted: true,
+            },
+        );
+        assert_eq!(
+            tiles_a.next_visible_request(2, &ledger_a),
+            Some(x_a.clone())
+        );
+        queue.submit(
+            demand_for(1, false),
+            Interest {
+                sender: sender_a.clone(),
+                generation: 2,
+                wanted: true,
+            },
+        );
+
+        // Controlled pipeline pops X first, then Y.
+        let active_x = queue.next().expect("X enters pipeline first");
+        let active_y = queue.next().expect("Y enters pipeline second");
+        assert_eq!(active_x.view_page(), Some(1));
+        assert_eq!(active_y.view_page(), Some(2));
+        assert_eq!(queue.active.len(), 2);
+
+        // Pane A turns away from Y to X: Y is withdrawn and its lease detached,
+        // while Y is still active in the shared reader.
+        let keep = tiles_a.invalidate_for_turn(1..=1, &mut ledger_a);
+        assert_eq!(keep, vec![x_a.clone()]);
+        queue.withdraw(&sender_a, Some(&keep));
+        tiles_a.plan(vec![x_a.clone()], &mut ledger_a);
+        assert_eq!(tiles_a.in_flight_len(), 2);
+        assert_eq!(ledger_a.cpu(), x_bytes + y_bytes);
+        assert!(rx_a.try_recv().is_err(), "active Y is still running");
+
+        // Shared reader answers X first: Pane A receives local gen 2 while Y (gen 1)
+        // is still running. Y's abandoned lease must remain charged.
+        let batch_x = queue.active.pop_front().expect("X batch");
+        deliver(batch_x.demand.work.kind(), batch_x.views, raster(), None);
+
+        let msg_b = rx_b.try_recv().expect("Pane B receives X");
+        assert!(matches!(
+            msg_b.reply,
+            Ok(Reply::Tile(Tile { generation: 1, .. }))
+        ));
+        assert_eq!(
+            tiles_b.delivered(1, true, &mut ledger_b),
+            Delivery::Ready(x_b.clone())
+        );
+
+        let msg_a_x = rx_a.try_recv().expect("Pane A receives X");
+        let Ok(Reply::Tile(Tile { generation: 2, .. })) = msg_a_x.reply else {
+            panic!("expected tile reply for Pane A local generation 2");
+        };
+        assert_eq!(
+            tiles_a.delivered(2, true, &mut ledger_a),
+            Delivery::Ready(x_a.clone())
+        );
+        tiles_a.uploaded(&x_a, 2, &mut ledger_a);
+        assert_eq!(
+            tiles_a.in_flight_len(),
+            1,
+            "Y must remain in flight after newer local generation X completes"
+        );
+        assert_eq!(tiles_a.pending(1), Some(&y_a));
+        assert_eq!(
+            ledger_a.cpu(),
+            x_bytes + y_bytes,
+            "Y's detached lease must stay charged until Y's own reply or cancellation"
+        );
+
+        // Now Y finishes/cancels on the shared reader: Pane A gets its own cancellation
+        // for generation 1, releasing Y's lease exactly once.
+        let batch_y = queue.active.pop_front().expect("Y batch");
+        deliver(
+            batch_y.demand.work.kind(),
+            batch_y.views,
+            Err(Error::new("cancelled", "No view still needs this decode")),
+            None,
+        );
+        let msg_a_y = rx_a.try_recv().expect("Pane A receives Y cancellation");
+        assert!(matches!(
+            msg_a_y.reply,
+            Ok(Reply::Failed {
+                generation: Some(1),
+                ref error,
+            }) if error.code == "cancelled"
+        ));
+        assert_eq!(tiles_a.cancelled(1, &mut ledger_a), Delivery::Stale);
+        assert_eq!(tiles_a.in_flight_len(), 0);
+        assert_eq!(
+            ledger_a.cpu(),
+            x_bytes,
+            "Y's lease released exactly once on its own cancellation"
+        );
+        assert_eq!(
+            tiles_a.cancelled(1, &mut ledger_a),
+            Delivery::Unexpected,
+            "duplicate cancellation is a no-op"
+        );
+        assert_eq!(ledger_a.cpu(), x_bytes);
+
+        tiles_a.close(&mut ledger_a);
+        tiles_a.frame_painted(&mut ledger_a);
+        tiles_a.frame_painted(&mut ledger_a);
+        tiles_b.close(&mut ledger_b);
+        tiles_b.frame_painted(&mut ledger_b);
+        tiles_b.frame_painted(&mut ledger_b);
+        assert!(ledger_a.is_empty());
+        assert!(ledger_b.is_empty());
+    }
+
+    #[test]
+    fn many_fast_turns_with_shared_queue_and_close_leave_ledger_empty() {
+        let mut queue = Queue::default();
+        let (tx, rx) = mpsc::channel();
+        let sender = Arc::new(tx);
+        let mut ledger = Ledger::new(Policy {
+            in_flight: 2,
+            thumbnail_in_flight: 2,
+            ..Policy::for_memory(Some(8 << 30))
+        });
+        let mut tiles = Tiles::<u32>::default();
+        let mut next_gen = 0u64;
+
+        let make_key = |page: u32, x: u32| {
+            let mut k = key(1);
+            k.page = page;
+            k.rect = [x, 0, 512, 512];
+            k
+        };
+        let make_thumb = |page: u32| {
+            let mut k = key(1);
+            k.page = page;
+            k.scale = 0.25_f64.to_bits();
+            k.rect = [0, 0, 128, 128];
+            k
+        };
+        let drain_messages = |rx: &mpsc::Receiver<Message>,
+                              tiles: &mut Tiles<u32>,
+                              ledger: &mut Ledger| {
+            while let Ok(msg) = rx.try_recv() {
+                match msg.reply {
+                    Ok(Reply::Tile(tile)) => {
+                        if let Delivery::Ready(k) = tiles.delivered(tile.generation, true, ledger) {
+                            tiles.uploaded(&k, tile.generation as u32, ledger);
+                            tiles.painted(&k, ledger);
+                        }
+                    }
+                    Ok(Reply::Failed {
+                        generation: Some(generation),
+                        error,
+                    }) => {
+                        if error.code == "cancelled" {
+                            let _ = tiles.cancelled(generation, ledger);
+                        } else {
+                            let _ = tiles.delivered(generation, false, ledger);
+                        }
+                    }
+                    other => panic!("unexpected message reply in controlled queue test: {other:?}"),
+                }
+            }
+        };
+
+        // 24 rapid page turns including quick reversals and interleaved rail thumbnails.
+        let sequence: [u32; 24] = [
+            1, 2, 3, 2, 3, 4, 5, 6, 5, 6, 7, 8, 9, 10, 9, 11, 12, 13, 14, 15, 14, 16, 17, 18,
+        ];
+        for (step, &page) in sequence.iter().enumerate() {
+            let keep = tiles.invalidate_for_turn(page..=page, &mut ledger);
+            queue.withdraw(&sender, Some(&keep));
+            drain_messages(&rx, &mut tiles, &mut ledger);
+
+            let vp = vec![make_key(page, 0), make_key(page, 512)];
+            let rail = vec![make_thumb(page)];
+            tiles.plan_with_rail(vp, rail, Vec::new(), Vec::new(), &mut ledger);
+
+            while let Some(k) = {
+                let candidate = next_gen + 1;
+                tiles.next_visible_request(candidate, &ledger).map(|k| {
+                    next_gen = candidate;
+                    (k, candidate)
+                })
+            } {
+                let (tile_key, generation) = k;
+                let mut d = demand_for(tile_key.page, false);
+                let mut qkey = tile_key.clone();
+                qkey.document = 0;
+                d.key = Some(qkey);
+                queue.submit(
+                    d,
+                    Interest {
+                        sender: sender.clone(),
+                        generation,
+                        wanted: true,
+                    },
+                );
+            }
+            if let Some(thumb_key) = {
+                let candidate = next_gen + 1;
+                tiles.next_rail_request(candidate, &ledger).map(|k| {
+                    next_gen = candidate;
+                    (k, candidate)
+                })
+            } {
+                let (tile_key, generation) = thumb_key;
+                let mut d = demand_for(tile_key.page, true);
+                let mut qkey = tile_key.clone();
+                qkey.document = 0;
+                d.key = Some(qkey);
+                queue.submit(
+                    d,
+                    Interest {
+                        sender: sender.clone(),
+                        generation,
+                        wanted: true,
+                    },
+                );
+            }
+
+            // Advance pipeline partially so active + abandoned + pending work overlap.
+            while queue.active.len() < 2 {
+                if queue.next().is_none() {
+                    break;
+                }
+            }
+            if step % 3 == 0
+                && let Some(batch) = queue.active.pop_front()
+            {
+                deliver(batch.demand.work.kind(), batch.views, raster(), None);
+            } else if step % 3 == 1
+                && let Some(batch) = queue.active.pop_back()
+            {
+                let reply = if batch.wanted() {
+                    Ok(Reply::Failed {
+                        generation: None,
+                        error: Error::new("cancelled", "abandoned"),
+                    })
+                } else {
+                    Err(Error::new("cancelled", "abandoned"))
+                };
+                deliver(batch.demand.work.kind(), batch.views, reply, None);
+            }
+            drain_messages(&rx, &mut tiles, &mut ledger);
+            tiles.frame_painted(&mut ledger);
+        }
+
+        // Drain every remaining active/queued batch BEFORE close to prove no
+        // abandoned viewport or rail lease leaked across the 24 rapid turns.
+        while queue.next().is_some() {}
+        while let Some(batch) = queue.active.pop_front() {
+            deliver(batch.demand.work.kind(), batch.views, raster(), None);
+        }
+        drain_messages(&rx, &mut tiles, &mut ledger);
+        assert_eq!(
+            tiles.in_flight_len(),
+            0,
+            "every viewport and abandoned lease must retire via its own reply or cancellation"
+        );
+        assert_eq!(
+            tiles.rail_in_flight_len(),
+            0,
+            "every rail thumbnail lease must retire via its own reply or cancellation"
+        );
+
+        // Start one final turn leaving active work in flight, then close and drain.
+        let keep = tiles.invalidate_for_turn(19..=19, &mut ledger);
+        queue.withdraw(&sender, Some(&keep));
+        tiles.plan_with_rail(
+            vec![make_key(19, 0), make_key(19, 512)],
+            vec![make_thumb(19)],
+            Vec::new(),
+            Vec::new(),
+            &mut ledger,
+        );
+        let candidate = next_gen + 1;
+        if let Some(tile_key) = tiles.next_visible_request(candidate, &ledger) {
+            next_gen = candidate;
+            let mut d = demand_for(tile_key.page, false);
+            let mut qkey = tile_key;
+            qkey.document = 0;
+            d.key = Some(qkey);
+            queue.submit(
+                d,
+                Interest {
+                    sender: sender.clone(),
+                    generation: next_gen,
+                    wanted: true,
+                },
+            );
+            let _ = queue.next();
+        }
+        queue.withdraw(&sender, None);
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        while let Some(batch) = queue.active.pop_front() {
+            deliver(batch.demand.work.kind(), batch.views, raster(), None);
+        }
+        drain_messages(&rx, &mut tiles, &mut ledger);
+
+        assert_eq!(tiles.in_flight_len(), 0);
+        assert_eq!(tiles.rail_in_flight_len(), 0);
+        assert!(
+            ledger.is_empty(),
+            "ledger must be empty after many fast turns and close: cpu={} gpu={}",
+            ledger.cpu(),
+            ledger.gpu()
+        );
+    }
 }

@@ -1,7 +1,7 @@
 //! The EVB MCP protocol core, one policy inventory for both servers (12.2).
 //! `contract.json` is captured from the TypeScript core by
-//! `scripts/export-mcp-contract.mjs`: every client-visible name, schema,
-//! prompt and instruction comes from it. Each capability is dispatched here
+//! `scripts/export-mcp-contract.mjs`. Native discovery and the embedded role
+//! are tailored here for the native clients. Each capability is dispatched here
 //! or reported unavailable with a reason, so a client can tell what this
 //! build does without trying it.
 mod advertise;
@@ -221,10 +221,7 @@ pub fn contract() -> &'static Contract {
             prompt_texts: serde_json::from_value(take(&mut data, "promptTexts"))
                 .unwrap_or_default(),
             capabilities,
-            role_prompt: take(&mut data, "rolePrompt")
-                .as_str()
-                .unwrap_or_default()
-                .into(),
+            role_prompt: include_str!("role.txt").trim().into(),
             pi_extension: take(&mut data, "piExtension")
                 .as_str()
                 .unwrap_or_default()
@@ -433,20 +430,17 @@ impl Context<'_> {
     /// embedded turn follows its own change. One the user made meanwhile
     /// refuses the turn's next change once, and that refusal, which tells the
     /// turn of it, lets the turn follow it too.
-    fn run(&self, params: &Value, command: Command) -> Result<Value, String> {
+    fn run(
+        &self,
+        (view, tab): (WorkspaceView, TabView),
+        command: Command,
+    ) -> Result<Value, String> {
         let binding = self.caller.binding()?;
-        let target = command.tab().map(str::to_owned);
         if let Some(binding) = &binding {
-            binding.check_tab_id(target.as_deref())?;
+            binding.check_window(Some(view.window))?;
+            binding.check_tab_id(Some(&tab.tab_id))?;
+            binding.check_tab_id(command.tab())?;
         }
-        let (view, tab) = self.target(&match target {
-            Some(id) => {
-                let mut p = params.clone();
-                p["tabId"] = id.into();
-                p
-            }
-            None => params.clone(),
-        })?;
         let command = match command {
             Command::GoToPage { tab_id: None, page } => Command::GoToPage {
                 tab_id: Some(tab.tab_id.clone()),
@@ -488,18 +482,16 @@ impl Context<'_> {
     /// A capability of the tab's view: guarded, run on the UI thread, answered as `runCommand` does.
     fn tab_action(
         &self,
-        params: &Value,
+        target: (WorkspaceView, TabView),
         id: &str,
         input: Value,
         dry_run: bool,
     ) -> Result<Value, String> {
-        let (_, tab) = self.target(params)?;
-        let mut target = params.clone();
-        target["tabId"] = tab.tab_id.clone().into();
+        let tab_id = target.1.tab_id.clone();
         self.run(
-            &target,
+            target,
             Command::Action {
-                tab_id: Some(tab.tab_id),
+                tab_id: Some(tab_id),
                 id: id.into(),
                 input,
                 dry_run,
@@ -565,8 +557,9 @@ impl Context<'_> {
         input["occurrence"] = occurrence.into();
         input["quads"] = json!(found.quads);
         input["matchedText"] = found.text.into();
-        let target = json!({"windowId": view.window, "tabId": tab.tab_id});
-        self.tab_action(&target, id, input, false)
+        // The quads belong to this snapshot. Resolving the tab again would
+        // give an external caller a fresh guard for stale coordinates.
+        self.tab_action((view, tab), id, input, false)
     }
 
     /// `inspectAgentDocumentText`: the searchable text of every page, at the tab's revision.
@@ -655,7 +648,7 @@ impl Context<'_> {
             params.as_object().unwrap_or(&Map::new()),
             tab.current_page.or(tab.total_pages.map(|_| 1)),
             tab.total_pages,
-        );
+        )?;
         let max = params
             .get("maxCharsPerPage")
             .and_then(Value::as_f64)
@@ -1103,12 +1096,12 @@ fn run_action(params: &Value, cx: &Context, read_only: bool) -> Result<Value, St
         "page_labels.read" => cx.page_labels(&action),
         "view.activate_tab" => {
             let tab_id = tab_of(&action).ok_or("tabId is required.")?;
-            cx.run(&action, Command::ActivateTab { tab_id })
+            cx.run(cx.target(&action)?, Command::ActivateTab { tab_id })
         }
         "view.go_to_page" => {
             let page = page_param(&action)?;
             cx.run(
-                &action,
+                cx.target(&action)?,
                 Command::GoToPage {
                     tab_id: tab_of(&action),
                     page,
@@ -1123,14 +1116,14 @@ fn run_action(params: &Value, cx: &Context, read_only: bool) -> Result<Value, St
                 );
             }
             cx.run(
-                &action,
+                cx.target(&action)?,
                 Command::Save {
                     tab_id: tab_of(&action),
                 },
             )
         }
         "annotation.create_text_markup" if !dry_run => cx.text_markup(&action, input),
-        _ => cx.tab_action(&action, id, input, dry_run),
+        _ => cx.tab_action(cx.target(&action)?, id, input, dry_run),
     }
 }
 
@@ -1210,7 +1203,8 @@ fn read_resource(params: &Value, cx: &Context) -> Result<Value, String> {
                         "bookmarks" => "bookmarks.read",
                         _ => "document.read_opening_page",
                     };
-                    let data = cx.tab_action(&target, id, json!({"uri": uri}), false)?;
+                    let data =
+                        cx.tab_action(cx.target(&target)?, id, json!({"uri": uri}), false)?;
                     Ok(text(
                         "application/json",
                         serde_json::to_string_pretty(&data).unwrap_or_default(),
@@ -1329,12 +1323,12 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
         "evb_read_document_pages" => cx.read_pages(params)?,
         "evb_activate_tab" => {
             let tab_id = tab_of(params).ok_or("tabId is required.")?;
-            cx.run(params, Command::ActivateTab { tab_id })?
+            cx.run(cx.target(params)?, Command::ActivateTab { tab_id })?
         }
         "evb_go_to_page" => {
             let page = page_param(params)?;
             cx.run(
-                params,
+                cx.target(params)?,
                 Command::GoToPage {
                     tab_id: tab_of(params),
                     page,
@@ -1358,7 +1352,7 @@ fn action_example(id: &str) -> Value {
         | "bookmarks.add_batch" => json!({"revision":1,"bookmarks":[{"title":"Example","page":1}]}),
         "bookmarks.add" => json!({"title":"Example","page":1}),
         "bookmarks.delete_batch" => json!({"revision":1,"paths":[[0]]}),
-        "bookmarks.set_style" => json!({"path":[0],"bold":true}),
+        "bookmarks.set_style" => json!({"revision":1,"path":[0],"bold":true}),
         "annotation.open_note" | "annotation.focus" | "annotation.delete" => {
             json!({"stableKey":"example"})
         }
@@ -1413,6 +1407,16 @@ fn action_hint(name: &str, arguments: &Value, error: String) -> String {
     )
 }
 
+fn merge_alias(input: &mut Map<String, Value>, key: &str, other: &str) -> Result<(), String> {
+    if let Some(value) = input.remove(other) {
+        if input.get(key).is_some_and(|v| *v != value) {
+            return Err(format!("{other} conflicts with {key}."));
+        }
+        input.insert(key.into(), value);
+    }
+    Ok(())
+}
+
 fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
     let tool = contract()
         .tools
@@ -1455,6 +1459,13 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
             ));
         };
         let id = capability["id"].as_str().unwrap();
+        if let (Some(outer), Some(inner)) = (
+            fields.get("tabId"),
+            fields.get("input").and_then(|i| i.get("tabId")),
+        ) && outer != inner
+        {
+            return Err("input.tabId conflicts with tabId.".into());
+        }
         if let Some(input) = fields.get_mut("input") {
             if matches!(
                 id,
@@ -1468,6 +1479,33 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
             }
             if id == "annotation.create_text_markup" {
                 normalize_position(input, "occurrence")?;
+            }
+            if let Some(input) = input.as_object_mut() {
+                if let (Some(a), Some(b)) = (input.get("page"), input.get("pageNumber"))
+                    && a != b
+                    && !(a.is_number() && b.is_number() && a.as_f64() == b.as_f64())
+                {
+                    return Err("pageNumber conflicts with page.".into());
+                }
+                match id {
+                    "annotation.create_text_markup" => {
+                        merge_alias(input, "text", "selectionText")?;
+                        merge_alias(input, "text", "query")?;
+                        merge_alias(input, "markup", "kind")?;
+                        merge_alias(input, "markup", "tool")?;
+                        merge_alias(input, "matchCase", "caseSensitive")?;
+                        merge_alias(input, "withNote", "openNote")?;
+                    }
+                    "annotation.create_shape" => {
+                        merge_alias(input, "shape", "kind")?;
+                        merge_alias(input, "shape", "tool")?;
+                    }
+                    "annotation.update_note" => {
+                        merge_alias(input, "text", "note")?;
+                        merge_alias(input, "text", "noteText")?;
+                    }
+                    _ => {}
+                }
             }
         }
         let mut canonical = arguments.clone();
