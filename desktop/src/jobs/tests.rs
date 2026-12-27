@@ -29,7 +29,16 @@ if request["job"]["kind"] == "ocr":
         sys.exit(0)
     if options["pages"]["pageCount"] == 1:
         os._exit(3)
-    options.update(steps=100, delayMs=100)
+    if options["pages"]["pageCount"] == 500:
+        import signal
+        if not os.path.exists(os.path.join(scratch, "done-399")):
+            for n in range(400):
+                open(os.path.join(scratch, "done-%d" % n), "w").close()
+            print(json.dumps({"type":"progress","completed":400,"total":500}), flush=True)
+            signal.pause()
+        options.update(steps=500)
+    else:
+        options.update(steps=100, delayMs=100)
 steps = options.get("steps", 1)
 done = sum(1 for name in os.listdir(scratch) if name.startswith("done-"))
 def emit(event):
@@ -755,6 +764,43 @@ fn an_open_app_sweeps_now_and_then(cx: &mut gpui::TestAppContext) {
     }
     cx.run_until_parked();
     assert!(!left.exists());
+}
+
+#[test]
+fn interrupted_ocr_resumes_the_same_500_page_job_after_restart() {
+    let fixture = Fixture::new("ocr-resume");
+    let job = || Spec {
+        owner: 1,
+        job: json!({"kind":"ocr","options":{"pages":{"pageCount":500}}}),
+        inputs: vec![],
+        resumable: true,
+    };
+    let first = fixture.supervisor(1);
+    let (tx, rx) = mpsc::channel();
+    let id = first.submit(job(), tx).unwrap();
+    assert!(matches!(
+        next(&rx).report,
+        Report::Started { resumed: false, .. }
+    ));
+    assert!(matches!(next(&rx).report, Report::Progress(_)));
+    first.cancel(id);
+    assert!(matches!(ending(&rx).report, Report::Cancelled));
+    drop(first);
+
+    let restarted = fixture.supervisor(1);
+    assert_eq!(restarted.sweep(), (0, 0));
+    let (tx, rx) = mpsc::channel();
+    let id = restarted.submit(job(), tx).unwrap();
+    if !matches!(next(&rx).report, Report::Started { resumed: true, .. }) {
+        restarted.cancel(id);
+        let _ = ending(&rx);
+        panic!("restart did not find the 400 saved pages");
+    }
+    let Report::Completed { report, .. } = ending(&rx).report else {
+        panic!("resume failed")
+    };
+    assert_eq!(report["resumedFrom"], 400);
+    assert!(fixture.leftovers().is_empty());
 }
 
 #[test]

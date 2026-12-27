@@ -1590,3 +1590,102 @@ fn ocr_reports_every_page_without_recognized_text_including_empty_pages() {
         );
     }
 }
+
+fn finished_page_two() -> Vec<u8> {
+    let page = OcrCheckpoint {
+        version: 1,
+        recognizer: evb_ocr::REVISION,
+        page_number: 2,
+        layer: Some(sample_layer("FinishedPageTwo")),
+        text: "FinishedPageTwo".into(),
+        words: vec![],
+        mean_confidence: None,
+        diagnostics: vec![],
+    };
+    serde_json::to_vec(&page).unwrap()
+}
+
+#[test]
+fn stopped_reader_and_finished_writer_use_the_same_engine_checkpoint() {
+    use evb_engine::Control;
+    use serde_json::json;
+
+    let root = std::env::temp_dir().join(format!("evb-ocr-keep-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let scratch = root.join("work");
+    let source = root.join("scan.pdf");
+    let scan = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf");
+    fs::write(&source, &scan).unwrap();
+    let model = root.join("eng.traineddata");
+    fs::write(&model, b"model A").unwrap();
+    let mut request = json!({
+        "inputs": [source, model], "scratch": scratch,
+        "job": {"kind": "ocr", "options": {
+            "pages": {"kind": "all", "pageCount": 2, "languages": ["eng"]},
+            "models": ["eng"]
+        }}
+    });
+
+    // Seed one saved layer when the real reader opens its directory. Stop
+    // after it restores that page, before recognition needs a trained model.
+    let control = Control::default();
+    let seeded = Cell::new(false);
+    let reader =
+        evb_engine::run_with_progress(&serde_json::to_vec(&request).unwrap(), &control, &|event| {
+            let evb_engine::Event::Progress {
+                completed,
+                total,
+                phase,
+                ..
+            } = event
+            else {
+                unreachable!()
+            };
+            assert_eq!(total, 2);
+            if !seeded.replace(true) {
+                let dir = fs::read_dir(&scratch)
+                    .unwrap()
+                    .next()
+                    .unwrap()
+                    .unwrap()
+                    .path();
+                fs::write(dir.join("page-2.json"), finished_page_two()).unwrap();
+            }
+            if completed == 1 {
+                assert_eq!(phase, Some("ocr-words"));
+                control.cancel();
+            }
+        });
+    let reader = serde_json::to_value(reader).unwrap();
+    assert_eq!(reader["code"], "cancelled", "{reader}");
+
+    request["job"]["options"]["finishedOnly"] = json!(true);
+    let write = || {
+        serde_json::to_value(evb_engine::run(
+            &serde_json::to_vec(&request).unwrap(),
+            &Control::default(),
+            &|_, _| {},
+        ))
+        .unwrap()
+    };
+    let written = write();
+    let result = &written["result"];
+    assert_eq!(result["report"]["recognizedPages"], 1, "{written}");
+    assert_eq!(result["report"]["unreadPages"], json!([1]));
+    let output = fs::read(scratch.join(result["output"].as_str().unwrap())).unwrap();
+    let host = MemoryHost::new(vec![output], 1);
+    let mut pdf = OcrPdfSession::open(&host).unwrap();
+    let texts = pdf.probe_page_texts(&[1, 2]).unwrap();
+    assert!(texts[&2].text.contains("FinishedPageTwo"));
+
+    // Neither a different model of the same size nor a changed document
+    // can claim the layer. A refusal leaves it available for a retry.
+    fs::write(&model, b"model B").unwrap();
+    assert_eq!(write()["type"], "error");
+    fs::write(&model, b"model A").unwrap();
+    fs::write(&source, [&scan[..], b"\n"].concat()).unwrap();
+    assert_eq!(write()["type"], "error");
+    fs::write(&source, scan).unwrap();
+    assert_eq!(write()["result"]["report"]["recognizedPages"], 1);
+    fs::remove_dir_all(root).unwrap();
+}

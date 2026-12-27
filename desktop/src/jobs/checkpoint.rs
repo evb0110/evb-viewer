@@ -478,6 +478,27 @@ mod tests {
     }
 
     #[test]
+    fn ocr_resume_preserves_the_receipt_and_refuses_unreadable_records() {
+        let root = tempfile::tempdir().unwrap();
+        let store = DirCheckpoints::new(root.path());
+        let id = identity(&"a".repeat(64), "engine-1");
+        let slot = store.claim(&id, 1).unwrap().unwrap();
+        let record = slot.dir.join(RECORD_FILE);
+        let page = slot.dir.join("page-400.json");
+        fs::write(&page, b"finished").unwrap();
+        let receipt = fs::read(&record).unwrap();
+        drop(slot); // A crash before settlement.
+        let resumed = store.claim(&id, 2).unwrap().unwrap();
+        assert!(resumed.resumed);
+        store.settle(resumed, true);
+        assert_eq!(fs::read(&record).unwrap(), receipt);
+        fs::remove_file(&record).unwrap();
+        fs::create_dir(&record).unwrap();
+        assert!(store.claim(&id, 3).is_err());
+        assert_eq!(fs::read(page).unwrap(), b"finished");
+    }
+
+    #[test]
     fn sweep_removes_old_unclaimed_slots() {
         let root = root("sweep");
         let store = DirCheckpoints::new(&root);
