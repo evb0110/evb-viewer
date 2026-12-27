@@ -1933,6 +1933,7 @@ impl PilotEdit {
     }
 
     /// Whether the live annotation `id` carries a locked reply in the source PDF.
+    #[cfg(test)]
     pub(crate) fn has_locked_reply_id(&self, id: &str) -> bool {
         self.get(id)
             .is_some_and(|entity| self.has_locked_reply(entity))
@@ -2559,9 +2560,14 @@ impl PilotEdit {
         Ok(())
     }
 
+    /// Whether `id` may be deleted from this history, returning the refusal reason if not.
+    pub(crate) fn check_delete(&self, id: &str) -> Result<(), Error> {
+        self.check_thread_delete(self.editable_entity(id)?)
+    }
+
     /// Deletes a live annotation as one undoable command.
     pub fn remove(&mut self, id: &str) -> Result<(), Error> {
-        self.check_thread_delete(self.editable_entity(id)?)?;
+        self.check_delete(id)?;
         Arc::make_mut(&mut self.history)
             .delete(id, now())
             .map_err(|error| Error::new("history", error))?;

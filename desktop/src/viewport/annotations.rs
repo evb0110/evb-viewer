@@ -926,32 +926,38 @@ impl Viewer {
         self.delete_annotations(&self.editor.selected.clone(), cx);
     }
 
-    pub(super) fn delete_annotations(&mut self, ids: &[String], cx: &mut Context<Self>) {
+    pub(super) fn delete_annotations(&mut self, ids: &[String], cx: &mut Context<Self>) -> bool {
         if self.editor.busy() {
-            return;
+            return false;
         }
         let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
-            return;
+            return false;
         };
-        match edits.change_selection(ids.iter().map(|id| (id.as_str(), AnnotationEdit::Delete))) {
+        let deleted = match edits
+            .change_selection(ids.iter().map(|id| (id.as_str(), AnnotationEdit::Delete)))
+        {
             Ok(true) => {
                 let generation = edits.generation();
                 let can_undo = edits.can_undo();
                 if !self.commit_edits(edits, cx) {
-                    return;
+                    return false;
                 }
                 self.editor.select(None);
                 if can_undo {
                     self.record_annotation_removed(generation);
                 }
                 self.record(json!({"event":"annotation-deleted"}));
+                true
             }
-            Ok(false) => {}
-            Err(error) => self
-                .editor
-                .feedback_error("errors.annotation.delete", &error),
-        }
+            Ok(false) => false,
+            Err(error) => {
+                self.editor
+                    .feedback_error("errors.annotation.delete", &error);
+                false
+            }
+        };
         cx.notify();
+        deleted
     }
 
     fn selected_is_note(&self) -> bool {
