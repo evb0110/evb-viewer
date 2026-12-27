@@ -973,15 +973,24 @@ fn supplied_canvas(review: &V) -> Option<MatchedCanvas> {
     if review["layoutDetectionComplete"] != true {
         return None;
     }
-    Some(MatchedCanvas {
+    let plan = MatchedCanvas {
         canvas: DocumentCanvas {
             width_points: positive("widthPoints")?,
             height_points: positive("heightPoints")?,
             width_px: 0,
             height_px: 0,
         },
+        papers: match review["matchedPageSize"].get("originalPapers") {
+            Some(value) => serde_json::from_value(value.clone()).ok()?,
+            None => Default::default(),
+        },
         cropped_margin_scale: positive("croppedMarginScale"),
-    })
+    };
+    plan.papers
+        .iter()
+        .flatten()
+        .all(|&(_, (w, h))| w.is_finite() && h.is_finite() && w > 0. && h > 0.)
+        .then_some(plan)
 }
 
 fn calibrate_only(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
@@ -1101,19 +1110,21 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     let selected: BTreeSet<u32> = numbers.iter().copied().collect();
     let match_page_size = !own_page_only && options.settings["matchPageSize"] == true;
     // A preview need not measure the document again for a size its caller knows.
-    let supplied_canvas = (match_page_size && options.preview.is_some())
+    let mut supplied_canvas = (match_page_size && options.preview.is_some())
         .then(|| supplied_canvas(review))
         .flatten();
-    let measure_document = match_page_size && supplied_canvas.is_none();
+
     let mut records = vec![V::Null; count as usize];
     let mut pages = Vec::with_capacity(numbers.len());
     // Only a preview says detection is still running. A run always has
     // every sheet's layout.
     let detection_open = review["layoutDetectionComplete"] == false;
     let mut canvas_acc = CanvasAccumulator::new(detection_open);
-    for n in 1..=count {
+    // Try the supplied preview first. If it no longer fits, measure in book order.
+    let trial = supplied_canvas.and(options.preview);
+    for n in trial.into_iter().chain(1..=count) {
         let keep = selected.contains(&n);
-        if !keep && !measure_document {
+        if !keep && !match_page_size {
             continue;
         }
         let index = n as usize - 1;
@@ -1144,12 +1155,19 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         {
             return Err(format!("Page {n} has pictures that could not be read").into());
         }
+        if supplied_canvas.is_some_and(|plan| !plan.fits(&page, &record, &options.settings)) {
+            supplied_canvas = None;
+            continue;
+        }
         if !own_page_only && supplied_canvas.is_none() {
-            canvas_acc.add(&page, &record);
+            canvas_acc.add(&page, &record, &options.settings);
         }
         if keep {
             records[index] = record;
             pages.push(page);
+            if supplied_canvas.is_some() {
+                break;
+            }
         }
     }
     let is_detail_preview = options.preview.is_some() && !review["detail"].is_null();
@@ -1158,9 +1176,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         .unwrap_or(options.detection == Some(true));
     let (matched, matched_size_review) = canvas_acc.finish_with_review(review_settled);
     let matched = matched.or(supplied_canvas);
-    if let Some(scale) = matched.and_then(|m| m.cropped_margin_scale) {
+    if let Some(plan) = matched {
         for page in &mut pages {
-            page.options.cropped_margin_scale = Some(scale);
+            plan.place(page, &records[page.index], &options.settings);
         }
     }
     let mut canvas = matched.map(|m| m.canvas);
@@ -1188,6 +1206,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             _ => s.dpi.min(display * 2.).floor().max(display),
         };
         let detail = !review["detail"].is_null() && whole_page_detail(&page, &review["detail"]);
+        let preview_canvas = page.options.original_paper.as_mut().or(canvas.as_mut());
         let mut dpi = bounded(
             size,
             options.preview_dpi.map(f64::from).unwrap_or(desired),
@@ -1202,7 +1221,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             }
             w += (margins.left_mm + margins.right_mm) * 72. / 25.4;
             h += (margins.top_mm + margins.bottom_mm) * 72. / 25.4;
-            if let Some(c) = canvas {
+            if let Some(c) = preview_canvas.as_deref() {
                 w = w.max(c.width_points);
                 h = h.max(c.height_points);
             }
@@ -1210,7 +1229,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         }
         page.options.dpi = f64::from(dpi);
         page.options.requested_render_dpi = Some(page.options.dpi);
-        if let Some(c) = &mut canvas {
+        if let Some(c) = preview_canvas {
             let size = (c.width_points, c.height_points);
             let (w, h) = dimensions(
                 size,
@@ -1613,6 +1632,28 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_paper_rejects_invalid_supplied_formats() {
+        use serde_json::json;
+        let accepts = |size: &V| {
+            supplied_canvas(&json!({"layoutDetectionComplete":true,"matchedPageSize":size}))
+                .is_some()
+        };
+        let mut size = json!({"widthPoints":600,"heightPoints":840});
+        assert!(accepts(&size));
+        size["originalPapers"] = json!([[[642, 677], [595.2, 841.92]], null]);
+        assert!(accepts(&size));
+        for bad in [
+            json!([[595.2, 841.92], null]),
+            json!(null),
+            json!([[[642, 677], [0, 842]], null]),
+            json!([null, [[642, 677], [595, -1]]]),
+        ] {
+            size["originalPapers"] = bad;
+            assert!(!accepts(&size), "{size}");
+        }
+    }
 
     #[test]
     fn high_dpi_pages_overlap_within_budget_and_stay_serial_on_small_memory() {

@@ -25,6 +25,7 @@ pub struct ContentResult {
     pub output_rect: Rect,
     pub margins: [f64; 4],
     pub diagnostics: Option<ContentDiagnostics>,
+    pub(crate) analysis_ink: Option<BinaryImage>,
 }
 
 /// Semantic text evidence; the crop scan alone owns bounds and side confidence.
@@ -37,14 +38,14 @@ pub(crate) struct ContentAnalysisEvidence {
 }
 
 enum ContentScan {
-    Crop(Option<Rect>, ContentDiagnostics),
+    Crop(Option<Rect>, ContentDiagnostics, BinaryImage),
     Semantic(ContentAnalysisEvidence),
 }
 
 impl ContentScan {
-    fn crop(self) -> (Option<Rect>, ContentDiagnostics) {
+    fn crop(self) -> (Option<Rect>, ContentDiagnostics, BinaryImage) {
         match self {
-            Self::Crop(bounds, diagnostics) => (bounds, diagnostics),
+            Self::Crop(bounds, diagnostics, ink) => (bounds, diagnostics, ink),
             Self::Semantic(_) => unreachable!("a crop scan reports crop bounds"),
         }
     }
@@ -86,7 +87,7 @@ pub fn detect_content_and_margins_with_calibration_config(
     let level = build_analysis_level(source, dpi, 150.0);
     let calibration =
         PageCalibration::estimate(&level.image, level.effective_dpi, calibration_config);
-    let (detected, diagnostics) = detect_content_at_analysis_scale(
+    let (detected, diagnostics, analysis_ink) = detect_content_at_analysis_scale(
         &level.image,
         None,
         ContentAnalysisPurpose::Crop {
@@ -108,6 +109,7 @@ pub fn detect_content_and_margins_with_calibration_config(
     });
     let mut result = content_with_margins(source, dpi, content, margins_mm, margins_pixels);
     result.diagnostics = Some(diagnostics);
+    result.analysis_ink = Some(analysis_ink);
     result
 }
 
@@ -145,7 +147,7 @@ pub(crate) fn detect_content_and_margins_calibrated_with_crop_authority(
     margins_pixels: Option<[f64; 4]>,
     calibration: PageCalibration,
 ) -> ContentResult {
-    let (content, diagnostics) = detect_content_at_analysis_scale(
+    let (content, diagnostics, analysis_ink) = detect_content_at_analysis_scale(
         source,
         picture_mask,
         ContentAnalysisPurpose::Crop {
@@ -159,6 +161,7 @@ pub(crate) fn detect_content_and_margins_calibrated_with_crop_authority(
     .crop();
     let mut result = content_with_margins(source, dpi, content, margins_mm, margins_pixels);
     result.diagnostics = Some(diagnostics);
+    result.analysis_ink = Some(analysis_ink);
     result
 }
 
@@ -873,6 +876,7 @@ fn detect_content_at_analysis_scale(
             )
         }),
         diagnostics,
+        binary,
     )
 }
 
@@ -3986,6 +3990,7 @@ pub(crate) fn content_with_margins_for_dimensions(
         output_rect,
         margins,
         diagnostics: None,
+        analysis_ink: None,
     }
 }
 
@@ -4047,6 +4052,7 @@ pub(crate) fn checked_content_with_margins_for_dimensions(
         output_rect,
         margins,
         diagnostics: None,
+        analysis_ink: None,
     })
 }
 
@@ -5916,6 +5922,23 @@ mod tests {
             bounds.right() < 920.0,
             "isolated dark margin speck widened content box: {bounds:?}"
         );
+        let options = crate::CleanupOptions {
+            dpi: 150.,
+            measure_paper: true,
+            crop_content: true,
+            match_page_size: true,
+            layout: crate::LayoutMode::Single,
+            ..Default::default()
+        };
+        let intact = |image: &GrayImage| {
+            crate::engine::render::analyze_page(image, &options)
+                .unwrap()
+                .outputs[0]
+                .intact_straight_frame
+        };
+        assert!(!intact(&image));
+        draw_glyph_line(&mut image, 540, 1360, 1, 6, 12, 10);
+        assert!(intact(&image));
     }
 
     #[test]
@@ -6122,8 +6145,8 @@ mod tests {
             calibration,
             None,
         ) {
-            ContentScan::Crop(Some(bounds), _) => bounds,
-            ContentScan::Crop(None, _) => panic!("a page of text establishes a crop"),
+            ContentScan::Crop(Some(bounds), ..) => bounds,
+            ContentScan::Crop(None, ..) => panic!("a page of text establishes a crop"),
             ContentScan::Semantic(_) => unreachable!(),
         }
     }
