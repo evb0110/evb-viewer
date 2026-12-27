@@ -132,6 +132,9 @@ export default {
         zones: {
             toggle: 'Modifier les zones d’image et de remplissage',
             toggleHint: 'Dessinez et modifiez des zones d’image ou de remplissage d’arrière-plan propres à chaque page.',
+            areas: 'Zones d’image',
+            drawArea: 'Tracez un rectangle autour de l’image ou de la zone à remplir.',
+            switchPage: 'Passer cette page en texte noir et blanc avec images en couleur',
             controlsLabel: 'Outils des zones manuelles',
             editorLabel:
                 'Éditeur de zones manuelles. Faites glisser sur la page pour dessiner une zone, ou appuyez sur Entrée pour en ajouter une au centre.',
@@ -373,6 +376,7 @@ export default {
             comparisonHint: 'Comparer la page originale et la page nettoyée (maintenez C enfoncée)',
             original: 'Original',
             cleaned: 'Nettoyé',
+            cropLegend: 'La zone grise sera retirée',
             zoomControls: 'Zoom de l’aperçu',
             zoomIn: 'Zoom avant',
             zoomOut: 'Zoom arrière',
@@ -1106,6 +1110,7 @@ export default {
         singleShort: 'Unique',
         facingShort: 'Double',
         facingFirstShort: '1re',
+        memoryLimited: 'Mémoire insuffisante pour ce niveau de zoom. La vue actuelle est conservée.',
     },
     textReview: {
         title: 'Révision du texte',
@@ -1428,6 +1433,11 @@ export default {
             makePrimaryAria: 'Définir comme principale : {language}',
             multiLanguageNote:
                 'La langue principale guide la mise en page et l’ordre de lecture. Chaque système d’écriture supplémentaire demande une passe de reconnaissance en plus.',
+            suggested: '{language} · suggestion',
+            looksLike: 'Ce texte semble en {language}.',
+            useLanguage: 'Utiliser {language}',
+            suggestionDetail: 'Suggestion basée sur le texte de 2 pages',
+            uncertain: '{language} · à vérifier',
             inventoryLoading: 'Vérification…',
             inventoryUnavailable: 'La disponibilité des données linguistiques est inconnue. Réessayez avant de lancer l’OCR.',
             downloadAndStart: 'Télécharger et démarrer l’OCR',

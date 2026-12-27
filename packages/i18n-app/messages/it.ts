@@ -132,6 +132,9 @@ export default {
         zones: {
             toggle: 'Modifica zone immagine e riempimento',
             toggleHint: 'Disegna e modifica zone immagine o di riempimento dello sfondo per ogni pagina.',
+            areas: 'Aree delle immagini',
+            drawArea: 'Disegna un rettangolo intorno all’immagine o all’area da riempire.',
+            switchPage: 'Passa questa pagina al testo in bianco e nero con immagini a colori',
             controlsLabel: 'Strumenti per le zone manuali',
             editorLabel:
                 'Editor delle zone manuali. Trascina sulla pagina per disegnare una zona o premi Invio per aggiungerne una al centro.',
@@ -375,6 +378,7 @@ export default {
             comparisonHint: 'Confronta la pagina originale e quella pulita (tieni premuto C)',
             original: 'Originale',
             cleaned: 'Pulito',
+            cropLegend: 'La parte grigia viene tagliata',
             zoomControls: 'Zoom anteprima',
             zoomIn: 'Aumenta zoom',
             zoomOut: 'Riduci zoom',
@@ -1101,6 +1105,7 @@ export default {
         singleShort: 'Singola',
         facingShort: 'Doppia',
         facingFirstShort: '1ª',
+        memoryLimited: 'Memoria insufficiente per questo livello di zoom. Viene mantenuta la vista attuale.',
     },
     textReview: {
         title: 'Revisione del testo',
@@ -1422,6 +1427,11 @@ export default {
             makePrimaryAria: 'Rendi principale: {language}',
             multiLanguageNote:
                 'La lingua principale guida il layout e l’ordine di lettura. Ogni sistema di scrittura aggiuntivo richiede un ulteriore passaggio di riconoscimento.',
+            suggested: '{language} · suggerito',
+            looksLike: 'Sembra {language}.',
+            useLanguage: 'Usa {language}',
+            suggestionDetail: 'Suggerito dal testo di 2 pagine',
+            uncertain: '{language} · verifica',
             inventoryLoading: 'Verifica…',
             inventoryUnavailable: 'La disponibilità dei dati linguistici non è disponibile. Riprova prima di avviare OCR.',
             downloadAndStart: 'Scarica e avvia OCR',

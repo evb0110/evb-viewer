@@ -132,6 +132,9 @@ export default {
         zones: {
             toggle: 'Editar zonas de imagen y relleno',
             toggleHint: 'Dibuja y edita zonas de imagen o de relleno de fondo para cada página.',
+            areas: 'Áreas de imagen',
+            drawArea: 'Dibuja un rectángulo alrededor de la imagen o del área que quieras rellenar.',
+            switchPage: 'Cambiar esta página a texto en blanco y negro con imágenes en color',
             controlsLabel: 'Herramientas de zonas manuales',
             editorLabel:
                 'Editor de zonas manuales. Arrastra sobre la página para dibujar una zona o pulsa Intro para añadir una en el centro.',
@@ -374,6 +377,7 @@ export default {
             comparisonHint: 'Comparar el original y la página limpiada (mantén pulsada C)',
             original: 'Original',
             cleaned: 'Limpia',
+            cropLegend: 'Se recorta la zona gris',
             zoomControls: 'Zoom de la vista previa',
             zoomIn: 'Acercar',
             zoomOut: 'Alejar',
@@ -1099,6 +1103,7 @@ export default {
         singleShort: 'Única',
         facingShort: 'Doble',
         facingFirstShort: '1ª',
+        memoryLimited: 'No hay suficiente memoria para este nivel de zoom. Se mantiene la vista actual.',
     },
     textReview: {
         title: 'Revisión de texto',
@@ -1419,6 +1424,11 @@ export default {
             makePrimaryAria: 'Hacer principal: {language}',
             multiLanguageNote:
                 'El idioma principal guía la distribución y el orden de lectura. Cada sistema de escritura adicional requiere una pasada de reconocimiento extra.',
+            suggested: '{language} · sugerido',
+            looksLike: 'Parece {language}.',
+            useLanguage: 'Usar {language}',
+            suggestionDetail: 'Sugerido a partir del texto de 2 páginas',
+            uncertain: '{language} · compruébalo',
             inventoryLoading: 'Comprobando…',
             inventoryUnavailable: 'No se pudo comprobar qué datos de idioma están disponibles. Inténtalo de nuevo antes de iniciar el OCR.',
             downloadAndStart: 'Descargar e iniciar OCR',

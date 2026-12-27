@@ -95,6 +95,54 @@ pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind 
     let low = histogram[..usize::from(paper.saturating_sub(10))]
         .iter()
         .sum::<usize>();
+    if uniform && low <= data.len() / 200 {
+        // A paper lift clips light strokes regardless of their area. JPEG
+        // edges can have bright spikes, but a sustained plateau is evidence
+        // even beside dark ink. Require longer runs for weaker contrast.
+        let bright = rank(data.len() * 9 / 10).max(paper.saturating_add(5));
+        // Keep thin strokes on the pixel grid and probe beyond wider
+        // pencil marks at the same physical distances on denser scans.
+        let radius = |mm: f64| (mm * dpi / 25.4).round().max(3.) as isize;
+        let distances = [3, radius(0.5), radius(1.2)];
+        let stroke = |(i, &v): (usize, &u8)| {
+            if v <= bright {
+                return false;
+            }
+            let (x, y) = (i % raw.width(), i / raw.width());
+            let sample = |dx, dy| {
+                let xx = x.wrapping_add_signed(dx);
+                let yy = y.wrapping_add_signed(dy);
+                (xx < raw.width() && yy < raw.height()).then(|| raw.get(xx, yy))
+            };
+            let (length, contrast) = if v - paper >= 10 { (3, 10) } else { (7, 6) };
+            [(1, 0), (0, 1), (1, 1), (-1, 1)]
+                .into_iter()
+                .any(|(dx, dy)| {
+                    let mut lo = v;
+                    let mut hi = v;
+                    (0..length).all(|k| {
+                        let Some(p) = sample(k * dx, k * dy) else {
+                            return false;
+                        };
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                        // A soft scanner gradient can run along an entire edge.
+                        // Ink rises above the paper on both sides of the run.
+                        lo > bright
+                            && hi - lo <= 2
+                            && distances.into_iter().any(|r| {
+                                [-r, r].into_iter().all(|offset| {
+                                    sample(k * dx - offset * dy, k * dy + offset * dx)
+                                        .is_some_and(|side| p.saturating_sub(side) >= contrast)
+                                })
+                            })
+                    })
+                })
+        };
+        if rank(data.len() - 1) > bright && data.iter().enumerate().any(stroke) {
+            return LeafKind::Sparse(None);
+        }
+    }
     if uniform && low > 0 && low <= data.len() / 200 {
         // The median may be the interior of a pale plate. Let the existing
         // photo fallback preserve its tones before treating it as paper.

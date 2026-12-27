@@ -46,6 +46,10 @@ impl PilotEdit {
         self.history.metadata().current()
     }
 
+    pub(crate) fn metadata_snapshot(&self) -> Arc<Metadata> {
+        self.history.metadata().frozen()
+    }
+
     /// Whether recovered labels, bookmarks or an opening page still wait for a read of the PDF that
     /// holds them. No Save writes them until then.
     pub fn metadata_waits(&self) -> bool {

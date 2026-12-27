@@ -132,6 +132,9 @@ export default {
         zones: {
             toggle: 'Afbeeldings- en vulzones bewerken',
             toggleHint: 'Teken en bewerk afbeeldings- of achtergrondvulzones per pagina.',
+            areas: 'Afbeeldingsgebieden',
+            drawArea: 'Teken een rechthoek rond de afbeelding of het op te vullen gebied.',
+            switchPage: 'Deze pagina omzetten naar zwart-wittekst met kleurenafbeeldingen',
             controlsLabel: 'Gereedschap voor handmatige zones',
             editorLabel:
                 'Editor voor handmatige zones. Sleep over de pagina om een zone te tekenen, of druk op Enter om er een in het midden toe te voegen.',
@@ -375,6 +378,7 @@ export default {
             comparisonHint: 'Origineel en opgeschoonde pagina vergelijken (houd C ingedrukt)',
             original: 'Origineel',
             cleaned: 'Opgeschoond',
+            cropLegend: 'Grijs wordt weggesneden',
             zoomControls: 'Voorbeeldzoom',
             zoomIn: 'Inzoomen',
             zoomOut: 'Uitzoomen',
@@ -1102,6 +1106,7 @@ export default {
         singleShort: 'Enkel',
         facingShort: 'Dubbel',
         facingFirstShort: '1e',
+        memoryLimited: 'Onvoldoende geheugen voor dit zoomniveau. De huidige weergave blijft behouden.',
     },
     textReview: {
         title: 'Tekstcontrole',
@@ -1422,6 +1427,11 @@ export default {
             makePrimary: 'Primair maken',
             makePrimaryAria: 'Primair maken: {language}',
             multiLanguageNote: 'De primaire taal bepaalt de indeling en leesvolgorde. Elk extra schrift vraagt een extra herkenningsronde.',
+            suggested: '{language} · voorstel',
+            looksLike: 'Dit lijkt {language}.',
+            useLanguage: 'Gebruik {language}',
+            suggestionDetail: 'Voorgesteld op basis van de tekst van 2 pagina’s',
+            uncertain: '{language} · controleer',
             inventoryLoading: 'Controleren…',
             inventoryUnavailable: 'De beschikbaarheid van taalgegevens is onbekend. Probeer het opnieuw voordat u OCR start.',
             downloadAndStart: 'Downloaden en OCR starten',

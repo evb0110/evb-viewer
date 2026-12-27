@@ -972,6 +972,7 @@ impl Viewer {
             return;
         }
         self.controls.error = None;
+        let _ = self.take_failed_zoom(Some(super::FailedZoomReason::Watchdog));
         if matches!(self.status, Status::Failed(_)) && !self.retained_output() {
             self.status = Status::Empty;
         }

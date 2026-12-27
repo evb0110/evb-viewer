@@ -33,6 +33,7 @@ pub const MAX_SIDE_MEMORY: u64 = 256 << 20;
 pub struct FileCheckpoint {
     /// The page operation's map from the pages before it to those after.
     pub pages: Option<Arc<PageMap>>,
+    label: Option<String>,
     key: u64,
 }
 
@@ -382,7 +383,11 @@ impl DocumentHistory {
         let key = self.next_file;
         self.revision = after;
         self.sides.insert(key, Arc::new(side));
-        let checkpoint = FileCheckpoint { pages, key };
+        let checkpoint = FileCheckpoint {
+            pages,
+            key,
+            label: None,
+        };
         let registration = Registration {
             source: Source::File,
             bytes: None,
@@ -444,6 +449,23 @@ impl DocumentHistory {
     /// The store revisions across the file entries: what the store must keep beside the current one.
     pub fn file_revisions(&self) -> BTreeSet<u64> {
         self.sides.values().map(|side| side.revision).collect()
+    }
+
+    pub fn label_page_change(&mut self, label: String) {
+        if let Some(Command::File(file)) = self.ledger.commands_mut().next_back() {
+            file.label = Some(label);
+        }
+    }
+
+    pub fn step_label(&self, direction: Direction) -> Option<String> {
+        Some(match self.ledger.next_command(direction)? {
+            Command::File(file) => file.label.clone().unwrap_or_else(|| "File change".into()),
+            Command::Metadata(_) => "Metadata change".into(),
+            Command::Annotation(_) => self.next_annotations(direction).next().map_or_else(
+                || "Annotation change".into(),
+                |e| format!("{:?} on page {}", e.kind, e.page_index + 1),
+            ),
+        })
     }
 
     /// The file entry the next step in `direction` crosses, if that is what it does.
@@ -677,6 +699,7 @@ fn unreadable_page_warnings_follow_move_removal_undo_and_redo() {
             &[],
         )
         .unwrap();
+    history.label_page_change("reorder pages".into());
     history.inventory = Some(moved.clone());
     history
         .record_pages(
@@ -688,8 +711,17 @@ fn unreadable_page_warnings_follow_move_removal_undo_and_redo() {
             &[],
         )
         .unwrap();
+    history.label_page_change("delete page 3".into());
     history.inventory = Some(blank_inventory(2).2);
     assert!(history.undo());
+    assert_eq!(
+        history.step_label(Direction::Undo).as_deref(),
+        Some("reorder pages")
+    );
+    assert_eq!(
+        history.step_label(Direction::Redo).as_deref(),
+        Some("delete page 3")
+    );
     assert_eq!(history.inventory.as_ref(), Some(&moved));
     assert!(history.undo());
     assert_eq!(history.inventory.as_ref(), Some(&initial));
