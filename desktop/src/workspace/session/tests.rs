@@ -14318,6 +14318,616 @@ fn quit_is_blocked_during_text_review_apply_ocr_adoption_and_page_operations(
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn local_ocr_adoption_finishes_behind_three_held_folder_calls_and_allows_quit(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = crate::store::testing::scratch("ocr-lane-folder");
+    let store_root = crate::store::testing::scratch("ocr-lane-store");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("doc4.pdf");
+    let seed_pdf = store_root.join("seed.pdf");
+    std::fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    std::fs::write(&seed_pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let revision = crate::engine::file_revision(&path).unwrap();
+    let store = crate::store::Store::open(&store_root.join("store")).unwrap();
+    let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), Some(store));
+    let initial = edits.ocr_basis().unwrap();
+    let adopted = edits
+        .adopt_ocr(&initial, &revision, &seed_pdf, &Default::default(), &|| {
+            false
+        })
+        .unwrap();
+    edits.ocr_adopted(adopted);
+    assert!(
+        edits.ocr_basis().unwrap().file_revision.is_none(),
+        "working copy must be local to the document store"
+    );
+
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let shared =
+            cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+
+    let folder = cx
+        .read(|cx| shared.read(cx).destination())
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let mut guard =
+        crate::jobs::files::testing::Guard::new(4, std::time::Duration::from_secs(3600));
+    for n in 1..=3 {
+        guard.hold(folder.join(format!("{n}.pdf")));
+    }
+
+    let output = crate::jobs::Output::for_test(&store_root);
+    std::fs::write(&output.path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    crate::ocr::run::NEXT_WRITTEN.with(|slot| {
+        *slot.borrow_mut() = Some((crate::ocr::run::Candidate { output }, Default::default()));
+    });
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            doc.start_ocr(crate::ocr::chooser::Pages::All { count: 1 }, cx)
+                .unwrap();
+        });
+    });
+    for _ in 0..400 {
+        cx.run_until_parked();
+        let applied = cx.read(|cx| {
+            matches!(
+                shared.read(cx).ocr.status,
+                crate::ocr::session::Status::Finished(crate::ocr::session::Outcome::Applied { .. })
+            )
+        });
+        if applied {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        cx.read(|cx| matches!(
+            shared.read(cx).ocr.status,
+            crate::ocr::session::Status::Finished(crate::ocr::session::Outcome::Applied { .. })
+        )),
+        "local OCR adoption must finish despite three held calls in the same folder"
+    );
+
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(
+        cx.read(is_quitting),
+        "Quit must not be refused after local OCR adoption settles"
+    );
+
+    drop(guard);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(store_root);
+}
+
+#[gpui::test]
+fn local_text_review_apply_and_queued_cancel_behind_three_held_folder_calls(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ocr::{catalog, layout};
+
+    cx.executor().allow_parking();
+    let root = crate::store::testing::scratch("review-lane-folder");
+    let store_root = crate::store::testing::scratch("review-lane-store");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let review_page = match catalog::from_evb_ocr_lines(
+        1,
+        &[layout::Line {
+            block: 0,
+            text: "Hello scan".into(),
+            left: 10.0,
+            right: 110.0,
+            baseline: 200.0,
+            size: 12.0,
+            role: None,
+            heading_level: None,
+            paragraph_break: None,
+            table_cell: None,
+        }],
+    ) {
+        catalog::Read::Page(page) => page,
+        _ => panic!("expected review page"),
+    };
+
+    // Part 1: Fourth document with a local working copy settles Text Review Apply on self.lane()
+    // despite three held calls in the same folder, then Quit is not refused.
+    let local_pdf = root.join("doc4.pdf");
+    let seed_pdf = store_root.join("seed.pdf");
+    std::fs::write(&local_pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    std::fs::write(&seed_pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let local_rev = crate::engine::file_revision(&local_pdf).unwrap();
+    let store = crate::store::Store::open(&store_root.join("store")).unwrap();
+    let mut local_edits = crate::pilot_edit::PilotEdit::new(local_pdf.clone(), Some(store));
+    let initial = local_edits.ocr_basis().unwrap();
+    let adopted = local_edits
+        .adopt_ocr(
+            &initial,
+            &local_rev,
+            &seed_pdf,
+            &Default::default(),
+            &|| false,
+        )
+        .unwrap();
+    local_edits.ocr_adopted(adopted);
+
+    let local_shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(local_pdf.clone(), page);
+        let shared = cx.new(|cx| {
+            SharedDocument::new(local_pdf.clone(), local_rev.clone(), Some(local_edits), cx)
+        });
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+
+    let folder = cx
+        .read(|cx| local_shared.read(cx).destination())
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let mut guard =
+        crate::jobs::files::testing::Guard::new(4, std::time::Duration::from_secs(3600));
+    for n in 1..=3 {
+        guard.hold(folder.join(format!("{n}.pdf")));
+    }
+
+    let _rx = cx.update(|cx| {
+        local_shared.update(cx, |doc, cx| {
+            doc.apply_correction(review_page.clone(), serde_json::json!({}), cx)
+                .unwrap()
+        })
+    });
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if !cx.read(|cx| local_shared.read(cx).correcting) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        !cx.read(|cx| local_shared.read(cx).correcting),
+        "local Text Review apply must run on self.lane() without waiting behind held folder calls"
+    );
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(
+        cx.read(is_quitting),
+        "Quit must not be refused after local Text Review apply settles"
+    );
+
+    drop(guard);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(store_root);
+}
+
+#[gpui::test]
+fn queued_folder_text_review_apply_cancels_on_quit_without_losing_draft(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ocr::{catalog, layout, review};
+
+    cx.executor().allow_parking();
+    let root = crate::store::testing::scratch("review-queued-folder");
+    let store_root = crate::store::testing::scratch("review-queued-store");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let review_page = match catalog::from_evb_ocr_lines(
+        1,
+        &[layout::Line {
+            block: 0,
+            text: "Hello scan".into(),
+            left: 10.0,
+            right: 110.0,
+            baseline: 200.0,
+            size: 12.0,
+            role: None,
+            heading_level: None,
+            paragraph_break: None,
+            table_cell: None,
+        }],
+    ) {
+        catalog::Read::Page(page) => page,
+        _ => panic!("expected review page"),
+    };
+
+    let disk_pdf = root.join("doc4.pdf");
+    std::fs::write(&disk_pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let disk_rev = crate::engine::file_revision(&disk_pdf).unwrap();
+    let store = crate::store::Store::open(&store_root.join("store")).unwrap();
+    let disk_edits = crate::pilot_edit::PilotEdit::new(disk_pdf.clone(), Some(store));
+    let disk_shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(disk_pdf.clone(), page);
+        let shared = cx.new(|cx| {
+            let mut doc =
+                SharedDocument::new(disk_pdf.clone(), disk_rev.clone(), Some(disk_edits), cx);
+            let mut draft = review::Draft::new(&review_page);
+            draft.edit(0, "Corrected scan".into(), review::Choice::Auto);
+            doc.review.put(&review_page, draft);
+            doc
+        });
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+
+    let folder = cx
+        .read(|cx| disk_shared.read(cx).destination())
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let mut guard =
+        crate::jobs::files::testing::Guard::new(4, std::time::Duration::from_secs(3600));
+    for n in 1..=3 {
+        guard.hold(folder.join(format!("{n}.pdf")));
+    }
+
+    let _apply = cx.update(|cx| {
+        disk_shared.update(cx, |doc, cx| {
+            doc.apply_correction(review_page.clone(), serde_json::json!({}), cx)
+                .unwrap()
+        })
+    });
+    assert!(cx.read(|cx| disk_shared.read(cx).correcting));
+    assert_eq!(guard.waiting_count(), 1);
+
+    // Unconfirmed Quit opens ConfirmClose instead of refusing, and cancelling the dialog keeps
+    // both the review draft and the queued Apply intact.
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(
+        cx.read(is_quitting),
+        "queued folder-lane Text Review apply must not refuse Quit"
+    );
+    let win = cx.read(workspaces)[0];
+    let viewer = win
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+    cx.simulate_keystrokes(win.window(), "escape");
+    cx.run_until_parked();
+    assert!(!cx.read(is_quitting));
+    assert!(cx.read(|cx| disk_shared.read(cx).correcting));
+    assert_eq!(guard.waiting_count(), 1);
+    assert!(
+        cx.read(|cx| disk_shared.read(cx).review.pending().is_some()),
+        "cancelling ConfirmClose must preserve the review draft"
+    );
+
+    // Confirmed Quit cancels the queued correction immediately and frees its Waiting entry
+    // before the three held calls are released.
+    cx.update(quit);
+    cx.run_until_parked();
+    cx.simulate_keystrokes(win.window(), "down enter");
+    cx.run_until_parked();
+    assert!(
+        !cx.read(|cx| disk_shared.read(cx).correcting),
+        "confirmed Quit must settle queued folder-lane Text Review apply immediately"
+    );
+    assert_eq!(
+        guard.waiting_count(),
+        0,
+        "confirmed Quit must remove queued correction from the queue before held calls release"
+    );
+    assert!(
+        cx.read(|cx| disk_shared.read(cx).review.pending().is_some()),
+        "cancelling queued correction must preserve the review draft"
+    );
+    assert!(cx.read(workspaces).is_empty());
+
+    guard.release();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| disk_shared.read(cx).review.pending().is_some()));
+
+    drop(guard);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(store_root);
+}
+
+#[gpui::test]
+fn queued_page_operation_and_undo_cancel_on_confirmed_quit_behind_three_held_folder_calls(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = crate::store::testing::scratch("paging-lane-folder");
+    let store_root = crate::store::testing::scratch("paging-lane-store");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("doc4.pdf");
+    std::fs::write(&path, crate::whiteboard::build_blank_pdf(2)).unwrap();
+    let revision = crate::engine::file_revision(&path).unwrap();
+
+    // Part 1: Queued page operation (Rotate) on a published document behind 3 held folder calls.
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let store = crate::store::Store::open(&store_root.join("store1")).unwrap();
+        let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), Some(store));
+        edits.import(vec![], &revision).unwrap();
+        let shared =
+            cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+
+    let folder = cx
+        .read(|cx| shared.read(cx).destination())
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let mut guard =
+        crate::jobs::files::testing::Guard::new(4, std::time::Duration::from_secs(3600));
+    for n in 1..=3 {
+        guard.hold(folder.join(format!("{n}.pdf")));
+    }
+
+    let op_task = cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            let generation = doc.generation;
+            doc.run_pages(
+                crate::pilot_edit::PageOp::Rotate {
+                    pages: vec![0],
+                    angle: 90,
+                },
+                [page, page].into(),
+                generation,
+                false,
+                cx,
+            )
+            .unwrap()
+        })
+    });
+    assert!(cx.read(|cx| shared.read(cx).paging));
+    assert_eq!(guard.waiting_count(), 1);
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(
+        !cx.read(|cx| shared.read(cx).paging),
+        "confirmed Quit must cancel queued page operation immediately"
+    );
+    assert_eq!(
+        guard.waiting_count(),
+        0,
+        "queued page operation must be removed from queue before held calls release"
+    );
+    assert!(cx.read(workspaces).is_empty());
+    drop(op_task);
+    drop(guard);
+
+    // Part 2: Queued Undo (`run_step`) over a file checkpoint behind 3 held folder calls.
+    let path2 = root.join("doc5.pdf");
+    let seed_pdf = store_root.join("seed.pdf");
+    std::fs::write(&path2, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    std::fs::write(&seed_pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let rev2 = crate::engine::file_revision(&path2).unwrap();
+    let store2 = crate::store::Store::open(&store_root.join("store2")).unwrap();
+    let mut edits2 = crate::pilot_edit::PilotEdit::new(path2.clone(), Some(store2));
+    let initial = edits2.ocr_basis().unwrap();
+    let adopted = edits2
+        .adopt_ocr(&initial, &rev2, &seed_pdf, &Default::default(), &|| false)
+        .unwrap();
+    edits2.ocr_adopted(adopted);
+
+    let shared2 = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(path2.clone(), page);
+        let shared =
+            cx.new(|cx| SharedDocument::new(path2.clone(), rev2.clone(), Some(edits2), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+
+    let folder2 = cx
+        .read(|cx| shared2.read(cx).destination())
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let mut guard2 =
+        crate::jobs::files::testing::Guard::new(4, std::time::Duration::from_secs(3600));
+    for n in 1..=3 {
+        guard2.hold(folder2.join(format!("{n}.pdf")));
+    }
+
+    let step_task = cx.update(|cx| {
+        shared2.update(cx, |doc, cx| {
+            let ticket = match doc
+                .edits
+                .as_mut()
+                .unwrap()
+                .begin_step(crate::history::ledger::Direction::Undo, false)
+                .unwrap()
+            {
+                crate::pilot_edit::Step::File(ticket) => *ticket,
+                crate::pilot_edit::Step::Done(_) => panic!("expected file Undo step"),
+            };
+            doc.run_step(ticket, None, cx).unwrap()
+        })
+    });
+    assert!(cx.read(|cx| shared2.read(cx).paging));
+    assert_eq!(guard2.waiting_count(), 1);
+
+    // Document is dirty (unwritten OCR revision), so Quit prompts first, then Discard confirms.
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(cx.read(is_quitting));
+    let win2 = cx.read(workspaces)[0];
+    cx.simulate_keystrokes(win2.window(), "down down enter");
+    cx.run_until_parked();
+    assert!(
+        !cx.read(|cx| shared2.read(cx).paging),
+        "confirmed Quit must cancel queued Undo immediately"
+    );
+    assert_eq!(
+        guard2.waiting_count(),
+        0,
+        "queued Undo must be removed from queue before held calls release"
+    );
+    assert!(cx.read(workspaces).is_empty());
+
+    drop(step_task);
+    drop(guard2);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(store_root);
+}
+
+#[gpui::test]
+fn keep_copy_deduplicates_while_waiting_behind_three_held_folder_calls(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = crate::store::testing::scratch("keep-copy-folder");
+    let store_root = crate::store::testing::scratch("keep-copy-store");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = full_name(&root.join("doc4.pdf"));
+    let folder = path.parent().unwrap().to_path_buf();
+    std::fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let revision = crate::engine::file_revision(&path).unwrap();
+    let store = crate::store::Store::open(&store_root.join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), Some(store.clone()));
+    edits.import(vec![], &revision).unwrap();
+
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer::start(checkpoints));
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let shared =
+            cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+
+    let mut guard =
+        crate::jobs::files::testing::Guard::new(4, std::time::Duration::from_secs(3600));
+    for n in 1..=3 {
+        guard.hold(folder.join(format!("{n}.pdf")));
+    }
+
+    // Store three distinct drafts in a row while the folder lane is congested: each round
+    // must persist its new draft, yet at most one keep_copy may wait in the folder lane.
+    for round in 1..=3u64 {
+        let expected = format!("draft {round}");
+        let mut flushed = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                let mut note =
+                    crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+                note.text = expected.clone();
+                doc.set_note("tab-1", Some(note), cx);
+                doc.flush_drafts(cx)
+            })
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let stored = loop {
+            cx.run_until_parked();
+            match flushed.try_recv() {
+                Ok(Some(ok)) => break ok,
+                Ok(None) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "draft round {round} did not finish storing in time"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => panic!("draft round {round} flush channel closed"),
+            }
+        };
+        assert!(stored, "draft round {round} must store successfully");
+        let directory = cx
+            .read(|cx| shared.read(cx).directory())
+            .expect("stored draft must bind a document directory");
+        let persisted = DocumentDirectory::open(&store, &directory)
+            .unwrap()
+            .drafts()
+            .unwrap()
+            .expect("drafts must be readable from the store")
+            .to_string();
+        assert!(
+            persisted.contains(&expected),
+            "draft round {round} must write {expected:?} to the store, got {persisted}"
+        );
+        assert_eq!(
+            cx.read(|cx| shared.read(cx).destination()).parent(),
+            Some(folder.as_path()),
+            "document destination folder must match the held folder lane"
+        );
+        assert_eq!(
+            guard.waiting_count(),
+            1,
+            "draft round {round} must not enqueue a duplicate keep_copy"
+        );
+    }
+
+    guard.release();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while guard.waiting_count() > 0 && std::time::Instant::now() < deadline {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(guard.waiting_count(), 0);
+
+    cx.update(|cx| cx.global_mut::<Session>().writer = None);
+    drop(guard);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(store_root);
+}
+
 /// N3: A tab's export toast stays hidden while another tab is active, keeps
 /// ticking without restarting on return, never revives after expiry, and shows
 /// a fresh toast when a new export finishes on that tab.

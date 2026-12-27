@@ -138,7 +138,8 @@ impl SharedDocument {
                     document.ocr.status = Status::Applying;
                     session::log(json!({"event": "ocr-applying"}), cx);
                     cx.notify();
-                    let place = document.destination();
+                    let place = document
+                        .work_lane(basis.file_revision.is_none() && document.directory.is_some());
                     Some((
                         edits,
                         document.revision.clone(),
@@ -207,17 +208,23 @@ impl SharedDocument {
         let mut edits = self.edits.clone()?;
         edits.review = self.review.snapshot();
         let basis = edits.ocr_basis().ok()?;
+        self.correction_seq += 1;
+        let attempt = self.correction_seq;
         self.correcting = true;
         cx.notify();
-        let revision = self.revision.clone();
-        let notes = self.notes.clone();
-        let place = self.destination();
-        let committed = files::run(place, cx.background_executor(), move || {
+        let (revision, notes) = (self.revision.clone(), self.notes.clone());
+        let place = self.work_lane(basis.file_revision.is_none() && self.directory.is_some());
+        let (cancel, committed) = files::run(place, cx.background_executor(), move || {
             edits.correct_ocr(&basis, &revision, &page, &correction, &notes)
-        });
+        })
+        .cancellable();
+        self.correction = Some((attempt, cancel));
         Some(cx.spawn(async move |this, cx| {
-            let committed = committed.await;
+            let Some(committed) = committed.await else {
+                return Err("cancelled".into());
+            };
             this.update(cx, |document, cx| {
+                document.correction = None;
                 document.correcting = false;
                 session::log(
                     json!({"event": "review-applied", "ok": committed.is_ok()}),
@@ -263,6 +270,24 @@ impl SharedDocument {
             session::log(json!({"event": "ocr-cancel-requested"}), cx);
             cx.notify();
         }
+    }
+
+    pub fn correction_attempt(&self) -> Option<u64> {
+        self.correction.map(|(attempt, _)| attempt)
+    }
+
+    pub fn correction_queued(&self) -> bool {
+        self.correction.is_some_and(|(_, c)| c.is_queued())
+    }
+
+    pub fn cancel_correction(&mut self, cx: &mut Context<Self>) -> bool {
+        let cancelled = self.correction.is_some_and(|(_, c)| c.cancel());
+        if cancelled {
+            self.correction = None;
+            self.correcting = false;
+            cx.notify();
+        }
+        cancelled
     }
 
     pub(crate) fn ocr_committed(
