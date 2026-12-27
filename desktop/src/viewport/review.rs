@@ -1272,7 +1272,18 @@ impl Viewer {
             return;
         };
         cx.write_to_clipboard(item);
-        self.push_review_toast("errors.runtime.copied", false);
+        if page.incomplete {
+            self.controls.copy_notice = Some((
+                crate::shell::catalog::NoticeText::Count(
+                    "errors.copy.partial",
+                    crate::selection::copy::ProblemPages::from_pages([page.number as usize]),
+                ),
+                None,
+            ));
+        } else {
+            self.controls.copy_notice = None;
+            self.push_review_toast("errors.runtime.copied", false);
+        }
         self.input("review", serde_json::json!({"copy": format!("{mode:?}")}));
         cx.notify();
     }

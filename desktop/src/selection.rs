@@ -18,6 +18,19 @@ mod marked;
 #[cfg(test)]
 pub(crate) mod tests;
 
+/// Whether the reader reported that any signs on a page are missing or unmapped.
+pub(crate) const fn is_incomplete_flags(
+    has_unmapped_text: bool,
+    has_unsupported_actual_text: bool,
+    has_uncounted_text: bool,
+    unmapped_glyphs: Option<usize>,
+) -> bool {
+    has_unmapped_text
+        || has_unsupported_actual_text
+        || has_uncounted_text
+        || matches!(unmapped_glyphs, Some(n) if n > 0)
+}
+
 use geometry::Run;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -64,6 +77,10 @@ struct Content {
     has_unmapped_text: bool,
     #[serde(default)]
     has_unsupported_actual_text: bool,
+    #[serde(default)]
+    has_uncounted_text: bool,
+    #[serde(default)]
+    unmapped_glyphs: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -131,7 +148,7 @@ pub struct Inventory {
     /// Marked content by id (`p5R_mc0`): the logical UTF-8 range it holds.
     marked: HashMap<String, Range<usize>>,
     /// The reply as search reads it, until the page's view box is known.
-    content: Option<crate::search::text::Content>,
+    content: Option<Box<crate::search::text::Content>>,
     /// The page's searchable text and its map onto this inventory (M16).
     search: Option<crate::search::text::Mapped>,
     /// Set for a DjVu page, whose runs are its text zones.
@@ -239,9 +256,14 @@ impl Inventory {
             stops: stops(&text),
             text,
             runs,
-            incomplete: content.has_unmapped_text || content.has_unsupported_actual_text,
+            incomplete: is_incomplete_flags(
+                content.has_unmapped_text,
+                content.has_unsupported_actual_text,
+                content.has_uncounted_text,
+                content.unmapped_glyphs,
+            ),
             marked,
-            content: searchable,
+            content: searchable.map(Box::new),
             search: None,
             zones: None,
         })

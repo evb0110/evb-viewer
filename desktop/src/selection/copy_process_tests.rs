@@ -126,6 +126,8 @@ fn copy_uses_only_the_current_terminal_reply() {
             last_offset: None,
             first_text: None,
             last_text: None,
+            first_incomplete: false,
+            last_incomplete: false,
         };
         let source = if case == "djvu" {
             TextSource::djvu(grant, "revision".into(), Arc::default())

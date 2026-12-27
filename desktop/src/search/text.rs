@@ -35,6 +35,23 @@ pub struct Content {
     pub styles: HashMap<String, Style>,
     #[serde(default)]
     pub has_unmapped_text: bool,
+    #[serde(default)]
+    pub has_unsupported_actual_text: bool,
+    #[serde(default)]
+    pub has_uncounted_text: bool,
+    #[serde(default)]
+    pub unmapped_glyphs: Option<usize>,
+}
+
+impl Content {
+    pub(crate) fn is_incomplete(&self) -> bool {
+        crate::selection::is_incomplete_flags(
+            self.has_unmapped_text,
+            self.has_unsupported_actual_text,
+            self.has_uncounted_text,
+            self.unmapped_glyphs,
+        )
+    }
 }
 
 #[derive(Deserialize, Debug)]
@@ -806,7 +823,8 @@ pub fn page_text(content: Option<&Content>, view: ViewBox) -> PageText {
         Ok(mapped) => mapped,
         Err(over) => return over,
     };
-    if content.has_unmapped_text && mapped.text.chars().all(space) {
+    let incomplete = content.is_incomplete();
+    if incomplete && mapped.text.chars().all(space) {
         return PageText::Unavailable;
     }
     if mapped.text.len() > MAX_PAGE_TEXT_BYTES {
@@ -814,7 +832,7 @@ pub fn page_text(content: Option<&Content>, view: ViewBox) -> PageText {
     }
     PageText::Text {
         text: mapped.text,
-        incomplete: content.has_unmapped_text,
+        incomplete,
     }
 }
 

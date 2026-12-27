@@ -48,13 +48,46 @@ pub(crate) fn disk_full_key(error: &crate::engine::Error) -> Option<&'static str
     }
 }
 
+/// Appends a localized compact 1-based page list to a copy-notice string using
+/// existing `equalizeSizes.pagePrefixOne` / `equalizeSizes.pagesPrefix` strings.
+fn append_problem_pages(
+    base: String,
+    pages: &crate::selection::copy::ProblemPages,
+    strings: &Strings,
+) -> String {
+    if pages.runs.is_empty() {
+        return base;
+    }
+    let mut listed = String::new();
+    for (i, &(start, end)) in pages.runs.iter().enumerate() {
+        if i > 0 {
+            listed.push_str(", ");
+        }
+        listed.push_str(&strings.format_uint(start as u64));
+        if end > start {
+            listed.push('–');
+            listed.push_str(&strings.format_uint(end as u64));
+        }
+    }
+    if pages.overflow {
+        listed.push('…');
+    }
+    let prefix_key = if pages.count == 1 {
+        "equalizeSizes.pagePrefixOne"
+    } else {
+        "equalizeSizes.pagesPrefix"
+    };
+    let label = strings.text(prefix_key).replace("{pages}", &listed);
+    format!("{} ({label}).", base.trim_end_matches('.'))
+}
+
 /// Only catalogue text with typed values is a user-facing notice. Error details are not one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NoticeText {
     Key(&'static str),
     Limit(&'static str, usize),
-    Count(&'static str, usize),
-    CountTotal(&'static str, usize, usize),
+    Count(&'static str, crate::selection::copy::ProblemPages),
+    CountTotal(&'static str, crate::selection::copy::ProblemPages, usize),
     FileName(&'static str, String),
     /// A page operation that failed, with the word that the document is as it was.
     Unchanged(&'static str),
@@ -96,10 +129,16 @@ impl NoticeText {
             Self::Path(key, path) => strings
                 .text(key)
                 .replace("{path}", &format!("\u{2068}{}\u{2069}", path.display())),
-            Self::Count(key, n) => strings.count(key, *n),
-            Self::CountTotal(key, n, total) => strings
-                .count(key, *n)
-                .replace("{total}", &strings.format_uint(*total as u64)),
+            Self::Count(key, pages) => {
+                append_problem_pages(strings.count(key, pages.count), pages, strings)
+            }
+            Self::CountTotal(key, pages, total) => append_problem_pages(
+                strings
+                    .count(key, pages.count)
+                    .replace("{total}", &strings.format_uint(*total as u64)),
+                pages,
+                strings,
+            ),
             Self::FileName(key, name) => strings
                 .text(key)
                 .replace("{fileName}", &format!("\u{2068}{name}\u{2069}")),
@@ -822,11 +861,21 @@ mod tests {
                 NoticeText::Key("errors.save.tooLarge"),
                 NoticeText::Key("errors.save.fileChanged"),
                 NoticeText::Key("errors.save.workingCopyGone"),
-                NoticeText::Count("errors.copy.partial", 3),
-                NoticeText::Count("errors.copy.unreadable", 3),
+                NoticeText::Count(
+                    "errors.copy.partial",
+                    crate::selection::copy::ProblemPages::from_pages([2, 4, 5]),
+                ),
+                NoticeText::Count(
+                    "errors.copy.unreadable",
+                    crate::selection::copy::ProblemPages::from_pages([2, 4, 5]),
+                ),
                 NoticeText::Key("errors.copy.notLoaded"),
                 NoticeText::Key("errors.copy.truncated"),
-                NoticeText::CountTotal("errors.copy.partialTotal", 3, 7),
+                NoticeText::CountTotal(
+                    "errors.copy.partialTotal",
+                    crate::selection::copy::ProblemPages::from_pages([2, 4, 5]),
+                    7,
+                ),
                 NoticeText::Key("errors.copy.failed"),
                 NoticeText::Key("errors.capture.failed"),
                 NoticeText::Key("errors.search.reopen"),
@@ -853,6 +902,7 @@ mod tests {
                         && !rendered.contains("{limit}")
                         && !rendered.contains("{path}")
                         && !rendered.contains("{page}")
+                        && !rendered.contains("{pages}")
                         && !rendered.contains("{count}")
                         && !rendered.contains("{total}"),
                     "{code}: {}",

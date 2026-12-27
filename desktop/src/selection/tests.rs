@@ -2057,7 +2057,7 @@ fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_fail
         let mut count = 0;
         for p in chunk {
             count += 1;
-            emit(p, Ok(format!("Page {p}")));
+            emit(p, Ok(copy::ExtractedPage::complete(format!("Page {p}"))));
         }
         assert!((1..=copy::COPY_PORTION_PAGES).contains(&count));
         chunk_sizes.push(count);
@@ -2077,7 +2077,7 @@ fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_fail
             if p == 500 || p == 1500 {
                 emit(p, Err(format!("page {p} unreadable")));
             } else {
-                emit(p, Ok(format!("P{p}")));
+                emit(p, Ok(copy::ExtractedPage::complete(format!("P{p}"))));
             }
         }
         Ok(())
@@ -2092,7 +2092,10 @@ fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_fail
     let truncated = copy::copy_in_portions(&req, false, 64, |chunk, emit| {
         for p in chunk {
             requested.push(p);
-            emit(p, Ok(format!("Page {p} body text")));
+            emit(
+                p,
+                Ok(copy::ExtractedPage::complete(format!("Page {p} body text"))),
+            );
         }
         Ok(())
     })
@@ -2119,13 +2122,15 @@ fn copy_full_buffer_never_pulls_another_page() {
             last_page: pages,
             last_offset: None,
             first_text: first.map(str::to_owned),
+            first_incomplete: false,
             last_text: last.map(str::to_owned),
+            last_incomplete: false,
         };
         let mut requests = 0;
         let result = copy::copy_in_portions(&request, false, cap, |pages, emit| {
             for page in pages {
                 requests += 1;
-                emit(page, Ok("X".into()));
+                emit(page, Ok(copy::ExtractedPage::complete("X")));
             }
             Ok(())
         })
@@ -2245,7 +2250,9 @@ fn real_engine_proves_links_past_256_and_portioned_multipage_copy() {
         last_page: 2_000,
         last_offset: None,
         first_text: None,
+        first_incomplete: false,
         last_text: None,
+        last_incomplete: false,
     };
     let grant = crate::application::grant::Grant::acquire(book_pdf).unwrap();
     let outcome = copy::copy_file(copy::TextSource::pdf(grant, book_rev), &req, false).unwrap();
@@ -2274,7 +2281,9 @@ fn portioned_copy_refuses_a_replaced_pdf_even_with_cached_text() {
         last_page: 2,
         last_offset: None,
         first_text: Some("Old text".to_owned()),
+        first_incomplete: false,
         last_text: None,
+        last_incomplete: false,
     };
     let error =
         copy::copy_file(copy::TextSource::pdf(grant, revision), &request, false).unwrap_err();
@@ -2343,12 +2352,14 @@ fn paragraph_copy_across_unloaded_pages_follows_the_selected_text() {
         last_page: 3,
         last_offset: Some(4),
         first_text: Some("tail".into()),
+        first_incomplete: false,
         last_text: Some("head".into()),
+        last_incomplete: false,
     };
     let copy = |middle: &str, collapse| {
         copy::copy_in_portions(&request, collapse, 100, |pages, emit| {
             assert_eq!(pages.collect::<Vec<_>>(), [2]);
-            emit(2, Ok(middle.into()));
+            emit(2, Ok(copy::ExtractedPage::complete(middle)));
             Ok(())
         })
         .unwrap()
@@ -2805,7 +2816,9 @@ fn t476_p1_copy_hyphens_document_evidence_scripts_and_digits() {
         last_page: 3,
         last_offset: None,
         first_text: Some("hy-".into()),
+        first_incomplete: false,
         last_text: Some("phen".into()),
+        last_incomplete: false,
     };
     let outcome = copy::copy_in_portions(&request, true, copy::MAX_COPY_BYTES, |pages, emit| {
         for p in pages {
@@ -2873,12 +2886,14 @@ fn t476_bench_copy_1_50_1000_pages() {
             last_page: pages,
             last_offset: None,
             first_text: None,
+            first_incomplete: false,
             last_text: None,
+            last_incomplete: false,
         };
         let run = || {
             copy::copy_in_portions(&req, true, copy::MAX_COPY_BYTES, |slice, emit| {
                 for p in slice {
-                    emit(p, Ok(page.clone()));
+                    emit(p, Ok(copy::ExtractedPage::complete(page.clone())));
                 }
                 Ok(())
             })
@@ -2904,5 +2919,140 @@ fn t476_bench_copy_1_50_1000_pages() {
         ms_1,
         ms_50,
         ms_1000
+    );
+}
+
+#[test]
+fn t476_p2_incomplete_text_flags_and_copy_plan() {
+    let base_item = json!({
+        "str": "Hello", "dir": "ltr", "transform": [12., 0., 0., 12., 50., 700.],
+        "width": 40., "height": 12., "fontName": "f", "hasEOL": false
+    });
+    let styles = json!({"f": {"fontFamily": "sans-serif", "ascent": 0.8, "descent": -0.2}});
+    for flag in [
+        json!({"hasUnmappedText": true}),
+        json!({"hasUnsupportedActualText": true}),
+        json!({"hasUncountedText": true}),
+        json!({"unmappedGlyphs": 3}),
+    ] {
+        let mut content = json!({"items": [base_item.clone()], "styles": styles.clone()});
+        for (k, v) in flag.as_object().unwrap() {
+            content[k] = v.clone();
+        }
+        let inv =
+            Inventory::from_data(json!({"kind": "text", "content": content.clone()})).unwrap();
+        assert!(inv.incomplete(), "Inventory missed {flag}");
+
+        let extracted =
+            copy::extract_plain_text(json!({"kind": "text", "content": content.clone()})).unwrap();
+        assert!(extracted.incomplete, "extract_plain_text missed {flag}");
+
+        let search_content: crate::search::text::Content = serde_json::from_value(content).unwrap();
+        let entry = crate::search::text::page_text(
+            Some(&search_content),
+            crate::search::text::ViewBox::from_view([0., 0., 612., 792.]),
+        );
+        assert!(
+            matches!(
+                entry,
+                crate::search::text::PageText::Text {
+                    incomplete: true,
+                    ..
+                }
+            ),
+            "search::text::page_text missed {flag}: {entry:?}"
+        );
+    }
+
+    // Complete page has incomplete == false and Immediate copy plan with no problem pages.
+    let complete = Inventory::from_data(json!({
+        "kind": "text",
+        "content": {"items": [base_item.clone()], "styles": styles.clone()}
+    }))
+    .unwrap();
+    assert!(!complete.incomplete());
+    let mut complete_layer = layer::Layer::default();
+    complete_layer.place([placed(1)].into_iter());
+    complete_layer.request(1, 1);
+    complete_layer.receive(1, Some(layer::PageData::Text(complete)));
+    assert!(complete_layer.select_all());
+    assert!(matches!(
+        complete_layer.copy_plan(),
+        layer::CopyPlan::Immediate(_)
+    ));
+
+    // Resident incomplete page emits Partial plan naming the page; notice formats it in multiple locales.
+    let incomplete = Inventory::from_data(json!({
+        "kind": "text",
+        "content": {"items": [base_item], "styles": styles, "hasUnmappedText": true}
+    }))
+    .unwrap();
+    let mut layer = layer::Layer::default();
+    layer.place([placed(1)].into_iter());
+    layer.request(1, 1);
+    layer.receive(1, Some(layer::PageData::Text(incomplete)));
+    assert!(layer.select_all());
+    let layer::CopyPlan::Partial {
+        text,
+        problem_pages,
+    } = layer.copy_plan()
+    else {
+        panic!("incomplete resident page must produce CopyPlan::Partial");
+    };
+    assert_eq!(text, "Hello");
+    assert_eq!(problem_pages.count, 1);
+    assert_eq!(problem_pages.runs, vec![(1, 1)]);
+
+    for (code, expected_suffix) in [("en", "(p. 1)."), ("ru", "(с. 1)."), ("de", "(S. 1).")] {
+        let strings = crate::shell::catalog::Strings::new(crate::shell::catalog::language(code));
+        let rendered =
+            crate::shell::catalog::NoticeText::Count("errors.copy.partial", problem_pages.clone())
+                .render(&strings);
+        assert!(
+            rendered.ends_with(expected_suffix),
+            "locale {code} should name page 1 with {expected_suffix:?}, got {rendered:?}"
+        );
+    }
+
+    // Portioned copy collects incomplete pages into `problem_pages`.
+    let request = copy::CopyRequest {
+        first_page: 1,
+        first_offset: 0,
+        last_page: 4,
+        last_offset: None,
+        first_text: Some("   ".into()),
+        first_incomplete: false,
+        last_text: Some("End".into()),
+        last_incomplete: true,
+    };
+    let outcome = copy::copy_in_portions(&request, true, copy::MAX_COPY_BYTES, |pages, emit| {
+        for p in pages {
+            match p {
+                2 => emit(
+                    p,
+                    Ok(copy::ExtractedPage {
+                        text: "Middle".into(),
+                        incomplete: true,
+                    }),
+                ),
+                3 => emit(p, Err("unreadable".into())),
+                _ => unreachable!(),
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(outcome.problem_pages.count, 3);
+    assert_eq!(outcome.problem_pages.runs, vec![(2, 4)]);
+    let en = crate::shell::catalog::Strings::new(crate::shell::catalog::language("en"));
+    let total_notice = crate::shell::catalog::NoticeText::CountTotal(
+        "errors.copy.partialTotal",
+        outcome.problem_pages.clone(),
+        outcome.total_pages(),
+    )
+    .render(&en);
+    assert!(
+        total_notice.ends_with("(pp. 2–4)."),
+        "expected page range suffix, got {total_notice:?}"
     );
 }

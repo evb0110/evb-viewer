@@ -517,16 +517,30 @@ fn parse_page_text(page: u64, data: Option<&serde_json::Value>) -> PageTextRead 
             text.push('\n');
         }
     }
-    let has_unmapped = content
-        .get("hasUnmappedText")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let text_unavailable = has_unmapped && text.trim().is_empty();
+    let has_incomplete = crate::selection::is_incomplete_flags(
+        content
+            .get("hasUnmappedText")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        content
+            .get("hasUnsupportedActualText")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        content
+            .get("hasUncountedText")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        content
+            .get("unmappedGlyphs")
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok()),
+    );
+    let text_unavailable = has_incomplete && text.trim().is_empty();
     PageTextRead {
         page,
         text,
         text_unavailable,
-        incomplete_text: has_unmapped && !text_unavailable,
+        incomplete_text: has_incomplete && !text_unavailable,
     }
 }
 

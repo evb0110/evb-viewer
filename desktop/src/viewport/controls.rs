@@ -292,7 +292,7 @@ pub(super) struct Controls {
     picker: bool,
     error: Option<(&'static str, Option<PathBuf>, Option<String>)>,
     /// Failure or partial-copy notice when multi-page selection copy could not read all pages.
-    copy_notice: Option<(NoticeText, Option<String>)>,
+    pub(super) copy_notice: Option<(NoticeText, Option<String>)>,
     /// In-flight background portioned Copy task for multi-page PDF selections.
     copy_task: Option<gpui::Task<()>>,
     /// A close waiting on the Save its question chose: it goes on once the Save publishes.
@@ -810,7 +810,10 @@ impl Viewer {
                     cx.write_to_clipboard(ClipboardItem::new_string(cite(text)));
                 }
             }
-            CopyPlan::Partial { text, failed_pages } => {
+            CopyPlan::Partial {
+                text,
+                problem_pages,
+            } => {
                 let text = if collapse_paragraphs {
                     let evidence = document.text.resident_evidence();
                     collapse_with_evidence(&text, &evidence)
@@ -819,11 +822,13 @@ impl Viewer {
                 };
                 if !text.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(cite(text)));
-                    self.controls.copy_notice =
-                        Some((NoticeText::Count("errors.copy.partial", failed_pages), None));
+                    self.controls.copy_notice = Some((
+                        NoticeText::Count("errors.copy.partial", problem_pages),
+                        None,
+                    ));
                 } else {
                     self.controls.copy_notice = Some((
-                        NoticeText::Count("errors.copy.unreadable", failed_pages),
+                        NoticeText::Count("errors.copy.unreadable", problem_pages),
                         None,
                     ));
                 }
@@ -863,7 +868,8 @@ impl Viewer {
                         match result {
                             Ok(outcome) => {
                                 let total_pages = outcome.total_pages();
-                                if !outcome.text.is_empty() {
+                                let wrote_text = !outcome.text.is_empty();
+                                if wrote_text {
                                     // Text cut short does not reach the last page.
                                     let text = if outcome.truncated {
                                         outcome.text
@@ -875,13 +881,20 @@ impl Viewer {
                                 if outcome.truncated {
                                     viewer.controls.copy_notice =
                                         Some((NoticeText::Key("errors.copy.truncated"), None));
-                                } else if outcome.failed_pages > 0 {
+                                } else if !outcome.problem_pages.is_empty() {
                                     viewer.controls.copy_notice = Some((
-                                        NoticeText::CountTotal(
-                                            "errors.copy.partialTotal",
-                                            outcome.failed_pages,
-                                            total_pages,
-                                        ),
+                                        if !wrote_text {
+                                            NoticeText::Count(
+                                                "errors.copy.unreadable",
+                                                outcome.problem_pages,
+                                            )
+                                        } else {
+                                            NoticeText::CountTotal(
+                                                "errors.copy.partialTotal",
+                                                outcome.problem_pages,
+                                                total_pages,
+                                            )
+                                        },
                                         None,
                                     ));
                                 }
@@ -4022,11 +4035,56 @@ fn t476_copy_modes_use_shared_hyphen_rule_and_resident_evidence(cx: &mut gpui::T
             "A well-known fact is well-known. (p. 1)",
         ),
     ] {
+        let choice_name = format!("{choice:?}");
         view.update_in(cx, |viewer, window, cx| {
             viewer.run_canvas_choice(choice, window, cx);
+            assert!(
+                viewer.controls.copy_notice.is_none(),
+                "complete page must not trigger a notice for {choice_name}"
+            );
         });
         assert_eq!(copied(cx).as_deref(), Some(expected));
     }
+
+    // Incomplete page triggers the existing partial-copy notice naming the page.
+    view.update_in(cx, |viewer, window, cx| {
+        let doc = viewer.document.as_mut().unwrap();
+        let p1 = doc.text.placement(1).unwrap();
+        let mut p2 = p1;
+        p2.number = 2;
+        p2.bounds.origin.y += p1.bounds.size.height + gpui::px(20.);
+        let mut text = layer::Layer::default();
+        text.place([p1, p2].into_iter());
+        text.request(1, 1);
+        text.receive(1, Some(layer::PageData::Text(make_inv(&[("One", 700.)]))));
+        text.request(2, 2);
+        let inc = Inventory::from_data(json!({
+            "kind": "text",
+            "content": {
+                "items": [{"str": "Two", "dir": "ltr", "transform": [12., 0., 0., 12., 50., 700.], "width": 60., "height": 12., "fontName": "f", "hasEOL": false}],
+                "styles": {"f": {"fontFamily": "sans-serif", "ascent": 0.8, "descent": -0.2}},
+                "hasUnsupportedActualText": true
+            }
+        }))
+        .unwrap();
+        text.receive(2, Some(layer::PageData::Text(inc)));
+        assert!(text.select_all());
+        doc.text = text;
+        viewer.run_canvas_choice(CanvasChoice::CopySelectionParagraphs, window, cx);
+        let strings = &cx.global::<Settings>().active.strings;
+        let rendered = viewer
+            .controls
+            .copy_notice
+            .as_ref()
+            .expect("incomplete page must set partial-copy notice")
+            .0
+            .render(strings);
+        assert!(
+            rendered.ends_with("(p. 2)."),
+            "partial-copy notice must name page 2: {rendered:?}"
+        );
+    });
+    assert_eq!(copied(cx).as_deref(), Some("One Two"));
 
     std::fs::remove_dir_all(dir).unwrap();
 }

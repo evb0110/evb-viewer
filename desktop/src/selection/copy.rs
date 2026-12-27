@@ -7,7 +7,7 @@
 use super::{
     Inventory, djvu_text_query,
     hyphen::{self, PendingHyphen, StreamStep},
-    text_query,
+    is_incomplete_flags, text_query,
 };
 use crate::{
     application::grant::Grant,
@@ -36,6 +36,60 @@ const STOP_POLL: Duration = Duration::from_millis(50);
 /// As for the search of a DjVu: a large file takes long to open.
 const DJVU_OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Compact summary of 1-based pages whose text was unreadable or incomplete.
+/// Keeps exact `count` and up to five contiguous page runs so memory stays O(1)
+/// even on a multi-thousand-page book.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProblemPages {
+    pub count: usize,
+    pub runs: Vec<(usize, usize)>,
+    pub overflow: bool,
+}
+
+impl ProblemPages {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    pub(crate) fn push(&mut self, page: usize) {
+        self.count += 1;
+        if let Some((_, end)) = self.runs.last_mut()
+            && *end + 1 == page
+        {
+            *end = page;
+        } else if self.runs.len() < 5 {
+            self.runs.push((page, page));
+        } else {
+            self.overflow = true;
+        }
+    }
+
+    pub(crate) fn from_pages(pages: impl IntoIterator<Item = usize>) -> Self {
+        let mut out = Self::default();
+        for page in pages {
+            out.push(page);
+        }
+        out
+    }
+}
+
+/// Extracted text for one page together with the reader's completeness flag.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ExtractedPage {
+    pub text: String,
+    pub incomplete: bool,
+}
+
+impl ExtractedPage {
+    #[cfg(test)]
+    pub(crate) fn complete(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            incomplete: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CopyRequest {
     pub first_page: usize,
@@ -45,8 +99,12 @@ pub(crate) struct CopyRequest {
     pub last_offset: Option<usize>,
     /// Pre-sliced text for `first_page` when already resident in memory.
     pub first_text: Option<String>,
+    /// Whether the resident `first_page` was reported incomplete by the reader.
+    pub first_incomplete: bool,
     /// Pre-sliced text for `last_page` when already resident and `last_page != first_page`.
     pub last_text: Option<String>,
+    /// Whether the resident `last_page` was reported incomplete by the reader.
+    pub last_incomplete: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +112,7 @@ pub(crate) struct CopyOutcome {
     pub text: String,
     pub copied_pages: usize,
     pub failed_pages: usize,
+    pub problem_pages: ProblemPages,
     pub truncated: bool,
 }
 
@@ -73,6 +132,14 @@ enum PlainTextData {
 #[serde(rename_all = "camelCase")]
 struct PlainContent {
     items: Vec<PlainEntry>,
+    #[serde(default)]
+    has_unmapped_text: bool,
+    #[serde(default)]
+    has_unsupported_actual_text: bool,
+    #[serde(default)]
+    has_uncounted_text: bool,
+    #[serde(default)]
+    unmapped_glyphs: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -90,11 +157,18 @@ enum PlainEntry {
 }
 
 /// Extracts logical plain text directly from a `readViewerData {"kind":"text"}`
-/// reply without allocating geometry runs, grapheme stops, or search indices.
-pub(crate) fn extract_plain_text(data: Value) -> Result<String, String> {
+/// reply without allocating geometry runs, grapheme stops, or search indices,
+/// preserving the reader's completeness evidence.
+pub(crate) fn extract_plain_text(data: Value) -> Result<ExtractedPage, String> {
     let PlainTextData::Text { content } =
         serde_json::from_value(data).map_err(|error| error.to_string())?;
     let content = content.ok_or_else(|| "The engine declined text extraction".to_owned())?;
+    let incomplete = is_incomplete_flags(
+        content.has_unmapped_text,
+        content.has_unsupported_actual_text,
+        content.has_uncounted_text,
+        content.unmapped_glyphs,
+    );
     let mut out = String::new();
     for entry in content.items {
         if let PlainEntry::Item { str, has_eol } = entry {
@@ -104,7 +178,10 @@ pub(crate) fn extract_plain_text(data: Value) -> Result<String, String> {
             }
         }
     }
-    Ok(out)
+    Ok(ExtractedPage {
+        text: out,
+        incomplete,
+    })
 }
 
 /// Normalizes line breaks inside paragraphs while preserving blank-line breaks.
@@ -237,7 +314,7 @@ pub(crate) fn copy_in_portions<F>(
 where
     F: FnMut(
         &mut dyn Iterator<Item = usize>,
-        &mut dyn FnMut(usize, Result<String, String>),
+        &mut dyn FnMut(usize, Result<ExtractedPage, String>),
     ) -> Result<(), String>,
 {
     let mut output = String::new();
@@ -245,6 +322,7 @@ where
     let mut pending_hyphens = Vec::new();
     let mut copied_pages = 0usize;
     let mut failed_pages = 0usize;
+    let mut problem_pages = ProblemPages::default();
     let mut truncated = false;
 
     if request.first_page == 0 || request.first_page > request.last_page {
@@ -252,6 +330,7 @@ where
             text: output,
             copied_pages,
             failed_pages,
+            problem_pages,
             truncated,
         });
     }
@@ -288,6 +367,9 @@ where
                 &mut pending_hyphens,
             ) {
                 copied_pages += 1;
+                if request.first_incomplete {
+                    problem_pages.push(request.first_page);
+                }
             } else {
                 truncated = true;
             }
@@ -297,16 +379,19 @@ where
             let full = Cell::new(output.len() == max_bytes);
             let mut pending = to_read.into_iter().take_while(|_| !full.get());
             read_portion(&mut pending, &mut |p, result| match result {
-                Ok(text) => {
+                Ok(extracted) => {
                     if append_page_text(
                         &mut output,
-                        &text,
+                        &extracted.text,
                         collapse_paragraphs,
                         max_bytes,
                         &mut paragraph_break,
                         &mut pending_hyphens,
                     ) {
                         copied_pages += 1;
+                        if extracted.incomplete {
+                            problem_pages.push(p);
+                        }
                         full.set(output.len() == max_bytes && p != last_read);
                     } else {
                         full.set(true);
@@ -314,7 +399,10 @@ where
                 }
                 Err(_) => {
                     failed_pages += 1;
-                    paragraph_break = true;
+                    problem_pages.push(p);
+                    if !output.is_empty() {
+                        paragraph_break = true;
+                    }
                 }
             })?;
             truncated = full.get();
@@ -335,6 +423,9 @@ where
                 &mut pending_hyphens,
             ) {
                 copied_pages += 1;
+                if request.last_incomplete {
+                    problem_pages.push(request.last_page);
+                }
             } else {
                 truncated = true;
             }
@@ -351,6 +442,7 @@ where
         text: output,
         copied_pages,
         failed_pages,
+        problem_pages,
         truncated,
     })
 }
@@ -503,14 +595,18 @@ fn page_text(
     data: Value,
     start_offset: usize,
     end_offset: Option<usize>,
-) -> Result<String, String> {
+) -> Result<ExtractedPage, String> {
     if start_offset == 0 && end_offset.is_none() && data["op"] != "page-text" {
         return extract_plain_text(data);
     }
     let inv = Inventory::from_data(data)?;
+    let incomplete = inv.incomplete();
     let start = start_offset.min(inv.end_offset());
     let end = end_offset.map_or(inv.end_offset(), |o| o.min(inv.end_offset()));
-    inv.select(start, end).map(|sel| sel.text.to_owned())
+    inv.select(start, end).map(|sel| ExtractedPage {
+        text: sel.text.to_owned(),
+        incomplete,
+    })
 }
 
 /// Why the text of pages could not be read.

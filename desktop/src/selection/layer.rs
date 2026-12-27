@@ -16,7 +16,11 @@ pub(in crate::selection) mod structure;
 use link::Target;
 pub(crate) use link::{LinkTarget, address as link_address};
 
-use super::{Inventory, Selection, Stop, copy::CopyRequest, geometry::Run};
+use super::{
+    Inventory, Selection, Stop,
+    copy::{CopyRequest, ProblemPages},
+    geometry::Run,
+};
 use crate::pilot_edit::{Note, NoteEdits};
 use gpui::{
     A11ySubtreeBuilder, Bounds, ContentMask, PathBuilder, Pixels, Point, Role, Window, point, px,
@@ -72,7 +76,10 @@ fn one_line(text: &str) -> String {
 pub(crate) enum CopyPlan {
     Empty,
     Immediate(String),
-    Partial { text: String, failed_pages: usize },
+    Partial {
+        text: String,
+        problem_pages: ProblemPages,
+    },
     Portioned(CopyRequest),
 }
 
@@ -1352,39 +1359,53 @@ impl Layer {
             });
 
         if needs_stream {
-            let first_text = lookup(first.page)
+            let first_inv = lookup(first.page);
+            let first_text = first_inv
                 .and_then(|inv| self.slice_page(inv, first.page, first, last))
                 .map(|sel| sel.text.to_owned());
-            let last_text = (last.page != first.page)
-                .then(|| {
-                    lookup(last.page)
-                        .and_then(|inv| self.slice_page(inv, last.page, first, last))
-                        .map(|sel| sel.text.to_owned())
-                })
+            let first_incomplete =
+                first_text.is_some() && first_inv.is_some_and(Inventory::incomplete);
+            let last_inv = (last.page != first.page)
+                .then(|| lookup(last.page))
                 .flatten();
+            let last_text = last_inv
+                .and_then(|inv| self.slice_page(inv, last.page, first, last))
+                .map(|sel| sel.text.to_owned());
+            let last_incomplete =
+                last_text.is_some() && last_inv.is_some_and(Inventory::incomplete);
             return CopyPlan::Portioned(CopyRequest {
                 first_page: first.page,
                 first_offset: first.offset,
                 last_page: last.page,
                 last_offset: (last.offset != usize::MAX).then_some(last.offset),
                 first_text,
+                first_incomplete,
                 last_text,
+                last_incomplete,
             });
         }
 
         let mut total_bytes = 0usize;
         let mut non_empty_count = 0usize;
-        let mut failed_pages = 0usize;
+        let mut problem_pages = ProblemPages::default();
         for number in first.page..=last.page {
             if let Some(inv) = lookup(number) {
-                if let Some(sel) = self.slice_page(inv, number, first, last)
+                let sel = self.slice_page(inv, number, first, last);
+                let untouched_edge = (number == last.page && last.offset == 0)
+                    || (number == first.page
+                        && first.offset > 0
+                        && first.offset >= inv.end_offset());
+                if inv.incomplete() && !untouched_edge {
+                    problem_pages.push(number);
+                }
+                if let Some(sel) = sel
                     && !sel.text.is_empty()
                 {
                     total_bytes += sel.text.len();
                     non_empty_count += 1;
                 }
             } else {
-                failed_pages += 1;
+                problem_pages.push(number);
             }
         }
         let mut out = String::with_capacity(total_bytes + non_empty_count.saturating_sub(1));
@@ -1404,10 +1425,10 @@ impl Layer {
                 had_gap = true;
             }
         }
-        if failed_pages > 0 {
+        if !problem_pages.is_empty() {
             CopyPlan::Partial {
                 text: out,
-                failed_pages,
+                problem_pages,
             }
         } else if out.is_empty() {
             CopyPlan::Empty
