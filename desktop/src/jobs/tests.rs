@@ -401,19 +401,74 @@ fn long_jobs_stay(supervisor: &Supervisor, ids: [JobId; 2]) -> bool {
 }
 
 #[test]
+fn quit_reaps_optional_ocr_without_counting_it_as_a_job() {
+    for kind in ["ocr-language", "ocr-scan-language"] {
+        let fixture = Fixture::new(kind);
+        let pid_file = fixture.pid_file("ignored");
+        crate::test_exec::write_script(
+            &fixture.engine,
+            &format!(
+                "#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n",
+                pid_file.display()
+            ),
+        );
+        let supervisor = fixture.supervisor(1);
+        let worker = supervisor.clone();
+        let request = Arc::new(AtomicBool::new(true));
+        let pending = Arc::downgrade(&request);
+        let task = thread::spawn(move || {
+            worker.probe_language(
+                &pending,
+                &[],
+                json!({"kind":kind,"options":[2,3]}),
+                Instant::now() + Duration::from_secs(30),
+            )
+        });
+        let pid = read_pid(&pid_file);
+        assert!(supervisor.active_jobs().is_empty());
+        assert_eq!(supervisor.running(), 0);
+        let clean = supervisor.stop_all(true, Instant::now() + shutdown::Clocks::BASE.step);
+        let survived = alive(pid);
+        request.store(false, Ordering::Relaxed);
+        assert!(task.join().unwrap().is_none());
+        assert!(clean && !survived, "{kind} was not reaped by shutdown");
+    }
+}
+
+#[test]
+fn an_unconfirmed_probe_cannot_extend_the_shutdown_deadline() {
+    let fixture = Fixture::new("probe-deadline");
+    let supervisor = fixture.supervisor(1);
+    let request = Arc::new(AtomicBool::new(true));
+    assert!(supervisor.admit_probe(Arc::downgrade(&request), false));
+    assert!(!supervisor.stop_all(true, Instant::now()));
+    assert!(!request.load(Ordering::Relaxed));
+    assert!(!supervisor.admit_probe(Weak::new(), false));
+}
+
+#[test]
 fn a_probe_never_queues_or_blocks_a_real_job() {
     let fixture = Fixture::new("ocr-probe");
     let supervisor = fixture.supervisor(1);
-    let permit = supervisor.language_probe().unwrap();
-    assert!(supervisor.language_probe().is_none());
+    let request = Arc::new(AtomicBool::new(true));
+    let pending = Arc::downgrade(&request);
+    let worker = supervisor.clone();
+    let pid_file = fixture.pid_file("scan");
+    let job = json!({"kind":"ocr-scan-language","options":{"pidFile":pid_file,"delayMs":60000}});
+    let task = thread::spawn(move || {
+        worker.probe_language(&pending, &[], job, Instant::now() + Duration::from_secs(30))
+    });
+    let pid = read_pid(&pid_file);
+    assert!(!supervisor.admit_probe(Weak::new(), true));
     let (tx, rx) = mpsc::channel();
     supervisor
         .submit(spec(1, json!({"steps":10000,"delayMs":5}), false), tx)
         .unwrap();
     while !matches!(next(&rx).report, Report::Started { .. }) {}
     assert!(supervisor.probe_interrupted());
-    drop(permit);
-    assert!(supervisor.language_probe().is_none());
+    assert!(task.join().unwrap().is_none());
+    assert!(!alive(pid));
+    assert!(!supervisor.admit_probe(Weak::new(), true));
     assert!(supervisor.stop_all(false, Instant::now() + Duration::from_secs(20)));
 }
 

@@ -165,8 +165,15 @@ pub fn read_page_sizes_cancellable(
 ) -> Result<PageSizes, Error> {
     let scratch = Scratch::create()?;
     let job = json!({ "kind": "pdf-operation", "options": { "operation": "readPageSizes" } });
-    let report =
-        run_cancellable_typed::<PageSizesReport>(&[pdf], &scratch, job, stopped, |_| {})?.report;
+    let report = run_cancellable_typed::<PageSizesReport>(
+        &engine_path()?,
+        &[pdf],
+        &scratch,
+        job,
+        stopped,
+        |_| {},
+    )?
+    .report;
     validate_page_sizes(report.data)
 }
 
@@ -292,7 +299,14 @@ pub fn run_reporting(
     stopped: &dyn Fn() -> bool,
     on_progress: impl FnMut(Progress),
 ) -> Result<Outcome, Error> {
-    let outcome = run_cancellable_typed::<Value>(inputs, scratch, job, stopped, on_progress)?;
+    let outcome = run_cancellable_typed::<Value>(
+        &engine_path()?,
+        inputs,
+        scratch,
+        job,
+        stopped,
+        on_progress,
+    )?;
     Ok(Outcome {
         output: outcome.output,
         report: outcome.report,
@@ -300,7 +314,8 @@ pub fn run_reporting(
 }
 
 /// The same cancellable process, with a typed report decoded directly from its pipe.
-fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
+pub(crate) fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
+    engine: &Path,
     inputs: &[&Path],
     scratch: &Scratch,
     job: Value,
@@ -312,7 +327,7 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     }
     let (sender, events) = mpsc::channel();
     let mut process = RunProcess::spawn_typed_with_budget::<R>(
-        &engine_path()?,
+        engine,
         inputs,
         &scratch.0,
         &job,
@@ -414,9 +429,9 @@ pub(crate) fn job_name(job: &Value) -> String {
     )
 }
 
-struct TypedOutcome<R> {
+pub(crate) struct TypedOutcome<R> {
     output: Option<PathBuf>,
-    report: R,
+    pub(crate) report: R,
 }
 
 /// Runs one durable job through `evb-engine run`, streaming its reply directly

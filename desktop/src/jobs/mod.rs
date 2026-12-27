@@ -28,8 +28,8 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, Mutex, MutexGuard, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -392,7 +392,8 @@ struct Job {
 
 #[derive(Default)]
 struct State {
-    language_probe: std::sync::Weak<()>,
+    // Quit owns cancellation, but optional reads never occupy a job slot or appear in prompts.
+    probes: Vec<(Weak<AtomicBool>, bool)>,
     next_job: JobId,
     next_attempt: AttemptId,
     jobs: HashMap<JobId, Job>,
@@ -428,19 +429,55 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
+    pub(crate) fn probe_language(
+        &self,
+        request: &Weak<AtomicBool>,
+        inputs: &[&Path],
+        job: Value,
+        deadline: Instant,
+    ) -> Option<Value> {
+        let scan = job["kind"] == "ocr-scan-language";
+        let scratch = crate::engine::Scratch::create().ok()?;
+        if !self.admit_probe(request.clone(), scan) {
+            return None;
+        }
+        let cancel = || {
+            request.upgrade().is_none_or(|r| !r.load(Ordering::Relaxed))
+                || Instant::now() >= deadline
+                || self.probe_interrupted()
+        };
+        let result = crate::engine::run_cancellable_typed::<Value>(
+            &self.shared.config.engine,
+            inputs,
+            &scratch,
+            job,
+            &cancel,
+            |_| {},
+        );
+        if scratch.exit_unconfirmed() {
+            // Keep the registration if the OS could not confirm termination.
+            return None;
+        }
+        self.shared
+            .lock()
+            .probes
+            .retain(|(p, _)| !p.ptr_eq(request));
+        self.shared.settled.notify_all();
+        (!cancel()).then_some(result.ok()?.report)
+    }
+
     /// Optional work never queues or makes a reader's job wait.
-    pub(crate) fn language_probe(&self) -> Option<Arc<()>> {
+    fn admit_probe(&self, request: Weak<AtomicBool>, scan: bool) -> bool {
         let mut state = self.shared.lock();
         if state.closed
             || state.running != 0
             || !state.queue.is_empty()
-            || state.language_probe.strong_count() != 0
+            || (scan && state.probes.iter().any(|(_, scanning)| *scanning))
         {
-            return None;
+            return false;
         }
-        let permit = Arc::new(());
-        state.language_probe = Arc::downgrade(&permit);
-        Some(permit)
+        state.probes.push((request, scan));
+        true
     }
 
     pub(crate) fn probe_interrupted(&self) -> bool {
@@ -672,12 +709,15 @@ impl Supervisor {
     pub fn stop_all(&self, keep_checkpoints: bool, deadline: Instant) -> bool {
         let mut state = self.shared.lock();
         state.closed = true;
+        for request in state.probes.iter().filter_map(|(p, _)| p.upgrade()) {
+            request.store(false, Ordering::Relaxed);
+        }
         let ids: Vec<_> = state.jobs.keys().copied().collect();
         for id in ids {
             self.shared.stop(&mut state, id, keep_checkpoints);
         }
         self.shared.settled.notify_all();
-        while state.running > 0 {
+        while state.running > 0 || !state.probes.is_empty() {
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 return false;
             };
