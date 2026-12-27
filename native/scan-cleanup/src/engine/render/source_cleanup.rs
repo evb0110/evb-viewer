@@ -395,7 +395,7 @@ pub(super) fn resolve(
             })
         });
         if use_trial {
-            ownership.adopt_divider(trial);
+            ownership.adopt_divider(trial, width, height);
         }
         result
     } else {

@@ -434,8 +434,8 @@ pub(crate) struct VerticalOwnership {
     pub(crate) divider_x: Option<f64>,
     pub(crate) core: std::ops::Range<usize>,
     pub(crate) divider_detected: bool,
-    divider_span: std::ops::Range<u16>,
     pub(crate) same_fold: bool,
+    continuous_grain: bool,
     /// Rows `(y, left, right_exclusive)` of every qualified track, including
     /// rows where removal abstains beside a disjoint glyph, but never a row a
     /// glyph joins. A cut through them crosses acquisition ink only.
@@ -450,15 +450,31 @@ impl VerticalOwnership {
         }
     }
 
-    /// A winning divider replaces the ordinary track, including any
-    /// pieces that end before the middle row or start below it.
-    pub(crate) fn adopt_divider(&mut self, trial: Self) {
-        self.ribbons.retain(|r| {
-            !r.iter()
-                .any(|k| k.left < trial.divider_span.end && k.right > trial.divider_span.start)
+    /// Candidates arrive in priority order. Emit in wire order only after
+    /// reserving the winning pieces and removing duplicate coverage.
+    fn select(&mut self, candidates: impl IntoIterator<Item = Vec<Knot>>) {
+        self.ribbons = candidates.into_iter().take(MAX_OWNERSHIP_RIBBONS).collect();
+        self.ribbons.sort_by_key(|r| (r[0].y, r[0].left));
+    }
+
+    pub(crate) fn adopt_divider(&mut self, trial: Self, width: usize, height: usize) {
+        let ordinary = std::mem::take(&mut self.ribbons);
+        let mask = trial.mask(width, height);
+        let independent = ordinary.into_iter().filter(|r| {
+            let mut common = 0;
+            let mut separate = 0;
+            for y in 0..height {
+                if let Some((a, b)) = ribbon_columns_at(r, y, width, height) {
+                    if (a..b).any(|x| mask.get(x, y)) {
+                        common += 1;
+                    } else {
+                        separate += 1;
+                    }
+                }
+            }
+            separate > common || common == height && trial.continuous_grain
         });
-        self.ribbons.extend(trial.ribbons);
-        self.ribbons.truncate(MAX_OWNERSHIP_RIBBONS);
+        self.select(trial.ribbons.into_iter().chain(independent));
     }
 
     /// Add cut-only support after the discard interval has been checked.
@@ -703,13 +719,11 @@ pub(crate) fn measure_tracks(search: &TrackSearch<'_>) -> (VerticalOwnership, Ve
     };
     ribbons.retain(|(_, knots)| !zones.iter().any(|zone| inside(zone, knots)));
     ribbons.sort_by(|a, b| b.0.total_cmp(&a.0));
-    ribbons.truncate(MAX_OWNERSHIP_RIBBONS.saturating_sub(zones.len()));
-    let mut ribbons: Vec<Vec<Knot>> = zones
-        .into_iter()
-        .chain(ribbons.into_iter().map(|(_, knots)| knots))
-        .collect();
-    ribbons.sort_by_key(|knots| (knots[0].y, knots[0].left));
-    owner.ribbons = ribbons;
+    owner.select(
+        zones
+            .into_iter()
+            .chain(ribbons.into_iter().map(|(_, knots)| knots)),
+    );
     (owner, trial)
 }
 
@@ -865,10 +879,17 @@ fn divider_core(
         (edge(|r| r.left, 3), edge(|r| r.right + 1, 1))
     };
     let (mut l, mut r) = edges(runs);
+    // An independently owned full track may keep its own shoulders
+    // only when both edges vary throughout. A stable edge can carry
+    // an attached rule, so the narrower trial must prevail there.
+    owner.continuous_grain = true;
     // A sustained narrower width in any height band limits the whole ribbon.
     for band in runs.chunks(height.div_ceil(16)) {
         let span = band[band.len() / 2].width();
         let stable = band.iter().filter(|a| a.width() == span).count();
+        owner.continuous_grain &= stable * 10 < band.len() * 9
+            && band.iter().any(|a| a.left != band[0].left)
+            && band.iter().any(|a| a.right != band[0].right);
         if span < typical && stable * 10 >= band.len() * 9 {
             let (a, b) = edges(band);
             l = l.max(a);
@@ -932,19 +953,20 @@ fn divider_core(
     owner.same_fold = overlap * 20 >= height;
     owner.divider_x = Some((l + r) * 0.5 + shift(height / 2));
     owner.core = core(height / 2);
-    let top = core(0);
-    let bottom = core(height - 1);
-    owner.divider_span = quantize_left(top.start.min(bottom.start), width)
-        ..quantize_right(top.end.max(bottom.end), width);
     let mut pieces = split_ribbons(&rows, &[], scale);
-    pieces.sort_by_key(|piece| std::cmp::Reverse(piece.len()));
-    for piece in pieces {
+    while let Some(mut piece) = pieces.pop() {
+        if piece.len() < scale.px(MIN_RIBBON_PIECE_MM) {
+            continue;
+        }
         let (mut a, mut b) = (l, r);
-        for &(y, left, right) in &piece {
+        if let Some(i) = piece.iter().position(|&(y, left, right)| {
             a = a.max(left as f64 - shift(y));
             b = b.min(right as f64 - shift(y));
-        }
-        if b - a < 1. {
+            b - a < 1.
+        }) {
+            pieces.push(piece.split_off(i + 1));
+            piece.pop();
+            pieces.push(piece);
             continue;
         }
         // Decode rounds outward. Fit both edges inward and recheck the
@@ -955,8 +977,8 @@ fn divider_core(
             right: ((b + shift(y)) * 65535. / w).floor() as u16,
         };
         let knots = vec![knot(piece[0].0), knot(piece.last()?.0)];
-        let safe = piece.iter().all(|&(y, left, right)| {
-            ribbon_columns_at(&knots, y, width, height).is_some_and(|(start, end)| {
+        let failed = piece.iter().position(|&(y, left, right)| {
+            !ribbon_columns_at(&knots, y, width, height).is_some_and(|(start, end)| {
                 left <= start
                     && end <= right
                     && (start..end).all(|x| {
@@ -969,13 +991,19 @@ fn divider_core(
                     })
             })
         });
-        if safe {
+        if let Some(i) = failed {
+            pieces.push(piece.split_off(i + 1));
+            piece.pop();
+            pieces.push(piece);
+        } else {
             owner.ribbons.push(knots);
         }
-        if owner.ribbons.len() == MAX_OWNERSHIP_RIBBONS {
-            break;
-        }
     }
+    owner
+        .ribbons
+        .sort_by_key(|r| std::cmp::Reverse(r[1].y - r[0].y));
+    let candidates = std::mem::take(&mut owner.ribbons);
+    owner.select(candidates);
     Some(())
 }
 

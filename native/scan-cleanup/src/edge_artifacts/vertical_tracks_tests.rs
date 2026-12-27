@@ -1562,3 +1562,28 @@ fn a_closed_gap_between_line_ends_cannot_certify_a_cut() {
         }
     }
 }
+
+#[test]
+fn a_tilted_parallel_rail_survives_divider_adoption() {
+    let line = |x| {
+        [0, HEIGHT - 1]
+            .map(|y| {
+                let at = x + y / 40;
+                Knot {
+                    y: quantize_row(y, HEIGHT),
+                    left: quantize_left(at, WIDTH),
+                    right: quantize_right(at + 4, WIDTH),
+                }
+            })
+            .to_vec()
+    };
+    let mut plain = VerticalOwnership::from_ribbons(vec![line(594)]);
+    let trial = VerticalOwnership::from_ribbons(vec![line(604)]);
+    plain.adopt_divider(trial, WIDTH, HEIGHT);
+    let mask = plain.mask(WIDTH, HEIGHT);
+    for y in 0..HEIGHT {
+        let x = 596 + y / 40;
+        assert!(mask.get(x, y) && mask.get(x + 10, y));
+        assert!(!mask.get(x + 5, y));
+    }
+}

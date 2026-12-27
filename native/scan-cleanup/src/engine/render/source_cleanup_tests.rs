@@ -2444,3 +2444,131 @@ fn divider_review_only_an_independent_book_corridor_can_promote_a_single() {
         output.ownership_mask.as_ref().is_none_or(|m| !m.get(x, y))
     });
 }
+
+#[test]
+fn divider_rail_sealed_plan() {
+    let mut sheet = divider_sheet(15, 0., true, false);
+    for y in 0..sheet.height() {
+        sheet.row_mut(y)[1280..1285].fill(0);
+    }
+    let mut opts = options(None, None);
+    opts.layout = LayoutMode::TwoPage;
+    opts.crop_content = false;
+    opts.manual_skew_degrees = Some(0.);
+    let plan = analyze_page(&sheet, &opts).unwrap();
+    let cut = plan.cutter_x.unwrap() / sheet.width() as f64;
+    let geometry = plan.source_cleanup_geometry.unwrap();
+    assert_eq!(geometry.ribbons().len(), 8);
+    let mask = crate::domain::source_geometry::rasterize_ribbons(
+        &geometry.ribbons(),
+        sheet.width(),
+        sheet.height(),
+    );
+    for y in 0..sheet.height() {
+        assert!(mask.get(1282, y));
+        assert_eq!(mask.get(659, y), y % 180 < 166);
+    }
+    geometry.validate(opts.rotation, Some(cut)).unwrap();
+    opts.automatic_split = Some(NormalizedSplit {
+        x: cut,
+        rotation: opts.rotation,
+    });
+    opts.source_cleanup_geometry = Some(geometry.clone());
+    let page = clean_page(&sheet, &opts, 0).unwrap();
+    assert_eq!(page.outputs.len(), 2);
+    assert_eq!(page.source_cleanup_geometry, Some(geometry));
+}
+
+#[test]
+fn divider_ragged_scan_preserves_print_and_limits_inner_strips() {
+    for (dpi, bar, holes, slope) in [
+        (200, 10, 2, 0.004),
+        (200, 16, 4, -0.006),
+        (300, 20, 3, 0.007),
+        (300, 25, 5, -0.004),
+    ] {
+        let (w, h) = (1200 * dpi / 150, 900 * dpi / 150);
+        let mut img = GrayImage::new(w, h, 255);
+        let mut seed = 77u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed as usize >> 8
+        };
+        let axis = |y: usize| {
+            (w as f64 * 0.5 + slope * (y as f64 - h as f64 / 2.) + 1.8 * (y as f64 / 175.).sin())
+                .round() as usize
+        };
+        let mut spans = Vec::new();
+        for y in 0..h {
+            let x = axis(y);
+            let a = x - bar / 2 - next() % 3;
+            let b = x + bar / 2 + next() % 3;
+            spans.push((a, b));
+            let row = img.row_mut(y);
+            for tap in &mut row[a..b] {
+                *tap = if next() % 100 < holes { 255 } else { 0 };
+            }
+            // Typeset each line independently of scanner edge chatter.
+            let pitch = 30 * dpi / 150;
+            let top = y / pitch * pitch;
+            if top >= 80 && top + pitch < h && y - top < 11 * dpi / 150 {
+                let center = axis(top);
+                let (a, b) = (center - bar / 2 - 2, center + bar / 2 + 2);
+                for i in 0..38 {
+                    for xx in [
+                        a - 15 * dpi / 150 - i * 12 * dpi / 150,
+                        b + (4 + i * 12) * dpi / 150,
+                    ] {
+                        row[xx..xx + 6 * dpi / 150].fill(0);
+                    }
+                }
+            }
+        }
+        let mut opts = options(None, None);
+        opts.layout = LayoutMode::TwoPage;
+        opts.dpi = dpi as f64;
+        opts.crop_content = false;
+        opts.manual_skew_degrees = Some(0.);
+        let p = clean_page(&img, &opts, 0).unwrap();
+        assert_eq!(p.outputs.len(), 2);
+        let print = scan_primitives::BinaryImage::from_fn_parallel(w, h, |x, y| {
+            let (a, b) = spans[y];
+            !(a..b).contains(&x) && img.get(x, y) == 0
+        });
+        assert_print_survives(&print, &p);
+        for leaf in &p.outputs {
+            let f = leaf.metadata.forward_transform.as_ref().unwrap();
+            let mut residual = 0;
+            for (y, &(a, b)) in spans.iter().enumerate() {
+                residual += usize::from((a..b).any(|x| {
+                    let q = f.apply(scan_primitives::Point::new(x as f64 + 0.5, y as f64 + 0.5));
+                    q.x >= 0.
+                        && q.y >= 0.
+                        && q.x < leaf.image.width() as f64
+                        && q.y < leaf.image.height() as f64
+                        && leaf.image.get(q.x as usize, q.y as usize) < 128
+                }));
+            }
+            assert_eq!(residual, 0, "{dpi} {bar} {:?}", leaf.metadata.half);
+        }
+    }
+}
+
+#[test]
+fn divider_bar_grain_on_one_side_does_not_authorize_an_opposite_stem() {
+    for mirror in [false, true] {
+        let mut sheet = divider_sheet(8, 0., false, false);
+        for y in (0..sheet.height()).step_by(5) {
+            sheet.set(if mirror { 662 } else { 655 }, y, 255);
+        }
+        let stem = if mirror { 654 } else { 663 };
+        for y in 300..330 {
+            sheet.set(stem, y, 0);
+        }
+        let (split, result) = trial_cut(&sheet, 659., LayoutMode::Auto, None, None);
+        assert!(split.cutter_x.is_some());
+        let mask = result.ownership_mask.unwrap();
+        assert!((300..330).all(|y| !mask.get(stem, y)));
+        assert!(mask.get(659, 150));
+    }
+}
