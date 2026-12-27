@@ -58,6 +58,99 @@ mod tests {
     }
 
     #[test]
+    fn sparse_marks_keep_their_tone_and_whole_leaf_on_white_paper() {
+        for scale in [1usize, 2, 4] {
+            let dpi = (150 * scale) as f64;
+            let options = CleanupOptions {
+                dpi,
+                source_dpi: Some(dpi),
+                output_mode: OutputMode::Bw,
+                layout: crate::LayoutMode::Single,
+                crop_content: true,
+                match_page_size: true,
+                skip_blank_pages: true,
+                manual_skew_degrees: Some(0.),
+                ..CleanupOptions::default()
+            };
+            for quality in [60, 90] {
+                for shape in 0..6 {
+                    let (w, h) = (300 * scale, 400 * scale);
+                    let mut paper = GrayImage::new(w, h, 230);
+                    let mut points = Vec::new();
+                    let mut spot = |x: usize, y: usize, tone| {
+                        let (x, y) = (x * scale, y * scale);
+                        points.push((x, y));
+                        for row in y..y + 2 * scale {
+                            paper.row_mut(row)[x..x + 2 * scale].fill(tone);
+                        }
+                    };
+                    match shape {
+                        0 | 5 => {
+                            for (x, y) in [(29, 61), (190, 52), (233, 319), (74, 239)] {
+                                spot(x, y, 168);
+                            }
+                        }
+                        1 => spot(210, 315, 48),
+                        2 => {
+                            for x in (70..210).step_by(14) {
+                                spot(x, 178, 111);
+                            }
+                        }
+                        3 => {
+                            for y in 341..352 {
+                                spot(153, y, 174);
+                            }
+                        }
+                        _ => {
+                            for x in 0usize..10 {
+                                spot(91 + x, 130 + x.abs_diff(3), 185);
+                            }
+                        }
+                    }
+                    let raw = jpeg_luma_roundtrip(&paper, quality);
+                    let analysis = analyze_page(&raw, &options).unwrap();
+                    assert!(
+                        analysis.outputs[0].content_box.is_none(),
+                        "{dpi} {quality} {shape}"
+                    );
+                    let result = clean_page(&raw, &options, 0).unwrap();
+                    let out = &result.outputs[0];
+                    let gray = out.image.to_gray();
+                    assert_eq!((gray.width(), gray.height()), (w, h));
+                    let background = crate::mode_select::grayscale_percentile(&gray, 0.5);
+                    assert!(
+                        background >= 253,
+                        "paper {background}, {dpi} {quality} {shape}"
+                    );
+                    for (x, y) in points {
+                        let darkest = |image: &GrayImage| {
+                            (y..y + 2 * scale)
+                                .map(|r| *image.row(r)[x..x + 2 * scale].iter().min().unwrap())
+                                .min()
+                                .unwrap()
+                        };
+                        let before = 230u8.saturating_sub(darkest(&raw));
+                        let after = background.saturating_sub(darkest(&gray));
+                        assert!(
+                            after > 0 && before.abs_diff(after) <= 5,
+                            "contrast {before} -> {after}, {dpi} {quality} {shape}"
+                        );
+                    }
+                    if shape == 5 {
+                        let mut print = paper.clone();
+                        for y in (25..350).step_by(12) {
+                            print.row_mut(y * scale).fill(10);
+                        }
+                        clean_page(&print, &options, 1023).unwrap();
+                        let again = clean_page(&raw, &options, 1024).unwrap();
+                        assert_eq!(again.outputs[0].image.to_gray().data(), gray.data());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn identity_gray_alpha_field_keeps_zero_edges_unprotected() {
         for size in [1, 3] {
             let source = GrayImage::new(size, size, 0);

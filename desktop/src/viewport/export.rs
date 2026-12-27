@@ -1392,6 +1392,30 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.prepare_print(
+            pages,
+            generation,
+            window,
+            cx,
+            move |source, pages, stop, progress| print.prepare(source, pages, stop, progress),
+        );
+    }
+
+    fn prepare_print(
+        &mut self,
+        pages: Vec<u32>,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        prepare: impl FnOnce(
+            &output::Source,
+            Vec<u32>,
+            &Stop,
+            &mut dyn FnMut(u32, u32),
+        ) -> Result<output::Prepared, Error>
+        + Send
+        + 'static,
+    ) {
         if !self.targets_current(generation, cx) {
             return;
         }
@@ -1411,7 +1435,7 @@ impl Viewer {
             let cancel = stop.clone();
             let executor = cx.background_executor().clone();
             let work = executor.clone().spawn(async move {
-                let prepared = print.prepare(&source, pages, &cancel, &mut |done, total| {
+                let prepared = prepare(&source, pages, &cancel, &mut |done, total| {
                     let _ = tx.unbounded_send((done, total));
                 })?;
                 crate::print::queues(&cancel, &executor)

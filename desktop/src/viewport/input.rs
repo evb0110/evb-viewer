@@ -1526,11 +1526,8 @@ mod link_tests {
             let doc = viewer.document.as_mut().unwrap();
             doc.pages.swap(1, 3);
             doc.pages_generation += 1;
-            viewer.tab.history.follow(&|page| match page {
-                2 => 4,
-                4 => 2,
-                _ => page,
-            });
+            let map = crate::history::pages::PageMap::reorder(&[0, 3, 2, 1]).unwrap();
+            viewer.tab.history.follow(&map);
             viewer.jump(2);
             viewer.navigate(Step::Back, cx);
             assert_eq!(viewer.page, 1);

@@ -200,6 +200,18 @@ fn median(mut values: Vec<f64>) -> f64 {
     values.get(values.len() / 2).copied().unwrap_or(0.0)
 }
 
+/// A short title or a pair of printed digits can occupy very little of a
+/// sheet. Use the same glyph bands as the print-frame detector, including
+/// headers and folios outside the body column.
+pub(crate) fn has_print_line(raw: &GrayImage, paper: u8, dpi: f64) -> bool {
+    // Count glyph cores, not the faint JPEG halos around a dotted rule.
+    // This cutoff only admits print. It never removes pixels from output.
+    let ink = threshold_global(raw, paper.saturating_sub(32));
+    text_lines(&ink, 2.0 * dpi / 25.4)
+        .iter()
+        .any(|line| line.glyph_height >= dpi / 25.4)
+}
+
 /// Glyph-sized components grouped into text lines by their vertical cores.
 /// A line's left edge is its leftmost column's start and its right edge its
 /// rightmost column's end, however wide the gaps between its columns.

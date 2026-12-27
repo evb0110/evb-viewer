@@ -2937,6 +2937,11 @@ impl PilotEdit {
         Ok(())
     }
 
+    pub fn step_label(&self, redo: bool) -> Option<String> {
+        use crate::history::ledger::Direction::{Redo, Undo};
+        self.history.step_label(if redo { Redo } else { Undo })
+    }
+
     pub fn can_undo(&self) -> bool {
         self.history.can_undo()
     }

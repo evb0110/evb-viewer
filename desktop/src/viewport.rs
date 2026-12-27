@@ -60,7 +60,6 @@ mod thumbnails;
 mod unit;
 mod wheel;
 use crate::shell::status::{Message as _, Voice};
-use crate::workspace::navigation::Target as NavigationTarget;
 use crate::{
     application::{self, grant::Grant},
     djvu,
@@ -856,6 +855,24 @@ impl Step {
                 ])
             })
             .collect()
+    }
+}
+
+/// A jump can mark one leaf while its reading edge lies on the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NavigationTarget {
+    page: usize,
+    anchor: Anchor,
+    keep: [bool; 2],
+}
+
+impl From<Anchor> for NavigationTarget {
+    fn from(anchor: Anchor) -> Self {
+        Self {
+            page: anchor.page,
+            anchor,
+            keep: [false; 2],
+        }
     }
 }
 

@@ -187,6 +187,7 @@ pub fn view_of(handle: WorkspaceHandle, cx: &App) -> Result<(WorkspaceView, Read
             file_name: state.file_name,
             path: state.path,
             kind,
+            undo: state.undo,
             dirty: state.dirty,
             saving: state.saving,
             opening: state.opening,

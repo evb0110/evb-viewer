@@ -72,6 +72,23 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
         let Some(half) = out["half"].as_str() else {
             continue;
         };
+        let region = &out["sourceRegion"];
+        let annotated = annotations.iter().any(|&[l, t, r, b]| {
+            let x = num(&region["xPx"]);
+            let y = num(&region["yPx"]);
+            l * w < x + num(&region["widthPx"])
+                && r * w > x
+                && t * h < y + num(&region["heightPx"])
+                && b * h > y
+        });
+        let verdict = if annotated {
+            "kept"
+        } else if !boxes {
+            "unknown"
+        } else {
+            out["blankVerdict"].as_str().unwrap_or("unknown")
+        };
+        plan["outputs"][half]["blankVerdict"] = json!(verdict);
         for key in ["textToneDiagnostics", "printLandmarks"] {
             if !out[key].is_null() {
                 plan["outputs"][half][key] = out[key].clone();
@@ -79,7 +96,6 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
         }
         if boxes && !out["contentBox"].is_null() && w > 0. && h > 0. {
             let rect = &out["contentBox"];
-            let region = &out["sourceRegion"];
             let edges = |origin: &str, length: &str, span: f64| {
                 let start = num(&rect[origin]);
                 let max = num(&region[length]);
@@ -333,4 +349,35 @@ pub fn read(host: &impl Host, count: u32, index: usize) -> Result<V> {
         return Err("Scan record page mismatch".into());
     }
     Ok(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_keep_only_the_annotated_half_even_without_a_content_box() {
+        let sheet = Sheet {
+            view: json!({"widthPoints":600,"heightPoints":800}),
+            media: None,
+            inspected: true,
+            annotated: true,
+            annotations: vec![[400., 300., 430., 320.]],
+            complete: true,
+            binary: false,
+            facing: false,
+            background: None,
+            detected: true,
+            dpi: 150.,
+        };
+        let leaf = |half: &str, x: u32| {
+            json!({"half":half,"inputWidthPx":600,"inputHeightPx":800,
+            "sourceRegion":{"xPx":x,"yPx":0,"widthPx":300,"heightPx":800},"blankVerdict":"blank"})
+        };
+        let m = json!({"rotationDegrees":0,"outputs":[leaf("left",0),leaf("right",300)]});
+        let record = project(&m, &sheet, 2, true);
+        let plan = &record["pagePlanEvidence"]["outputs"];
+        assert_eq!(plan["left"]["blankVerdict"], "blank");
+        assert_eq!(plan["right"]["blankVerdict"], "kept");
+    }
 }

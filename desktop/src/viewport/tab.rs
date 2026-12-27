@@ -1234,7 +1234,7 @@ impl Viewer {
         if let Some(anchor) = &mut view.anchor {
             anchor.page = place(anchor.page);
         }
-        view.history.follow(&place);
+        view.history.follow(map);
     }
 
     pub(super) fn capture_view(&self, history: bool) -> ViewState {
@@ -1948,10 +1948,7 @@ impl Viewer {
                     match &moved {
                         Ok(Some(map)) => {
                             selection.follow(map);
-                            let place = |page: usize| {
-                                map.locate(page.saturating_sub(1) as u32) as usize + 1
-                            };
-                            viewer.tab.history.follow(&place);
+                            viewer.tab.history.follow(map);
                         }
                         Ok(None) => {}
                         Err(document::Forgotten) => {
@@ -2160,10 +2157,24 @@ impl Viewer {
         self.shared().map(|shared| shared.read(cx).key)
     }
 
-    pub(super) fn history_anchor(&self) -> navigation::Target {
-        navigation::Target {
+    pub(super) fn displayed_box(&self, number: usize) -> Option<crate::layout::PageBox> {
+        let mut page = *self.pages().get(number.checked_sub(1)?)?;
+        page.rotation = (page.rotation + self.rotation) % 360;
+        Some(page)
+    }
+
+    pub(super) fn history_anchor(&self) -> navigation::Position {
+        let sheet = self.live_anchor().page;
+        let point = self.reading_point(sheet, false);
+        let inside = point.map_or([false; 2], |p| {
+            let bounds = self.pages()[sheet - 1].view_box;
+            [0, 1].map(|i| (bounds[i]..=bounds[i + 2]).contains(&p[i]))
+        });
+        navigation::Position {
             page: self.page,
-            ..self.live_anchor().into()
+            sheet,
+            point,
+            inside,
         }
     }
 
@@ -2253,10 +2264,31 @@ impl Viewer {
         };
         self.clear_quiet();
         self.wheel.fence();
-        self.position_anchor(target, None);
+        let mut anchor = Anchor::page_start(target.sheet);
+        if let (Some(point), Some(page)) = (target.point, self.displayed_box(target.sheet)) {
+            let point = [0, 1].map(|i| {
+                if target.inside[i] {
+                    point[i].clamp(page.view_box[i], page.view_box[i + 2])
+                } else {
+                    point[i]
+                }
+            });
+            let [x, y] = crate::pilot_edit::geometry::marker_point(page, point);
+            anchor.page_x_fraction = x;
+            anchor.page_y_fraction = y;
+            anchor.viewport_x_fraction = 0.;
+            anchor.affinity = crate::layout::Affinity::Center;
+        }
+        self.position_anchor(
+            super::NavigationTarget {
+                page: target.page,
+                ..anchor.into()
+            },
+            None,
+        );
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
-            "pageY": target.anchor.page_y_fraction}),
+            "pageY": anchor.page_y_fraction}),
         );
         cx.notify();
     }
@@ -5141,6 +5173,146 @@ pub(super) mod tests {
             })
         });
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn agent_undo_leaves_pending_bookmark_and_rotated_page_alone(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (dir, view, cx) = editable_tab("agent-undo-rename", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                // Inert reader, post-rotation geometry and the corresponding native file entry.
+                viewer.document.as_mut().unwrap().pages[0].rotation = 90;
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.record_rotation_for_test(
+                    viewer.pages(),
+                    crate::history::metadata::Metadata {
+                        bookmarks: Some(vec![json!({"title":"Original","pageIndex":0,"items":[]})]),
+                        ..Default::default()
+                    },
+                );
+                assert!(viewer.commit_edits(edits, cx));
+                assert_eq!(viewer.agent_tab(cx).undo.as_deref(), Some("rotate page 1"));
+                let field = viewer.start_bookmark_rename_for_test(window, cx);
+                field.update(cx, |f, cx| {
+                    f.replace_text_in_range(None, "Pending", window, cx)
+                });
+                assert!(viewer.has_typed_value(cx));
+                let advertised = viewer.agent_tab(cx).undo;
+                let result =
+                    viewer.agent_action("history.undo", &serde_json::Map::new(), false, window, cx);
+                if let Ok(crate::viewport::agent::Run::Done(reply)) = &result {
+                    panic!("Undo reported {reply} with an uncommitted title");
+                }
+                assert!(result.is_err());
+                assert_eq!(advertised, None);
+                assert_eq!(viewer.pages()[0].rotation, 90);
+                assert_eq!(
+                    viewer
+                        .edit_snapshot()
+                        .unwrap()
+                        .1
+                        .metadata()
+                        .bookmarks
+                        .as_ref()
+                        .unwrap()[0]["title"],
+                    "Original"
+                );
+                assert!(viewer.is_typing_bookmark_title());
+                assert_eq!(field.read(cx).text(), "Pending");
+                assert_eq!(
+                    viewer
+                        .edit_snapshot()
+                        .unwrap()
+                        .1
+                        .step_label(false)
+                        .as_deref(),
+                    Some("rotate page 1")
+                );
+            });
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn agent_undo_preserves_pending_note(cx: &mut TestAppContext) {
+        pending_text_undo(
+            cx,
+            NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap(),
+            "agent-undo-note",
+        );
+    }
+
+    #[gpui::test]
+    fn agent_undo_preserves_pending_free_text(cx: &mut TestAppContext) {
+        pending_text_undo(
+            cx,
+            NoteDraft::new(0, PAGE, [20., 80., 200., 120.], 22.).unwrap(),
+            "agent-undo-label",
+        );
+    }
+
+    fn pending_text_undo(cx: &mut TestAppContext, mut draft: NoteDraft, name: &str) {
+        let (dir, view, cx) = editable_tab(name, cx);
+        draft.text = "Pending".into();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                    .unwrap();
+                assert!(viewer.commit_edits(edits, cx));
+                let step = viewer.agent_tab(cx).undo.unwrap();
+                viewer.edit_draft(draft.clone(), window, cx);
+                assert!(viewer.agent_tab(cx).undo.is_none());
+                for dry in [true, false] {
+                    assert!(
+                        viewer
+                            .agent_action("history.undo", &serde_json::Map::new(), dry, window, cx)
+                            .is_err()
+                    );
+                }
+                assert_eq!(viewer.note_draft(cx).unwrap().text, draft.text);
+                assert_eq!(
+                    viewer.edit_snapshot().unwrap().1.step_label(false),
+                    Some(step)
+                );
+            });
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn agent_undo_reports_the_step_from_the_snapshot(cx: &mut TestAppContext) {
+        use crate::viewport::agent::Run;
+        let (linked, cx) = linked(cx, "agent-undo-step");
+        let (view, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.dir.clone())
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.agent_tab(cx).undo.is_none());
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                note.text = "Review".into();
+                edits.accept_sticky(note).unwrap();
+                assert!(viewer.commit_edits(edits, cx));
+                let step = viewer.agent_tab(cx).undo.unwrap();
+                assert!(step.contains("page 1"));
+                let id = "history.undo";
+                let Run::Done(reply) = viewer
+                    .agent_action(id, &serde_json::Map::new(), false, window, cx)
+                    .unwrap()
+                else {
+                    panic!("annotation history should complete synchronously")
+                };
+                assert_eq!(reply["step"], step);
+                assert!(viewer.agent_tab(cx).undo.is_none());
+            });
+        });
+        cx.run_until_parked();
         let _ = fs::remove_dir_all(dir);
     }
 
