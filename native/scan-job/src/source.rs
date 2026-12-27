@@ -1189,7 +1189,9 @@ impl MatchedCanvas {
             return true;
         };
         let (x, y) = paper_extent(p, record, size);
-        !compatible_sheet(p, record, settings) || (x <= w && y <= h)
+        // A supplied preview size can round down on its JSON round trip.
+        const TOLERANCE_PT: f64 = 0.01;
+        !compatible_sheet(p, record, settings) || (x <= w + TOLERANCE_PT && y <= h + TOLERANCE_PT)
     }
 
     pub fn place(&self, p: &mut Page, record: &V, settings: &V) {
@@ -1234,6 +1236,7 @@ pub struct CanvasAccumulator {
     w: f64,
     h: f64,
     formats: PaperTally,
+    extents: std::collections::BTreeMap<Cell, Size>,
     compatible_count: usize,
     votes: PaperTally,
     cropped_votes: PaperTally,
@@ -1251,6 +1254,7 @@ impl CanvasAccumulator {
             w: 0.,
             h: 0.,
             formats: PaperTally::default(),
+            extents: std::collections::BTreeMap::new(),
             compatible_count: 0,
             votes: PaperTally::default(),
             cropped_votes: PaperTally::default(),
@@ -1278,13 +1282,12 @@ impl CanvasAccumulator {
             // the full extent of every compatible sheet on both axes.
             let vote = full["straightConfirmed"] == true
                 && full["printLandmarks"]["bodyRows"].as_u64().unwrap_or(0) >= 4;
+            self.formats.add(page.key, page.size, usize::from(vote));
+            // The bounded vote tally can discard a sparse sheet that still needs paper.
             let (w, h) = paper_extent(p, record, page.size);
-            let extent = self
-                .formats
-                .cohorts
-                .get(&page.key)
-                .map_or((w, h), |&(_, (x, y))| (w.max(x), h.max(y)));
-            self.formats.add(page.key, extent, usize::from(vote));
+            let (x, y) = self.extents.entry(page.key).or_default();
+            *x = x.max(w);
+            *y = y.max(h);
         }
         if page.crop_vote_weight > 0 {
             self.cropped_votes
@@ -1392,7 +1395,7 @@ impl CanvasAccumulator {
         }
         // A rejected group's neighbour may now belong to a surviving format.
         let mut uniform = self.compatible_count == self.votes.total;
-        for (&key, &(_, (w, h))) in &self.formats.cohorts {
+        for (&key, &(w, h)) in &self.extents {
             let slot = paper_for(&papers, key);
             uniform &= slot == Some(0);
             if let Some((_, (x, y))) = slot.and_then(|i| papers[i].as_mut()) {
@@ -1933,6 +1936,52 @@ mod tests {
             acc.add(&p, &r, &json!({"layoutMode":"auto","pageAlignment":"ink"}));
         }
         acc.finish_with_review(true).0.unwrap()
+    }
+
+    #[test]
+    fn automatic_paper_accepts_rounding_in_supplied_preview_size() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        let (mut p, r) = leaf(0, 600., 20);
+        p.geometry.height_points = 800.;
+        let mut plan = book(|_| {});
+        let (_, size) = plan.papers[0].as_mut().unwrap();
+        *size = (600_f64.next_down(), 800_f64.next_down());
+        assert!(plan.fits(&p, &r, &settings));
+        for size in [(599.98, 800.), (600., 799.98)] {
+            plan.papers[0].as_mut().unwrap().1 = size;
+            assert!(!plan.fits(&p, &r, &settings));
+        }
+    }
+
+    #[test]
+    fn automatic_paper_keeps_plate_extent_after_vote_eviction() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        let mut acc = CanvasAccumulator::new(false);
+        for i in 0..10 {
+            let (mut p, r) = leaf(i, 600., 20);
+            p.geometry.height_points = 840.;
+            acc.add(&p, &r, &settings);
+        }
+        let (mut plate, record) = leaf(10, 604., 0);
+        plate.geometry.height_points = 845.;
+        let mut crop = plate.options.automatic_content_boxes.full.unwrap();
+        crop.x = 0.;
+        crop.y = 0.;
+        crop.width = 0.99;
+        crop.height = 0.99;
+        plate.options.manual_content_boxes.full = Some(crop);
+        plate.options.margins_mm.as_mut().unwrap().left_mm = 10.;
+        acc.add(&plate, &record, &settings);
+        for i in 0..=MAX_COHORTS {
+            let (p, r) = leaf(i + 11, 150. + 5. * i as f64, 0);
+            acc.add(&p, &r, &settings);
+        }
+        let plan = acc.finish_with_review(true).0.unwrap();
+        assert!(plan.fits(&plate, &record, &settings));
+        plan.place(&mut plate, &record, &settings);
+        let paper = plate.options.original_paper.unwrap();
+        assert_eq!(paper.width_points, 604. * 0.99 + 15. * 72. / 25.4);
+        assert_eq!(paper.height_points, 845. * 0.99 + 10. * 72. / 25.4);
     }
 
     #[test]
