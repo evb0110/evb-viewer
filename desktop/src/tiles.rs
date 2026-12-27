@@ -2947,7 +2947,12 @@ impl<I> Tiles<I> {
     /// Releases every tile not needed to paint the current visible viewport
     /// (`plan[..viewport_plan_len]` plus any active stand-in group when a visible
     /// page is not yet complete), dropping off-screen tiles, thumbnails, and draining leases.
-    pub fn release_non_visible(&mut self, ledger: &mut Ledger) -> Vec<I> {
+    /// A page borrowed by another visible surface still owns its lease.
+    pub fn release_non_visible(
+        &mut self,
+        ledger: &mut Ledger,
+        borrowed: impl Fn(&I) -> bool,
+    ) -> Vec<I> {
         let vp = &self.plan[..self.viewport_plan_len];
         let mut keep: std::collections::HashSet<TileKey> = vp.iter().cloned().collect();
         let mut unready_pages = std::collections::HashSet::new();
@@ -2978,7 +2983,16 @@ impl<I> Tiles<I> {
         let retire: Vec<_> = self
             .entries
             .iter()
-            .filter(|(k, e)| !keep.contains(*k) && !matches!(e.state, State::Decoding))
+            .filter(|(k, e)| {
+                !keep.contains(*k)
+                    && match &e.state {
+                        State::Decoding => false,
+                        State::UploadPending(image)
+                        | State::Retained(image)
+                        | State::Visible(image) => !borrowed(image),
+                        _ => true,
+                    }
+            })
             .map(|(k, _)| k.clone())
             .collect();
         let mut dropped = Vec::new();
@@ -2998,10 +3012,14 @@ impl<I> Tiles<I> {
         for (key, entry) in &mut self.entries {
             entry.wanted = self.plan.contains(key) || self.base_plan.contains(key);
         }
-        dropped.extend(self.draining.drain(..).filter_map(|(img, lease, _)| {
-            ledger.release(lease);
-            img
-        }));
+        dropped.extend(
+            self.draining
+                .extract_if(.., |(img, _, _)| !img.as_ref().is_some_and(&borrowed))
+                .filter_map(|(img, lease, _)| {
+                    ledger.release(lease);
+                    img
+                }),
+        );
         dropped
     }
 
@@ -6639,6 +6657,22 @@ mod tests {
     }
 
     #[test]
+    fn pressure_keeps_a_borrowed_offscreen_tile_charged() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(16 << 30)));
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan(vec![key(1, 2, 1.0, 0)], &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        paint(&mut tiles, &mut ledger);
+        let charged = ledger.used();
+        assert!(charged > 0);
+        tiles.plan(Vec::new(), &mut ledger);
+        assert!(tiles.release_non_visible(&mut ledger, |_| true).is_empty());
+        assert_eq!(ledger.used(), charged);
+        assert_eq!(tiles.release_non_visible(&mut ledger, |_| false), vec![0]);
+        assert_eq!(ledger.used(), 0);
+    }
+
+    #[test]
     fn release_non_visible_keeps_only_current_viewport_and_active_stand_in() {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 << 30)));
         let mut tiles = Tiles::<u32>::default();
@@ -6703,7 +6737,7 @@ mod tests {
 
         // Low-memory release drops older off-screen pages, read-ahead,
         // thumbnails, and unneeded bases, keeping only visible page 1 intact.
-        let dropped = tiles.release_non_visible(&mut ledger);
+        let dropped = tiles.release_non_visible(&mut ledger, |_| false);
         assert!(!dropped.is_empty(), "off-screen images must be returned");
         assert_eq!(tiles.len(), page1.len(), "only visible page 1 tiles remain");
         assert_eq!(tiles.draining(), 0, "immediate drain clears draining queue");
@@ -6718,7 +6752,7 @@ mod tests {
         // the active stand-in group so restoring never shows a blank shell.
         let zoomed = vec![key(1, 1, 2.0, 0), key(1, 1, 2.0, 512)];
         tiles.plan(zoomed.clone(), &mut ledger);
-        let _ = tiles.release_non_visible(&mut ledger);
+        let _ = tiles.release_non_visible(&mut ledger, |_| false);
         assert!(
             matches!(
                 tiles.reveal_page(&zoomed[0], &zoomed),

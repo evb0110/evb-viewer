@@ -853,60 +853,20 @@ impl Viewer {
     /// retirement while held there) so its last live owner retires its GPU texture via `drop_image`.
     pub(in crate::viewport) fn scan_note_painted_original(&mut self, image: &Arc<RenderImage>) {
         self.painted_scan_originals
-            .insert(Arc::as_ptr(image) as usize);
+            .entry(image.id)
+            .or_insert_with(|| image.clone());
     }
 
-    /// Single retirement path for scan originals across hold clear, cache eviction, edition
-    /// replacement, preview replacement, drag clear, and `close_scan`.
-    pub(in crate::viewport) fn scan_retire_original(&mut self, image: Arc<RenderImage>) -> u64 {
-        if Arc::strong_count(&image) == 1 {
-            let bytes = image_bytes(&image);
-            if self
-                .painted_scan_originals
-                .remove(&(Arc::as_ptr(&image) as usize))
-            {
-                self.retired_stand_ins.push(image);
-            }
-            bytes
-        } else {
-            0
-        }
-    }
-
-    pub(in crate::viewport) fn scan_retire_originals(
-        &mut self,
-        images: impl IntoIterator<Item = Arc<RenderImage>>,
-    ) {
-        for image in images {
-            let _ = self.scan_retire_original(image);
-        }
-    }
-
-    pub(in crate::viewport) fn scan_retire_rendered(
-        &mut self,
-        rendered: impl IntoIterator<Item = Arc<Rendered>>,
-    ) {
-        for item in rendered {
-            let original = item.original.clone();
-            drop(item);
-            let _ = self.scan_retire_original(original);
-        }
-    }
-
-    /// Clears rebuildable scan caches and retires every painted original whose last owner left.
-    pub(in crate::viewport) fn scan_clear_caches(&mut self, keep_visible_detail: bool) -> u64 {
-        let (freed, raw, rendered) = self.scan.clear_caches(keep_visible_detail);
-        self.scan_retire_originals(raw);
-        self.scan_retire_rendered(rendered);
-        freed
-    }
-
-    /// Releases the held loading original through the single scan-original retirement path.
     pub(in crate::viewport) fn scan_clear_loading_original(&mut self) -> u64 {
         let Some(held) = self.scan.preview_ui.loading_original.take() else {
             return 0;
         };
-        self.scan_retire_original(held.image)
+        let owners = 1 + usize::from(self.painted_scan_originals.contains_key(&held.image.id));
+        if Arc::strong_count(&held.image) == owners {
+            image_bytes(&held.image)
+        } else {
+            0
+        }
     }
 
     fn scan_loading_key(&self, cx: &gpui::App) -> Option<LoadingKey> {
@@ -954,9 +914,8 @@ impl Viewer {
             .is_some_and(|prev| !prev.same_bytes(basis));
         if replaced {
             self.scan_drop_gestures();
-            let shown = self.scan.preview.take_shown().and_then(|s| s.rendered);
-            self.scan_retire_rendered(shown);
-            let _ = self.scan_clear_caches(false);
+            let _ = self.scan.preview.take_shown();
+            let _ = self.scan.clear_caches(false);
             let _ = self.scan_clear_loading_original();
         } else if let Some(held) = self.scan.preview_ui.loading_original.as_mut() {
             if held.key.generation != basis.generation {
@@ -1001,23 +960,18 @@ impl Viewer {
             k.basis.generation == generation && !k.basis.same_bytes(&raw_key.basis)
         });
         if edition_changed {
-            let evicted_raw = self.scan.raw_cache.retain(|(k, _)| {
+            self.scan.raw_cache.retain(|(k, _)| {
                 k.basis.generation == generation && k.basis.same_bytes(&raw_key.basis)
             });
-            let evicted_previews = self
-                .scan
+            self.scan
                 .preview_cache
                 .retain(|k| k.generation != generation);
-            self.scan_retire_originals(evicted_raw);
-            self.scan_retire_rendered(evicted_previews);
         }
         // Originals and finished previews each get half of what this host may spend on page tiles
         // in main memory.
         let limit = self.ledger.policy().cpu_bytes / 2;
-        let evicted = self
-            .scan
+        self.scan
             .cache_original(raw_key, raw, turned, rotation, limit);
-        self.scan_retire_originals(evicted);
     }
 
     /// Holds a sharp whole-page original for its complete raw identity while waiting for the
@@ -1569,16 +1523,12 @@ impl Viewer {
             .as_ref()
             .and_then(|records| records.page(self.scan.page))
             .map(|record| (record.rotation, record.content.clone()));
-        let evicted_raw = self
-            .scan
+        self.scan
             .raw_cache
             .retain(|(k, _)| k.basis.generation == generation);
-        let evicted_previews = self
-            .scan
+        self.scan
             .preview_cache
             .retain(|k| k.generation == generation);
-        self.scan_retire_originals(evicted_raw);
-        self.scan_retire_rendered(evicted_previews);
 
         if self.scan.preview.shown_entry().is_some_and(|((k, _), s)| {
             k.page == self.scan.page
@@ -1597,9 +1547,7 @@ impl Viewer {
             records: records_ptr,
             generation,
         };
-        let (satisfied, displaced) = self.scan.satisfy_or_keep_preview(&key);
-        self.scan_retire_rendered(displaced);
-        if satisfied {
+        if self.scan.satisfy_or_keep_preview(&key) {
             self.scan_refresh_detail(cx);
             return;
         }
@@ -1619,6 +1567,9 @@ impl Viewer {
         .then_some(SETTLE);
         let early_turn = options.page(self.scan.page).rotation_degrees % 360;
         let (raw_tx, raw_rx) = futures::channel::oneshot::channel::<EarlyRaw>();
+        // Keep this sender last in both tuples. Even when Kept discards a cancelled
+        // task, its input/result images are released before the receiver wakes.
+        let (finished, completion) = futures::channel::oneshot::channel::<()>();
         let started = self.scan.preview.load_staged(
             kept_key,
             delay,
@@ -1648,9 +1599,10 @@ impl Viewer {
                     cached_raw,
                     cached_turned,
                     page,
+                    finished,
                 ))
             },
-            move |(basis, lease, raw_key, cached_raw, cached_turned, page)| {
+            move |(basis, lease, raw_key, cached_raw, cached_turned, page, finished)| {
                 let mut reused_raw = cached_raw.is_some() || !cached_turned.is_empty();
                 let res = (|| {
                     let supervisor = jobs::app().map_err(|error| {
@@ -1700,9 +1652,9 @@ impl Viewer {
                     drop(lease);
                     Ok::<_, Option<crate::engine::Error>>((raw, turned, rotation, cleaned))
                 })();
-                (raw_key, reused_raw, res)
+                (raw_key, reused_raw, res, finished)
             },
-            move |viewer, (key, _), (raw_key, reused_raw, rendered), cx| {
+            move |viewer, (key, _), (raw_key, reused_raw, rendered, _finished), cx| {
                 let page = key.page;
                 match rendered {
                     Ok((raw, turned, rotation, cleaned)) => {
@@ -1742,16 +1694,11 @@ impl Viewer {
                         );
                         built.source = Some(raw_key);
                         let built = Arc::new(built);
-                        let displaced_shown =
-                            viewer.scan.preview.take_shown().and_then(|s| s.rendered);
-                        let evicted_previews = viewer.scan.preview_cache.insert(
+                        viewer.scan.preview_cache.insert(
                             key.clone(),
                             built.clone(),
                             built.bytes(),
                             limit,
-                        );
-                        viewer.scan_retire_rendered(
-                            displaced_shown.into_iter().chain(evicted_previews),
                         );
                         viewer.scan.clear_detail();
                         viewer.scan_auto_switch_for_preview(&built, cx);
@@ -1773,22 +1720,40 @@ impl Viewer {
             },
         );
         if started {
-            cx.spawn(async move |viewer, cx| {
-                if let Ok(early) = raw_rx.await {
-                    let _ = viewer.update(cx, |viewer, cx| {
-                        viewer.scan_land_raw_original(
-                            early.owner,
-                            early.raw_key,
-                            early.raw,
-                            early.turned,
-                            early.turn,
-                            cx,
-                        );
-                    });
-                }
-            })
-            .detach();
+            Self::scan_receive_original(raw_rx, completion, cx);
         }
+    }
+
+    fn scan_receive_original(
+        raw_rx: futures::channel::oneshot::Receiver<EarlyRaw>,
+        completion: futures::channel::oneshot::Receiver<()>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |viewer, cx| {
+            if let Ok(early) = raw_rx.await {
+                let _ = viewer.update(cx, |viewer, cx| {
+                    viewer.scan_land_raw_original(
+                        early.owner,
+                        early.raw_key,
+                        early.raw,
+                        early.turned,
+                        early.turn,
+                        cx,
+                    );
+                });
+            }
+            let _ = completion.await;
+            let _ = viewer.update(cx, |viewer, cx| {
+                if viewer
+                    .painted_scan_originals
+                    .values()
+                    .any(|image| Arc::strong_count(image) == 1)
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Requests sharper detail tiles over the retained base preview whenever the screen displays
@@ -4790,7 +4755,7 @@ mod loading_original_tests {
         cx.simulate_resize(size(px(1280.), px(800.)));
 
         // Seed a 1600x2000 reader tile (sharp at 1280x800 @ 2x), open Scan Cleanup, then evict it
-        // from doc.tiles while held by loading_original so loading_original is its sole Arc owner.
+        // from doc.tiles while the loading stage still uses it.
         let (tile_ptr, tile_weak) = cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let tile = seed_whole_page_tile(viewer, 1, 1600, 2000, false, 40);
@@ -4810,7 +4775,7 @@ mod loading_original_tests {
         });
 
         // Fully evict reader tiles from doc.tiles (including draining slots): holds_picture
-        // suppresses dropping `tile` during eviction, leaving loading_original as its sole owner.
+        // suppresses dropping `tile` during eviction while the original remains on screen.
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 let mut evicted = viewer
@@ -4845,13 +4810,12 @@ mod loading_original_tests {
         });
         assert_eq!(
             tile_weak.strong_count(),
-            1,
-            "loading_original should be the sole owner after reader tile eviction"
+            2,
+            "only the loading hold and the atlas registry should remain"
         );
 
         // Resize window larger so 1600x2000 is too small at Fit @ 2x: prepaint must clear
-        // loading_original with no extra closure Arc clone, queueing it into retired_stand_ins and
-        // draining it to window.drop_image on the very same frame.
+        // loading_original and drain the registry to window.drop_image on the same frame.
         cx.simulate_resize(size(px(2400.), px(1800.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.read(|cx| {
@@ -4922,7 +4886,7 @@ mod loading_original_tests {
                 viewer.dropped_image_ptrs.clear();
             });
         });
-        assert_eq!(hidpi_weak.strong_count(), 1);
+        assert_eq!(hidpi_weak.strong_count(), 2);
         cx.simulate_scale_factor_change(2.0);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.read(|cx| {
@@ -5479,6 +5443,140 @@ mod loading_original_tests {
     }
 
     #[gpui::test]
+    fn closing_before_cleaned_finishes_retires_each_original_once(cx: &mut gpui::TestAppContext) {
+        use futures::{FutureExt as _, StreamExt as _, channel::oneshot};
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-cancel-after-paint", cx);
+        cx.simulate_resize(size(px(1000.), px(640.)));
+        cx.simulate_scale_factor_change(1.);
+        for cycle in 0..20 {
+            let image = image_of(image::RgbaImage::new(800, 1000), 0);
+            let ptr = Arc::as_ptr(&image) as usize;
+            let weak = Arc::downgrade(&image);
+            let (release, cancelled) = oneshot::channel::<()>();
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.dropped_image_ptrs.clear();
+                    viewer.toggle_scan(window, cx);
+                    viewer.scan.retire_pending();
+                    let doc = viewer.shared().unwrap().read(cx);
+                    let owner = doc.key;
+                    let raw_key = test_raw_key(&dir, doc.generation, "rev-1", 1, false, true);
+                    viewer.scan_note_raw_basis(&raw_key.basis);
+                    let (tx, rx) = oneshot::channel();
+                    let (finished, completion) = oneshot::channel();
+                    Viewer::scan_receive_original(rx, completion, cx);
+                    cx.background_executor()
+                        .spawn(async move {
+                            let _ = tx.send(EarlyRaw {
+                                owner,
+                                raw_key,
+                                raw: Some(image.clone()),
+                                turned: image.clone(),
+                                turn: 0,
+                            });
+                            // The cancelled calculation releases its input after the closing frame.
+                            let _ = cancelled.await;
+                            drop((image, finished));
+                        })
+                        .detach();
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert_eq!(
+                    assert_last_frame_not_stretched(view.read(cx), "early"),
+                    Some(ptr)
+                );
+                view.update(cx, |viewer, cx| {
+                    if cycle % 2 == 0 {
+                        assert_eq!(
+                            viewer.scan.clear_caches(true),
+                            0,
+                            "the painted hold survives pressure"
+                        );
+                    }
+                    viewer.close_scan(window, cx);
+                });
+                window.draw(cx).clear(cx);
+                assert!(!view.read(cx).dropped_image_ptrs.contains(&ptr));
+            });
+            cx.run_until_parked();
+            let mut changes = cx.notifications(&view);
+            release.send(()).unwrap();
+            cx.run_until_parked();
+            assert_eq!(
+                changes.next().now_or_never(),
+                Some(Some(())),
+                "worker completion must wake the view"
+            );
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+                let viewer = view.read(cx);
+                assert_eq!(
+                    viewer
+                        .dropped_image_ptrs
+                        .iter()
+                        .filter(|&&p| p == ptr)
+                        .count(),
+                    1
+                );
+                assert!(viewer.painted_scan_originals.is_empty());
+                assert!(weak.upgrade().is_none());
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn releasing_a_borrowed_reader_tile_retires_it_only_after_the_hold_ends(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::ReleaseScope;
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-borrow-pressure", cx);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.update(|window, cx| {
+            let ptr = view.update(cx, |viewer, cx| {
+                let tile = seed_whole_page_tile(viewer, 1, 1600, 2000, false, 42);
+                viewer.toggle_scan(window, cx);
+                Arc::as_ptr(&tile) as usize
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                assert_last_frame_not_stretched(view.read(cx), "borrowed"),
+                Some(ptr)
+            );
+            for scope in [ReleaseScope::KeepVisiblePage, ReleaseScope::DropAll] {
+                view.update(cx, |viewer, _| {
+                    let (_, retired) = viewer.release_for_memory(scope);
+                    assert!(!retired.iter().any(|img| Arc::as_ptr(img) as usize == ptr));
+                });
+                window.draw(cx).clear(cx);
+                let viewer = view.read(cx);
+                let count = viewer
+                    .dropped_image_ptrs
+                    .iter()
+                    .filter(|&&p| p == ptr)
+                    .count();
+                if matches!(scope, ReleaseScope::KeepVisiblePage) {
+                    assert_eq!(count, 0);
+                    assert_eq!(
+                        assert_last_frame_not_stretched(viewer, "retained"),
+                        Some(ptr)
+                    );
+                } else {
+                    assert_eq!(count, 1);
+                    assert!(viewer.painted_scan_originals.is_empty());
+                }
+            }
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn early_original_retires_gpu_texture_after_cancel_lru_eviction_and_close(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -5557,7 +5655,7 @@ mod loading_original_tests {
                 assert_last_frame_not_stretched(view.read(cx), "page 2 early raw"),
                 Some(ptr2)
             );
-            assert_eq!(weak1.strong_count(), 1, "page 1 still lives in raw_cache");
+            assert_eq!(weak1.strong_count(), 2, "page 1 is cached and registered");
         });
 
         // Page 3: turn past the 2-page LRU limit so page 1 is evicted from raw_cache.
