@@ -198,13 +198,12 @@ struct ScopeSummary {
     selected_included_pages: Option<Arc<Vec<u32>>>,
 }
 
-/// Exact scope and document/selection/review revisions displayed on the primary Clean up button.
+/// Exact scope and document/selection identity displayed on the primary Clean up button.
 #[derive(Clone)]
 struct DisplayedRunScope {
     document_id: Option<EntityId>,
     generation: u64,
     total_pages: u32,
-    review_revision: u64,
     selected_revision: u64,
     scope: Scope,
     frozen_pages: Option<Arc<Vec<u32>>>,
@@ -671,7 +670,6 @@ impl Viewer {
             document_id: doc_key.document_id,
             generation: doc_key.generation,
             total_pages: doc_key.total_pages,
-            review_revision: doc_key.review_revision,
             selected_revision: self.scan.selected.revision(),
             scope: scope_summary.scope,
             frozen_pages: scope_summary.selected_included_pages.clone(),
@@ -1077,9 +1075,10 @@ impl Viewer {
         }
     }
 
-    /// Commits pending numeric fields, verifies that the button's displayed scope still matches
-    /// the current document, selection revision, and review revision, and admits cleanup with
-    /// the frozen page numbers (or refreshes without starting if anything changed).
+    /// Commits pending numeric fields, verifies that what the button promises (document,
+    /// generation, total pages, selection revision, scope, and frozen page list) still matches,
+    /// and admits cleanup at once with the just-committed options (or refreshes without starting
+    /// if the set of pages changed).
     fn scan_start_displayed_run(
         &mut self,
         displayed: &DisplayedRunScope,
@@ -1091,17 +1090,12 @@ impl Viewer {
             return false;
         }
         let current_doc_id = self.shared().map(gpui::Entity::entity_id);
-        let (current_generation, current_review_revision) =
-            self.shared().map_or((0, 0), |shared| {
-                let doc = shared.read(cx);
-                (doc.generation, doc.scan.state_revision())
-            });
+        let current_generation = self.shared().map_or(0, |shared| shared.read(cx).generation);
         let current_total_pages = self.scan_page_count();
         let current_selected_revision = self.scan.selected.revision();
         if current_doc_id != displayed.document_id
             || current_generation != displayed.generation
             || current_total_pages != displayed.total_pages
-            || current_review_revision != displayed.review_revision
             || current_selected_revision != displayed.selected_revision
         {
             cx.notify();

@@ -3229,8 +3229,9 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
         "stale selected-pages button must refresh rather than run a 1-page subset"
     );
 
-    // 3. Review revision change (excluding a selected page before redraw) refreshes instead of
-    //    admitting a stale count, and the next click freezes only the included pages.
+    // 3. Excluding a selected page before redraw changes the included page set, so the click
+    //    refreshes instead of admitting a stale count, and the next click freezes only the
+    //    included pages.
     cx.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.scan.selected.replace(BTreeSet::from([2, 3, 5]));
@@ -3247,7 +3248,7 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     click(cx, "scan-cleanup");
     assert!(
         !review(&view, cx, Review::has_queued_run),
-        "stale button must refresh after review revision changed"
+        "stale button must refresh after included pages changed"
     );
     click(cx, "scan-cleanup");
     assert!(review(&view, cx, Review::has_queued_run));
@@ -3257,9 +3258,8 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
         "admitted run must freeze the exact included page numbers shown on the button"
     );
 
-    // 4. Uncommitted pending number field is committed first; because that advances the review
-    //    revision, the click refreshes rather than starting with pre-edit state, and the next
-    //    click runs with the committed margin.
+    // 4. Typing a margin without leaving the field and clicking Clean up ONCE commits the
+    //    margin and starts immediately with 14 mm (never requiring a second click).
     click(cx, "scan-stoprun");
     cx.update(|_, cx| {
         view.update(cx, |v, cx| {
@@ -3286,14 +3286,12 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
     assert_eq!(
         cx.read(|cx| view.read(cx).scan_options(cx).margins_mm),
         Margins::all(14.0),
-        "pending number field must commit before admission check"
+        "pending number field must commit before starting"
     );
     assert!(
-        !review(&view, cx, Review::has_queued_run),
-        "committing a pending edit changes review revision so button refreshes before starting"
+        review(&view, cx, Review::has_queued_run),
+        "one click after typing a margin must start immediately with the committed value"
     );
-    click(cx, "scan-cleanup");
-    assert!(review(&view, cx, Review::has_queued_run));
     assert_eq!(
         review(&view, cx, |r| r.queued_run.as_ref().unwrap().pages.clone()),
         None
@@ -3306,6 +3304,30 @@ fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext)
             .options
             .margins_mm),
         Margins::all(14.0)
+    );
+
+    // 5. Background detection raising review revision between frame and click still starts on
+    //    one click when the set of pages promised by the button did not change.
+    click(cx, "scan-stoprun");
+    assert!(shown(cx, "scan-cleanup"));
+    cx.update(|_, cx| {
+        let shared = view.read(cx).shared().unwrap().clone();
+        shared.update(cx, |doc, _| {
+            let before_rev = doc.scan.state_revision();
+            let generation = doc.generation;
+            let serial = doc.scan.begin(basis(generation), PAGES as u32).serial;
+            doc.scan.progress(serial, 3, PAGES as u32);
+            assert_ne!(doc.scan.state_revision(), before_rev);
+        });
+    });
+    click(cx, "scan-cleanup");
+    assert!(
+        review(&view, cx, Review::has_queued_run),
+        "detection raising review revision between frame and click must still start on one click"
+    );
+    assert_eq!(
+        review(&view, cx, |r| r.queued_run.as_ref().unwrap().pages.clone()),
+        None
     );
 
     let _ = std::fs::remove_dir_all(dir);
