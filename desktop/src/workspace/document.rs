@@ -101,6 +101,19 @@ pub struct ScanProgressChanged;
 
 impl gpui::EventEmitter<ScanProgressChanged> for SharedDocument {}
 
+/// A draft persistence receipt settled without changing visible edits, document bytes, or
+/// publication metadata. Views update lost-work prompts, recovery-protection warnings, and
+/// checkpoints without re-running `Viewer::shared_changed` or re-projecting annotations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DraftReceiptChanged {
+    pub directory_changed: bool,
+    pub failure_changed: bool,
+    pub stored_changed: bool,
+    pub proven_changed: bool,
+}
+
+impl gpui::EventEmitter<DraftReceiptChanged> for SharedDocument {}
+
 impl FailedSave {
     /// The file the reader chose, or the one whose name and folder a new copy gets.
     pub fn chosen(&self) -> Option<&Path> {
@@ -1341,14 +1354,43 @@ impl SharedDocument {
         self.flush_drafts(cx)
     }
 
+    /// Whether `stored` matches the document's live unsaved state without cloning notes or pictures.
+    fn stored_matches_current(&self, stored: &Drafting) -> bool {
+        let Some(edits) = self.edits.as_ref() else {
+            return false;
+        };
+        stored.generation == edits.generation()
+            && stored.review == self.review.pending()
+            && stored.removed_by_agent == self.agent_removed_count()
+            && stored.notes == self.notes
+            && self.placed_pictures().eq(stored.pictures.iter())
+    }
+
+    /// `(current_drafts_stored, unsaved_work_proven)` computed once by reference without cloning.
+    fn draft_durability(&self) -> (bool, bool) {
+        if self.drafts.writing {
+            return (false, false);
+        }
+        let matches = self
+            .drafts
+            .stored
+            .as_ref()
+            .is_some_and(|stored| self.stored_matches_current(stored));
+        (
+            !self.drafts.partial && matches,
+            self.drafts.proven && matches,
+        )
+    }
+
+    /// Whether the current unsaved work (edits, notes, pictures, assistant removals) matches what
+    /// is stored on disk in the drafts directory (or beside an active Save).
+    pub fn current_drafts_stored(&self) -> bool {
+        self.draft_durability().0
+    }
+
     /// Whether the next start brings back exactly this unsaved work, as `prove_drafts` found it.
     pub fn unsaved_work_proven(&self) -> bool {
-        self.drafts.proven
-            && !self.drafts.writing
-            && self
-                .edits
-                .as_ref()
-                .is_some_and(|edits| self.drafts.stored.as_ref() == Some(&self.drafting(edits)))
+        self.draft_durability().1
     }
 
     /// Answers the waiting flushes once no draft write runs or waits for a Save to settle.
@@ -1405,7 +1447,12 @@ impl SharedDocument {
         let prove = std::mem::take(&mut self.drafts.prove);
         if stored && !prove {
             if self.drafts.failure.take().is_some() {
-                cx.notify();
+                cx.emit(DraftReceiptChanged {
+                    directory_changed: false,
+                    failure_changed: true,
+                    stored_changed: false,
+                    proven_changed: false,
+                });
             }
             return;
         }
@@ -1474,6 +1521,12 @@ impl SharedDocument {
         let Some(queued) = self.drafts.queued.take_if(|queued| queued.number <= state) else {
             return;
         };
+        let (prev_stored, prev_proven) = self.draft_durability();
+        let prev_failure = self
+            .drafts
+            .failure
+            .as_ref()
+            .map(|error| (error.code.clone(), error.message.clone()));
         match result {
             Err(error) => self.draft_refused(error, cx),
             Ok(()) => {
@@ -1483,7 +1536,21 @@ impl SharedDocument {
                 self.drafts.retry = None;
             }
         }
-        cx.notify();
+        let (stored, proven) = self.draft_durability();
+        let failure_changed = self
+            .drafts
+            .failure
+            .as_ref()
+            .map(|error| (error.code.as_str(), error.message.as_str()))
+            != prev_failure
+                .as_ref()
+                .map(|(code, message)| (code.as_str(), message.as_str()));
+        cx.emit(DraftReceiptChanged {
+            directory_changed: false,
+            failure_changed,
+            stored_changed: stored != prev_stored,
+            proven_changed: proven != prev_proven,
+        });
     }
 
     /// The disk does not have the newest unsaved work. The reader is told, and it is tried again.
@@ -1521,6 +1588,20 @@ impl SharedDocument {
         if !std::sync::Weak::ptr_eq(&permit, &std::sync::Arc::downgrade(&self.drafts.permit)) {
             return;
         }
+        let prev_directory = self.directory.clone();
+        let (prev_stored, prev_proven) = self.draft_durability();
+        let prev_failure = self
+            .drafts
+            .failure
+            .as_ref()
+            .map(|error| (error.code.clone(), error.message.clone()));
+        let prev_meta = (
+            self.destination.clone(),
+            self.published_destination,
+            self.requires_save_as,
+            self.pages_missing,
+            self.version.clone(),
+        );
         self.drafts.writing = false;
         self.drafts.proven = proven && result.is_ok();
         let switched_working = projection
@@ -1550,8 +1631,59 @@ impl SharedDocument {
             self.write_drafts(cx);
         }
         self.settle_flushes();
-        // The directory may be new: the window checkpoints name it.
-        cx.notify();
+        let meta_changed = switched_working
+            || self.destination != prev_meta.0
+            || self.published_destination != prev_meta.1
+            || self.requires_save_as != prev_meta.2
+            || self.pages_missing != prev_meta.3
+            || self.version != prev_meta.4;
+        if meta_changed {
+            cx.notify();
+        } else {
+            let directory_changed = self.directory != prev_directory;
+            let (stored, proven) = self.draft_durability();
+            let failure_changed = self
+                .drafts
+                .failure
+                .as_ref()
+                .map(|error| (error.code.as_str(), error.message.as_str()))
+                != prev_failure
+                    .as_ref()
+                    .map(|(code, message)| (code.as_str(), message.as_str()));
+            // The directory may be new, stored/proven durability may have changed, or a recovery
+            // warning may have changed: views notify the window for checkpoints and toasts without
+            // re-projecting annotations.
+            cx.emit(DraftReceiptChanged {
+                directory_changed,
+                failure_changed,
+                stored_changed: stored != prev_stored,
+                proven_changed: proven != prev_proven,
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deliver_draft_receipt_for_test(
+        &mut self,
+        result: Result<Option<String>, Error>,
+        projection: Option<DocumentProjection>,
+        cx: &mut Context<Self>,
+    ) {
+        self.deliver_draft_receipt_with_proven_for_test(false, result, projection, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deliver_draft_receipt_with_proven_for_test(
+        &mut self,
+        proven: bool,
+        result: Result<Option<String>, Error>,
+        projection: Option<DocumentProjection>,
+        cx: &mut Context<Self>,
+    ) {
+        let permit = std::sync::Arc::downgrade(&self.drafts.permit);
+        let wanted = self.drafting(self.edits.as_ref().expect("edits"));
+        self.drafts.writing = true;
+        self.settle_draft_receipt(permit, wanted, proven, result, projection, cx);
     }
 
     /// S1 of a Save from any view, or of Repair PDF and Save (`repair`, M18). `None` when one is

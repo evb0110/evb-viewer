@@ -520,6 +520,7 @@ pub(super) struct Tab {
     attached: bool,
     _observe: Option<Subscription>,
     _scan_progress: Option<Subscription>,
+    _draft_receipt: Option<Subscription>,
     generation: u64,
     reopening: bool,
     /// An explicit open that Recent Files has not recorded yet: `commit_open` does.
@@ -1432,6 +1433,12 @@ impl Viewer {
             &shared,
             |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
         ));
+        self.tab._draft_receipt = Some(cx.subscribe(
+            &shared,
+            |viewer, _, event: &document::DraftReceiptChanged, cx| {
+                viewer.draft_receipt_changed(*event, cx);
+            },
+        ));
         self.tab.shared = Some(shared);
         self.tab.attached = true;
         crate::assistant::runtime::schedule_retire_documents(cx);
@@ -1774,6 +1781,29 @@ impl Viewer {
         }
     }
 
+    /// Handles a durability-only draft receipt without running `shared_changed` or re-projecting
+    /// annotations. Notifies the window only when a new recovery directory needs a checkpoint, a
+    /// recovery warning appeared or cleared, or a lost-work prompt should disappear.
+    fn draft_receipt_changed(
+        &mut self,
+        event: document::DraftReceiptChanged,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = event.directory_changed
+            || event.failure_changed
+            || event.proven_changed
+            || (event.stored_changed && (self.controls.confirming_close() || self.save_hangs(cx)));
+        if let Some(shared) = self.shared()
+            && shared.read(cx).directory().is_some()
+            && self.tab.lost_work.take().is_some()
+        {
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     /// The generation of the document's bytes this view shows. It moves when the view has read new bytes,
     /// so page commands chosen before then name the pages where they were (T3).
     pub(crate) fn shown_generation(&self) -> u64 {
@@ -2010,6 +2040,7 @@ impl Viewer {
         }
         self.tab._observe = None;
         self.tab._scan_progress = None;
+        self.tab._draft_receipt = None;
         if let Some(shared) = self.tab.shared.take() {
             let view = cx.weak_entity();
             shared.update(cx, |shared, cx| {
@@ -3050,6 +3081,12 @@ pub(super) mod tests {
         viewer.tab._scan_progress = Some(cx.subscribe(
             &shared,
             |viewer, _, _: &document::ScanProgressChanged, cx| viewer.scan_progress_changed(cx),
+        ));
+        viewer.tab._draft_receipt = Some(cx.subscribe(
+            &shared,
+            |viewer, _, event: &document::DraftReceiptChanged, cx| {
+                viewer.draft_receipt_changed(*event, cx);
+            },
         ));
         let (edits, lease) = {
             let shared = shared.read(cx);
@@ -6457,6 +6494,288 @@ pub(super) mod tests {
         let new_revision = engine::file_revision(&path).unwrap();
         final_edits.save(None, &new_revision, &[PAGE]).unwrap();
         assert_eq!(render(&path), expected);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn draft_receipt_skips_annotation_projection_across_two_panes_while_keeping_warnings_and_checkpoints(
+        cx: &mut TestAppContext,
+    ) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let dir = crate::store::testing::scratch("draft-receipt-two-panes");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let grant = Grant::acquire(path.clone()).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.import(vec![], "rev-1").unwrap();
+        edits
+            .create(
+                crate::history::annotations::Kind::Note,
+                0,
+                json!({"contents": "Existing note", "rect": [30., 50., 60., 80.]}),
+            )
+            .unwrap();
+
+        install(cx, None, None);
+        let shared = cx.update(|cx| {
+            cx.new(|cx| SharedDocument::new(path.clone(), "rev-1".into(), Some(edits), cx))
+        });
+
+        struct TwoPanes {
+            left: Entity<Viewer>,
+            right: Option<Entity<Viewer>>,
+            _subs: Vec<Subscription>,
+        }
+        impl Render for TwoPanes {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let mut root = div().size_full().child(self.left.clone());
+                if let Some(right) = &self.right {
+                    root = root.child(right.clone());
+                }
+                root
+            }
+        }
+
+        let left_notifies = Rc::new(Cell::new(0usize));
+        let right_notifies = Rc::new(Cell::new(0usize));
+        let receipts = Rc::new(std::cell::RefCell::new(
+            Vec::<document::DraftReceiptChanged>::new(),
+        ));
+        let ln = left_notifies.clone();
+        let rn = right_notifies.clone();
+        let rc = receipts.clone();
+
+        let (host, vcx) = cx.add_window_view(|window, cx| {
+            let left = cx.new(|cx| test_tab("pane-left", shared.clone(), &grant, window, cx));
+            let right = cx.new(|cx| test_tab("pane-right", shared.clone(), &grant, window, cx));
+            let sub_l = cx.observe(&left, move |_, _, _| ln.set(ln.get() + 1));
+            let sub_r = cx.observe(&right, move |_, _, _| rn.set(rn.get() + 1));
+            let sub_d = cx.subscribe(
+                &shared,
+                move |_, _, event: &document::DraftReceiptChanged, _| {
+                    rc.borrow_mut().push(*event);
+                },
+            );
+            TwoPanes {
+                left,
+                right: Some(right),
+                _subs: vec![sub_l, sub_r, sub_d],
+            }
+        });
+        let (left, right) = vcx.read(|cx| {
+            let host = host.read(cx);
+            (host.left.clone(), host.right.clone().unwrap())
+        });
+
+        // Arm lost_work on left pane so we verify first directory receipt clears it.
+        vcx.update(|_, cx| {
+            left.update(cx, |viewer, _| {
+                viewer.tab.lost_work = Some(LostWork {
+                    directory: "old-lost".into(),
+                    source_ref: None,
+                });
+            });
+        });
+
+        // 1. First draft receipt creating a new recovery directory notifies both panes
+        //    (so WorkspaceWindow schedules checkpoints) and clears lost_work, with 0 shared_changed.
+        let sc_before = (
+            vcx.read(|cx| left.read(cx).shared_changed_count()),
+            vcx.read(|cx| right.read(cx).shared_changed_count()),
+        );
+        left_notifies.set(0);
+        right_notifies.set(0);
+        vcx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.deliver_draft_receipt_for_test(Ok(Some("dir-1".into())), None, cx);
+            });
+        });
+        assert_eq!(
+            (
+                vcx.read(|cx| left.read(cx).shared_changed_count()),
+                vcx.read(|cx| right.read(cx).shared_changed_count()),
+            ),
+            sc_before,
+            "first draft receipt must not trigger shared_changed / annotation projection"
+        );
+        assert!(
+            left_notifies.get() >= 1 && right_notifies.get() >= 1,
+            "new recovery directory must notify panes so the window checkpoints it"
+        );
+        assert!(
+            vcx.read(|cx| left.read(cx).tab.lost_work.is_none()),
+            "new recovery directory must clear lost_work"
+        );
+
+        // 2. Steady-state keystrokes in a note (directory unchanged) trigger 0 shared_changed,
+        //    0 pane notifications, and preserve rested state on both panes.
+        let mut note = NoteDraft::new(0, PAGE, [30., 50., 160., 90.], 12.).unwrap();
+        note.text = "Hello".into();
+        vcx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.set_note("pane-left", Some(note.clone()), cx)
+            });
+        });
+        let sc_steady = (
+            vcx.read(|cx| left.read(cx).shared_changed_count()),
+            vcx.read(|cx| right.read(cx).shared_changed_count()),
+        );
+        vcx.update(|_, cx| {
+            left.update(cx, |v, _| v.rested = true);
+            right.update(cx, |v, _| v.rested = true);
+        });
+        left_notifies.set(0);
+        right_notifies.set(0);
+        for ch in [' ', 'w', 'o', 'r', 'l', 'd'] {
+            note.text.push(ch);
+            vcx.update(|_, cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.set_note("pane-left", Some(note.clone()), cx);
+                    doc.deliver_draft_receipt_for_test(Ok(Some("dir-1".into())), None, cx);
+                });
+            });
+        }
+        assert_eq!(
+            (
+                vcx.read(|cx| left.read(cx).shared_changed_count()),
+                vcx.read(|cx| right.read(cx).shared_changed_count()),
+            ),
+            sc_steady,
+            "steady-state draft receipts must not run shared_changed"
+        );
+        assert_eq!(left_notifies.get(), 0, "no redundant repaint on left pane");
+        assert_eq!(
+            right_notifies.get(),
+            0,
+            "no redundant repaint on right pane"
+        );
+        assert!(vcx.read(|cx| left.read(cx).rested && right.read(cx).rested));
+        assert!(
+            receipts
+                .borrow()
+                .last()
+                .is_some_and(|event| event.stored_changed && !event.proven_changed),
+            "light notification must report stored/not-stored changes of the current drafts"
+        );
+
+        // 2b. Proving drafts flips `proven_changed` and notifies durability-dependent UI without
+        //     running `shared_changed`.
+        vcx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.deliver_draft_receipt_with_proven_for_test(
+                    true,
+                    Ok(Some("dir-1".into())),
+                    None,
+                    cx,
+                );
+            });
+        });
+        assert_eq!(
+            (
+                vcx.read(|cx| left.read(cx).shared_changed_count()),
+                vcx.read(|cx| right.read(cx).shared_changed_count()),
+            ),
+            sc_steady
+        );
+        assert!(
+            receipts
+                .borrow()
+                .last()
+                .is_some_and(|event| event.proven_changed),
+            "proving drafts must report proven_changed on DraftReceiptChanged"
+        );
+        assert!(left_notifies.get() >= 1 && right_notifies.get() >= 1);
+        left_notifies.set(0);
+        right_notifies.set(0);
+
+        // 3. Refused draft receipt shows the recovery-protection warning on both panes
+        //    and a subsequent success clears it, still with 0 shared_changed.
+        vcx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.deliver_draft_receipt_for_test(Err(Error::new("io", "disk full")), None, cx);
+            });
+        });
+        assert_eq!(
+            (
+                vcx.read(|cx| left.read(cx).shared_changed_count()),
+                vcx.read(|cx| right.read(cx).shared_changed_count()),
+            ),
+            sc_steady
+        );
+        assert!(left_notifies.get() >= 1 && right_notifies.get() >= 1);
+        assert!(vcx.update(|_, cx| left.update(cx, |v, cx| v.notice(cx).is_some())));
+        assert!(vcx.update(|_, cx| right.update(cx, |v, cx| v.notice(cx).is_some())));
+
+        left_notifies.set(0);
+        right_notifies.set(0);
+        vcx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.deliver_draft_receipt_for_test(Ok(Some("dir-1".into())), None, cx);
+            });
+        });
+        assert_eq!(
+            (
+                vcx.read(|cx| left.read(cx).shared_changed_count()),
+                vcx.read(|cx| right.read(cx).shared_changed_count()),
+            ),
+            sc_steady
+        );
+        assert!(left_notifies.get() >= 1 && right_notifies.get() >= 1);
+        assert!(vcx.update(|_, cx| left.update(cx, |v, cx| v.notice(cx).is_none())));
+        assert!(vcx.update(|_, cx| right.update(cx, |v, cx| v.notice(cx).is_none())));
+
+        // 4. Closing one pane while the other stays open delivers cleanly to the survivor.
+        vcx.update(|_, cx| {
+            right.update(cx, |v, cx| v.detach(false, cx));
+            host.update(cx, |h, _| {
+                h.right = None;
+                h._subs.pop();
+            });
+        });
+        drop(right);
+        left_notifies.set(0);
+        vcx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.deliver_draft_receipt_for_test(Ok(Some("dir-2".into())), None, cx);
+            });
+        });
+        assert_eq!(
+            vcx.read(|cx| left.read(cx).shared_changed_count()),
+            sc_steady.0
+        );
+        assert!(left_notifies.get() >= 1);
+
+        // 5. A receipt whose projection changes document metadata still runs shared_changed.
+        let changed_meta = crate::pilot_edit::DocumentProjection {
+            destination: dir.join("moved.pdf"),
+            published_destination: true,
+            directory: Some("dir-2".into()),
+            requires_save_as: false,
+            pages_missing: false,
+            working: None,
+            version: Some("v2".into()),
+        };
+        vcx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.deliver_draft_receipt_for_test(
+                    Ok(Some("dir-2".into())),
+                    Some(changed_meta),
+                    cx,
+                );
+            });
+        });
+        assert_eq!(
+            vcx.read(|cx| left.read(cx).shared_changed_count()),
+            sc_steady.0 + 1,
+            "metadata/working-copy changes must still trigger shared_changed"
+        );
+
         let _ = fs::remove_dir_all(dir);
     }
 }
