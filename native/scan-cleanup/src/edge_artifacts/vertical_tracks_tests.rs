@@ -1286,3 +1286,46 @@ fn divider_bar_requires_more_than_a_column_rule_or_picture_edge() {
         assert_eq!(sheet.ownership(&[600.0]).0.divider_x, None, "{case}");
     }
 }
+
+#[test]
+fn divider_bar_follows_its_core_through_close_print() {
+    for width in [4, 8, 12, 16] {
+        for slope in [0.0, 0.010, 0.024] {
+            let mut sheet = Sheet::new();
+            let bounds = |y: usize| {
+                let l = 585 + (slope * y as f64).round() as usize;
+                (
+                    l + usize::from(y % 5 == 1),
+                    l + width + usize::from(y % 7 == 2),
+                )
+            };
+            for y in 0..HEIGHT {
+                let (l, r) = bounds(y);
+                sheet.fill(l, y, r - l, 1, 0);
+                if y % 26 < 11 && (40..760).contains(&y) {
+                    let row = y / 26;
+                    let gap = if row % 12 == 0 { 0 } else { 2 + row % 9 };
+                    for i in 0..35 {
+                        for x in [l - gap - 6 - i * 11, r + gap + i * 11] {
+                            sheet.fill(x, y, 6, 1, 0);
+                        }
+                    }
+                }
+            }
+            let (owner, mask) = sheet.ownership(&[600.0]);
+            assert!(owner.divider_x.is_some(), "{width} {slope}");
+            let mut left = 0;
+            for y in 0..HEIGHT {
+                let (l, r) = bounds(y);
+                left += (l..r).filter(|&x| !mask.get(x, y)).count();
+                assert!(
+                    [l - 1, r]
+                        .into_iter()
+                        .all(|x| sheet.image.get(x, y) != 0 || !mask.get(x, y)),
+                    "lost print {width} {slope} {y}"
+                );
+            }
+            assert!(left < HEIGHT / 8, "{width} {slope} retained {left}");
+        }
+    }
+}
