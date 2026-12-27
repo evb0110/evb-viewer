@@ -595,6 +595,7 @@ impl SharedDocument {
             .find(|job| job.kind == JobKind::Ocr)
     }
 
+    #[cfg(test)]
     pub fn importing_annotations(&self) -> bool {
         self.importing.is_some()
     }

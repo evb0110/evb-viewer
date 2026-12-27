@@ -217,6 +217,7 @@ fn maybe_drop_file_cache(path: &Path) {
     {
         use std::os::fd::AsRawFd;
         if let Ok(file) = fs::File::open(path) {
+            let _ = file.sync_all();
             // SAFETY: valid open file descriptor; offset 0, len 0 means the entire file.
             unsafe {
                 let _ = libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);

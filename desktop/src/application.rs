@@ -1390,7 +1390,7 @@ pub fn run(
             cx.background_executor()
                 .timer(DEFERRED_STARTUP_FALLBACK)
                 .await;
-            let _ = cx.update(mark_first_paint_done);
+            cx.update(mark_first_paint_done);
         })
         .detach();
         update::observe_session(cx);

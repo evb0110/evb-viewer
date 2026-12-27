@@ -647,6 +647,7 @@ impl Recent {
     }
 
     /// The view a reader left `path` at, when its bytes are the ones it was left on. Asks the drive.
+    #[cfg(test)]
     pub fn view(entries: &[Entry], path: &Path) -> Option<ReadingView> {
         Self::view_at(entries, path, &witness::path_fact(path).ok()??)
     }

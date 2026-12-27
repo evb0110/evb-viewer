@@ -7100,9 +7100,9 @@ pub(super) mod tests {
                     doc.cancel_import(cx);
                     (
                         first_err.code.clone(),
-                        first_err.reason,
+                        first_err.user_reason,
                         after_err.code.clone(),
-                        after_err.reason,
+                        after_err.user_reason,
                     )
                 })
             });
@@ -7189,7 +7189,10 @@ pub(super) mod tests {
                         .err()
                         .unwrap();
                     assert_eq!(wait_err.code, "busy");
-                    assert_eq!(wait_err.reason, Some(UserReason::SaveReadingAnnotations));
+                    assert_eq!(
+                        wait_err.user_reason,
+                        Some(UserReason::SaveReadingAnnotations)
+                    );
 
                     // Deliver the imported PDF annotation deterministically.
                     let mut inv = blank_inventory(1);
@@ -7306,7 +7309,7 @@ pub(super) mod tests {
                         .err()
                         .unwrap();
                     assert_eq!(wait.code, "busy");
-                    assert_eq!(wait.reason, Some(UserReason::SaveReadingAnnotations));
+                    assert_eq!(wait.user_reason, Some(UserReason::SaveReadingAnnotations));
                 });
             });
             wait_import(cx, &shared);
@@ -7381,7 +7384,7 @@ pub(super) mod tests {
         assert_eq!(changed_codes[0], changed_codes[1]);
 
         // C. Damaged PDF: first-second edit/save wakes real engine import, which fails and
-        // makes Save refuse with AnnotationsUnreadable — identical to main.
+        // makes Save refuse with AnnotationsUnreadable, identical to main.
         let mut damaged_reasons = Vec::new();
         for defer in [false, true] {
             let path = dir.join(format!("real-damaged-{defer}.pdf"));
@@ -7398,7 +7401,7 @@ pub(super) mod tests {
                         .err()
                         .unwrap();
                     assert_eq!(wait.code, "busy");
-                    assert_eq!(wait.reason, Some(UserReason::SaveReadingAnnotations));
+                    assert_eq!(wait.user_reason, Some(UserReason::SaveReadingAnnotations));
                 });
             });
             wait_import(cx, &shared);
@@ -7411,7 +7414,7 @@ pub(super) mod tests {
                         .err()
                         .unwrap();
                     doc.cancel_import(cx);
-                    (err.code, err.reason)
+                    (err.code, err.user_reason)
                 })
             });
             assert_eq!(
