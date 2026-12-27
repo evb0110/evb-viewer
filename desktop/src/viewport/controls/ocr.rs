@@ -585,7 +585,7 @@ impl Viewer {
                 targets.push(Act::Close);
                 let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
                     && !custom_range_invalid(form, dialog.custom.read(cx).text(), total);
-                if states.is_some() && valid && !document.saving {
+                if dialog.states.current().is_some() && valid && !document.saving {
                     targets.push(Act::Start);
                 }
                 if let session::Origin::Proposal(code) = session.origin {
@@ -660,11 +660,11 @@ impl Viewer {
                 if !document.ocr.active() {
                     let before = document.ocr.settings.clone();
                     change(&mut document.ocr.settings);
-                    if document.ocr.settings.page_range != before.page_range {
-                        document.ocr.revised();
-                    }
                     if document.ocr.settings.languages != before.languages {
                         document.ocr.manual();
+                    }
+                    if document.ocr.settings.page_range != before.page_range {
+                        document.ocr.revised();
                     }
                     cx.notify();
                 }
@@ -865,7 +865,7 @@ impl Viewer {
                 };
                 let ocr = &doc.read(cx).ocr;
                 if *dialog.drawn.borrow() != dialog.start_state(&ocr.settings)
-                    || dialog.states.wanted_key().is_some() && dialog.states.shown().is_some()
+                    || dialog.states.current().is_none()
                 {
                     cx.notify();
                     return;
@@ -1184,7 +1184,6 @@ impl Viewer {
         label: String,
         summary: String,
         description: Option<String>,
-        window: &Window,
         selected: bool,
         theme: Theme,
         scale: f32,
@@ -1192,25 +1191,11 @@ impl Viewer {
     ) -> AnyElement {
         let pad = |v: f32| px(v * scale);
         let muted_summary = act == Act::Options;
-        let mut size = if muted_summary {
-            tokens::TEXT_SIZE_BODY_SM
+        let (size, color) = if muted_summary {
+            (tokens::TEXT_SIZE_BODY_SM * scale, theme.muted)
         } else {
-            tokens::TEXT_SIZE_BODY
-        } * scale;
-        if !muted_summary {
-            let width = (tokens::OCR_DIALOG_MAX_WIDTH * scale)
-                .min(f32::from(window.viewport_size().width) - tokens::OVERLAY_VIEWPORT_GUTTER);
-            let measure = |text: &str| super::view::tabular_text_width(text, scale, window);
-            let free = width
-                - scale
-                    * (2. * tokens::SPACE_12XL
-                        + tokens::SPACE_6XL
-                        + tokens::SPACE_9XL
-                        + tokens::ICON_SIZE_SM)
-                - measure(&label) * 1.08
-                - 4.;
-            size *= (free / measure(&summary)).clamp(0.5, 1.);
-        }
+            (tokens::TEXT_SIZE_BODY * scale, theme.strong)
+        };
         let aria = SharedString::from(format!("{label} {summary}"));
         let entity = cx.entity();
         div()
@@ -1262,20 +1247,18 @@ impl Viewer {
                     .justify_end()
                     .gap(pad(tokens::SPACE_9XL))
                     .min_w_0()
-                    .when(muted_summary, |row| row.max_w(relative(0.69)))
+                    .max_w(relative(0.69))
+                    .when(!muted_summary, |row| {
+                        row.min_h(px(2. * size * tokens::LINE_HEIGHT_TEXT))
+                    })
                     .child(
                         div()
                             .min_w_0()
                             .text_size(px(size))
-                            .text_color(if muted_summary {
-                                theme.muted
-                            } else {
-                                theme.strong
-                            })
-                            .when(muted_summary, |s| s.whitespace_normal())
+                            .text_color(color)
+                            .whitespace_normal()
                             .when(!muted_summary, |s| {
-                                s.whitespace_nowrap()
-                                    .line_height(pad(tokens::TEXT_SIZE_BODY * 1.5))
+                                s.line_height(relative(tokens::LINE_HEIGHT_TEXT))
                             })
                             .child(summary),
                     )
@@ -1734,7 +1717,6 @@ impl Viewer {
                     t("ocr.languages"),
                     session.summary(&strings),
                     session.description(&strings),
-                    window,
                     active_target == Some(Act::Languages),
                     theme,
                     scale,
@@ -1801,7 +1783,6 @@ impl Viewer {
                     t("ocr.options"),
                     form.options_summary(&strings),
                     None,
-                    window,
                     active_target == Some(Act::Options),
                     theme,
                     scale,
@@ -1874,8 +1855,6 @@ impl Viewer {
                 } else {
                     "ocr.languagePicker.startWithoutDownload"
                 };
-                let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
-                    && !custom_range_invalid(form, &custom, total);
                 footer_buttons.push(FooterAction::new(
                     Act::Close,
                     ButtonKind::Ghost,
@@ -1883,7 +1862,7 @@ impl Viewer {
                 ));
                 footer_buttons.push(
                     FooterAction::new(Act::Start, ButtonKind::Primary, t(start_key))
-                        .enabled(states.is_some() && valid && !document.saving),
+                        .enabled(targets.contains(&Act::Start)),
                 );
             }
             (_, Page::Languages) => {
@@ -2560,13 +2539,18 @@ mod tests {
             });
             assert_eq!(shared.read(cx).ocr.settings.languages, ["deu"]);
             view.update(cx, |v, cx| {
-                v.edit_ocr(cx, |s| s.page_range = PageRange::Current)
+                v.edit_ocr(cx, |s| {
+                    s.custom = "1-2".into();
+                    s.page_range = PageRange::Custom;
+                })
             });
         });
         cx.run_until_parked();
         cx.update(|_, cx| {
             let shared = view.read(cx).ocr_document().unwrap();
             assert_eq!(shared.read(cx).ocr.settings.languages, ["eng"]);
+            assert_eq!(shared.read(cx).ocr.sample, Some([1, 2]));
+            assert!(shared.read(cx).ocr.pending.upgrade().is_some());
         });
         let _ = std::fs::remove_dir_all(dir);
     }

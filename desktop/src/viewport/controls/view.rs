@@ -87,7 +87,7 @@ fn page_total(count: usize, theme: Theme, scale: f32) -> gpui::Div {
 const MAX_PAGE_LABEL_CHARS: usize = 14;
 
 /// Measures `text` in the toolbar's UI font with tabular figures (`tnum`).
-pub(super) fn tabular_text_width(text: &str, scale: f32, window: &Window) -> f32 {
+fn tabular_text_width(text: &str, scale: f32, window: &Window) -> f32 {
     let style = gpui::TextStyle {
         font_family: crate::ui::FONT.into(),
         font_features: crate::ui::tabular_digits(),
