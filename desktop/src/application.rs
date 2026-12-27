@@ -38,6 +38,7 @@ use std::{
     ffi::OsString,
     io::Read as _,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Mutex,
     time::Duration,
 };
@@ -133,13 +134,19 @@ pub(crate) struct OpenTarget {
     pub(crate) pane: String,
 }
 
+#[derive(PartialEq)]
+pub(crate) struct PictureSelection {
+    pub first: u64,
+    pub tab: std::cell::RefCell<Option<String>>,
+}
+
 struct Request<G, T> {
     id: u64,
     path: PathBuf,
     started: bool,
     skippable: bool,
     /// First request of a selection that may consist entirely of pictures.
-    pictures: Option<u64>,
+    pictures: Option<Rc<PictureSelection>>,
     /// Opens in another tab, even when the one in front is empty.
     new_tab: bool,
     /// Explicit destination window and pane when initiated from a pane action.
@@ -236,7 +243,12 @@ impl<G, T> Queue<G, T> {
             && paths
                 .iter()
                 .all(|path| ending(path).is_none_or(crate::pilot_edit::combine::image_format)))
-        .then_some(self.next + 1);
+        .then(|| {
+            Rc::new(PictureSelection {
+                first: self.next + 1,
+                tab: Default::default(),
+            })
+        });
         for path in paths {
             self.next += 1;
             self.items.push_back(Request {
@@ -244,7 +256,7 @@ impl<G, T> Queue<G, T> {
                 path,
                 started: false,
                 skippable: false,
-                pictures,
+                pictures: pictures.clone(),
                 new_tab,
                 target: target.clone(),
                 external,
@@ -400,10 +412,10 @@ impl<T> Queue<Result<Grant, Error>, T> {
                 .items
                 .iter()
                 .find(|r| r.id == id)
-                .and_then(|r| r.pictures)
+                .and_then(|r| r.pictures.clone())
         {
             for request in &mut self.items {
-                if request.pictures == Some(group) {
+                if request.pictures.as_ref() == Some(&group) {
                     request.pictures = None;
                 }
             }
@@ -411,24 +423,28 @@ impl<T> Queue<Result<Grant, Error>, T> {
         self.probed(id, result);
     }
 
-    fn ready_pictures(&self) -> Option<u64> {
+    fn ready_pictures(&self) -> Option<Rc<PictureSelection>> {
         self.items.iter().find_map(|item| {
-            let group = item.pictures?;
-            (item.id == group
+            let group = item.pictures.as_ref()?;
+            // After the batch deadline, each ready subset can go to the same list.
+            if item.skippable {
+                return item.grant.is_some().then(|| group.clone());
+            }
+            (item.id == group.first
                 && self
                     .items
                     .iter()
-                    .filter(|r| r.pictures == Some(group))
+                    .filter(|r| r.pictures.as_ref() == Some(group))
                     .all(|r| r.grant.is_some()))
-            .then_some(group)
+            .then(|| group.clone())
         })
     }
 
-    fn take_pictures(&mut self, group: u64) -> Vec<PathBuf> {
+    fn take_pictures(&mut self, group: &Rc<PictureSelection>) -> Vec<(u64, PathBuf)> {
         let mut paths = Vec::new();
         self.items.retain(|item| {
-            if item.pictures == Some(group) {
-                paths.push(item.path.clone());
+            if item.pictures.as_ref() == Some(group) && item.grant.is_some() {
+                paths.push((item.id, item.path.clone()));
                 return false;
             }
             true
@@ -999,11 +1015,11 @@ fn pump(cx: &mut App) {
     }
     while let Some(group) = cx.global::<Workspace>().queue.ready_pictures() {
         let workspace = cx.global_mut::<Workspace>();
-        let paths = workspace.queue.take_pictures(group);
-        for path in &paths {
+        let paths = workspace.queue.take_pictures(&group);
+        for (_, path) in &paths {
             workspace.ahead.settled(path);
         }
-        session::combine(paths, cx);
+        session::combine_input(session::CombineInput::Picked(group, paths), cx);
     }
     let workspace = cx.global_mut::<Workspace>();
     if let Some((path, result, new_tab, target, external)) = workspace.queue.ready() {
@@ -1623,7 +1639,10 @@ mod tests {
                 assert_eq!(queue.start().len(), 2);
             } else {
                 let group = queue.ready_pictures().unwrap();
-                assert_eq!(queue.take_pictures(group), files);
+                assert_eq!(
+                    queue.take_pictures(&group),
+                    [(1, files[0].clone()), (2, files[1].clone())]
+                );
                 assert!(queue.items.is_empty());
             }
         }

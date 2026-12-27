@@ -30,7 +30,7 @@ use super::{
 };
 use crate::store::installed::next::Notice as NextNotice;
 use crate::{
-    application::grant::Grant,
+    application::{PictureSelection, grant::Grant},
     assistant::providers::store::UnreadSecrets,
     engine::Error,
     jobs::{Stop, files},
@@ -385,7 +385,7 @@ pub struct Session {
     /// A tab keeps its id in another window.
     combining: Option<(String, Instant)>,
     /// Files for the Combine list of a tab that is moving, until one window owns the tab.
-    held: Vec<(String, Vec<PathBuf>)>,
+    held: Vec<(String, CombineInput)>,
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
     /// Monotonic identity for each Scan Cleanup preferences write and detached failure notice.
@@ -1471,14 +1471,30 @@ const COMBINE_PAUSE: Duration = Duration::from_secs(10);
 /// Adds files to the Combine list of the front window. A single file is a part of what Explorer sends
 /// one by one, so it follows the last single one. Several at once are complete by themselves.
 pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
+    combine_input(CombineInput::Sent(paths), cx);
+}
+
+pub(crate) enum CombineInput {
+    Sent(Vec<PathBuf>),
+    /// One picker selection, in request order even when a drive answers late.
+    Picked(Rc<PictureSelection>, Vec<(u64, PathBuf)>),
+}
+
+pub(crate) fn combine_input(input: CombineInput, cx: &mut App) {
     with_front_window(cx, move |cx| {
         let now = cx.background_executor().now();
-        let part = paths.len() == 1;
-        let receiving = part
-            .then(|| cx.global_mut::<Session>().combining.take())
-            .flatten()
-            .filter(|(_, last)| now.saturating_duration_since(*last) < COMBINE_PAUSE)
-            .and_then(|(tab, _)| Some((combine_list(&tab, cx)?.0, tab)));
+        let part = matches!(&input, CombineInput::Sent(paths) if paths.len() == 1);
+        let receiving = match &input {
+            CombineInput::Picked(group, _) => group.tab.borrow().clone(),
+            CombineInput::Sent(_) if part => cx
+                .global_mut::<Session>()
+                .combining
+                .take()
+                .filter(|(_, last)| now.saturating_duration_since(*last) < COMBINE_PAUSE)
+                .map(|(tab, _)| tab),
+            _ => None,
+        }
+        .and_then(|tab| Some((combine_list(&tab, cx)?.0, tab)));
         let tab = if let Some((handle, tab)) = receiving {
             // The user may have gone to another tab or window of ours meanwhile.
             if cx.active_window().is_none() {
@@ -1502,7 +1518,10 @@ pub fn combine(paths: Vec<PathBuf>, cx: &mut App) {
         if part {
             cx.global_mut::<Session>().combining = Some((tab.clone(), now));
         }
-        add_to_combine(tab, paths, cx);
+        if let CombineInput::Picked(group, _) = &input {
+            group.tab.replace(Some(tab.clone()));
+        }
+        add_to_combine(tab, input, cx);
     });
 }
 
@@ -1545,18 +1564,21 @@ fn combine_list(tab: &str, cx: &App) -> Option<(WorkspaceHandle, Entity<crate::v
 }
 
 /// A moving tab is in two windows and only one of them stays, so its files wait for the outcome.
-fn add_to_combine(tab: String, paths: Vec<PathBuf>, cx: &mut App) {
+fn add_to_combine(tab: String, input: CombineInput, cx: &mut App) {
     let moving = workspaces(cx).into_iter().any(|handle| {
         handle
             .read(cx)
             .is_ok_and(|workspace| workspace.moving(&tab))
     });
     if moving {
-        cx.global_mut::<Session>().held.push((tab, paths));
+        cx.global_mut::<Session>().held.push((tab, input));
     } else if let Some((_, list)) = combine_list(&tab, cx) {
-        list.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
+        list.update(cx, |viewer, cx| match input {
+            CombineInput::Sent(paths) => viewer.combine_add_sent(paths, cx),
+            CombineInput::Picked(group, files) => viewer.combine_pictures(group.first, files, cx),
+        });
     } else {
-        combine(paths, cx);
+        combine_input(input, cx);
     }
 }
 
