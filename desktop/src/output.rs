@@ -223,6 +223,31 @@ pub struct Chosen {
     format: Format,
 }
 
+#[derive(Default)]
+struct ConversionReport {
+    text_lost: Vec<u32>,
+    dpi_clamped: Option<(u32, u32, u32)>,
+}
+
+impl ConversionReport {
+    fn published(
+        self,
+        result: Result<Vec<PathBuf>, publication::Failure>,
+        stop: &Stop,
+        strings: &Strings,
+    ) -> Outcome {
+        match result {
+            Ok(paths) => Outcome::Saved {
+                paths,
+                text_lost: self.text_lost,
+                dpi_clamped: self.dpi_clamped,
+            },
+            Err(publication::Failure::Failed(_)) if stop.stopped() => Outcome::Cancelled,
+            Err(failure) => Outcome::Warning(failure.report(strings)),
+        }
+    }
+}
+
 pub enum Outcome {
     Saved {
         paths: Vec<PathBuf>,
@@ -374,6 +399,45 @@ fn valid_pages(pages: &[u32], total: u32) -> bool {
 }
 
 impl Export {
+    fn conversion_report(&self, report: &Value) -> Result<ConversionReport, Error> {
+        let invalid = || Error::new("output", "Invalid conversion report");
+        let mut notices = ConversionReport::default();
+        if self.format == Format::Pdf {
+            // DjVu reports original page numbers even for a sparse selection.
+            let lost: Vec<u32> = serde_json::from_value(report["sourceTextLostPages"].clone())
+                .map_err(|_| invalid())?;
+            if report["pageCount"] != self.pages.len()
+                || report["sourceTextNotPreserved"] != !lost.is_empty()
+                || lost.windows(2).any(|pair| pair[0] >= pair[1])
+                || lost
+                    .iter()
+                    .any(|page| self.pages.binary_search(page).is_err())
+            {
+                return Err(invalid());
+            }
+            notices.text_lost = lost;
+        }
+        if let Some(limit) = report.get("dpiClamped").filter(|v| !v.is_null()) {
+            let number = |key: &str| {
+                limit[key]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(invalid)
+            };
+            let (requested, used, count) = (
+                number("requestedDpi")?,
+                number("usedDpi")?,
+                number("pageCount")?,
+            );
+            if used >= requested || count as usize > self.pages.len() {
+                return Err(invalid());
+            }
+            notices.dpi_clamped = Some((requested, used, count));
+        }
+        Ok(notices)
+    }
+
     pub(crate) fn job(&self, format: Format, djvu: bool, components: &[String]) -> Value {
         let mut job = match format {
             Format::Pdf => json!({"kind":"djvu-to-pdf","options":{
@@ -481,45 +545,27 @@ impl Export {
                 progress,
             )?;
             snapshot::check(stop)?;
-            let mut text_lost = Vec::new();
+            let notices = self.conversion_report(&report)?;
             if format == Format::Pdf {
                 let count = self.pages.len() as u32;
-                if report["pageCount"].as_u64() != Some(u64::from(count))
-                    || engine::read_page_sizes(&output.path)?.page_count != count
-                {
+                if engine::read_page_sizes(&output.path)?.page_count != count {
                     return Err(Error::new("output", "Invalid converted PDF"));
                 }
-                text_lost = serde_json::from_value(report["sourceTextLostPages"].clone())
-                    .map_err(|_| Error::new("output", "Missing source text status"))?;
                 output = optimize(source.owner, output, count, stop)?;
             }
-            let dpi_clamped = report.get("dpiClamped").and_then(|limit| {
-                Some((
-                    u32::try_from(limit["requestedDpi"].as_u64()?).ok()?,
-                    u32::try_from(limit["usedDpi"].as_u64()?).ok()?,
-                    u32::try_from(limit["pageCount"].as_u64()?).ok()?,
-                ))
-            });
             let parts =
                 format.parts(report, fs::metadata(&output.path)?.len(), &self.pages, djvu)?;
-            Ok((output, parts, text_lost, dpi_clamped))
+            Ok((output, parts, notices))
         })();
-        let (output, parts, text_lost, dpi_clamped) = match prepared {
+        let (output, parts, notices) = match prepared {
             Ok(result) => result,
             Err(error) if stop.stopped() || error.code == "cancelled" => return Outcome::Cancelled,
             Err(error) => return Outcome::Warning(self.failed(error, strings)),
         };
-        match destination.publish(source.store.root(), &output.path, &parts, &|| {
+        let published = destination.publish(source.store.root(), &output.path, &parts, &|| {
             snapshot::check(stop)
-        }) {
-            Ok(paths) => Outcome::Saved {
-                paths,
-                text_lost,
-                dpi_clamped,
-            },
-            Err(publication::Failure::Failed(_)) if stop.stopped() => Outcome::Cancelled,
-            Err(failure) => Outcome::Warning(failure.report(strings)),
-        }
+        });
+        notices.published(published, stop, strings)
     }
 }
 

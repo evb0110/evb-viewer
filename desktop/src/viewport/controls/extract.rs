@@ -85,7 +85,7 @@ impl Viewer {
         let extras = self.document.as_ref().and_then(|doc| doc.document_extras());
         let (has_attachments, has_metadata) = extras.unwrap_or((true, true));
         if !has_attachments && !has_metadata {
-            self.extract_pages_with_options(targets, ExtractOptions::default(), agent, cx);
+            self.confirm_extraction(targets, ExtractOptions::default(), agent, window, cx);
             return;
         }
         self.show_panel(
@@ -112,7 +112,22 @@ impl Viewer {
             return;
         };
         let options = extract.options();
-        self.extract_pages_with_options(extract.targets, options, extract.agent, cx);
+        self.confirm_extraction(extract.targets, options, extract.agent, window, cx);
+    }
+
+    fn confirm_extraction(
+        &mut self,
+        targets: Targets,
+        options: ExtractOptions,
+        agent: Option<crate::viewport::agent::PageReceipt>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_pdf_copy(window, cx, move |viewer, accepted, _, cx| {
+            if accepted {
+                viewer.extract_pages_with_options(targets, options, agent, cx);
+            }
+        });
     }
 
     pub(super) fn extract_overlay(

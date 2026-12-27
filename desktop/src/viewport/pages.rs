@@ -1533,6 +1533,15 @@ mod tests {
                 .iter()
                 .find(|t| t.tone == ToastTone::Success)
                 .expect("successful page extraction must emit a Success toast");
+            assert_eq!(
+                success.description.as_deref(),
+                Some(
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .text("pageOps.rewrittenSignatures")
+                )
+            );
             assert!(
                 success.title.contains("extracted-p2.pdf"),
                 "success toast must include extracted filename: {}",

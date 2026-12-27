@@ -165,7 +165,7 @@ impl Print {
             conversion: Conversion::Original,
             bookmarks: false,
         };
-        let pdf = export.selected_pdf(source, stop, progress)?;
+        let (pdf, _) = export.selected_pdf(source, Default::default(), stop, progress)?;
         pdf.compose(source, &export.pages, self.payload().into(), stop, progress)
             .map(|(prepared, _)| prepared)
     }
@@ -176,25 +176,26 @@ impl Export {
     fn selected_pdf(
         &self,
         source: &Source,
+        extras: super::ExtractOptions,
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
-    ) -> Result<Pdf, Error> {
+    ) -> Result<(Pdf, super::ConversionReport), Error> {
         if !valid_pages(&self.pages, source.total) {
             return Err(Error::new("pages", "Invalid print selection"));
         }
-        let snapshot = source.snapshot(stop)?;
-        let job = if source.components.is_some() {
-            self.job(Format::Pdf, true, &snapshot.components)
-        } else if self.pages.len() != source.total as usize {
-            json!({"kind":"pdf-operation","options":{"operation":"extractPages","pages":self.pages}})
-        } else {
-            return Ok(Pdf::Original(snapshot));
-        };
-        let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
-        if report["pageCount"] != self.pages.len() {
-            return Err(Error::new("pages", "Incomplete PDF selection"));
+        if source.components.is_some() {
+            let snapshot = source.snapshot(stop)?;
+            let job = self.job(Format::Pdf, true, &snapshot.components);
+            let (output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
+            let notices = self.conversion_report(&report)?;
+            return Ok((Pdf::Generated(output), notices));
         }
-        Ok(Pdf::Generated(output))
+        let pdf = if extras.requires_extraction(self.pages.len(), source.total) {
+            Pdf::Generated(source.selected(&self.pages, extras, stop)?)
+        } else {
+            Pdf::Original(source.snapshot(stop)?)
+        };
+        Ok((pdf, Default::default()))
     }
 }
 
