@@ -317,6 +317,7 @@ pub(super) struct SettingsPage {
     /// One focus handle per annotation colour, for the radio group's arrow keys.
     swatches: [FocusHandle; SWATCHES.len()],
     pub scroll: ScrollHandle,
+    observed_scroll: Cell<Option<(u8, Option<u8>, bool)>>,
     pub(super) shortcuts_open: bool,
     /// About and Acknowledgements is open in place of the settings, from here.
     pub(super) about: Option<AboutFrom>,
@@ -450,6 +451,7 @@ impl SettingsPage {
             assistant,
             swatches: std::array::from_fn(|_| cx.focus_handle()),
             scroll,
+            observed_scroll: Cell::new(None),
             shortcuts_open: false,
             about: None,
             show_shortcuts: Cell::new(false),
@@ -2617,6 +2619,29 @@ impl Viewer {
             );
 
         let page_scrolls = self.settings_page_scrolls(window, scale);
+        if crate::app_log::interactions_enabled() {
+            // Compare the thumb's logical travel with motion along its track.
+            let range = page.scroll.max_offset().y;
+            let bounds = page.scroll.bounds();
+            let mouse = window.mouse_position();
+            let bucket = |share: f32| (share.clamp(0., 1.) * 20.).round() as u8 * 5;
+            if range > px(0.) && bounds.size.height > px(0.) {
+                let offset = bucket(-page.scroll.offset().y / range);
+                let pointer = (bounds.contains(&mouse)
+                    && mouse.x >= bounds.right() - px(20. * scale))
+                .then(|| bucket((mouse.y - bounds.top()) / bounds.size.height));
+                let now = Some((offset, pointer, page_scrolls));
+                if page.observed_scroll.replace(now) != now {
+                    crate::app_log::interaction(|| crate::app_log::Event::SettingsScroll {
+                        view: cx.entity_id().as_u64(),
+                        whole_page: page_scrolls,
+                        offset_pct: offset,
+                        pointer_on_rail_pct: pointer,
+                        range_px: f32::from(range) as u32,
+                    });
+                }
+            }
+        }
         let mut bands = if page_scrolls {
             div().id("settings-grid").flex().flex_col().flex_none()
         } else {

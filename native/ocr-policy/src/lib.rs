@@ -7,6 +7,7 @@ use unicode_script::{Script as UnicodeScriptId, UnicodeScript};
 
 pub mod early;
 pub mod fusion;
+pub mod language;
 pub mod layer;
 pub mod layout;
 pub mod raster;

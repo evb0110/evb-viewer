@@ -675,6 +675,71 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
     rig.finish();
 }
 
+#[gpui::test]
+fn the_first_frame_after_representative_changes_is_the_settled_one(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut rig = Rig::new(crate::store::testing::scratch("first-frame-smoke"), cx);
+    let (pdf, djvu, scan) = (rig.pdf.clone(), rig.djvu.clone(), rig.scan.clone());
+    rig.check("resize", |r| r.resize(1100.));
+    for (n, a) in [
+        ("split", Action::SplitRight),
+        ("max", Action::MaximizePane),
+        ("restore", Action::MaximizePane),
+    ] {
+        rig.check(n, |r| r.run(a));
+    }
+    rig.drag_divider([600., 900.]);
+    rig.check("close split", Rig::close_front);
+    for c in [
+        Command::ToggleSidebar,
+        Command::ToggleSidebar,
+        Command::ToggleTextReview,
+        Command::ToggleTextReview,
+    ] {
+        rig.check("panel", |r| r.viewer_action(Action::Reader(c)));
+    }
+    for _ in 0..2 {
+        rig.check("assistant", |r| r.run(Action::ToggleAssistant));
+    }
+    rig.check("DjVu", |r| r.show(&djvu));
+    rig.check("Start", |r| r.run(Action::NewTab));
+    rig.check("Settings", |r| {
+        r.viewer_action(Action::Reader(Command::Settings))
+    });
+    rig.check("Combine", |r| r.run(Action::CombineFiles));
+    rig.check("close Combine", Rig::close_front);
+    rig.with(|w, win, cx| {
+        let f = w.model.active_tab().unwrap().clone();
+        if w.tabs[&f].read(cx).is_settings_page() {
+            w.close_tab(&f, win, cx);
+        }
+    });
+    rig.check("scan", |r| r.show(&scan));
+    for _ in 0..2 {
+        rig.check("cleanup", |r| {
+            r.viewer_action(Action::Reader(Command::ScanCleanup))
+        });
+    }
+    rig.show(&pdf);
+    let mut shown = rig.settle();
+    for w in [480., 700., 1100., 1400., 480.] {
+        shown = rig.check_from(&shown, "breakpoint", |r| r.resize(w));
+    }
+    rig.view.simulate_scale_factor_change(1.25);
+    rig.check("scale", |r| r.resize(1100.));
+    for p in [
+        PreferenceEdit::UiScale(4),
+        PreferenceEdit::UiScale(0),
+        PreferenceEdit::Locale(language("de")),
+        PreferenceEdit::Locale(language("en")),
+    ] {
+        rig.check("pref", |r| {
+            r.view.update(|_, cx| Settings::set_preference(p, cx))
+        });
+    }
+    rig.finish();
+}
+
 /// Windows enlarges everything by the display scale. The automatic size takes part of that back, by
 /// the numbers of Stable (`useUiScale.ts`), and changes with the display.
 #[gpui::test]
@@ -812,6 +877,30 @@ fn the_toolbar_knows_the_exact_page_area(cx: &mut TestAppContext) {
             }
             rig.close_front();
         }
+    }
+    rig.finish();
+}
+
+#[gpui::test]
+fn the_toolbar_knows_the_exact_page_area_at_a_breakpoint(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(crate::store::testing::scratch("page-area-smoke"), cx);
+    for scale in [1., 1.25] {
+        rig.view.simulate_scale_factor_change(scale);
+        for w in [480., 481., 1100., 1101.] {
+            rig.check("1px", |r| r.resize(w));
+        }
+        rig.viewer_action(Action::Reader(Command::ToggleSidebar));
+        for w in [1101., 1102.] {
+            rig.check("sidebar", |r| r.resize(w));
+        }
+        rig.viewer_action(Action::Reader(Command::ToggleSidebar));
+        rig.resize(1200.);
+        rig.run(Action::SplitRight);
+        rig.drag_divider([348.5, 611.]);
+        for w in [1200., 1201.] {
+            rig.check("split", |r| r.resize(w));
+        }
+        rig.close_front();
     }
     rig.finish();
 }

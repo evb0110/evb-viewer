@@ -689,13 +689,8 @@ impl Viewer {
         if page != self.scan.page {
             self.scan.page = page;
             let _ = self.scan_clear_loading_original();
-            self.scan.drag = None;
-            self.scan.cutter_drag = None;
-            self.scan.zone_drag = None;
-            self.scan.selected_zone = None;
-            self.scan.placement_drag = None;
-            self.scan.active_placement = None;
-            self.scan.output_bounds.clear();
+            self.scan_drop_gestures();
+            self.scan_rest_pan();
             self.record(
                 json!({"event": "scan-page", "page": page, "selected": self.scan.selected.len()}),
             );
@@ -1474,11 +1469,28 @@ impl Viewer {
                         for mut picture in fading {
                             picture.paint(window, cx);
                         }
-                        if !painted.is_empty() || !entity.read(cx).closing.is_empty() {
+                        let needs_retire = !painted.is_empty() || {
+                            let viewer = entity.read(cx);
+                            !viewer.closing.is_empty()
+                                || !viewer.retired_stand_ins.is_empty()
+                                || !viewer.painted_scan_originals.is_empty()
+                        };
+                        if needs_retire {
                             let dropped = entity
                                 .update(cx, |viewer, cx| viewer.retire_painted_tiles(&painted, cx));
+                            #[cfg(test)]
+                            let dropped_ptrs: Vec<usize> = dropped
+                                .iter()
+                                .map(|img| std::sync::Arc::as_ptr(img) as usize)
+                                .collect();
                             for image in dropped {
                                 let _ = window.drop_image(image);
+                            }
+                            #[cfg(test)]
+                            if !dropped_ptrs.is_empty() {
+                                entity.update(cx, |viewer, _| {
+                                    viewer.dropped_image_ptrs.extend(dropped_ptrs);
+                                });
                             }
                         }
                         rows.paint(window, cx);

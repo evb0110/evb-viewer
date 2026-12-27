@@ -358,6 +358,7 @@ jobs:
           sparse-checkout: |
             /*
             !/*/
+            /.github/actions/setup-desktop-linux-libs/
             /.github/actions/setup-desktop-cargo-cache/
             /.github/actions/save-desktop-cargo-cache/
             /desktop/

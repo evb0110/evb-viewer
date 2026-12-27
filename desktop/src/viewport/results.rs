@@ -53,9 +53,37 @@ impl Row {
     }
 }
 
+/// One preference across queries. Only pages changed individually need storage.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Folds {
+    pub(super) collapsed: bool,
+    exceptions: BTreeSet<u32>,
+}
+
+impl Folds {
+    pub(super) fn contains(&self, page: &u32) -> bool {
+        self.collapsed != self.exceptions.contains(page)
+    }
+
+    pub(super) fn set(&mut self, page: u32, folded: bool) {
+        if folded == self.collapsed {
+            self.exceptions.remove(&page);
+        } else {
+            self.exceptions.insert(page);
+        }
+    }
+
+    pub(super) fn new(collapsed: bool) -> Self {
+        Self {
+            collapsed,
+            exceptions: BTreeSet::new(),
+        }
+    }
+}
+
 /// The list's rows with their tops, unscaled: one header per page of `results`
 /// (which are in page order), each followed by its matches unless folded.
-pub(super) fn rows(results: &[Hit], folded: &BTreeSet<u32>) -> (Vec<(Row, f32)>, f32) {
+pub(super) fn rows(results: &[Hit], folded: &Folds) -> (Vec<(Row, f32)>, f32) {
     let mut rows = Vec::new();
     let mut top = 0.;
     let mut push = |row: Row| {
@@ -567,6 +595,42 @@ impl Viewer {
                         )
                     }),
             )
+            .when(!found.results.is_empty(), |header| {
+                let expand = found.folded.collapsed;
+                let (icon, key) = if expand {
+                    ("ph:tree-view", "searchResults.expandAll")
+                } else {
+                    ("ph:rows", "searchResults.collapseAll")
+                };
+                header.child(
+                    crate::ui::IconButton::new(
+                        "search-fold-all",
+                        icon,
+                        strings.text(key).to_owned(),
+                    )
+                    .size(px(tokens::CONTROL_HEIGHT_SM * scale))
+                    .on_click(cx.listener(
+                        move |viewer, _: &ClickEvent, _, cx| {
+                            let Some(found) = viewer.found_mut() else {
+                                return;
+                            };
+                            found.folded = Folds::new(!expand);
+                            let current = found.current;
+                            if !expand && found.header.is_none() {
+                                found.header = current
+                                    .and_then(|i| found.results.get(i))
+                                    .map(|hit| hit.page_number);
+                            }
+                            let cursor = found.header;
+                            viewer.reveal_rows(|row, _| match row {
+                                Row::Page { page, .. } => cursor == Some(page),
+                                Row::Hit(i) => cursor.is_none() && Some(i) == current,
+                            });
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
             .when_some(progress, |header, (scanned, total)| {
                 header.child(
                     div().flex_none().child(
@@ -664,13 +728,34 @@ impl Viewer {
                     }
                     Row::Hit(index) => self.hit_row(found, index, ring, strings, theme, scale, cx),
                 };
+                let end = match row {
+                    Row::Page { .. } => false,
+                    Row::Hit(i) => found
+                        .results
+                        .get(i + 1)
+                        .is_none_or(|next| next.page_number != found.results[i].page_number),
+                };
                 div()
                     .absolute()
                     .top(px(top * scale))
                     .left_0()
                     .right_0()
                     .h(px(row.height() * scale))
+                    .when(top > 0. && matches!(row, Row::Page { .. }), |slot| {
+                        slot.pt(px(tokens::SPACE_SM * scale))
+                    })
                     .child(content)
+                    .when(end, |slot| {
+                        slot.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(1.))
+                                .bg(theme.border),
+                        )
+                    })
                     .into_any_element()
             })
             .collect();
@@ -760,7 +845,7 @@ impl Viewer {
             .gap(px(tokens::SPACE_MD * scale))
             .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
             .border_2()
-            .border_color(gpui::transparent_black())
+            .border_color(theme.border)
             .when(cursor && ring, |row| row.border_color(theme.primary))
             .rounded(px(tokens::CONTROL_RADIUS))
             .bg(muted)
@@ -770,9 +855,9 @@ impl Viewer {
             .text_color(theme.text)
             .child(crate::ui::motion::caret(
                 svg()
-                    .size(px(tokens::ICON_SIZE_XS * scale))
+                    .size(px(tokens::ICON_SIZE_MD * scale))
                     .flex_none()
-                    .text_color(theme.dimmed),
+                    .text_color(theme.text),
                 open,
             ))
             .child({
@@ -900,11 +985,7 @@ impl Viewer {
         let Some(found) = self.found_mut() else {
             return;
         };
-        if fold {
-            found.folded.insert(page);
-        } else {
-            found.folded.remove(&page);
-        }
+        found.folded.set(page, fold);
         if found.header.is_some() {
             found.header = Some(page);
         }
@@ -961,7 +1042,9 @@ fn hit_title_weight(current: bool) -> FontWeight {
 
 #[cfg(test)]
 mod tests {
-    use super::{FontWeight, Hit, Row, Theme, hit_title_weight, incomplete_text, preview, rows};
+    use super::{
+        Folds, FontWeight, Hit, Row, Theme, hit_title_weight, incomplete_text, preview, rows,
+    };
     use crate::{search::Excerpt, shell::settings::Settings, viewport::Viewer};
     use gpui::{Entity, VisualTestContext, px};
     use std::collections::BTreeSet;
@@ -986,7 +1069,7 @@ mod tests {
     #[test]
     fn matches_group_under_their_pages_and_folding_takes_them_out() {
         let results = [hit(1, 0), hit(1, 1), hit(4, 2)];
-        let (open, total) = rows(&results, &BTreeSet::new());
+        let (open, total) = rows(&results, &Folds::default());
         let kinds: Vec<Row> = open.iter().map(|(row, _)| *row).collect();
         assert_eq!(
             kinds,
@@ -999,7 +1082,13 @@ mod tests {
             ]
         );
         assert_eq!(total, 36. * 2. + 100. * 3.);
-        let (folded, total) = rows(&results, &BTreeSet::from([1]));
+        let (folded, total) = rows(
+            &results,
+            &Folds {
+                collapsed: false,
+                exceptions: BTreeSet::from([1]),
+            },
+        );
         assert_eq!(folded.len(), 3);
         assert_eq!(total, 36. * 2. + 100.);
 
@@ -1008,7 +1097,7 @@ mod tests {
         assert_eq!(&text[matched], "hit");
     }
 
-    /// Two matches on each of 2,000 pages, shown in the panel.
+    /// Two matches on each of 5,000 pages, shown in the panel.
     fn panel(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
         cx.executor().allow_parking();
         cx.update(|window, cx| {
@@ -1023,7 +1112,7 @@ mod tests {
                 viewer.run_search("", cx);
                 let found = viewer.found_mut().unwrap();
                 found.query.text = "hit".into();
-                found.results = (0..4000).map(|i| hit(i as u32 / 2 + 1, i)).collect();
+                found.results = (0..10_000).map(|i| hit(i as u32 / 2 + 1, i)).collect();
                 // As the first matches arrive, before the list was ever drawn.
                 viewer.select_match(0, cx);
                 let list = viewer.tab.sidebar.as_ref().unwrap().focuses.list.clone();
@@ -1056,7 +1145,7 @@ mod tests {
         cx.run_until_parked();
         cx.refresh().unwrap();
         cx.run_until_parked();
-        assert!(cx.debug_bounds("search-hit-3999").is_some());
+        assert!(cx.debug_bounds("search-hit-9999").is_some());
         assert!(cx.debug_bounds("search-hit-0").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1105,6 +1194,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn collapse_all_survives_a_new_query_and_opens_the_selected_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-collapse", cx);
+        panel(&view, cx);
+        let toggle = |cx: &mut VisualTestContext| {
+            let bounds = cx.debug_bounds("icon-button:search-fold-all").unwrap();
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        toggle(cx);
+        assert!(cx.debug_bounds("search-hit-0").is_none());
+        let first = cx.debug_bounds("search-page-1").unwrap();
+        let second = cx.debug_bounds("search-page-2").unwrap();
+        assert!(first.bottom() < second.top());
+        view.update(cx, |viewer, cx| {
+            viewer.run_search("", cx);
+            let found = viewer.found_mut().unwrap();
+            found.query.text = "new".into();
+            found.results = vec![hit(1, 0), hit(2, 1)];
+            viewer.select_match(1, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("search-hit-0").is_none());
+        assert!(cx.debug_bounds("search-hit-1").is_some());
+        toggle(cx);
+        assert!(cx.debug_bounds("search-hit-0").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn the_keyboard_folds_pages_and_moves_over_what_shows(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-folds", cx);
@@ -1112,7 +1232,7 @@ mod tests {
         let state = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 let found = view.read(cx).found().unwrap();
-                (found.current, found.header, found.folded.clone())
+                (found.current, found.header, found.folded.exceptions.clone())
             })
         };
         let keys = |cx: &mut VisualTestContext, keys: &str| {

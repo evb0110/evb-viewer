@@ -109,6 +109,9 @@ pub(crate) struct GeometryOutput {
     pub(crate) outer_near_paper_edge_runs: NearPaperEdgeRuns,
     /// A horizontal Ink anchor resolved onto this output's intrinsic raster.
     pub(crate) ink_anchor_x: Option<IntrinsicInkAnchor>,
+    /// True when likely edge/frame/dust surplus was excluded from matched-size
+    /// voting; fitting this half must never shrink its sound spread neighbour.
+    pub(crate) has_size_voting_surplus: bool,
 }
 
 /// A print-frame landmark on an output's intrinsic raster and its physical
@@ -151,6 +154,7 @@ struct GeometryOutputParts {
     fold_side_near_paper_run: usize,
     outer_near_paper_edge_runs: NearPaperEdgeRuns,
     ink_anchor_x: Option<IntrinsicInkAnchor>,
+    has_size_voting_surplus: bool,
 }
 
 impl GeometryOutput {
@@ -170,6 +174,7 @@ impl GeometryOutput {
             fold_side_near_paper_run: parts.fold_side_near_paper_run,
             outer_near_paper_edge_runs: parts.outer_near_paper_edge_runs,
             ink_anchor_x: parts.ink_anchor_x,
+            has_size_voting_surplus: parts.has_size_voting_surplus,
         }
     }
 }
@@ -1238,9 +1243,12 @@ pub(crate) fn shared_spread_overflow_fits_for_geometry_outputs(
                     )
                 })
                 .collect::<Vec<_>>();
+            // A half overflowing because of likely size-voting surplus fits on
+            // its own and never shrinks its sound spread neighbour.
             let shared_fit = pair
                 .iter()
                 .zip(&trims)
+                .filter(|(output, _)| !output.has_size_voting_surplus)
                 .map(|(output, trim)| {
                     canvas_fit_for(
                         trim.effective_width(output.width),
@@ -1253,7 +1261,8 @@ pub(crate) fn shared_spread_overflow_fits_for_geometry_outputs(
                     )
                     .overflow_fit
                 })
-                .reduce(f64::min)?;
+                .reduce(f64::min)
+                .unwrap_or(1.0);
             Some((
                 source_page_index,
                 SharedSpreadOverflowPlan { shared_fit, trims },
@@ -2246,6 +2255,10 @@ pub(crate) fn geometry_output_from_cleanup_result(
     } else {
         0
     };
+    let has_size_voting_surplus = options.has_size_voting_surplus(
+        output.metadata.half,
+        output.metadata.content_diagnostics.as_ref(),
+    );
     GeometryOutput::from_parts(GeometryOutputParts {
         options: options.clone(),
         source_page_index: output.metadata.source_page_index,
@@ -2267,6 +2280,7 @@ pub(crate) fn geometry_output_from_cleanup_result(
             output.metadata.half,
             output.metadata.ink_landmark_intrinsic_x,
         ),
+        has_size_voting_surplus,
     })
 }
 

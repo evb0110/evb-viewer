@@ -541,6 +541,7 @@ mod tests {
             decision_basis: None,
             text_axis_sideways: false,
             suggested_keep_half: None,
+            alternate_view: false,
         }
     }
 

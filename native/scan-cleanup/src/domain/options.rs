@@ -632,6 +632,11 @@ pub struct CleanupOptions {
     #[serde(default)]
     #[serde(skip_serializing_if = "ManualContentBoxes::is_empty")]
     pub automatic_content_boxes: ManualContentBoxes,
+    /// Likely non-surplus content boxes used for matched-size voting. Never
+    /// trims pixels from the exported crop.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "ManualContentBoxes::is_empty")]
+    pub size_voting_content_boxes: ManualContentBoxes,
     /// Annotations a reader sees on the page, on the page frame under its
     /// rotation. The automatic content boxes reach over them.
     #[serde(default)]
@@ -742,6 +747,7 @@ impl Default for CleanupOptions {
             manual_content_boxes: ManualContentBoxes::default(),
             automatic_skew_degrees: AutomaticSkewDegrees::default(),
             automatic_content_boxes: ManualContentBoxes::default(),
+            size_voting_content_boxes: ManualContentBoxes::default(),
             annotation_rects: Vec::new(),
             manual_zones: ManualZones::default(),
             crop_content: true,
@@ -796,6 +802,7 @@ impl CleanupOptions {
             && self.automatic_skew_degrees.is_empty()
             && self.manual_content_boxes.is_empty()
             && self.automatic_content_boxes.is_empty()
+            && self.size_voting_content_boxes.is_empty()
             && self.manual_zones.picture.is_empty()
             && self.manual_zones.fill.is_empty()
             && self.page_alignment != PageAlignment::Ink
@@ -956,6 +963,18 @@ impl CleanupOptions {
             (
                 "automatic right content box",
                 self.automatic_content_boxes.right,
+            ),
+            (
+                "size voting full content box",
+                self.size_voting_content_boxes.full,
+            ),
+            (
+                "size voting left content box",
+                self.size_voting_content_boxes.left,
+            ),
+            (
+                "size voting right content box",
+                self.size_voting_content_boxes.right,
             ),
         ]
         .into_iter()
@@ -1261,6 +1280,7 @@ impl CleanupOptions {
         }
         let mut options = self.clone();
         options.automatic_content_boxes = ManualContentBoxes::default();
+        options.size_voting_content_boxes = ManualContentBoxes::default();
         Some(options)
     }
 
@@ -1289,6 +1309,31 @@ impl CleanupOptions {
             PageHalf::Left => self.automatic_skew_degrees.left,
             PageHalf::Right => self.automatic_skew_degrees.right,
         }
+    }
+
+    /// Whether `half` has likely surplus excluded from matched-size voting
+    /// (with no manual box override), so fitting it must not shrink its spread neighbour.
+    pub(crate) fn has_size_voting_surplus(
+        &self,
+        half: PageHalf,
+        diagnostics: Option<&crate::protocol::manifest_v3::ContentDiagnostics>,
+    ) -> bool {
+        let (manual, voting) = match half {
+            PageHalf::Full => (
+                self.manual_content_boxes.full,
+                self.size_voting_content_boxes.full,
+            ),
+            PageHalf::Left => (
+                self.manual_content_boxes.left,
+                self.size_voting_content_boxes.left,
+            ),
+            PageHalf::Right => (
+                self.manual_content_boxes.right,
+                self.size_voting_content_boxes.right,
+            ),
+        };
+        manual.is_none()
+            && (voting.is_some() || diagnostics.is_some_and(|d| d.size_voting_bounds.is_some()))
     }
 
     pub fn resolved_content_for(
@@ -1343,6 +1388,55 @@ impl CleanupOptions {
                 content.bottom().max(bottom) - y,
             )
         })
+    }
+
+    /// Whether the operator placed a manual content box, manual picture/fill
+    /// zone, or annotation rectangle intersecting this leaf `region` on a sheet
+    /// of `(full_width, full_height)` pixels.
+    pub(crate) fn has_leaf_manual_override(
+        &self,
+        half: PageHalf,
+        region: Rect,
+        (full_width, full_height): (usize, usize),
+    ) -> bool {
+        if self
+            .resolved_manual_content_for(half, full_width, full_height)
+            .is_some()
+        {
+            return true;
+        }
+        let full_w = full_width as f64;
+        let full_h = full_height as f64;
+        if self.annotation_rects.iter().any(|rect| {
+            let left = (rect.x * full_w - region.x).max(0.0);
+            let top = (rect.y * full_h - region.y).max(0.0);
+            let right = ((rect.x + rect.width) * full_w - region.x).min(region.width);
+            let bottom = ((rect.y + rect.height) * full_h - region.y).min(region.height);
+            right > left && bottom > top
+        }) {
+            return true;
+        }
+        let polygon_on_region = |polygon: &NormalizedZonePolygon| {
+            if polygon.points.is_empty() {
+                return false;
+            }
+            let (mut left, mut top) = (f64::INFINITY, f64::INFINITY);
+            let (mut right, mut bottom) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for point in &polygon.points {
+                let x = point.x * full_w;
+                let y = point.y * full_h;
+                left = left.min(x);
+                right = right.max(x);
+                top = top.min(y);
+                bottom = bottom.max(y);
+            }
+            left < region.right() && right > region.x && top < region.bottom() && bottom > region.y
+        };
+        self.manual_zones
+            .picture
+            .iter()
+            .any(|zone| polygon_on_region(&zone.polygon))
+            || self.manual_zones.fill.iter().any(polygon_on_region)
     }
 }
 

@@ -113,6 +113,54 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
                 if whole != printed {
                     plan["outputs"][half]["printedContentBox"] = area(printed);
                 }
+                let diag = &out["contentDiagnostics"];
+                let (sv, sh) = (&diag["sizeVotingBounds"], &diag["shippedBounds"]);
+                let (sv_w, sv_h, sh_w, sh_h) = (
+                    num(&sv["widthPx"]),
+                    num(&sv["heightPx"]),
+                    num(&sh["widthPx"]),
+                    num(&sh["heightPx"]),
+                );
+                if sv.is_object()
+                    && sh.is_object()
+                    && sv_w > 0.
+                    && sv_h > 0.
+                    && sh_w > 0.
+                    && sh_h > 0.
+                {
+                    let (sv_x, sv_y, sh_x, sh_y) = (
+                        num(&sv["xPx"]),
+                        num(&sv["yPx"]),
+                        num(&sh["xPx"]),
+                        num(&sh["yPx"]),
+                    );
+                    let proj = |v: f64, s0: f64, span: f64, p0: f64, p1: f64| {
+                        (p0 + (v - s0) / span * (p1 - p0)).clamp(p0, p1)
+                    };
+                    let vl = if (sv_x - sh_x).abs() < 0.5 {
+                        printed[0]
+                    } else {
+                        proj(sv_x, sh_x, sh_w, printed[0], printed[2])
+                    };
+                    let vt = if (sv_y - sh_y).abs() < 0.5 {
+                        printed[1]
+                    } else {
+                        proj(sv_y, sh_y, sh_h, printed[1], printed[3])
+                    };
+                    let vr = if ((sv_x + sv_w) - (sh_x + sh_w)).abs() < 0.5 {
+                        printed[2]
+                    } else {
+                        proj(sv_x + sv_w, sh_x, sh_w, printed[0], printed[2]).max(vl)
+                    };
+                    let vb = if ((sv_y + sv_h) - (sh_y + sh_h)).abs() < 0.5 {
+                        printed[3]
+                    } else {
+                        proj(sv_y + sv_h, sh_y, sh_h, printed[1], printed[3]).max(vt)
+                    };
+                    if vr > vl && vb > vt && [vl, vt, vr, vb] != printed {
+                        plan["outputs"][half]["sizeVotingContentBox"] = area([vl, vt, vr, vb]);
+                    }
+                }
             }
         }
     }

@@ -2247,8 +2247,8 @@ pub(super) struct Found {
     quiet: bool,
     /// The shown results are provisional matches of this generation.
     provisional: bool,
-    /// Pages whose matches are folded away; every other page is open.
-    pub(super) folded: std::collections::BTreeSet<u32>,
+    /// Page disclosure preference and overrides for these results.
+    pub(super) folded: super::results::Folds,
     /// The page header the list's keyboard cursor is on, rather than on the
     /// current match.
     pub(super) header: Option<u32>,
@@ -2708,7 +2708,9 @@ impl Viewer {
             reveal: false,
             quiet: false,
             provisional: false,
-            folded: Default::default(),
+            folded: super::results::Folds::new(
+                self.found().is_some_and(|found| found.folded.collapsed),
+            ),
             header: None,
             wrapped: None,
         };
@@ -2918,7 +2920,7 @@ impl Viewer {
         found.quiet = false;
         found.header = None;
         found.wrapped = None;
-        found.folded.remove(&hit_page);
+        found.folded.set(hit_page, false);
         self.wheel.fence();
         // The painted match moved: the next rest reports it.
         self.rested = false;
@@ -3155,6 +3157,7 @@ impl Viewer {
             scroll = geometry.reveal_across(scroll, number, across);
             if scroll != self.scroll {
                 moved = true;
+                self.clear_quiet();
                 self.hold_for_jump(page);
                 self.scroll = scroll;
                 self.geometry = Some(geometry);

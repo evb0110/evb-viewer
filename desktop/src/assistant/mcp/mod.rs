@@ -4,6 +4,7 @@
 //! prompt and instruction comes from it. Each capability is dispatched here
 //! or reported unavailable with a reason, so a client can tell what this
 //! build does without trying it.
+mod advertise;
 pub mod bookmarks;
 mod input;
 mod markup;
@@ -77,6 +78,7 @@ pub struct Contract {
     pub advertised: Value,
     pub instructions: String,
     pub tools: Vec<Value>,
+    advertised_tools: Vec<Value>,
     pub internal_overrides: Map<String, Value>,
     pub assistant_tools: Vec<String>,
     pub resource_templates: Value,
@@ -208,6 +210,7 @@ pub fn contract() -> &'static Contract {
                 .as_str()
                 .unwrap_or_default()
                 .into(),
+            advertised_tools: advertise::tools(&tools, &capabilities),
             tools,
             internal_overrides: serde_json::from_value(take(&mut data, "internalOverrides"))
                 .unwrap_or_default(),
@@ -291,7 +294,7 @@ impl Identity {
             "ok": true, "name": self.name, "title": self.title, "appName": self.app_name,
             "version": self.version, "isPackaged": self.is_packaged,
             "userDataPath": self.user_data_path, "host": "127.0.0.1", "port": self.port,
-            "tools": c.tools.iter().map(|t| t["name"].clone()).collect::<Vec<_>>(),
+            "tools": c.advertised_tools.iter().map(|t| t["name"].clone()).collect::<Vec<_>>(),
             "resources": resources,
             "prompts": c.prompts.iter().map(|p| p["name"].clone()).collect::<Vec<_>>(),
         })
@@ -1265,6 +1268,7 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
             let target = target_id.as_deref().and_then(|id| view.tab(id));
             let mut result = json!({"activeTabId": view.active_tab,
                 "targetTabId": target.map(|t| t.tab_id.clone()),
+                "example": action_example(id),
                 "capability": descriptor(template, target, true)});
             if requested != id {
                 result["requestedId"] = requested.into();
@@ -1303,6 +1307,65 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
     Ok(tool_result(data))
 }
 
+fn action_example(id: &str) -> Value {
+    let input = match id {
+        "document.set_opening_page" => json!({"page": 1}),
+        "page_labels.preview" | "page_labels.apply_plan" => {
+            json!({"ranges":[{"startPage":1,"style":"D"}]})
+        }
+        "bookmarks.preview_tree"
+        | "bookmarks.apply_plan"
+        | "bookmarks.set_tree"
+        | "bookmarks.add_batch" => json!({"revision":1,"bookmarks":[{"title":"Example","page":1}]}),
+        "bookmarks.add" => json!({"title":"Example","page":1}),
+        "bookmarks.delete_batch" => json!({"revision":1,"paths":[[0]]}),
+        "bookmarks.set_style" => json!({"path":[0],"bold":true}),
+        "annotation.open_note" | "annotation.focus" | "annotation.delete" => {
+            json!({"stableKey":"example"})
+        }
+        "annotation.update_note" => json!({"stableKey":"example","text":"Example"}),
+        "annotation.update_text_markup_color" => json!({"stableKey":"example","color":"#ffd54f"}),
+        "annotation.create_text_markup" => json!({"text":"Example"}),
+        "annotation.create_shape" => {
+            json!({"shape":"rectangle","x":0.1,"y":0.1,"width":0.2,"height":0.2})
+        }
+        "document.search" => json!({"query": "example"}),
+        "view.go_to_page" => json!({"page": 1}),
+        "view.set_mode" => json!({"mode": "single"}),
+        "ui.open_sidebar_tab" => json!({"tab": "bookmarks"}),
+        "annotation.select_tool" => json!({"tool": "highlight"}),
+        "bookmarks.update" => json!({"path": [0], "title": "Example"}),
+        "bookmarks.delete" => json!({"path": [0], "revision": 1}),
+        "page_labels.set_ranges" => json!({"ranges": [{"startPage": 1}]}),
+        "page_ops.crop" => {
+            json!({"pages": [1], "margins": {"top": 1, "bottom": 0, "left": 0, "right": 0}})
+        }
+        "page_ops.remove_crop" => json!({"pages": [1]}),
+        _ => json!({}),
+    };
+    json!({"id": id, "input": input})
+}
+
+// Only argument refusals need a corrected call. A runtime failure may have
+// already changed the document, so never suggest retrying it here.
+fn action_hint(name: &str, arguments: &Value, error: String) -> String {
+    if !matches!(name, "evb_run_action" | "evb_read_action") {
+        return error;
+    }
+    let id = alias(arguments["id"].as_str().unwrap_or_default().trim());
+    let Some(cap) = template(id) else {
+        return format!(
+            "{error}\nUse evb_list_capabilities to choose an id. Example: {}",
+            action_example("workspace.snapshot")
+        );
+    };
+    format!(
+        "{error}\n{}\nExample: {}",
+        advertise::line(cap),
+        action_example(id)
+    )
+}
+
 fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
     let tool = contract()
         .tools
@@ -1315,16 +1378,27 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
     }
     let label = format!("{name} arguments");
     if matches!(name, "evb_run_action" | "evb_read_action") {
-        let requested = arguments
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or_default();
-        if !arguments.is_object() {
+        let Some(fields) = arguments.as_object_mut() else {
             return Err(format!(
                 "{label} did not match its advertised schema: / Expected object"
             ));
+        };
+        // Rename only an unambiguous object. Leave every other key for strict validation.
+        if !fields.contains_key("input") {
+            let mut aliases = ["params", "args", "arguments"]
+                .into_iter()
+                .filter(|key| fields.contains_key(*key));
+            if let Some(key) = aliases.next()
+                && aliases.next().is_none()
+                && fields[key].is_object()
+            {
+                let input = fields.remove(key).unwrap();
+                fields.insert("input".into(), input);
+            }
         }
+        let requested = arguments.get("id").and_then(Value::as_str).map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| format!("{label} did not match its advertised schema: /id Expected a capability id string"))?;
         if template(alias(requested)).is_none() {
             return Err(format!(
                 "{label} did not match its advertised schema: /id Unknown capability id"
@@ -1359,7 +1433,7 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
 
 fn tools_for(caller: &Caller) -> Vec<Value> {
     let c = contract();
-    c.tools
+    c.advertised_tools
         .iter()
         .map(|tool| {
             match (
@@ -1369,7 +1443,6 @@ fn tools_for(caller: &Caller) -> Vec<Value> {
             ) {
                 (Caller::Internal { .. }, Some(over)) => {
                     let mut tool = tool.clone();
-                    tool["description"] = over["description"].clone();
                     tool["annotations"] = over["annotations"].clone();
                     tool
                 }
@@ -1420,7 +1493,11 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": c.advertised,
                 "serverInfo": {"name": cx.identity.name, "title": cx.identity.title, "version": cx.identity.version},
-                "instructions": c.instructions,
+                // Embedded providers already receive the role prompt, including the safety rules.
+                "instructions": match cx.caller {
+                    Caller::External => c.instructions.as_str(),
+                    Caller::Internal { .. } => "Read at most 50 pages per call. If truncated, pass every continuation field returned. For navigation, search and read candidate pages before selecting a destination. Read notes and annotations before updating them. For labels and bookmarks, verify against text and images when uncertain. For DjVu or images, suggest PDF conversion before deep analysis.",
+                },
                 "_meta": {"evb": {"appName": cx.identity.app_name, "isPackaged": cx.identity.is_packaged,
                     "userDataPath": cx.identity.user_data_path,
                     "mcp": {"host": "127.0.0.1", "port": cx.identity.port}}},
@@ -1450,8 +1527,9 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
                     ),
                 ));
             }
-            let outcome =
-                validate_tool(name, &arguments).and_then(|args| call_tool(name, &args, cx));
+            let outcome = validate_tool(name, &arguments)
+                .map_err(|error| action_hint(name, &arguments, error))
+                .and_then(|args| call_tool(name, &args, cx));
             Ok(outcome.unwrap_or_else(|error| tool_error(&error, &arguments)))
         }
         "resources/list" => list_resources(cx),
@@ -1536,3 +1614,78 @@ pub fn process_body(body: &[u8], cx: &Context) -> (u16, Option<Value>) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+
+    #[test]
+    fn action_input_aliases_preserve_and_validate_the_payload() {
+        for key in ["params", "args", "arguments"] {
+            for name in ["evb_read_action", "evb_run_action"] {
+                let args = json!({"id":"document.search", (key): {"query":"example"}});
+                assert_eq!(
+                    validate_tool(name, &args).unwrap(),
+                    json!({"id":"document.search", "input":{"query":"example"}})
+                );
+                let bad = json!({"id":"document.search", (key): {"query": 42}});
+                let error = validate_tool(name, &bad).unwrap_err();
+                assert!(
+                    error.contains("/input/query") && error.contains("Expected string"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_or_extra_fields_are_reported() {
+        for args in [
+            json!({"params":{}, "args":{}}),
+            json!({"input":{}, "arguments":{}}),
+            json!({"params":false}),
+            json!({"args":{}, "foo":1}),
+        ] {
+            let mut call = args;
+            call["id"] = "document.read_pages".into();
+            let error = validate_tool("evb_read_action", &call).unwrap_err();
+            assert!(
+                error.contains("Unknown field")
+                    && error.contains("Allowed:")
+                    && error.contains("input"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn advertised_action_examples_match_their_schemas() {
+        let cx = Context {
+            identity: &tests::identity(),
+            caller: Caller::External,
+            workspace: &crate::assistant::workspace::double::Fake::new(vec![]),
+            cancel: &Cancel::default(),
+        };
+        for tool in &tools_for(&Caller::External) {
+            let name = tool["name"].as_str().unwrap();
+            if matches!(name, "evb_read_action" | "evb_run_action") {
+                let first = tool["description"]
+                    .as_str()
+                    .unwrap()
+                    .split('.')
+                    .next()
+                    .unwrap();
+                assert!(first.contains("\"id\"") && first.contains("\"input\""));
+                let strict = contract().tools.iter().find(|t| t["name"] == name).unwrap();
+                for option in strict["inputSchema"]["oneOf"].as_array().unwrap() {
+                    let id = option["properties"]["id"]["const"].as_str().unwrap();
+                    let result = tests::tool(&cx, "evb_describe_capability", json!({"id":id}));
+                    let example = &result["structuredContent"]["example"];
+                    assert_eq!(example["id"], id);
+                    assert!(example["input"].is_object());
+                    schema::validate(id, example, option).unwrap();
+                }
+            }
+        }
+    }
+}

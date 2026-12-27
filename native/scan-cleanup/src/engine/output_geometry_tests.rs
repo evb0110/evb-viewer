@@ -23,6 +23,7 @@ fn deferred_output(
         fold_side_near_paper_run: 0,
         outer_near_paper_edge_runs: NearPaperEdgeRuns::default(),
         ink_anchor_x: None,
+        has_size_voting_surplus: false,
     }
 }
 
@@ -1023,6 +1024,7 @@ fn a_measured_optical_box_is_published_without_moving_the_placement() {
         fold_side_near_paper_run: 0,
         outer_near_paper_edge_runs: NearPaperEdgeRuns::default(),
         ink_anchor_x: None,
+        has_size_voting_surplus: false,
     };
 
     let placed = plan_canvas_placement_with_shared_fit(&output, &canvas, None, None);
@@ -1088,6 +1090,7 @@ fn deferred_sparse_leaf_uses_carried_optical_bounds_and_outer_edge_proof() {
             right: 0,
         },
         ink_anchor_x: None,
+        has_size_voting_surplus: false,
     };
     let shared_plan = SharedSpreadOverflowPlan {
         shared_fit: 1.0,
@@ -2339,6 +2342,7 @@ fn explicit_per_half_vertical_placement_does_not_move_the_other_spread_half() {
             spread_content_top: Some(spread_top),
             top_paper_rows: 0,
             ink_anchor_x: None,
+            has_size_voting_surplus: false,
         };
         plan_canvas_placements(
             &[
@@ -2403,5 +2407,258 @@ fn explicit_per_half_vertical_placement_does_not_move_the_other_spread_half() {
         (auto_pair[0].top, auto_pair[1].top),
         (30, 0),
         "automatic spread pairs must keep facing-page vertical equalization"
+    );
+}
+
+#[test]
+fn overflowing_lone_folio_header_rule_and_corner_stamp_stay_in_export_without_shrinking_neighbour()
+{
+    use crate::engine::render::clean_page_with_color;
+    use crate::{LayoutMode, OutputMode};
+
+    let draw_body = || {
+        let mut image = GrayImage::new(640, 800, 255);
+        for row in 0..16 {
+            let y0 = 120 + row * 32;
+            for glyph in 0..24 {
+                let x0 = 180 + glyph * 16;
+                for y in y0..y0 + 14 {
+                    for x in x0..x0 + 2 {
+                        image.set(x, y, 20);
+                    }
+                    for x in x0 + 8..x0 + 10 {
+                        image.set(x, y, 20);
+                    }
+                }
+                for y in y0..y0 + 2 {
+                    for x in x0..x0 + 10 {
+                        image.set(x, y, 20);
+                    }
+                }
+            }
+        }
+        image
+    };
+
+    let opts = CleanupOptions {
+        dpi: 150.0,
+        source_dpi: Some(150.0),
+        layout: LayoutMode::Single,
+        output_mode: OutputMode::Grayscale,
+        crop_content: true,
+        match_page_size: true,
+        normalize_illumination: false,
+        despeckle: false,
+        manual_skew_degrees: Some(0.0),
+        page_alignment: crate::PageAlignment::TopCenter,
+        margins_mm: Some(crate::MarginsMm {
+            left_mm: 0.0,
+            top_mm: 0.0,
+            right_mm: 0.0,
+            bottom_mm: 0.0,
+        }),
+        ..CleanupOptions::default()
+    };
+
+    // Clean sound right-hand neighbour establishes the matched canvas (body-only size).
+    let sound_image = draw_body();
+    let sound_res = clean_page_with_color(&sound_image, None, &opts, 0).unwrap();
+    let mut sound_out = sound_res.outputs.into_iter().next().unwrap();
+    sound_out.metadata.half = PageHalf::Right;
+    let body_w = sound_out.metadata.output_width;
+    let body_h = sound_out.metadata.output_height;
+    let canvas = DocumentCanvas {
+        width_points: body_w as f64 * 72.0 / 150.0,
+        height_points: body_h as f64 * 72.0 / 150.0,
+        width_px: body_w,
+        height_px: body_h,
+    };
+
+    // Three marks on overflowing pages that MUST never be cut from the exported page:
+    // 1. Lone small folio "1" far above text (kept in shipped_bounds and exported intact).
+    let mut lone_one = draw_body();
+    for y in 44..57 {
+        for x in 368..370 {
+            lone_one.set(x, y, 15);
+        }
+    }
+    for y in 45..47 {
+        for x in 366..368 {
+            lone_one.set(x, y, 15);
+        }
+    }
+    // 2. Short printed header rule near the top (outer_horizontal_strip -> likely surplus).
+    let mut header_rule = draw_body();
+    for y in 10..13 {
+        for x in 220..340 {
+            header_rule.set(x, y, 15);
+        }
+    }
+    // 3. Small corner stamp/ornament in the top-right corner (isolated_dark_corner -> likely surplus).
+    let mut corner_stamp = draw_body();
+    for y in 10..40 {
+        for x in 560..590 {
+            let border = !(14..36).contains(&y) || !(564..586).contains(&x);
+            let cross = (23..27).contains(&y) || (573..577).contains(&x);
+            if border || cross {
+                corner_stamp.set(x, y, 15);
+            }
+        }
+    }
+
+    let cases = [
+        ("lone folio '1'", lone_one, (366, 44, 370, 57), false),
+        ("short header rule", header_rule, (220, 10, 340, 13), true),
+        ("corner stamp", corner_stamp, (560, 10, 590, 40), true),
+    ];
+
+    for (label, img, (mx0, my0, mx1, my1), expect_surplus) in cases {
+        let res = clean_page_with_color(&img, None, &opts, 0).unwrap();
+        let mut left_out = res.outputs.into_iter().next().unwrap();
+        left_out.metadata.half = PageHalf::Left;
+        let diag = left_out
+            .metadata
+            .content_diagnostics
+            .as_ref()
+            .expect("expected content diagnostics");
+        let shipped = diag.shipped_bounds.expect("expected shipped_bounds");
+
+        // Mark must remain intact in shipped_bounds (never cut).
+        assert!(
+            shipped.y_px <= my0 + 2,
+            "{label}: must remain inside shipped_bounds ({shipped:?})"
+        );
+        if expect_surplus {
+            let voting = diag.size_voting_bounds.unwrap_or_else(|| {
+                panic!("{label}: expected size_voting_bounds to exclude likely surplus (shipped={shipped:?})")
+            });
+            assert!(
+                voting.y_px >= 100,
+                "{label}: expected size_voting_bounds to exclude mark ({voting:?})"
+            );
+        }
+
+        let left_geom = geometry_output_from_cleanup_result(&left_out, &opts);
+        let right_geom = geometry_output_from_cleanup_result(&sound_out, &opts);
+        assert_eq!(
+            left_geom.has_size_voting_surplus, expect_surplus,
+            "{label}: unexpected surplus flag"
+        );
+        assert!(
+            !right_geom.has_size_voting_surplus,
+            "{label}: sound neighbour has no surplus"
+        );
+
+        let placements = plan_canvas_placements(&[left_geom, right_geom], &canvas);
+        let (left_p, right_p) = (placements[0], placements[1]);
+        assert!(
+            left_p.overflow,
+            "{label}: left half must overflow the body-sized matched canvas"
+        );
+        if expect_surplus {
+            assert!(
+                !right_p.overflow
+                    && right_p.content_width == body_w
+                    && right_p.content_height == body_h,
+                "{label}: sound spread neighbour must NOT shrink ({right_p:?}, body={body_w}x{body_h})"
+            );
+        }
+
+        // Materialize the exported matched-canvas image and verify the mark's dark pixels survive.
+        let crate::engine::render::CleanupRaster::Gray(gray) = &left_out.image else {
+            panic!("{label}: expected grayscale output");
+        };
+        let exported = materialize_gray_primary_on_canvas(gray, left_p, &canvas);
+        let crop = left_out.metadata.crop_rect;
+        let sx = left_p.content_width as f64 / left_out.metadata.output_width as f64;
+        let sy = left_p.content_height as f64 / left_out.metadata.output_height as f64;
+        let ex0 = ((left_p.left as f64 + (mx0 as f64 - crop.x).max(0.0) * sx).floor() as usize)
+            .saturating_sub(2);
+        let ey0 = ((left_p.top as f64 + (my0 as f64 - crop.y).max(0.0) * sy).floor() as usize)
+            .saturating_sub(2);
+        let ex1 = ((left_p.left as f64 + (mx1 as f64 - crop.x).max(0.0) * sx).ceil() as usize + 2)
+            .min(exported.width());
+        let ey1 = ((left_p.top as f64 + (my1 as f64 - crop.y).max(0.0) * sy).ceil() as usize + 2)
+            .min(exported.height());
+        let mut dark_pixels = 0usize;
+        for y in ey0..ey1 {
+            for x in ex0..ex1 {
+                if exported.get(x, y) < 200 {
+                    dark_pixels += 1;
+                }
+            }
+        }
+        assert!(
+            dark_pixels >= 8,
+            "{label}: mark was cut or erased from exported page! dark_pixels={dark_pixels} in ({ex0}..{ex1}, {ey0}..{ey1})"
+        );
+    }
+
+    // Also verify the replay path where `size_voting_content_boxes` directly excludes a
+    // lone small folio "1" far above text: nothing is trimmed, the "1" stays in the
+    // exported raster, and the sound spread neighbour stays at full 1.0 scale.
+    let mut replay_one = draw_body();
+    for y in 44..57 {
+        for x in 368..370 {
+            replay_one.set(x, y, 15);
+        }
+    }
+    let mut replay_opts = opts.clone();
+    replay_opts.automatic_content_boxes.left = Some(crate::NormalizedRect {
+        x: 180.0 / 640.0,
+        y: 44.0 / 800.0,
+        width: 378.0 / 640.0,
+        height: 570.0 / 800.0,
+        rotation: OrthogonalRotation::None,
+    });
+    replay_opts.size_voting_content_boxes.left = Some(crate::NormalizedRect {
+        x: 180.0 / 640.0,
+        y: 120.0 / 800.0,
+        width: 378.0 / 640.0,
+        height: 494.0 / 800.0,
+        rotation: OrthogonalRotation::None,
+    });
+    let replay_res = clean_page_with_color(&replay_one, None, &replay_opts, 0).unwrap();
+    let mut replay_left = replay_res.outputs.into_iter().next().unwrap();
+    replay_left.metadata.half = PageHalf::Left;
+    let replay_left_geom = geometry_output_from_cleanup_result(&replay_left, &replay_opts);
+    let replay_right_geom = geometry_output_from_cleanup_result(&sound_out, &opts);
+    assert!(replay_left_geom.has_size_voting_surplus);
+    let replay_placements = plan_canvas_placements(&[replay_left_geom, replay_right_geom], &canvas);
+    assert!(replay_placements[0].overflow);
+    assert!(
+        !replay_placements[1].overflow
+            && replay_placements[1].content_width == body_w
+            && replay_placements[1].content_height == body_h
+    );
+    let crate::engine::render::CleanupRaster::Gray(replay_gray) = &replay_left.image else {
+        panic!("expected grayscale output");
+    };
+    let replay_exported =
+        materialize_gray_primary_on_canvas(replay_gray, replay_placements[0], &canvas);
+    let r_crop = replay_left.metadata.crop_rect;
+    let r_sx = replay_placements[0].content_width as f64 / replay_left.metadata.output_width as f64;
+    let r_sy =
+        replay_placements[0].content_height as f64 / replay_left.metadata.output_height as f64;
+    let rx0 = ((replay_placements[0].left as f64 + (368.0 - r_crop.x).max(0.0) * r_sx).floor()
+        as usize)
+        .saturating_sub(2);
+    let ry0 = ((replay_placements[0].top as f64 + (44.0 - r_crop.y).max(0.0) * r_sy).floor()
+        as usize)
+        .saturating_sub(2);
+    let rx1 = ((replay_placements[0].left as f64 + (370.0 - r_crop.x).max(0.0) * r_sx).ceil()
+        as usize
+        + 2)
+    .min(replay_exported.width());
+    let ry1 =
+        ((replay_placements[0].top as f64 + (57.0 - r_crop.y).max(0.0) * r_sy).ceil() as usize + 2)
+            .min(replay_exported.height());
+    let replay_dark = (ry0..ry1)
+        .flat_map(|y| (rx0..rx1).map(move |x| (x, y)))
+        .filter(|&(x, y)| replay_exported.get(x, y) < 200)
+        .count();
+    assert!(
+        replay_dark >= 8,
+        "replayed lone '1' excluded from sizeVotingContentBoxes must survive in export, got {replay_dark}"
     );
 }

@@ -91,7 +91,6 @@ mod view_check;
 mod viewport;
 mod viewport_djvu;
 mod whiteboard;
-#[cfg(windows)]
 mod windows_job;
 mod worker;
 mod workspace;

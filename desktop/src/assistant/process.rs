@@ -406,10 +406,34 @@ fn provider_job_launcher_retains_its_path_and_arguments() {
             .starts_with(r"\\.\pipe\evb-viewer-next-provider-")
     );
     assert_eq!(argv[1], "1");
-    assert_eq!(argv[2], "--");
-    assert_eq!(argv[3], program.as_os_str());
-    assert_eq!(argv[4], args[0].as_os_str());
-    assert_eq!(argv[5], args[1].as_os_str());
+    let sep = argv.iter().position(|arg| *arg == "--").unwrap();
+    let flags = &argv[2..sep];
+    assert!(
+        !flags.iter().any(|arg| *arg == "--memory-limit-bytes"),
+        "assistant helper must not be commit-killed on transient dips: {argv:?}"
+    );
+    assert!(
+        !flags.iter().any(|arg| *arg == "--below-normal-priority"),
+        "interactive assistant helper must stay at normal priority: {argv:?}"
+    );
+    assert_eq!(argv[sep + 1], program.as_os_str());
+    assert_eq!(argv[sep + 2], args[0].as_os_str());
+    assert_eq!(argv[sep + 3], args[1].as_os_str());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn provider_command_keeps_normal_priority() {
+    let parent_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+    let (mut cmd, _) = command(Path::new("/bin/sleep"), &[OsString::from("5")]).unwrap();
+    let mut child = cmd.spawn().expect("spawn sleep");
+    let child_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, child.id() as libc::id_t) };
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        child_nice, parent_nice,
+        "assistant provider must run at normal priority ({parent_nice}), got {child_nice}"
+    );
 }
 
 /// Needs the job launcher beside the test program on Windows, so
