@@ -341,20 +341,40 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn recovery_probes(dir: &Path) -> Vec<(PathBuf, reach::Probe)> {
-    let manifest = manifest_of(dir).map(|a| a.manifest).or_else(|_| {
-        read(&dir.join(MANIFEST_NAME))
-            .and_then(|b| manifest::decode_bytes(&b).map_err(fsio::invalid))
-    });
-    manifest.map_or_else(
-        |_| Vec::new(),
-        |m| crate::store::directory::recovery_probes(dir, &m),
-    )
+pub(super) fn probe_manifest(dir: &Path) -> Option<manifest::Manifest> {
+    manifest_of(dir)
+        .map(|a| a.manifest)
+        .ok()
+        .or_else(|| manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME)).ok()?).ok())
 }
 
-pub(super) fn destinations(dir: &Path) -> Vec<PathBuf> {
-    let set: BTreeSet<_> = recovery_probes(dir).into_iter().map(|(p, _)| p).collect();
-    set.into_iter().collect()
+fn dynamic_files(m: &manifest::Manifest) -> impl Iterator<Item = PathBuf> + '_ {
+    m.pending_publish
+        .iter()
+        .chain(m.unsettled.iter().flatten())
+        .flat_map(publication::record_dynamic)
+}
+
+fn is_dest(m: &manifest::Manifest, path: &Path) -> bool {
+    m.destination.as_deref().map(Path::new) == Some(path)
+        || m.pending_publish
+            .iter()
+            .chain(m.unsettled.iter().flatten())
+            .any(|r| Path::new(&r.destination) == path)
+}
+
+pub(super) fn files_of(dir: &Path, reads_only: bool) -> Vec<PathBuf> {
+    let Some(m) = probe_manifest(dir) else {
+        return Vec::new();
+    };
+    crate::store::directory::recovery_probes(dir, &m)
+        .into_iter()
+        .filter(|(p, mode)| !reads_only || *mode != reach::Probe::Metadata || is_dest(&m, p))
+        .map(|(p, _)| p)
+        .chain(dynamic_files(&m))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// The whole copy of the opened bytes that a takeover left without its commit. The next one uses it, so the
@@ -500,12 +520,22 @@ pub(super) fn inspect(root: &Path) -> Checked {
     for name in strangers {
         checked.left_out.insert(name, Notice::Due);
     }
-    let mut files = BTreeMap::new();
-    let mut probes = Vec::new();
+    let (mut files, mut manifests, mut probes) = (BTreeMap::new(), Vec::new(), Vec::new());
     for id in &candidates {
-        let items = recovery_probes(&documents.join(id));
-        let set: BTreeSet<_> = items.iter().map(|(p, _)| p.clone()).collect();
-        files.insert(id.clone(), set.into_iter().collect::<Vec<_>>());
+        let dir = documents.join(id);
+        let (watched, items) = probe_manifest(&dir).map_or_else(Default::default, |m| {
+            let items = crate::store::directory::recovery_probes(&dir, &m);
+            let watched: Vec<_> = items
+                .iter()
+                .filter(|(p, mode)| *mode != reach::Probe::Metadata || is_dest(&m, p))
+                .map(|(p, _)| p.clone())
+                .collect();
+            if m.pending_publish.is_some() || m.unsettled.is_some() {
+                manifests.push((id.clone(), m));
+            }
+            (watched, items)
+        });
+        files.insert(id.clone(), watched);
         probes.extend(items);
     }
     // All of them at once, with those that the tabs only show: they share the time that the start waits
@@ -516,6 +546,14 @@ pub(super) fn inspect(root: &Path) -> Checked {
         .flat_map(|(stored, _)| stored.sources())
         .map(|p| (p, reach::Probe::Metadata));
     reach::silent_with_probes(probes.into_iter().chain(shown));
+    let mut extra = Vec::new();
+    for (id, m) in manifests {
+        for path in dynamic_files(&m) {
+            files.entry(id.clone()).or_default().push(path.clone());
+            extra.push((path, reach::Probe::Read));
+        }
+    }
+    reach::silent_with_probes(extra);
     let mut ids = BTreeSet::new();
     for id in candidates {
         let dir = documents.join(&id);

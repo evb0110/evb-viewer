@@ -348,7 +348,7 @@ impl Store {
 
     /// The user's files that the document belongs to.
     pub(crate) fn files_of(&self, id: &str) -> Vec<PathBuf> {
-        installed::files_of(&self.directory(id))
+        installed::files_of(&self.directory(id), false)
     }
 
     /// What `work` finds with the document `id`, which goes on without the drives of its files that do not
@@ -363,7 +363,9 @@ impl Store {
             owner: None,
             ..self.clone()
         };
-        reach::without_silent(&self.files_of(id), move || work(&store))
+        reach::without_silent(&installed::files_of(&self.directory(id), true), move || {
+            work(&store)
+        })
     }
 
     pub fn root(&self) -> &Path {

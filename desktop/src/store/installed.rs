@@ -308,8 +308,8 @@ impl Activation {
 }
 
 /// The user's files that the document in `dir` belongs to.
-pub(super) fn files_of(dir: &Path) -> Vec<PathBuf> {
-    inspection::destinations(dir)
+pub(super) fn files_of(dir: &Path, reads_only: bool) -> Vec<PathBuf> {
+    inspection::files_of(dir, reads_only)
 }
 
 pub(super) use inspection::waits_for_drive;

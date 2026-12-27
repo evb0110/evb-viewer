@@ -219,17 +219,13 @@ pub(crate) fn silent(files: impl IntoIterator<Item = PathBuf>) -> BTreeSet<PathB
 pub(crate) fn silent_with_probes(
     files: impl IntoIterator<Item = (PathBuf, Probe)>,
 ) -> BTreeSet<PathBuf> {
-    let mut modes = BTreeMap::<PathBuf, Probe>::new();
+    let mut modes = BTreeMap::new();
     for (file, probe) in files {
-        modes
-            .entry(file)
-            .and_modify(|current| *current = (*current).max(probe))
-            .or_insert(probe);
+        let entry = modes.entry(file).or_insert(probe);
+        *entry = (*entry).max(probe);
     }
-    let (mut silent, ask): (BTreeSet<_>, BTreeSet<_>) = modes
-        .keys()
-        .cloned()
-        .partition(|file| is_known_silent(file));
+    let (mut silent, ask): (BTreeSet<_>, BTreeSet<_>) =
+        modes.keys().cloned().partition(|f| is_known_silent(f));
     if ask.is_empty() {
         return silent;
     }
@@ -237,11 +233,7 @@ pub(crate) fn silent_with_probes(
         ask,
         |left| limit_for_all(left),
         move |file, progress| {
-            look_file(
-                file,
-                modes.get(file).copied().unwrap_or(Probe::Metadata),
-                progress,
-            )
+            look_file(file, modes[file], progress);
         },
     );
     for file in &found {
@@ -258,6 +250,10 @@ pub(crate) fn is_silent(file: &Path) -> bool {
 /// Whether this start has found the drive of `file` silent. Asks nothing.
 pub(crate) fn is_known_silent(file: &Path) -> bool {
     lock().contains_key(file)
+}
+
+pub(crate) fn silent_matching(keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    lock().keys().filter(|p| keep(p)).cloned().collect()
 }
 
 /// Whether `file` can still come, though the start did not wait for it: a file of the cloud on its way to this
@@ -331,6 +327,9 @@ pub(crate) fn without_silent<T: Send + 'static>(
         asked.retain(|file| !is_known_silent(file));
         if let Some(found) = self::work(&asked, work.clone()) {
             return found;
+        }
+        if !asked.iter().any(|file| is_known_silent(file)) {
+            return work();
         }
     }
 }
@@ -533,7 +532,8 @@ fn feel(
     while wanted.is_wanted.load(Ordering::SeqCst) {
         let active = wanted.reading().clone();
         let list = if active.is_empty() { files } else { &active };
-        let delivered = list.iter().all(|file| {
+        let mut seen = BTreeSet::new();
+        let delivered = list.iter().filter(|file| seen.insert(*file)).all(|file| {
             *asking.lock().unwrap_or_else(PoisonError::into_inner) = file.clone();
             let delivered = delivers(file, turn);
             unclear.store(!delivered, Ordering::SeqCst);
@@ -682,10 +682,8 @@ fn look_file(file: &Path, probe: Probe, progress: &dyn Fn()) {
         .filter(|resolved| resolved != file);
     let sample = probe == Probe::Read || target.is_some();
     let target = target.as_deref().unwrap_or(file);
-    let is_cloud = sample
-        && [file, target]
-            .into_iter()
-            .any(crate::application::online::is_online_only_direct);
+    let online = crate::application::online::is_online_only_direct;
+    let is_cloud = sample && (online(file) || target != file && online(target));
     let Ok(mut opened) = open(target) else {
         return;
     };
@@ -694,11 +692,10 @@ fn look_file(file: &Path, probe: Probe, progress: &dyn Fn()) {
     }
     progress();
     #[cfg(test)]
-    {
-        drills::read(target);
-        if target != file {
-            drills::read(file);
-        }
+    drills::read(target);
+    #[cfg(test)]
+    if target != file {
+        drills::read(file);
     }
     let _ = opened.read(&mut [0; PIECE as usize]);
 }
@@ -1389,6 +1386,36 @@ mod tests {
         });
         assert_eq!(found, [true, false, true]);
         drop(drives);
+    }
+
+    #[test]
+    fn without_silent_stops_retrying_when_silent_path_is_outside_files() {
+        use std::sync::atomic::AtomicUsize;
+        let dir = tempfile::tempdir().unwrap();
+        let inside = dir.path().join("inside.pdf");
+        let outside = dir.path().join("outside.pdf");
+        std::fs::write(&inside, b"inside").unwrap();
+        std::fs::write(&outside, b"outside").unwrap();
+        let drive = drills::Dead::in_reads(&outside);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (calls_run, outside_run) = (calls.clone(), outside.clone());
+        let final_was_watched = without_silent(std::slice::from_ref(&inside), move || {
+            let n = calls_run.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                let _reading = reading(&outside_run);
+            }
+            WANTED.with_borrow(Option::is_some)
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(
+            !final_was_watched,
+            "without_silent must exit the watched retry loop when the named silent path is not in files"
+        );
+        assert!(is_known_silent(&outside));
+        assert!(!is_known_silent(&inside));
+        drive.answer();
+        drills::next_start(&inside);
+        drills::next_start(&outside);
     }
 
     #[test]

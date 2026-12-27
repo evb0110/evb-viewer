@@ -1484,12 +1484,17 @@ fn twenty_files_that_block_on_read_cost_one_wait_and_a_slow_healthy_file_recover
             fs::write(dir.join("drafts-abc.json"), minimal_drafts(&dir)).unwrap();
         } else {
             let current_witness = manifest.current.as_ref().unwrap().witness.clone();
+            let extra = if index >= 18 {
+                serde_json::Map::from_iter([("evbInstalled".into(), json!(true))])
+            } else {
+                Default::default()
+            };
             manifest.pending_publish = Some(manifest::PendingPublish {
                 destination: path.to_string_lossy().into(),
                 witness: current_witness,
                 temp: None,
                 baseline: None,
-                extra: Default::default(),
+                extra,
             });
         }
         fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
@@ -1815,11 +1820,13 @@ fn interrupted_reservation_is_not_sampled_and_settles_despite_slow_destination_r
     let drive_clean = Dead::in_reads(&clean_dest);
 
     // Run the startup parallel probe directly with blocking reads on both destinations.
-    let probes = inspection::recovery_probes(&copy.root.join("documents/reserved"))
+    let probes_for = |name| {
+        let dir = copy.root.join("documents").join(name);
+        crate::store::directory::recovery_probes(&dir, &inspection::probe_manifest(&dir).unwrap())
+    };
+    let probes = probes_for("reserved")
         .into_iter()
-        .chain(inspection::recovery_probes(
-            &copy.root.join("documents/clean"),
-        ));
+        .chain(probes_for("clean"));
     let since = Instant::now();
     let silent = crate::store::reach::silent_with_probes(probes);
     assert!(silent.is_empty(), "{silent:?}");
@@ -1857,6 +1864,298 @@ fn interrupted_reservation_is_not_sampled_and_settles_despite_slow_destination_r
     next_start(&dest);
     next_start(&clean_dest);
     next_start(&staging);
+}
+
+#[test]
+fn metadata_only_staging_cleanup_and_unused_displaced_name_do_not_defer_recovery() {
+    use crate::store::reach::drills::{Dead, next_start};
+    let copy = Copy::new();
+    let folder = copy.base.join("optional-probes");
+    fs::create_dir_all(&folder).unwrap();
+
+    // Case 1: unsettled publication with witness, matching staging file, no surviving source revision.
+    let dest_meta = folder.join("meta-only.pdf");
+    let staging_meta = crate::store::replace::sibling_temp(&dest_meta);
+    fs::write(&dest_meta, b"%PDF-1.4 original\n").unwrap();
+    fs::write(&staging_meta, b"%PDF-1.4 staged copy\n").unwrap();
+    let staged_witness = witness::file_witness(&staging_meta, false).unwrap();
+    {
+        let dir = copy.document("meta-staging");
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        manifest.destination = Some(dest_meta.to_string_lossy().into());
+        manifest.pending_publish = Some(manifest::PendingPublish {
+            destination: dest_meta.to_string_lossy().into(),
+            witness: staged_witness,
+            temp: Some(staging_meta.to_string_lossy().into()),
+            baseline: None,
+            extra: Default::default(),
+        });
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+    }
+
+    // Case 2: normal volume where unused alternative short displaced name stalls, while real usual name is healthy.
+    let dest_norm = folder.join("normal-displaced.pdf");
+    let [usual_norm, short_norm] = crate::store::publication::displaced_names(&dest_norm);
+    assert_eq!(
+        crate::store::publication::displaced_path(&dest_norm),
+        usual_norm
+    );
+    fs::write(&dest_norm, b"%PDF-1.4 dest\n").unwrap();
+    fs::write(&usual_norm, b"%PDF-1.4 real displaced original\n").unwrap();
+    fs::write(&short_norm, b"%PDF-1.4 unused short name\n").unwrap();
+    {
+        let dir = copy.document("norm-displaced");
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        manifest.destination = Some(dest_norm.to_string_lossy().into());
+        manifest.pending_publish = Some(manifest::PendingPublish {
+            destination: dest_norm.to_string_lossy().into(),
+            witness: Some("size:999".into()),
+            temp: None,
+            baseline: None,
+            extra: Default::default(),
+        });
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+    }
+
+    // Case 3: long filename where volume refuses usual displaced name and chooses short name.
+    let long_name = format!("{}.pdf", "a".repeat(238));
+    let dest_long = folder.join(&long_name);
+    let [usual_long, short_long] = crate::store::publication::displaced_names(&dest_long);
+    fs::write(&dest_long, b"%PDF-1.4 long dest\n").unwrap();
+    assert_eq!(
+        crate::store::publication::displaced_path(&dest_long),
+        short_long
+    );
+    fs::write(&short_long, b"%PDF-1.4 short displaced\n").unwrap();
+    {
+        let dir = copy.document("long-displaced");
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        manifest.destination = Some(dest_long.to_string_lossy().into());
+        manifest.pending_publish = Some(manifest::PendingPublish {
+            destination: dest_long.to_string_lossy().into(),
+            witness: Some("size:999".into()),
+            temp: None,
+            baseline: None,
+            extra: Default::default(),
+        });
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+    }
+
+    copy.window("one", &["meta-staging", "norm-displaced", "long-displaced"]);
+    let drive_meta = Dead::in_reads(&staging_meta);
+    let drive_unused_short = Dead::in_reads(&short_norm);
+    let drive_active_short = Dead::in_reads(&short_long);
+
+    let prepared = copy.prepare(None).unwrap();
+    assert!(prepared.refused.is_empty(), "{:?}", prepared.refused);
+    assert!(
+        !crate::store::reach::is_known_silent(&staging_meta),
+        "metadata-only staging cleanup must not sample staging bytes"
+    );
+    assert!(
+        !crate::store::reach::is_known_silent(&short_norm),
+        "unused alternative short displaced name must not be sampled on a normal volume"
+    );
+    assert!(
+        crate::store::reach::is_known_silent(&short_long),
+        "active short displaced name on a long-filename volume must be probed and marked silent"
+    );
+
+    // Even if the unused short name was marked silent elsewhere, it must not defer the normal record.
+    crate::store::reach::give_up(&short_norm);
+    let store = Store {
+        root: copy.root.clone(),
+        refused: prepared.refused.into(),
+        owner: None,
+    };
+    let doc_meta = store
+        .on_drive("meta-staging", |s| {
+            DocumentDirectory::open(s, "meta-staging")
+        })
+        .unwrap();
+    assert!(doc_meta.snapshot().pending_publish.is_none());
+    assert!(!staging_meta.exists());
+
+    let mut doc_norm = store
+        .on_drive("norm-displaced", |s| {
+            DocumentDirectory::open(s, "norm-displaced")
+        })
+        .unwrap();
+    assert!(doc_norm.snapshot().pending_publish.is_none());
+    assert!(!usual_norm.exists());
+    assert_eq!(doc_norm.take_kept_originals().len(), 1);
+
+    // Active silent short displaced name defers recovery of the long-filename document.
+    let doc_long = store
+        .on_drive("long-displaced", |s| {
+            DocumentDirectory::open(s, "long-displaced")
+        })
+        .unwrap();
+    assert!(doc_long.snapshot().pending_publish.is_some());
+    assert!(short_long.exists());
+
+    // Once active short answers (even if unused usual is marked silent), long-filename record settles.
+    drive_active_short.answer();
+    crate::store::reach::give_up(&usual_long);
+    let files = store.files_of("long-displaced");
+    assert!(files.contains(&short_long));
+    assert!(crate::store::reach::ask_again(&files));
+    crate::store::reach::give_up(&usual_long);
+    let mut doc_long = store
+        .on_drive("long-displaced", |s| {
+            DocumentDirectory::open(s, "long-displaced")
+        })
+        .unwrap();
+    assert!(doc_long.snapshot().pending_publish.is_none());
+    assert!(!short_long.exists());
+    assert_eq!(doc_long.take_kept_originals().len(), 1);
+
+    drive_meta.answer();
+    drive_unused_short.answer();
+    for path in [
+        &dest_meta,
+        &staging_meta,
+        &dest_norm,
+        &usual_norm,
+        &short_norm,
+        &dest_long,
+        &usual_long,
+        &short_long,
+    ] {
+        next_start(path);
+    }
+    drop(prepared.lock);
+}
+
+#[test]
+fn silent_journal_backup_defers_publication_and_retries_in_same_session() {
+    use crate::store::reach::drills::{Dead, next_start};
+    use crate::store::replace;
+    let copy = Copy::new();
+    let folder = copy.base.join("journal-retry");
+    fs::create_dir_all(&folder).unwrap();
+
+    // Doc 1: valid journal whose owned backup stalls on read, then recovers for ordinary Retry.
+    let dest = folder.join("book.pdf");
+    let source = folder.join("book.pdf.tmp-0123456789abcdef");
+    let backup = folder.join("book.pdf.bak-0123456789abcdef");
+    fs::write(&dest, b"%PDF-1.4 replaced\n").unwrap();
+    fs::write(&backup, b"%PDF-1.4 original\n").unwrap();
+    let seen = |p: &Path| replace::snapshot_json(&replace::capture(p).unwrap());
+    let journal = json!({
+        "version": 1,
+        "sourcePath": source,
+        "destinationPath": dest,
+        "backupPath": backup,
+        "destinationSnapshot": seen(&backup),
+        "sourceSnapshot": seen(&dest),
+    });
+    fs::write(replace::journal_path(&dest), journal.to_string()).unwrap();
+    {
+        let dir = copy.document("journal-doc");
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        manifest.destination = Some(dest.to_string_lossy().into());
+        manifest.pending_publish = Some(manifest::PendingPublish {
+            destination: dest.to_string_lossy().into(),
+            witness: Some("size:999".into()),
+            temp: None,
+            baseline: None,
+            extra: Default::default(),
+        });
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+    }
+
+    // Doc 2: journal with an unowned backupPath must still be refused by inspection.
+    let bad_dest = folder.join("unowned.pdf");
+    let bad_backup = folder.join("other-file.pdf");
+    fs::write(&bad_dest, b"%PDF-1.4 bad dest\n").unwrap();
+    fs::write(&bad_backup, b"%PDF-1.4 other\n").unwrap();
+    let bad_journal = json!({
+        "version": 1,
+        "sourcePath": source,
+        "destinationPath": bad_dest,
+        "backupPath": bad_backup,
+        "destinationSnapshot": seen(&bad_backup),
+        "sourceSnapshot": seen(&bad_dest),
+    });
+    fs::write(replace::journal_path(&bad_dest), bad_journal.to_string()).unwrap();
+    {
+        let dir = copy.document("unowned-journal");
+        let record = dir.join("manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record).unwrap()).unwrap();
+        manifest.destination = Some(bad_dest.to_string_lossy().into());
+        manifest.pending_publish = Some(manifest::PendingPublish {
+            destination: bad_dest.to_string_lossy().into(),
+            witness: Some("size:999".into()),
+            temp: None,
+            baseline: None,
+            extra: Default::default(),
+        });
+        fs::write(&record, manifest::encode_bytes(&manifest)).unwrap();
+    }
+
+    copy.window("one", &["journal-doc", "unowned-journal"]);
+    let drive_backup = Dead::in_reads(&backup);
+
+    let prepared = copy.prepare(None).unwrap();
+    assert!(
+        !prepared.refused.contains("journal-doc"),
+        "silent journal backup must defer publication, not refuse the document: {:?}",
+        prepared.refused
+    );
+    assert!(
+        prepared.refused.contains("unowned-journal"),
+        "unowned journal backup path must remain refused"
+    );
+    assert!(
+        crate::store::reach::is_known_silent(&backup),
+        "validated journal backup must be probed and marked silent"
+    );
+
+    let store = Store {
+        root: copy.root.clone(),
+        refused: prepared.refused.into(),
+        owner: None,
+    };
+    let doc = store
+        .on_drive("journal-doc", |s| DocumentDirectory::open(s, "journal-doc"))
+        .unwrap();
+    assert!(doc.snapshot().pending_publish.is_some());
+    assert!(replace::journal_path(&dest).exists());
+    assert!(backup.exists());
+
+    // Drive recovers: ordinary Retry in the same session clears the backup and settles the publication.
+    drive_backup.answer();
+    let files = store.files_of("journal-doc");
+    assert!(
+        files.contains(&backup),
+        "files_of must include the validated journal backup for Retry"
+    );
+    assert!(crate::store::reach::ask_again(&files));
+    assert!(crate::store::reach::silent(files).is_empty());
+    assert!(!crate::store::reach::is_known_silent(&backup));
+
+    // A stray silent backup name not referenced by a journal must not block settling.
+    let stray = folder.join("book.pdf.bak-fedcba9876543210");
+    crate::store::reach::give_up(&stray);
+    let doc = store
+        .on_drive("journal-doc", |s| DocumentDirectory::open(s, "journal-doc"))
+        .unwrap();
+    assert!(
+        doc.snapshot().pending_publish.is_none(),
+        "ordinary Retry in the same session must settle the journaled publication"
+    );
+    assert!(!replace::journal_path(&dest).exists());
+    assert!(!backup.exists());
+
+    for path in [&dest, &backup, &bad_dest, &bad_backup, &stray] {
+        next_start(path);
+    }
+    drop(prepared.lock);
 }
 
 #[test]

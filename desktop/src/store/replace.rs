@@ -218,14 +218,12 @@ struct Journal {
     source: Snapshot,
 }
 
-fn is_owned_backup(destination: &Path, backup: &str) -> bool {
+pub(super) fn is_owned_backup(destination: &Path, backup: &Path) -> bool {
     let prefix = format!("{}.bak-", destination.to_string_lossy());
-    backup.strip_prefix(&prefix).is_some_and(|hex| {
-        hex.len() == 16
-            && hex
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    })
+    let Some(hex) = backup.to_str().and_then(|s| s.strip_prefix(&prefix)) else {
+        return false;
+    };
+    hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn read_journal(destination: &Path) -> io::Result<Option<Journal>> {
@@ -243,11 +241,11 @@ fn read_journal(destination: &Path) -> io::Result<Option<Journal>> {
         )
     };
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    let backup = value["backupPath"].as_str().ok_or_else(invalid)?;
+    let backup = PathBuf::from(value["backupPath"].as_str().ok_or_else(invalid)?);
     let valid = value["version"].as_u64() == Some(JOURNAL_VERSION)
         && value["sourcePath"].is_string()
         && value["destinationPath"].as_str() == Some(&destination.to_string_lossy())
-        && is_owned_backup(destination, backup);
+        && is_owned_backup(destination, &backup);
     let (Some(destination_snapshot), Some(source)) = (
         snapshot_from(&value["destinationSnapshot"]),
         snapshot_from(&value["sourceSnapshot"]),
@@ -257,15 +255,19 @@ fn read_journal(destination: &Path) -> io::Result<Option<Journal>> {
     if !valid {
         return Err(invalid());
     }
-    let backup = PathBuf::from(backup);
-    if reach::is_known_silent(&backup) {
-        return Err(io::ErrorKind::TimedOut.into());
-    }
     Ok(Some(Journal {
         backup,
         destination: destination_snapshot,
         source,
     }))
+}
+
+/// Returns the validated backup path of a present journal in a bounded read. `None` on timeout.
+pub(super) fn journal_backup(destination: &Path) -> Option<Option<PathBuf>> {
+    let dest = destination.to_owned();
+    reach::within(&journal_path(destination), reach::BRIEF, move || {
+        read_journal(&dest).ok().flatten().map(|j| j.backup)
+    })
 }
 
 /// Whether both journals belong to one replacement. The backup's name is random.

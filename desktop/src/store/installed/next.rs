@@ -324,7 +324,7 @@ fn is_present(root: &Path, dir: &str, name: &str) -> bool {
     if dir == DOCUMENTS_DIR {
         manifest::is_in(&path).unwrap_or(false)
             && matches!(
-                reach::without_silent(&inspection::destinations(&path), move || {
+                reach::without_silent(&inspection::files_of(&path, true), move || {
                     inspection::document(&path)
                 }),
                 Ok(true)

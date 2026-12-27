@@ -326,39 +326,67 @@ pub(super) fn owned_temp<'a>(record: &'a PendingPublish, dest: &Path) -> Option<
     ours.then_some(temp)
 }
 
-pub(super) fn record_probes(
-    record: &PendingPublish,
-    checks_content: bool,
-) -> Vec<(PathBuf, reach::Probe)> {
+fn displaced_target(dest: &Path) -> Option<PathBuf> {
+    let d = dest.to_owned();
+    reach::within(dest.parent().unwrap_or(dest), reach::BRIEF, move || {
+        displaced_path(&d)
+    })
+}
+
+pub(super) fn record_probes(record: &PendingPublish, checks: bool) -> Vec<(PathBuf, reach::Probe)> {
+    use reach::Probe::{Metadata, Read};
     let dest = Path::new(&record.destination);
     if !dest.is_absolute() {
         return Vec::new();
     }
     let temp = owned_temp(record, dest);
-    let (inst, wit) = (record.is_installed(), record.witness.is_some());
-    let sib = if inst || wit {
-        reach::Probe::Read
-    } else {
-        reach::Probe::Metadata
-    };
-    let mode = if (inst && temp.is_some()) || (!inst && checks_content && wit) {
-        reach::Probe::Read
-    } else {
-        reach::Probe::Metadata
-    };
+    let (inst, content) = (record.is_installed(), checks && record.witness.is_some());
+    let dest_read = (inst && temp.is_some()) || content;
     let mut out = vec![
-        (dest.to_owned(), mode),
-        (replace::journal_path(dest), reach::Probe::Read),
+        (dest.to_owned(), if dest_read { Read } else { Metadata }),
+        (replace::journal_path(dest), Read),
+        (displaced_names(dest)[0].clone(), Read),
     ];
-    out.extend(temp.map(|t| (t.to_owned(), sib)));
-    out.extend(displaced_names(dest).into_iter().map(|f| (f, sib)));
+    out.extend(temp.map(|t| (t.to_owned(), if inst || content { Read } else { Metadata })));
+    out
+}
+
+pub(super) fn record_dynamic(record: &PendingPublish) -> Vec<PathBuf> {
+    use reach::is_known_silent as silent;
+    let dest = Path::new(&record.destination);
+    if !dest.is_absolute() {
+        return Vec::new();
+    }
+    let ([_, short], journal) = (displaced_names(dest), replace::journal_path(dest));
+    let mut out = Vec::new();
+    let picked = (!silent(dest)).then(|| displaced_target(dest)).flatten();
+    if picked.as_ref() == Some(&short) || (picked.is_none() && silent(&short)) {
+        out.push(short);
+    }
+    if let Some(found) = (!silent(dest) && !silent(&journal))
+        .then(|| replace::journal_backup(dest))
+        .flatten()
+    {
+        out.extend(found.into_iter().flat_map(|b| [dest.to_owned(), b]));
+    } else {
+        out.extend(reach::silent_matching(|p| {
+            replace::is_owned_backup(dest, p)
+        }));
+    }
     out
 }
 
 pub(super) fn is_record_silent(record: &PendingPublish) -> bool {
-    record_probes(record, false)
-        .iter()
-        .any(|(f, _)| reach::is_known_silent(f))
+    use reach::is_known_silent as silent;
+    let dest = Path::new(&record.destination);
+    dest.is_absolute()
+        && (silent(dest)
+            || silent(&replace::journal_path(dest))
+            || owned_temp(record, dest).is_some_and(silent)
+            || (displaced_names(dest).iter().any(|p| silent(p))
+                && displaced_target(dest).is_none_or(|p| silent(&p)))
+            || (!reach::silent_matching(|p| replace::is_owned_backup(dest, p)).is_empty()
+                && replace::journal_backup(dest).is_none_or(|b| b.is_some_and(|p| silent(&p)))))
 }
 
 /// Whether a publish to a place that cannot be told may have left a version of the file under a name that only
@@ -598,12 +626,8 @@ pub fn settle(
     folder()?;
     let mut kept_originals = Vec::new();
     let mut staging_removed = Ok(());
-    if let Some(temp) = record.temp.as_deref().map(Path::new) {
-        let ours = temp.parent() == destination.parent()
-            && temp
-                .file_name()
-                .is_some_and(|name| replace::is_sibling_temp_name(&name.to_string_lossy()));
-        if ours && record.is_installed() {
+    if let Some(temp) = owned_temp(record, destination) {
+        if record.is_installed() {
             // A link that took the destination's place can lead to the staging name: nothing moves then.
             fsio::assert_no_symlink(destination)?;
             // The only name of these bytes, if another file took the destination's place since.
@@ -632,7 +656,7 @@ pub fn settle(
                     kept_originals.push(keep_original_beside(temp, destination)?);
                 }
             }
-        } else if ours {
+        } else {
             // Its content decides where that is known: it can have changed with its size and time as they were.
             let is_staged = |found: &str| match &mut expected {
                 _ if published.is_none() => true,
