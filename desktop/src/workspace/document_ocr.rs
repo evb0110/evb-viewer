@@ -96,69 +96,64 @@ impl SharedDocument {
                 ledger::{host_available_memory_or_last, resources::Resources},
                 store::reach,
             };
-            let stopped = move || {
-                worker
-                    .upgrade()
-                    .is_none_or(|r| !r.load(std::sync::atomic::Ordering::Relaxed))
-            };
-            let current = move |file: &std::path::Path| {
-                engine::file_revision(file).is_ok_and(|r| r == revision.as_ref())
-            };
-            let check = || {
+            let supervisor = jobs::existing_app()?;
+            let phase = |scan: bool| {
+                let deadline = Instant::now() + Duration::from_secs(5);
                 let file = path.clone();
-                let current = current.clone();
-                reach::within(&path, reach::BRIEF, move || current(&file)) == Some(true)
+                let supervisor = supervisor.clone();
+                let worker = worker.clone();
+                let revision = revision.clone();
+                let models = models.clone();
+                let lease = lease.clone();
+                reach::within(
+                    &path,
+                    deadline.saturating_duration_since(Instant::now()),
+                    move || {
+                        let _lease = lease;
+                        let current = || {
+                            Instant::now() < deadline
+                                && !supervisor.probe_interrupted()
+                                && worker
+                                    .upgrade()
+                                    .is_some_and(|r| r.load(std::sync::atomic::Ordering::Relaxed))
+                                && engine::file_revision(&file)
+                                    .is_ok_and(|r| r == revision.as_ref())
+                        };
+                        if reach::is_known_silent(&file) || !current() {
+                            return None;
+                        }
+                        let mut inputs = vec![file.as_path()];
+                        let model;
+                        let kind = if scan {
+                            if Resources::current().worker(None).0 <= 2
+                                || host_available_memory_or_last().is_none_or(|n| n < 2 << 30)
+                                || !on_mains()
+                                || models.state("eng") != crate::ocr::models::State::Installed
+                            {
+                                return None;
+                            }
+                            model = models.path("eng");
+                            inputs.push(&model);
+                            "ocr-scan-language"
+                        } else {
+                            "ocr-language"
+                        };
+                        let report = supervisor.probe_language(
+                            &worker,
+                            &inputs,
+                            json!({"kind":kind,"options":sample}),
+                            deadline,
+                        )?;
+                        current().then_some(report)
+                    },
+                )?
             };
-            if stopped() || reach::is_known_silent(&path) || !check() {
-                return None;
+            let text = phase(false)?;
+            if text == "Empty" && allow_scan && sample[0] > 1 {
+                phase(true)
+            } else {
+                Some(text)
             }
-            let text = engine::run_cancellable(
-                &[&path],
-                &engine::Scratch::create().ok()?,
-                json!({"kind":"ocr-language","options":sample}),
-                &stopped,
-                |_, _| {},
-            )
-            .ok()?
-            .report;
-            if text != "Empty" || !allow_scan || sample[0] <= 1 {
-                return (!stopped() && check()).then_some(text);
-            }
-            let deadline = Instant::now() + Duration::from_secs(5);
-            reach::within(
-                &path.clone(),
-                deadline.saturating_duration_since(Instant::now()),
-                move || {
-                    let _lease = lease;
-                    let supervisor = jobs::app().ok()?;
-                    let cancel = || {
-                        stopped() || Instant::now() >= deadline || supervisor.probe_interrupted()
-                    };
-                    if cancel()
-                        || Resources::current().worker(None).0 <= 2
-                        || host_available_memory_or_last().is_none_or(|n| n < 2 << 30)
-                        || !current(&path)
-                        || !on_mains()
-                        || models.state("eng") != crate::ocr::models::State::Installed
-                    {
-                        return None;
-                    }
-                    let scratch = engine::Scratch::create().ok()?;
-                    let permit = supervisor.language_probe()?;
-                    let result = engine::run_cancellable(
-                        &[&path, &models.path("eng")],
-                        &scratch,
-                        json!({"kind":"ocr-scan-language","options":sample}),
-                        &cancel,
-                        |_, _| {},
-                    );
-                    if scratch.exit_unconfirmed() {
-                        // The worker may still be alive. Forbid further probes for this session.
-                        std::mem::forget(permit);
-                    }
-                    (!cancel() && current(&path) && !cancel()).then_some(result.ok()?.report)
-                },
-            )?
         });
         cx.spawn(async move |this, cx| {
             let report = task.await.unwrap_or_default();
