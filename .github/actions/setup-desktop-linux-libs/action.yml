@@ -1,61 +1,28 @@
 name: Setup Desktop Linux Libraries
-description: Restores and installs cached Ubuntu 22.04 build/runtime libraries and lld for EVB Viewer Next.
-
+description: Restores and installs cached Ubuntu 22.04 build/runtime libraries and lld.
 inputs:
-  save-on-main:
-    description: Save the apt archive cache on refs/heads/main when missed
-    required: false
-    default: 'false'
-
+  save-on-main: { required: false, default: 'false' }
 runs:
   using: composite
   steps:
-    - name: Restore desktop Linux build libraries
-      id: desktop_apt_cache
+    - id: apt
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: .cache/apt-desktop-debs
-        key: apt-desktop-v2-${{ runner.os }}-${{ runner.arch }}-ubuntu-22.04-fontconfig-freetype-wayland-xkbcommon-lld
-
-    - name: Install Linux build libraries and lld
-      shell: bash
+      with: { path: .cache/apt-desktop-debs, key: 'apt-desktop-v2-${{ runner.os }}-${{ runner.arch }}-ubuntu-22.04-fontconfig-freetype-wayland-xkbcommon-lld' }
+    - shell: bash
       working-directory: ${{ github.workspace }}
       run: |
         set -euo pipefail
         pkgs=(libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld)
-        cache_dir="$PWD/.cache/apt-desktop-debs"
-        mkdir -p "$cache_dir"
-        pin_fontconfig_dir_mtime() {
-          if [ -f /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc ] && [ -d /usr/lib/x86_64-linux-gnu ]; then
-            sudo touch -r /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc /usr/lib/x86_64-linux-gnu
-          fi
-        }
-        dl_dir=""
-        trap 'if [ -n "$dl_dir" ]; then sudo rm -rf "$dl_dir"; fi' EXIT
-        if [ -f "$cache_dir/checksums.sha256" ] && (cd "$cache_dir" && sha256sum -c checksums.sha256 >/dev/null); then
-          if sudo NEEDRESTART_SUSPEND=1 dpkg --force-unsafe-io --skip-same-version -i "$cache_dir"/*.deb; then
-            pin_fontconfig_dir_mtime
-            exit 0
-          fi
-        fi
-        rm -f "$cache_dir"/*.deb "$cache_dir/checksums.sha256"
-        dl_dir="$(mktemp -d)"
-        chmod 755 "$dl_dir"
+        cache="$PWD/.cache/apt-desktop-debs"; mkdir -p "$cache"; dl=""
+        trap '[ -n "$dl" ] && sudo rm -rf "$dl"' EXIT
+        pin() { [ -f /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc ] && sudo touch -r /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc /usr/lib/x86_64-linux-gnu || true; }
+        if [ -f "$cache/checksums.sha256" ] && (cd "$cache" && sha256sum -c checksums.sha256 >/dev/null) && sudo NEEDRESTART_SUSPEND=1 dpkg --force-unsafe-io --skip-same-version -i "$cache"/*.deb; then pin; exit 0; fi
+        rm -f "$cache"/*.deb "$cache/checksums.sha256"; dl="$(mktemp -d)"; chmod 755 "$dl"
         sudo apt-get update -q
-        sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get \
-          -o "Dir::Cache::archives=$dl_dir" -o "Dir::Cache::archives::partial=$dl_dir/partial" \
-          install -y -q --download-only --no-install-recommends "${pkgs[@]}"
-        cp "$dl_dir"/*.deb "$cache_dir/"
-        (cd "$cache_dir" && LC_ALL=C sha256sum -- *.deb > checksums.sha256)
-        sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get \
-          -o "Dir::Cache::archives=$dl_dir" -o "Dir::Cache::archives::partial=$dl_dir/partial" \
-          -o Dpkg::Options::=--force-unsafe-io \
-          install -y -q --no-download --no-install-recommends "${pkgs[@]}"
-        pin_fontconfig_dir_mtime
-
-    - name: Save desktop Linux build libraries on main
-      if: ${{ inputs.save-on-main == 'true' && github.ref == 'refs/heads/main' && steps.desktop_apt_cache.outputs.cache-hit != 'true' }}
+        sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get -o "Dir::Cache::archives=$dl" -o "Dir::Cache::archives::partial=$dl/partial" install -y -q --download-only --no-install-recommends "${pkgs[@]}"
+        cp "$dl"/*.deb "$cache/"; (cd "$cache" && LC_ALL=C sha256sum -- *.deb > checksums.sha256)
+        sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get -o "Dir::Cache::archives=$dl" -o "Dir::Cache::archives::partial=$dl/partial" -o Dpkg::Options::=--force-unsafe-io install -y -q --no-download --no-install-recommends "${pkgs[@]}"
+        pin
+    - if: ${{ inputs.save-on-main == 'true' && github.ref == 'refs/heads/main' && steps.apt.outputs.cache-hit != 'true' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: .cache/apt-desktop-debs
-        key: ${{ steps.desktop_apt_cache.outputs.cache-primary-key }}
+      with: { path: .cache/apt-desktop-debs, key: '${{ steps.apt.outputs.cache-primary-key }}' }

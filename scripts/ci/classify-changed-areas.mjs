@@ -98,7 +98,6 @@ const CANONICAL_JOB_ORDER = Object.freeze(['publication_policy', ...ALL_GATED_JO
 export const DESKTOP_LINUX_GATE_JOBS = Object.freeze([
     'desktop_native_linux_build',
     'desktop_native_linux_tests',
-    'desktop_native_linux_layout',
     'desktop_native_linux_roundtrip',
 ]);
 

@@ -675,109 +675,66 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
     rig.finish();
 }
 
-/// Fast representative subset of `the_first_frame_after_a_change_is_the_settled_one` for the normal
-/// PR test lanes: narrow/normal/wide widths, split/maximize, panels, mode switches, one breakpoint
-/// sweep, divider drag, non-integral display scale, UI scale, language, saving, and first edit.
-/// The exhaustive matrix stays intact in `the_first_frame_after_a_change_is_the_settled_one`.
 #[gpui::test]
 fn the_first_frame_after_representative_changes_is_the_settled_one(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    let root = crate::store::testing::scratch("first-frame-smoke");
-    let mut rig = Rig::new(root, cx);
+    let mut rig = Rig::new(crate::store::testing::scratch("first-frame-smoke"), cx);
     let (pdf, djvu, scan) = (rig.pdf.clone(), rig.djvu.clone(), rig.scan.clone());
-    let sidebar = Action::Reader(Command::ToggleSidebar);
-    let review = Action::Reader(Command::ToggleTextReview);
-
-    for width in [480., 1100., 1400.] {
-        rig.check("resize", |rig| rig.resize(width));
-    }
-    rig.check("split right", |rig| rig.run(Action::SplitRight));
-    rig.check("maximize split right", |rig| rig.run(Action::MaximizePane));
-    rig.check("restore split right", |rig| rig.run(Action::MaximizePane));
+    let (sidebar, review) = (
+        Action::Reader(Command::ToggleSidebar),
+        Action::Reader(Command::ToggleTextReview),
+    );
+    rig.check("resize", |r| r.resize(1100.));
+    rig.check("split right", |r| r.run(Action::SplitRight));
+    rig.check("maximize", |r| r.run(Action::MaximizePane));
+    rig.check("restore", |r| r.run(Action::MaximizePane));
     rig.drag_divider([600., 900.]);
-    rig.check("close split right", Rig::close_front);
-
-    for (name, action) in [("sidebar", sidebar), ("review", review)] {
-        rig.check(&format!("open {name}"), |rig| rig.viewer_action(action));
-        rig.check(&format!("close {name}"), |rig| rig.viewer_action(action));
+    rig.check("close split", Rig::close_front);
+    for act in [sidebar, sidebar, review, review] {
+        rig.check("panel", |r| r.viewer_action(act));
     }
-    rig.check("open assistant", |rig| rig.run(Action::ToggleAssistant));
-    rig.check("close assistant", |rig| rig.run(Action::ToggleAssistant));
-
-    rig.check("PDF to DjVu", |rig| rig.show(&djvu));
-    rig.check("DjVu to Start", |rig| rig.run(Action::NewTab));
-    rig.check("Start to Settings", |rig| {
-        rig.viewer_action(Action::Reader(Command::Settings))
+    for act in [Action::ToggleAssistant, Action::ToggleAssistant] {
+        rig.check("assistant", |r| r.run(act));
+    }
+    rig.check("DjVu", |r| r.show(&djvu));
+    rig.check("Start", |r| r.run(Action::NewTab));
+    rig.check("Settings", |r| {
+        r.viewer_action(Action::Reader(Command::Settings))
     });
-    rig.check("Settings to Combine", |rig| rig.run(Action::CombineFiles));
+    rig.check("Combine", |r| r.run(Action::CombineFiles));
     rig.check("close Combine", Rig::close_front);
-    rig.with(|w, window, cx| {
-        let front = w.model.active_tab().unwrap().clone();
-        if w.tabs[&front].read(cx).is_settings_page() {
-            w.close_tab(&front, window, cx);
+    rig.with(|w, win, cx| {
+        let f = w.model.active_tab().unwrap().clone();
+        if w.tabs[&f].read(cx).is_settings_page() {
+            w.close_tab(&f, win, cx);
         }
     });
-    rig.check("to the scan", |rig| rig.show(&scan));
-    for name in ["open scan cleanup", "close scan cleanup"] {
-        rig.check(name, |rig| {
-            rig.viewer_action(Action::Reader(Command::ScanCleanup))
+    rig.check("scan", |r| r.show(&scan));
+    for _ in 0..2 {
+        rig.check("scan cleanup", |r| {
+            r.viewer_action(Action::Reader(Command::ScanCleanup))
         });
     }
     rig.show(&pdf);
-
     let mut shown = rig.settle();
-    for width in [480., 700., 900., 1100., 1400., 900., 480.] {
-        shown = rig.check_from(&shown, "resize across breakpoints", |rig| rig.resize(width));
+    for w in [480., 700., 1100., 1400., 480.] {
+        shown = rig.check_from(&shown, "breakpoint", |r| r.resize(w));
     }
-
     rig.view.simulate_scale_factor_change(1.25);
-    rig.check("non-integral display scale resize", |rig| rig.resize(1100.));
-    rig.viewer_action(sidebar);
+    rig.check("scale resize", |r| r.resize(1100.));
     for step in [4, 0] {
-        rig.check("interface size", |rig| {
-            rig.view
+        rig.check("ui scale", |r| {
+            r.view
                 .update(|_, cx| Settings::set_preference(PreferenceEdit::UiScale(step), cx))
         });
     }
     for code in ["de", "en"] {
-        rig.check("language", |rig| {
-            rig.view.update(|_, cx| {
+        rig.check("locale", |r| {
+            r.view.update(|_, cx| {
                 Settings::set_preference(PreferenceEdit::Locale(language(code)), cx)
             })
         });
     }
-    rig.viewer_action(sidebar);
-
-    let shared = rig.view.read(|cx| {
-        rig.handle.read(cx).unwrap().tabs[&pdf]
-            .read(cx)
-            .shared()
-            .unwrap()
-            .clone()
-    });
-    for saving in [true, false] {
-        rig.check("saving", |rig| {
-            rig.view.update(|_, cx| {
-                shared.update(cx, |document, cx| {
-                    document.saving = saving;
-                    cx.notify();
-                })
-            })
-        });
-    }
-    let clean = rig.view.read(|cx| shared.read(cx).edits.clone().unwrap());
-    rig.check("first edit", |rig| {
-        rig.view.update(|_, cx| {
-            let mut next = clean.clone();
-            let mut note = NoteDraft::sticky(0, PAGE, [100., 200.], "#ffd400").unwrap();
-            note.text = "Note".into();
-            next.accept_sticky(note).unwrap();
-            shared.update(cx, |document, cx| document.set_edits(&pdf, next, cx));
-        })
-    });
-    rig.view
-        .update(|_, cx| shared.update(cx, |document, cx| document.set_edits(&pdf, clean, cx)));
-
     rig.finish();
 }
 
@@ -922,10 +879,6 @@ fn the_toolbar_knows_the_exact_page_area(cx: &mut TestAppContext) {
     rig.finish();
 }
 
-/// Fast representative subset of `the_toolbar_knows_the_exact_page_area` for the normal PR test
-/// lanes: 1-pixel steps across real breakpoints at integral and non-integral scales, with sidebar
-/// and split divider. The exhaustive 4-scale matrix stays intact in
-/// `the_toolbar_knows_the_exact_page_area`.
 #[gpui::test]
 fn the_toolbar_knows_the_exact_page_area_at_a_breakpoint(cx: &mut TestAppContext) {
     let mut rig = Rig::new(crate::store::testing::scratch("page-area-smoke"), cx);
@@ -933,23 +886,19 @@ fn the_toolbar_knows_the_exact_page_area_at_a_breakpoint(cx: &mut TestAppContext
         rig.view.simulate_scale_factor_change(scale);
         for start in [480., 1100.] {
             for step in 0..3 {
-                rig.check("one pixel wider", |rig| rig.resize(start + step as f32));
+                rig.check("1px", |r| r.resize(start + step as f32));
             }
         }
         rig.viewer_action(Action::Reader(Command::ToggleSidebar));
         for step in 0..2 {
-            rig.check("one pixel wider with sidebar", |rig| {
-                rig.resize(1101. + step as f32)
-            });
+            rig.check("1px sidebar", |r| r.resize(1101. + step as f32));
         }
         rig.viewer_action(Action::Reader(Command::ToggleSidebar));
         rig.resize(1200.);
         rig.run(Action::SplitRight);
         rig.drag_divider([348.5, 611.]);
         for step in 0..2 {
-            rig.check("one pixel wider with a split", |rig| {
-                rig.resize(1200. + step as f32)
-            });
+            rig.check("1px split", |r| r.resize(1200. + step as f32));
         }
         rig.close_front();
     }

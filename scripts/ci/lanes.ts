@@ -202,15 +202,7 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'push' },
         inputs: DESKTOP_NATIVE_INPUTS,
         platform: 'linux-x64',
-        reason: 'Four time-balanced parallel Linux test shards running every normal EVB Viewer Next test from the single build',
-    },
-    {
-        id: 'desktop_native_linux_layout',
-        workflows: [{ file: 'ci.yml', jobId: 'desktop_native_linux_layout' }],
-        tier: { full: 'push', 'desktop-focus': 'push' },
-        inputs: DESKTOP_NATIVE_INPUTS,
-        platform: 'linux-x64',
-        reason: 'Parallel Linux lane running the full first-frame and page-area layout matrices from the single build',
+        reason: 'Four time-balanced parallel Linux test shards plus the parallel full layout-matrix lane from the single build',
     },
     {
         id: 'desktop_native_linux_roundtrip',
