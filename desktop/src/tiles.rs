@@ -345,6 +345,20 @@ struct Entry<I> {
     painted: u64,
 }
 
+impl<I> Entry<I> {
+    fn reserved(lease: Lease, ahead: bool) -> Self {
+        Self {
+            state: State::Reserved,
+            lease,
+            wanted: true,
+            ahead,
+            thumbnail: false,
+            base: false,
+            painted: 0,
+        }
+    }
+}
+
 /// Lossy JPEG preview decoded from the on-disk cache: serves the page list
 /// until lossless engine pixels exist, and never answers a sharp page request.
 #[derive(Debug)]
@@ -410,12 +424,12 @@ pub enum ReadAhead {
     #[default]
     Continuous,
     /// A bounded prefix of exact continuous tiles, before the optional base.
-    SharpFirst,
+    Landing(usize),
     /// Whole coming row, then the opposite row. Tests can group by raster.
     Paged(Option<usize>),
 }
 
-pub fn continuous_ahead_cap(view_bytes: u64, policy: crate::ledger::Policy) -> u64 {
+fn continuous_ahead_cap(view_bytes: u64, policy: crate::ledger::Policy) -> u64 {
     view_bytes
         .saturating_mul(policy.read_ahead_views() as u64)
         .clamp(16 << 20, 48 << 20)
@@ -440,7 +454,7 @@ pub struct Tiles<I> {
     /// Keys pinned by the viewer's active held frame, kept with real CPU + GPU leases.
     held: std::collections::HashSet<TileKey>,
     replan: bool,
-    /// Paged read-ahead waited for retired GPU leases to finish draining.
+    /// Read-ahead waited for retiring leases to finish draining.
     ahead_deferred: bool,
     /// Held second-view zoom admission waited for real lease retirement.
     held_deferred: bool,
@@ -459,6 +473,7 @@ pub struct Tiles<I> {
     /// Failed optional work must not repeatedly ask or refuse the real page.
     base_failures: std::collections::HashSet<TileKey>,
     read_ahead: ReadAhead,
+    before_base: usize,
     frame: u64,
     pub counts: Counts,
 }
@@ -485,6 +500,7 @@ impl<I> Default for Tiles<I> {
             base_plan: Vec::new(),
             base_failures: Default::default(),
             read_ahead: ReadAhead::Continuous,
+            before_base: 0,
             frame: 1,
             counts: Counts::default(),
         }
@@ -593,13 +609,7 @@ impl<I> Tiles<I> {
                 return HeldCoexistence::FitsNow;
             }
         }
-        let mut pending = decoding;
-        for (_, l, _) in &self.draining {
-            pending = pending.saturating_add(lease_bytes(l));
-        }
-        for s in &self.in_flight {
-            pending = pending.saturating_add(s.abandoned_lease.as_ref().map_or(0, lease_bytes));
-        }
+        let pending = decoding.saturating_add(self.draining_bytes());
         if pending > 0 && fits(ledger.pool().total_used().saturating_sub(pending)) {
             for (k, e) in &mut self.entries {
                 if !self.held.contains(k)
@@ -615,6 +625,22 @@ impl<I> Tiles<I> {
             return HeldCoexistence::WaitForRelease;
         }
         HeldCoexistence::CannotCoexist
+    }
+
+    fn draining_bytes(&self) -> u64 {
+        self.draining
+            .iter()
+            .map(|(_, l, _)| lease_bytes(l))
+            .chain(
+                self.in_flight
+                    .iter()
+                    .filter_map(|s| s.abandoned_lease.as_ref().map(lease_bytes)),
+            )
+            .sum()
+    }
+
+    pub fn admitted_ahead(&self) -> &[TileKey] {
+        &self.ahead
     }
 
     pub fn set_read_ahead(&mut self, mode: ReadAhead) {
@@ -674,9 +700,10 @@ impl<I> Tiles<I> {
     ) {
         self.replan = false;
         self.ahead_deferred = false;
+        self.before_base = 0;
         self.held_deferred = false;
         let mut primary_len = match self.read_ahead {
-            ReadAhead::Paged(Some(n)) => Some(n.min(ahead.len())),
+            ReadAhead::Paged(Some(n)) | ReadAhead::Landing(n) => Some(n.min(ahead.len())),
             _ => None,
         };
         if !self.refusals.is_empty() {
@@ -705,6 +732,19 @@ impl<I> Tiles<I> {
         });
         self.base_failures.retain(|key| bases.contains(key));
         self.base_plan = bases;
+        let landing = matches!(self.read_ahead, ReadAhead::Landing(_));
+        // Unsent optional work must compete again in the new order.
+        if landing {
+            for key in ahead.iter().chain(&self.base_plan) {
+                if !self.held.contains(key)
+                    && let std::collections::hash_map::Entry::Occupied(e) =
+                        self.entries.entry(key.clone())
+                    && matches!(e.get().state, State::Reserved)
+                {
+                    ledger.release(e.remove().lease);
+                }
+            }
+        }
         for entry in self.entries.values_mut() {
             entry.wanted = false;
             entry.ahead = false;
@@ -813,6 +853,14 @@ impl<I> Tiles<I> {
                 continue;
             }
             match std::mem::replace(&mut entry.state, State::Reserved) {
+                State::UploadPending(_) | State::Retained(_)
+                    if !held
+                        && entry.painted == 0
+                        && !entry.thumbnail
+                        && !ledger.pool().single_view() =>
+                {
+                    self.retire(&key, ledger);
+                }
                 State::Reserved if !held => {
                     let _ = self.retire(&key, ledger);
                 }
@@ -848,18 +896,8 @@ impl<I> Tiles<I> {
         }
         for key in new_visible {
             let lease = ledger.reserve_required(key.bytes());
-            self.entries.insert(
-                key.clone(),
-                Entry {
-                    state: State::Reserved,
-                    lease,
-                    wanted: true,
-                    ahead: false,
-                    thumbnail: false,
-                    base: false,
-                    painted: 0,
-                },
-            );
+            self.entries
+                .insert(key.clone(), Entry::reserved(lease, false));
         }
         // The visible tiles are required, including their still-unpainted GPU copies.
         // First shed ordinary retained work, then an optional base only if that is
@@ -877,7 +915,7 @@ impl<I> Tiles<I> {
             self.shed(visible_gpu, &wanted, true, ledger);
             self.shed_bases_to_share(visible_gpu, &[], ledger);
         }
-        for key in self.base_plan.clone() {
+        for key in self.base_plan.clone().into_iter().filter(|_| !landing) {
             if self.entries.contains_key(&key) || self.base_failures.contains(&key) {
                 continue;
             }
@@ -920,13 +958,8 @@ impl<I> Tiles<I> {
             self.entries.insert(
                 key,
                 Entry {
-                    state: State::Reserved,
-                    lease,
-                    wanted: true,
-                    ahead: true,
-                    thumbnail: false,
                     base: true,
-                    painted: 0,
+                    ..Entry::reserved(lease, true)
                 },
             );
         }
@@ -997,13 +1030,8 @@ impl<I> Tiles<I> {
             self.entries.insert(
                 key.clone(),
                 Entry {
-                    state: State::Reserved,
-                    lease,
-                    wanted: true,
-                    ahead: is_overscan,
                     thumbnail: true,
-                    base: false,
-                    painted: 0,
+                    ..Entry::reserved(lease, is_overscan)
                 },
             );
         }
@@ -1031,17 +1059,19 @@ impl<I> Tiles<I> {
         );
         if matches!(self.read_ahead, ReadAhead::Paged(_)) {
             self.plan_paged_ahead(&viewport_plan, &ahead, primary_len, visible_gpu, ledger);
+        } else if landing {
+            self.admit_landing(
+                &mut ahead,
+                primary_len.unwrap_or(0),
+                headroom_cpu,
+                visible_gpu,
+                ledger,
+            );
         } else {
-            // The sharp prefix has its own cap. The optional base still
-            // pays for both copies under the same ledger share.
             let held = self
                 .entries
                 .iter()
-                .filter(|(_, entry)| {
-                    entry.ahead
-                        && !entry.thumbnail
-                        && (!entry.base || self.read_ahead != ReadAhead::SharpFirst)
-                })
+                .filter(|(_, entry)| entry.ahead && !entry.thumbnail)
                 .map(|(key, _)| key.bytes())
                 .sum();
             let mut room = continuous_ahead_cap(headroom_cpu, ledger.policy()).saturating_sub(held);
@@ -1061,21 +1091,105 @@ impl<I> Tiles<I> {
                     break;
                 };
                 room -= key.bytes();
-                self.entries.insert(
-                    key.clone(),
-                    Entry {
-                        state: State::Reserved,
-                        lease,
-                        wanted: true,
-                        ahead: true,
-                        thumbnail: false,
-                        base: false,
-                        painted: 0,
-                    },
-                );
+                self.entries
+                    .insert(key.clone(), Entry::reserved(lease, true));
             }
         }
         self.ahead = ahead;
+    }
+
+    // Reserve a whole landing or whole leading rows, and the optional
+    // base, from the same CPU budget. Do not spend a draining lease early.
+    fn admit_landing(
+        &mut self,
+        ahead: &mut Vec<TileKey>,
+        n: usize,
+        view: u64,
+        mut gpu: u64,
+        ledger: &mut Ledger,
+    ) {
+        let mut room = continuous_ahead_cap(view, ledger.policy());
+        let mut selected = Vec::new();
+        let draining = self.draining_bytes();
+        let mut admit = |group: &[TileKey], base: bool| {
+            let bytes = group.iter().map(TileKey::bytes).sum::<u64>();
+            if bytes > room {
+                return false;
+            }
+            let mut extra = 0;
+            let mut pending = 0;
+            for key in group {
+                let entry = self.entries.get(key);
+                if entry.is_none() {
+                    extra += key.bytes();
+                }
+                if entry.is_none_or(|e| e.lease.gpu() == 0) {
+                    pending += key.bytes();
+                }
+            }
+            let need = gpu + extra + pending;
+            if !Self::base_fits(need, ledger) {
+                self.ahead_deferred |= Self::fits_after(need, ledger, draining);
+                return false;
+            }
+            room -= bytes;
+            gpu += pending;
+            for key in group {
+                self.entries.entry(key.clone()).or_insert_with(|| Entry {
+                    base,
+                    ..Entry::reserved(ledger.reserve(key.bytes()).expect("group fits"), true)
+                });
+            }
+            true
+        };
+        let (target, strips) = ahead.split_at(n);
+        let exact = n > 0 && admit(target, false);
+        if exact {
+            selected.extend_from_slice(target);
+        }
+        let mut rows = strips.chunk_by(|a, b| a.page == b.page && a.rect[1] == b.rect[1]);
+        let mut blocked = false;
+        if !exact && let Some(first) = rows.next() {
+            if admit(first, false) {
+                selected.extend_from_slice(first);
+            } else {
+                blocked = true;
+            }
+        }
+        self.before_base = selected.len();
+        let mut rejected = Vec::new();
+        for key in &self.base_plan {
+            if !self.base_failures.contains(key) && !admit(std::slice::from_ref(key), true) {
+                rejected.push(key.clone());
+            }
+        }
+        for row in rows {
+            if exact && target.contains(&row[0]) {
+                continue;
+            }
+            if blocked || !admit(row, false) {
+                break;
+            }
+            selected.extend_from_slice(row);
+        }
+        for key in ahead
+            .iter()
+            .filter(|key| !selected.contains(key))
+            .chain(&rejected)
+        {
+            if self.held.contains(key) {
+                continue;
+            }
+            if let Some(entry) = self.entries.get_mut(key) {
+                (entry.ahead, entry.wanted) = (false, false);
+                if matches!(entry.state, State::Decoding) {
+                    self.abandon_decoding(key);
+                } else if entry.painted == 0 {
+                    self.retire(key, ledger);
+                }
+            }
+        }
+        *ahead = selected;
     }
 
     /// Paged mode: admit read-ahead whole-row atomically in strict direction
@@ -1192,43 +1306,16 @@ impl<I> Tiles<I> {
                         }
                     }
                 }
-                let mut reserved = Vec::with_capacity(missing.len());
-                if Self::base_fits(needed_now(self), ledger) {
-                    for key in missing {
-                        let Some(lease) = ledger.reserve(key.bytes()) else {
-                            for (_, lease) in reserved.drain(..) {
-                                ledger.release(lease);
-                            }
-                            break;
-                        };
-                        reserved.push((key, lease));
-                    }
-                }
-                if reserved.is_empty() {
-                    if is_primary
-                        && (!self.draining.is_empty()
-                            || self
-                                .in_flight
-                                .iter()
-                                .any(|slot| slot.abandoned_lease.is_some()))
-                    {
-                        self.ahead_deferred = true;
-                    }
+                let need = needed_now(self);
+                if !Self::base_fits(need, ledger) {
+                    self.ahead_deferred |=
+                        is_primary && Self::fits_after(need, ledger, self.draining_bytes());
                     break;
                 }
-                for (key, lease) in reserved {
-                    self.entries.insert(
-                        key.clone(),
-                        Entry {
-                            state: State::Reserved,
-                            lease,
-                            wanted: true,
-                            ahead: true,
-                            thumbnail: false,
-                            base: false,
-                            painted: 0,
-                        },
-                    );
+                for key in missing {
+                    let lease = ledger.reserve(key.bytes()).expect("group fits");
+                    self.entries
+                        .insert(key.clone(), Entry::reserved(lease, true));
                 }
             }
             admitted_cpu = admitted_cpu.saturating_add(group_cpu);
@@ -1616,7 +1703,7 @@ impl<I> Tiles<I> {
         if !self.in_flight.is_empty()
             || !self.rail_in_flight.is_empty()
             || !self.visible_work_done()
-            || (self.read_ahead == ReadAhead::SharpFirst && self.reserved_ahead().is_some())
+            || self.reserved_ahead(self.before_base).is_some()
         {
             return None;
         }
@@ -1677,8 +1764,13 @@ impl<I> Tiles<I> {
     }
 
     fn base_fits(needed: u64, ledger: &Ledger) -> bool {
-        ledger.used().saturating_add(needed) <= ledger.share()
-            && ledger.pool().total_used().saturating_add(needed) <= ledger.policy().pool_bytes()
+        Self::fits_after(needed, ledger, 0)
+    }
+
+    fn fits_after(needed: u64, ledger: &Ledger, released: u64) -> bool {
+        let cost = |used: u64| used.saturating_sub(released).saturating_add(needed);
+        cost(ledger.used()) <= ledger.share()
+            && cost(ledger.pool().total_used()) <= ledger.policy().pool_bytes()
     }
 
     pub fn base_pending(&self) -> bool {
@@ -1691,6 +1783,9 @@ impl<I> Tiles<I> {
     }
 
     pub fn base_missing(&self, ledger: &Ledger) -> bool {
+        if matches!(self.read_ahead, ReadAhead::Landing(_)) {
+            return false;
+        }
         let visible_gpu: u64 = self.plan[..self.viewport_plan_len]
             .iter()
             .filter_map(|key| {
@@ -1725,8 +1820,8 @@ impl<I> Tiles<I> {
         self.deliver(generation, false, cancelled, ledger);
     }
 
-    fn reserved_ahead(&self) -> Option<&TileKey> {
-        self.ahead.iter().find(|key| {
+    fn reserved_ahead(&self, limit: usize) -> Option<&TileKey> {
+        self.ahead.iter().take(limit).find(|key| {
             self.entries
                 .get(*key)
                 .is_some_and(|entry| matches!(entry.state, State::Reserved))
@@ -1735,13 +1830,15 @@ impl<I> Tiles<I> {
 
     /// The next offscreen read-ahead viewport tile request to send, if the policy allows one more in flight.
     pub fn next_ahead_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
-        if self.in_flight.len() >= ledger.policy().in_flight
-            || self.base_in_flight()
-            || (self.read_ahead != ReadAhead::SharpFirst && self.base_pending())
-        {
+        if self.in_flight.len() >= ledger.policy().in_flight || self.base_in_flight() {
             return None;
         }
-        let key = self.reserved_ahead()?.clone();
+        let limit = if self.base_pending() {
+            self.before_base
+        } else {
+            self.ahead.len()
+        };
+        let key = self.reserved_ahead(limit)?.clone();
         self.entries.get_mut(&key).expect("found").state = State::Decoding;
         self.in_flight.push_back(InFlight {
             key: key.clone(),
@@ -2049,7 +2146,8 @@ impl<I> Tiles<I> {
             if !ok || !wanted {
                 self.counts.stale += u64::from(ok);
                 let _ = self.retire(&key, ledger);
-                self.replan |= self.held_deferred;
+                self.replan |=
+                    self.held_deferred || (cancelled && wanted && self.ahead.contains(&key));
                 return Delivery::Stale;
             }
             self.counts.delivered += 1;
@@ -8246,6 +8344,104 @@ mod tests {
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);
         assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn a_tight_landing_falls_back_to_complete_nearest_rows_before_the_base() {
+        let tile = key(1, 1, 1., 0);
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: 6 * tile.bytes(),
+            gpu_bytes: 6 * tile.bytes(),
+            read_ahead: true,
+            read_ahead_pages: 2,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles = Tiles::<u32>::default();
+        let mut id = 0;
+        let mut draw = |tiles: &mut Tiles<u32>, ledger: &mut Ledger, key: &TileKey| {
+            assert_eq!(
+                tiles.delivered(id, true, ledger),
+                Delivery::Ready(key.clone())
+            );
+            tiles.uploaded(key, 1, ledger);
+            id += 1;
+        };
+        let target = (0..6).map(|i| key(1, 2, 1., i * 512)).collect::<Vec<_>>();
+        let mut ahead = target.clone();
+        let row = |y| {
+            (0..3)
+                .map(|i| TileKey {
+                    rect: [i * 512, y, 512, 512],
+                    ..tile.clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = row(512);
+        ahead.extend(first.clone());
+        ahead.extend(row(1024));
+        let base = key(1, 1, 0.5, 0);
+        tiles.set_read_ahead(ReadAhead::Landing(target.len()));
+        tiles.plan_with_bases(
+            vec![tile.clone()],
+            vec![],
+            vec![],
+            ahead,
+            vec![base.clone()],
+            &mut ledger,
+        );
+        assert_eq!(tiles.next_visible_request(0, &ledger), Some(tile.clone()));
+        draw(&mut tiles, &mut ledger, &tile);
+        for (i, k) in first.iter().enumerate() {
+            assert!(tiles.next_base_request(i as u64 + 1).is_none());
+            assert_eq!(
+                tiles.next_ahead_request(i as u64 + 1, &ledger).as_ref(),
+                Some(k)
+            );
+            draw(&mut tiles, &mut ledger, k);
+        }
+        assert_eq!(tiles.next_base_request(4), Some(base.clone()));
+        draw(&mut tiles, &mut ledger, &base);
+        assert!(tiles.next_ahead_request(5, &ledger).is_none());
+        assert_eq!(
+            ledger.used(),
+            5 * tile.bytes(),
+            "no partial landing or second strip"
+        );
+        tiles.close(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_lease_retries_only_a_landing_that_can_fit_after_release() {
+        for count in [12, 13] {
+            let bytes = key(1, 1, 1., 0).bytes();
+            let mut ledger = Ledger::new(Policy {
+                cpu_bytes: 24 * bytes,
+                gpu_bytes: 24 * bytes,
+                read_ahead: true,
+                read_ahead_pages: 2,
+                ..Policy::CONSTRAINED
+            });
+            let mut tiles = Tiles::<u32>::default();
+            let page = |p, n: u32| (0..n).map(|i| key(1, p, 1., i * 512)).collect::<Vec<_>>();
+            tiles.plan(page(1, 1), &mut ledger);
+            assert!(tiles.next_visible_request(1, &ledger).is_some());
+            tiles.invalidate_for_turn(2..=2, &mut ledger);
+            let coming = page(3, count);
+            tiles.set_read_ahead(ReadAhead::Landing(coming.len()));
+            tiles.plan_ahead(page(2, 12), coming.clone(), &mut ledger);
+            assert_eq!(ledger.used(), 13 * bytes);
+            assert!(!tiles.needs_plan());
+            assert_eq!(tiles.cancelled(1, &mut ledger), Delivery::Stale);
+            assert_eq!(tiles.needs_plan(), count == 12);
+            if count == 12 {
+                tiles.plan_ahead(page(2, 12), coming, &mut ledger);
+                assert_eq!(ledger.used(), 24 * bytes);
+                assert!(!tiles.needs_plan());
+            }
+            tiles.close(&mut ledger);
+            assert!(ledger.is_empty());
+        }
     }
 
     #[test]

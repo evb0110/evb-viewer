@@ -618,6 +618,10 @@ impl Pool {
         }
     }
 
+    pub fn single_view(&self) -> bool {
+        self.0.borrow().shown() == 1
+    }
+
     pub fn windows(&self) -> usize {
         self.0.borrow().accounts.len()
     }

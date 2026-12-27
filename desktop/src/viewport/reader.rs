@@ -381,6 +381,7 @@ impl Reader {
                 sender: Arc::new(sender),
                 generation: 0,
                 wanted: true,
+                ahead: false,
             },
         );
         let _ = self.wake.try_send(());
@@ -468,10 +469,18 @@ pub(super) struct Client {
     sender: Arc<mpsc::Sender<Message>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Priority {
+    Visible,
+    Ahead,
+    Base,
+}
+
 struct Interest {
     sender: Arc<mpsc::Sender<Message>>,
     generation: u64,
     wanted: bool,
+    ahead: bool,
 }
 
 enum Work {
@@ -564,6 +573,10 @@ impl Batch {
     fn wanted(&self) -> bool {
         self.views.iter().any(|view| view.wanted)
     }
+
+    fn ahead(&self) -> bool {
+        self.wanted() && !self.views.iter().any(|v| v.wanted && !v.ahead)
+    }
 }
 
 #[derive(Default)]
@@ -643,6 +656,26 @@ impl Queue {
             self.pending.push_back(Batch::new(demand, view));
         }
         self.yield_prepared();
+        self.yield_ahead();
+    }
+
+    // A matching visible subscriber has already joined its batch. Cancel
+    // only guesses that nobody needs on screen, never a promoted decode.
+    fn yield_ahead(&mut self) {
+        let mut busy = self.active.iter().chain(&self.pending).any(|b| {
+            !matches!(b.demand.work, Work::Release | Work::Prepare(..))
+                && b.views.iter().any(|v| v.wanted && !v.ahead)
+        });
+        for batch in &mut self.active {
+            if batch.ahead() {
+                if busy {
+                    for view in &mut batch.views {
+                        view.wanted = false;
+                    }
+                }
+                busy = true;
+            }
+        }
     }
 
     /// Optional whole-page work is admitted only on an idle shared reader.
@@ -694,8 +727,10 @@ impl Queue {
         let is_ready = |batch: &Batch| batch.rests_until.is_none_or(|until| until <= now);
         self.pending
             .iter()
-            .position(|batch| is_ready(batch) && !batch.demand.is_preview())
-            .or_else(|| self.pending.iter().position(is_ready))
+            .enumerate()
+            .filter(|(_, batch)| is_ready(batch) && (self.active.is_empty() || !batch.ahead()))
+            .min_by_key(|(_, batch)| (batch.ahead(), batch.demand.is_preview()))
+            .map(|(index, _)| index)
     }
 
     /// `batch` lost its process to `error`. A tile rests and is asked again a few times. Then its
@@ -783,23 +818,25 @@ impl Queue {
 
     /// Never revive an abandoned decode, even if a view goes back to the
     /// same zoom. Its last reservation waits for the reply or worker death.
-    fn withdraw(&mut self, sender: &Arc<mpsc::Sender<Message>>, plan: Option<&[TileKey]>) {
+    fn withdraw(
+        &mut self,
+        sender: &Arc<mpsc::Sender<Message>>,
+        plan: Option<&[TileKey]>,
+        ahead: &[TileKey],
+    ) {
         for batch in self.active.iter_mut().chain(&mut self.pending) {
-            if let Some(plan) = plan
-                && batch
-                    .demand
-                    .key
-                    .as_ref()
-                    .is_none_or(|key| plan.iter().any(|current| same_tile(current, key)))
-            {
-                continue;
-            }
+            let key = batch.demand.key.as_ref();
             for view in &mut batch.views {
-                if Arc::ptr_eq(&view.sender, sender) {
-                    view.wanted = false;
+                if view.wanted && Arc::ptr_eq(&view.sender, sender) {
+                    view.wanted = plan.is_some_and(|keep| {
+                        key.is_none_or(|k| keep.iter().any(|v| same_tile(v, k)))
+                    });
+                    view.ahead = matches!(batch.demand.work, Work::Pdf(..))
+                        && key.is_some_and(|k| ahead.iter().any(|v| same_tile(v, k)));
                 }
             }
         }
+        self.yield_ahead();
         self.pending.retain_mut(|batch| {
             let kind = batch.demand.work.kind();
             batch.views.retain(|view| {
@@ -830,9 +867,13 @@ impl Client {
     }
 
     pub fn plan(&self, plan: &[TileKey]) {
+        self.plan_with_ahead(plan, &[]);
+    }
+
+    pub fn plan_with_ahead(&self, plan: &[TileKey], ahead: &[TileKey]) {
         let active = {
             let mut queue = self.reader.queue.lock().unwrap();
-            queue.withdraw(&self.sender, Some(plan));
+            queue.withdraw(&self.sender, Some(plan), ahead);
             !queue.active.is_empty()
         };
         if active {
@@ -841,7 +882,8 @@ impl Client {
     }
 
     fn submit(&self, work: Work, key: Option<TileKey>, generation: u64) -> Result<(), Error> {
-        self.submit_work(work, key, generation, false).map(|_| ())
+        self.submit_work(work, key, generation, Priority::Visible)
+            .map(|_| ())
     }
 
     fn submit_work(
@@ -849,7 +891,7 @@ impl Client {
         work: Work,
         mut key: Option<TileKey>,
         generation: u64,
-        optional_base: bool,
+        priority: Priority,
     ) -> Result<bool, Error> {
         // The reader already identifies the document. This field is just
         // the view's local open sequence and can differ across windows.
@@ -864,14 +906,15 @@ impl Client {
         let demand = Demand {
             key,
             work,
-            optional_base,
+            optional_base: priority == Priority::Base,
         };
         let view = Interest {
             sender: self.sender.clone(),
             generation,
             wanted: true,
+            ahead: priority == Priority::Ahead && matches!(demand.work, Work::Pdf(..)),
         };
-        if optional_base {
+        if demand.optional_base {
             if !queue.try_submit_base(demand, view) {
                 return Ok(false);
             }
@@ -896,27 +939,21 @@ impl Client {
         key: TileKey,
         tile: TileRequest,
         appearances: Vec<Arc<Appearance>>,
-    ) -> Result<(), Error> {
-        let generation = tile.generation;
-        self.submit(Work::Pdf(tile, appearances), Some(key), generation)
-    }
-
-    pub fn render_djvu(&self, key: TileKey, generation: u64, preview: bool) -> Result<(), Error> {
-        self.submit(Work::Djvu { preview }, Some(key), generation)
-    }
-
-    pub fn try_render_base(
-        &self,
-        key: TileKey,
-        tile: TileRequest,
-        appearances: Vec<Arc<Appearance>>,
+        priority: Priority,
     ) -> Result<bool, Error> {
         let generation = tile.generation;
-        self.submit_work(Work::Pdf(tile, appearances), Some(key), generation, true)
+        let work = Work::Pdf(tile, appearances);
+        self.submit_work(work, Some(key), generation, priority)
     }
 
-    pub fn try_render_djvu_base(&self, key: TileKey, generation: u64) -> Result<bool, Error> {
-        self.submit_work(Work::Djvu { preview: false }, Some(key), generation, true)
+    pub fn render_djvu(
+        &self,
+        key: TileKey,
+        generation: u64,
+        preview: bool,
+        priority: Priority,
+    ) -> Result<bool, Error> {
+        self.submit_work(Work::Djvu { preview }, Some(key), generation, priority)
     }
 
     pub fn read_viewer_data(&self, generation: u64, query: Value) -> Result<(), Error> {
@@ -957,7 +994,7 @@ impl Drop for Client {
     fn drop(&mut self) {
         let active = {
             let mut queue = self.reader.queue.lock().unwrap();
-            queue.withdraw(&self.sender, None);
+            queue.withdraw(&self.sender, None, &[]);
             !queue.active.is_empty()
         };
         if active {
@@ -1693,6 +1730,7 @@ mod tests {
                 sender: Arc::new(sender),
                 generation,
                 wanted: true,
+                ahead: false,
             },
             receiver,
         )
@@ -1719,7 +1757,7 @@ mod tests {
         queue.submit(demand(), b);
         assert!(queue.pending.is_empty());
         drop(first);
-        queue.withdraw(&address, None);
+        queue.withdraw(&address, None, &[]);
         let batch = queue.active.pop_front().unwrap();
         assert!(batch.wanted());
         deliver(batch.demand.work.kind(), batch.views, raster(), None);
@@ -1748,13 +1786,13 @@ mod tests {
         assert_eq!(queue.pending.len(), 1);
         queue.next().unwrap();
         for (sender, _, _, local) in &receivers {
-            queue.withdraw(sender, Some(&[key(*local)]));
+            queue.withdraw(sender, Some(&[key(*local)]), &[]);
         }
         assert!(queue.active.front().unwrap().wanted());
         for (sender, rx, tiles, _) in &mut receivers {
             tiles.plan(vec![], &mut ledger);
-            queue.withdraw(sender, Some(&[]));
-            queue.withdraw(sender, Some(&[]));
+            queue.withdraw(sender, Some(&[]), &[]);
+            queue.withdraw(sender, Some(&[]), &[]);
             assert!(rx.try_recv().is_err());
         }
         assert_eq!(ledger.leases(), 2);
@@ -1813,7 +1851,7 @@ mod tests {
         queue.submit(original, a);
         queue.submit(edited, b);
         assert_eq!(queue.pending.len(), 2);
-        queue.withdraw(&sender, Some(&[]));
+        queue.withdraw(&sender, Some(&[]), &[]);
         assert_eq!(queue.pending.len(), 1);
         assert!(matches!(
             second.try_recv().unwrap().reply,
@@ -1865,7 +1903,7 @@ mod tests {
             queue.submit(demand, view);
             queue.next();
         }
-        queue.withdraw(&gone_view, None);
+        queue.withdraw(&gone_view, None, &[]);
         queue.requeue_active();
         assert!(queue.active.is_empty());
         let pages: Vec<u32> = queue
@@ -1903,7 +1941,9 @@ mod tests {
                 height: 792,
                 ..tile
             };
-            client.render(key, tile, Vec::new()).unwrap();
+            client
+                .render(key, tile, Vec::new(), Priority::Visible)
+                .unwrap();
             replies.recv_timeout(Duration::from_secs(30)).unwrap()
         };
         let draw = |generation| match request(generation).reply.unwrap() {
@@ -1956,7 +1996,9 @@ mod tests {
             height: 792,
             ..tile
         };
-        client.render(key, tile, Vec::new()).unwrap();
+        client
+            .render(key, tile, Vec::new(), Priority::Visible)
+            .unwrap();
         let message = replies.recv_timeout(Duration::from_secs(30)).unwrap();
         let Reply::Tile(tile) = message.reply.unwrap() else {
             panic!("expected the page")
@@ -2174,7 +2216,9 @@ mod tests {
                 page: 1,
                 ..tile
             };
-            client.render(key, tile, Vec::new()).unwrap();
+            client
+                .render(key, tile, Vec::new(), Priority::Visible)
+                .unwrap();
             replies.recv_timeout(Duration::from_secs(30)).unwrap().reply
         };
         assert!(matches!(draw(1), Ok(Reply::Tile(_))));
@@ -2204,7 +2248,7 @@ mod tests {
             started: Instant::now(),
             cancel_sent: None,
         }]);
-        queue.withdraw(&sender, Some(&[]));
+        queue.withdraw(&sender, Some(&[]), &[]);
         let mut session = Session::from_replies(Vec::new());
         let (cancel_tx, cancel_rx) = mpsc::channel();
         session.on_cancel(cancel_tx);
@@ -2256,7 +2300,7 @@ mod tests {
         queue.submit(demand_for(2, false), interest(3).0);
         assert!(prepared(&queue), "its own view still waits");
         // The view jumps.
-        queue.withdraw(&sender, Some(&[]));
+        queue.withdraw(&sender, Some(&[]), &[]);
         queue.submit(demand_for(3, false), interest(4).0);
         assert!(!prepared(&queue));
         let abandoned = queue.active.front().unwrap().demand.clone();
@@ -2295,7 +2339,12 @@ mod tests {
         let mut key = key(1);
         key.page = 1;
         client
-            .render(key, TileRequest { page: 1, ..tile }, Vec::new())
+            .render(
+                key,
+                TileRequest { page: 1, ..tile },
+                Vec::new(),
+                Priority::Visible,
+            )
             .unwrap();
         let reply = replies.recv_timeout(Duration::from_secs(30)).unwrap().reply;
         assert!(matches!(reply, Ok(Reply::Tile(Tile { reused: true, .. }))));
@@ -2313,7 +2362,7 @@ mod tests {
             let sender = view.sender.clone();
             queue.submit(demand_for(1, false), view);
             let abandoned = queue.next().unwrap();
-            queue.withdraw(&sender, Some(&[]));
+            queue.withdraw(&sender, Some(&[]), &[]);
             for (page, preview) in waiting {
                 let (view, _replies) = interest(2);
                 queue.submit(demand_for(*page, *preview), view);
@@ -2344,7 +2393,7 @@ mod tests {
             let sender = view.sender.clone();
             queue.submit(djvu_demand_for(1, abandoned_preview), view);
             let abandoned = queue.next().unwrap();
-            queue.withdraw(&sender, Some(&[]));
+            queue.withdraw(&sender, Some(&[]), &[]);
             for (page, preview) in waiting {
                 let (view, _replies) = interest(2);
                 queue.submit(djvu_demand_for(*page, *preview), view);
@@ -2386,6 +2435,7 @@ mod tests {
                     sender: sender.clone(),
                     generation: 5,
                     wanted: true,
+                    ahead: false,
                 },
             );
         }
@@ -2397,7 +2447,7 @@ mod tests {
             },
             text,
         );
-        queue.withdraw(&sender, Some(&[]));
+        queue.withdraw(&sender, Some(&[]), &[]);
         assert_eq!(rx.try_recv().unwrap().kind, RequestKind::Tile);
         assert_eq!(rx.try_recv().unwrap().kind, RequestKind::Tile);
         assert!(rx.try_recv().is_err());
@@ -2471,7 +2521,7 @@ mod tests {
         let sender = view.sender.clone();
         queue.submit(djvu_demand_for(1, false), view);
         let abandoned = queue.next().unwrap();
-        queue.withdraw(&sender, Some(&[]));
+        queue.withdraw(&sender, Some(&[]), &[]);
         queue.submit(djvu_demand_for(2, false), interest(2).0);
         let mut in_flight = VecDeque::from([InFlight {
             serial: 1,
@@ -2532,7 +2582,7 @@ mod tests {
             });
         }
         // Withdraw the middle slot (serial 3) while serial 2 is still wanted.
-        queue.withdraw(&sender_b, Some(&[]));
+        queue.withdraw(&sender_b, Some(&[]), &[]);
         assert!(queue.active[0].wanted());
         assert!(!queue.active[1].wanted());
         assert!(queue.active[2].wanted());
@@ -2547,7 +2597,7 @@ mod tests {
 
         // Once the front slot (serial 2) also becomes unwanted, cancelling the contiguous
         // unwanted prefix [2, 3] is safe and must stop before wanted slot 4.
-        queue.withdraw(&sender_a, Some(&[]));
+        queue.withdraw(&sender_a, Some(&[]), &[]);
         let cancelled_prefix = pipelined_cancel_serials(&mut in_flight, &queue);
         assert_eq!(cancelled_prefix, vec![2, 3]);
         assert!(in_flight[2].cancel_sent.is_none());
@@ -2625,7 +2675,7 @@ mod tests {
 
         // Withdrawing non-visible tiles while keeping viewport + visible base plan
         // and requesting an idle release MUST NOT mark the running base unwanted.
-        queue.withdraw(&sender, Some(&[base_key]));
+        queue.withdraw(&sender, Some(&[base_key]), &[]);
         assert!(queue.request_idle_release(false));
         assert!(
             queue.active[0].wanted(),
@@ -2698,7 +2748,7 @@ mod tests {
         let sender = view.sender.clone();
         queue.submit(demand_for(2, false), view);
         queue.next().unwrap();
-        queue.withdraw(&sender, Some(&[]));
+        queue.withdraw(&sender, Some(&[]), &[]);
         let batch = queue.active.pop_front().unwrap();
         queue.answer(batch, cancelled(), None);
         assert!(queue.pending.is_empty());
@@ -2706,6 +2756,71 @@ mod tests {
             replies.try_recv().unwrap().reply,
             Ok(Reply::Failed { error, .. }) if error.code == "cancelled"
         ));
+    }
+
+    #[test]
+    fn two_clients_promote_a_held_prediction_then_yield_it_to_visible_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pages.pdf");
+        std::fs::write(&path, b"%PDF-1.7").unwrap();
+        let (wake, _requests) = mpsc::sync_channel(1);
+        let mut reader = Reader::stopped(Grant::acquire(path).unwrap(), Vec::new(), wake);
+        let mut session = Session::from_replies(Vec::new());
+        Arc::get_mut(&mut reader).unwrap().session_wake = Some(session.waker());
+        let (a, _a_replies) = reader.subscribe();
+        let (b, _b_replies) = reader.subscribe();
+        let ask = |client: &Client, page, priority| {
+            let demand = demand_for(page, false);
+            let Work::Pdf(tile, _) = demand.work else {
+                unreachable!()
+            };
+            let key = demand.key.unwrap();
+            assert!(
+                client
+                    .render(key.clone(), tile, Vec::new(), priority)
+                    .unwrap()
+            );
+            key
+        };
+
+        let first = ask(&a, 2, Priority::Ahead);
+        let mut held = VecDeque::from([InFlight {
+            serial: 104,
+            demand: reader.queue.lock().unwrap().next().unwrap(),
+            started: Instant::now(),
+            cancel_sent: None,
+        }]);
+        ask(&a, 3, Priority::Ahead);
+        assert!(reader.queue.lock().unwrap().next().is_none());
+        ask(&b, 2, Priority::Visible);
+        let visible = ask(&b, 8, Priority::Visible);
+        assert_eq!(reader.active_requests(), 3, "the matching decode is shared");
+        assert!(pipelined_cancel_serials(&mut held, &reader.queue.lock().unwrap()).is_empty());
+
+        // A turns to 2 before B moves away. As long as either needs it,
+        // sending cumulative Cancel would lose a visible page.
+        a.plan(std::slice::from_ref(&first));
+        b.plan(std::slice::from_ref(&visible));
+        assert!(pipelined_cancel_serials(&mut held, &reader.queue.lock().unwrap()).is_empty());
+        ask(&a, 3, Priority::Ahead);
+        let engine = session.replies_for_test();
+        let (cancel_tx, cancel_rx) = mpsc::channel();
+        session.on_cancel(cancel_tx);
+        let queue = reader.queue.clone();
+        let waiter = thread::spawn(move || wait_pipelined(&mut session, &mut held, &queue));
+        // A now only predicts 2. B's foreground page must interrupt it
+        // even though A still wants both predictions.
+        let predictions = [first, demand_for(3, false).key.unwrap()];
+        a.plan_with_ahead(&predictions, &predictions);
+        assert_eq!(cancel_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 104);
+        engine
+            .send(crate::engine::ReplyEvent::Reply(1, raster()))
+            .unwrap();
+        assert!(waiter.join().unwrap().is_ok());
+        assert_eq!(
+            reader.queue.lock().unwrap().next().unwrap().view_page(),
+            Some(8)
+        );
     }
 
     #[test]
@@ -2735,7 +2850,7 @@ mod tests {
 
         // Withdraw active decode and wake the waiting reader: Cancel must arrive promptly
         // rather than waiting on a long timeout or polling cadence.
-        queue.lock().unwrap().withdraw(&sender, Some(&[]));
+        queue.lock().unwrap().withdraw(&sender, Some(&[]), &[]);
         waker.wake();
         assert_eq!(cancel_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
 
@@ -2789,6 +2904,7 @@ mod tests {
                 sender: sender_b.clone(),
                 generation: 1,
                 wanted: true,
+                ahead: false,
             },
         );
 
@@ -2806,6 +2922,7 @@ mod tests {
                 sender: sender_a.clone(),
                 generation: 1,
                 wanted: true,
+                ahead: false,
             },
         );
         assert_eq!(
@@ -2818,6 +2935,7 @@ mod tests {
                 sender: sender_a.clone(),
                 generation: 2,
                 wanted: true,
+                ahead: false,
             },
         );
 
@@ -2832,7 +2950,7 @@ mod tests {
         // while Y is still active in the shared reader.
         let keep = tiles_a.invalidate_for_turn(1..=1, &mut ledger_a);
         assert_eq!(keep, vec![x_a.clone()]);
-        queue.withdraw(&sender_a, Some(&keep));
+        queue.withdraw(&sender_a, Some(&keep), &[]);
         tiles_a.plan(vec![x_a.clone()], &mut ledger_a);
         assert_eq!(tiles_a.in_flight_len(), 2);
         assert_eq!(ledger_a.cpu(), x_bytes + y_bytes);
@@ -2973,7 +3091,7 @@ mod tests {
         ];
         for (step, &page) in sequence.iter().enumerate() {
             let keep = tiles.invalidate_for_turn(page..=page, &mut ledger);
-            queue.withdraw(&sender, Some(&keep));
+            queue.withdraw(&sender, Some(&keep), &[]);
             drain_messages(&rx, &mut tiles, &mut ledger);
 
             let vp = vec![make_key(page, 0), make_key(page, 512)];
@@ -2998,6 +3116,7 @@ mod tests {
                         sender: sender.clone(),
                         generation,
                         wanted: true,
+                        ahead: false,
                     },
                 );
             }
@@ -3019,6 +3138,7 @@ mod tests {
                         sender: sender.clone(),
                         generation,
                         wanted: true,
+                        ahead: false,
                     },
                 );
             }
@@ -3070,7 +3190,7 @@ mod tests {
 
         // Start one final turn leaving active work in flight, then close and drain.
         let keep = tiles.invalidate_for_turn(19..=19, &mut ledger);
-        queue.withdraw(&sender, Some(&keep));
+        queue.withdraw(&sender, Some(&keep), &[]);
         tiles.plan_with_rail(
             vec![make_key(19, 0), make_key(19, 512)],
             vec![make_thumb(19)],
@@ -3091,11 +3211,12 @@ mod tests {
                     sender: sender.clone(),
                     generation: next_gen,
                     wanted: true,
+                    ahead: false,
                 },
             );
             let _ = queue.next();
         }
-        queue.withdraw(&sender, None);
+        queue.withdraw(&sender, None, &[]);
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);
