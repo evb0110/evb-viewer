@@ -200,6 +200,8 @@ pub(super) fn resolve(
     if let Some(x) = ownership.divider_x.filter(|_| {
         sealed.is_none()
             && !options.has_split_evidence()
+            && (split.classification != LayoutClassification::TwoPageSpread
+                || split.decision_basis == LayoutDecisionBasis::AbstentionFallback)
             && matches!(options.layout, LayoutMode::Auto | LayoutMode::TwoPage)
     }) {
         *split = crate::split::observed_spread_at(full_width, full_height, x / scale_x, 0.95);
@@ -223,8 +225,7 @@ pub(super) fn resolve(
             split.collapse_fold_band(full_width, full_height);
         }
     }
-    let ownership_mask =
-        (!ownership.is_empty()).then(|| Arc::new(ownership.with_fringe(&ink.ink, effective_dpi)));
+    let ownership_mask = (!ownership.is_empty()).then(|| Arc::new(ownership.mask(width, height)));
     let automatic_offcut = split.classification == LayoutClassification::PageWithOffcut
         && options.manual_split_x.is_none()
         && matches!(
@@ -239,9 +240,6 @@ pub(super) fn resolve(
     {
         let binary = threshold_global(layout_plane, threshold);
         let mut cutter_owned = ownership.cutter_support_mask(width, height);
-        if let Some(mask) = &ownership_mask {
-            cutter_owned = cutter_owned.or(mask);
-        }
         if let Some(cutter) = split
             .cutter_x
             .filter(|&cutter| split.diagnostics.fold_band.has_suppression(cutter))
@@ -375,7 +373,9 @@ fn binding_hints(
     options: &CleanupOptions,
 ) -> Vec<f64> {
     let aspect = width as f64 / height.max(1) as f64;
-    if aspect < 1.0 && split.classification == LayoutClassification::SingleUncutPage {
+    if matches!(options.layout, LayoutMode::Single)
+        || (aspect < 1.0 && split.classification == LayoutClassification::SingleUncutPage)
+    {
         return Vec::new();
     }
     let diag = &split.diagnostics;

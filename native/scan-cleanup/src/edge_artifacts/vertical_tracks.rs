@@ -467,31 +467,6 @@ impl VerticalOwnership {
         rasterize_ribbons(&self.ribbons, width, height)
     }
 
-    pub(crate) fn with_fringe(&self, ink: &BinaryImage, dpi: f64) -> BinaryImage {
-        let (w, h) = (ink.width(), ink.height());
-        let mask = self.mask(w, h);
-        let margin = quantize_row(
-            (h as f64 * crate::calibration::DIVIDER_END_MARGIN) as usize,
-            h,
-        );
-        let Some(bar) = self.ribbons.iter().find(|k| {
-            k[0].y <= margin
-                && k.last().is_some_and(|p| p.y >= u16::MAX - margin)
-                && k[0].left.abs_diff(u16::MAX / 2) < u16::MAX / 10
-        }) else {
-            return mask;
-        };
-        let reach = (dpi / 50.0).round() as usize;
-        let rest = ComponentMap::from_binary(&ink.subtract(&mask));
-        let mut keep = vec![true; rest.components().len() + 1];
-        rest.for_each_run(|y, a, b, id| {
-            keep[id as usize] &= b - a <= reach
-                && a.abs_diff(w / 2) < w / 8
-                && ribbon_columns_at(bar, y, w, h).is_some_and(|(l, r)| b == l || a == r);
-        });
-        mask.or(&rest.retain(|c| keep[c.label as usize]))
-    }
-
     pub(crate) fn encoded(&self) -> Vec<OwnershipRibbon> {
         self.ribbons
             .iter()
@@ -765,7 +740,7 @@ fn divider_core(
     x_height: f64,
     scale: &Scale,
 ) -> Option<(f64, Vec<Knot>)> {
-    use crate::calibration::{DIVIDER_END_MARGIN, DIVIDER_MAX_WIDTH};
+    use crate::calibration::DIVIDER_MAX_WIDTH;
     let (width, height) = (search.raw.width(), search.raw.height());
     let (w, h) = (width as f64, height as f64);
     if w < 1.15 * h || search.binding_hints.is_empty() {
@@ -778,13 +753,21 @@ fn divider_core(
         axis.saturating_add_signed((slope as f64 * (y as f64 - h * 0.5) / 1000.0).round() as isize)
     };
     let x = axis as f64 + 0.5;
+    if search.seam_supported
+        && (search.binding_hints[0] - x).abs() > binding_reach(width, search.dpi)
+    {
+        return None;
+    }
     let runs: Vec<_> = (0..height)
         .filter_map(|y| run_at(&search.ink.ink, y, center(y)))
         .collect();
-    let margin = (h * DIVIDER_END_MARGIN) as usize;
     let first = runs.first()?.y;
     let last = runs.last()?.y;
-    if first > margin || last + margin + 1 < height {
+    if first != 0
+        || last + 1 != height
+        || search.raw.get(center(0), 0) >= 128
+        || search.raw.get(center(last), last) >= 128
+    {
         return None;
     }
     let track = Track {
@@ -792,28 +775,18 @@ fn divider_core(
         runs,
         segments: vec![(first, last)],
     };
-    if paired_border(search, map, &track, scale) || has_endpoint_branch(search, scale, &track) {
+    if paired_border(search, map, &track, scale)
+        || has_endpoint_branch(search, scale, &track)
+        || has_junction_rule(search, scale, &track)
+    {
         return None;
     }
     let mut widths: Vec<_> = track.runs.iter().map(|r| r.width()).collect();
     let typical = *widths.select_nth_unstable(track.runs.len() / 2).1;
-    if typical <= pixels(4.0) {
-        let hits = |start| {
-            (start..start + margin)
-                .filter(|&y| search.raw.get(center(y), y) < 128)
-                .count()
-        };
-        if typical < pixels(3.0)
-            || (typical == pixels(3.0) && !widths.iter().any(|&v| v < typical))
-            || hits(0) * 10 < margin
-            || hits(height - margin) * 10 < margin
-            || (first > 0 && last + 1 < height && widths.iter().all(|&v| v == typical))
-            || core_line(search, pixels(2.0), 0.85).is_none()
-        {
-            return None;
-        }
-    }
-    if typical as f64 > w * DIVIDER_MAX_WIDTH {
+    if typical < pixels(4.0)
+        || typical > scale.px(MAX_TRUNK_RUN_MM)
+        || typical as f64 > w * DIVIDER_MAX_WIDTH
+    {
         return None;
     }
     let mut glyphs = [0; 2];
@@ -841,10 +814,11 @@ fn divider_core(
         {
             return None;
         }
-        if r.left as f64 + 3.0 < l || r.right as f64 > u + 3.0 {
+        if r.width() as f64 > u - l + 3.0 {
             joined.push(r.y);
         }
     }
+    let uniform = track.runs.iter().all(|r| r.width() >= typical);
     let inner = trunk_quantile_envelope(&track, pixels(20.0), 1, 4);
     let mut groups = row_groups(&joined, 3);
     while groups.len() > 7 {
@@ -866,14 +840,17 @@ fn divider_core(
             let touching = groups.iter().any(|&(a, b)| (a..=b).contains(&y));
             let (l, u) = if touching { inner[i] } else { envelope[i] };
             let inset = if touching {
-                1.15_f64.min((u - l) * 0.5)
+                1.35
+            } else if uniform {
+                0.1
             } else {
                 -0.7
             };
+            let left = (l + inset).min(u + 0.1);
             Knot {
                 y: quantize_row(y, height),
-                left: ((l + inset) / w * 65535.0).round() as u16,
-                right: ((u + 1.0 - inset) / w * 65535.0).round() as u16,
+                left: (left / w * 65535.0).round() as u16,
+                right: ((u + 1.0 - inset).max(left + 0.1) / w * 65535.0).round() as u16,
             }
         })
         .collect();
@@ -944,6 +921,9 @@ fn corridors(search: &TrackSearch<'_>, scale: &Scale) -> Vec<(usize, usize, Trac
     let mut binding: Vec<(usize, usize)> = search
         .binding_hints
         .iter()
+        .filter(|&&hint| {
+            !search.seam_supported || hint != width as f64 * 0.5 || search.binding_hints[0] == hint
+        })
         .filter(|hint| hint.is_finite() && **hint > 0.0 && **hint < width as f64)
         .map(|&hint| {
             (
@@ -1678,10 +1658,13 @@ fn has_junction_rule(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> 
         }
         let centre = ((left + right) * 0.5).round() as usize;
         if let Some(original) = run_at(ink, run.y, centre)
-            .filter(|&original| branch_span(original, left, right) >= branch)
+            .filter(|&original| branch_span(original, left, right) >= branch - 2.0)
         {
             wide.push(run.y);
-            wide_ink.push(branch_has_seed_ink(run.y, original, left, right));
+            wide_ink.push(
+                branch_span(original, left, right) >= branch
+                    && branch_has_seed_ink(run.y, original, left, right),
+            );
         }
     }
     row_groups(&wide, 1).into_iter().any(|(top, bottom)| {

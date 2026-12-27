@@ -1439,3 +1439,38 @@ fn divider_bar_splits_and_cleans_both_inner_edges() {
         }
     }
 }
+
+#[test]
+fn divider_bar_does_not_extend_a3_newsletter_rule_ownership() {
+    for (layout, margin) in [(LayoutMode::Single, 0), (LayoutMode::Auto, 45)] {
+        let mut sheet = GrayImage::new(2480, 1754, 255);
+        for y in margin..1754 - margin {
+            let row = sheet.row_mut(y);
+            row[1216..1263].fill(0);
+            if (120..1630).contains(&y) && y % 28 < 11 {
+                for x in (100..1150).step_by(13) {
+                    row[x..x + 6].fill(0);
+                    row[x + 1210..x + 1216].fill(0);
+                }
+            }
+        }
+        let mut request = options(None, None);
+        request.layout = layout;
+        let result = analyze_page(&sheet, &request).unwrap();
+        let geometry = result.source_cleanup_geometry.unwrap();
+        let mask =
+            crate::domain::source_geometry::rasterize_ribbons(&geometry.ribbons(), 2480, 1754);
+        if margin == 0 {
+            assert_eq!(result.classification, LayoutClassification::SingleUncutPage);
+            assert_eq!(result.cutter_x, None);
+            assert_eq!(mask.count_black(), 0);
+        } else {
+            // The existing fold detector already calls this a spread.
+            // Keep its cut and never extend the inset mask into the margins.
+            assert_eq!(result.classification, LayoutClassification::TwoPageSpread);
+            assert!((result.cutter_x.unwrap() - 1262.226).abs() < 0.01);
+            assert!(mask.count_black() <= 81_634);
+            assert!(!mask.get(1240, 0) && !mask.get(1240, 1753));
+        }
+    }
+}

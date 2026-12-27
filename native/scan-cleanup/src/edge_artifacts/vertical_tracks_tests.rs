@@ -1236,13 +1236,14 @@ fn detached_cap_row_index_excludes_textual_rows_and_keeps_clean_edge_caps() {
 fn divider_bar_preserves_joined_line_ends() {
     let mut sheet = Sheet::new().text_blocks();
     sheet.fill(592, 0, 16, HEIGHT, 0);
-    sheet.fill(608, 220, 3, 3, 0);
+    for (y, h) in [(220, 3), (260, 11), (290, 1)] {
+        sheet.fill(608, y, 2, h, 0);
+    }
     for x in [586, 608] {
         sheet.fill(x, 340, 6, 11, 0);
     }
-    let (ownership, _) = sheet.ownership(&[600.0]);
-    let mask = ownership.with_fringe(&local_ink(&sheet.image, DPI).ink, DPI);
-    assert!(mask.get(610, 221));
+    let (ownership, mask) = sheet.ownership(&[600.0]);
+    assert!(!covers_any(&mask, 608, 220, 2, 71));
     assert!(ownership.divider_x.is_some());
     for x in [586, 608] {
         assert!(!covers_any(&mask, x, 340, 6, 11));
@@ -1325,5 +1326,24 @@ fn divider_bar_follows_its_core_through_close_print() {
             }
             assert!(left < HEIGHT / 8, "{width} {slope} retained {left}");
         }
+    }
+}
+
+#[test]
+fn divider_bar_rejects_form_junctions_and_displaced_rules() {
+    for form in [true, false] {
+        let mut sheet = Sheet::new().text_blocks();
+        sheet.fill(642, 0, 12, HEIGHT, 0);
+        if form {
+            for y in (180..600).step_by(80) {
+                sheet.fill(300, y, 550, 2, 0);
+            }
+        } else {
+            sheet.fill(544, 0, 16, HEIGHT, 220);
+        }
+        let hints = if form { [648.0, 600.0] } else { [552.0, 600.0] };
+        let (owner, mask) = sheet.ownership(&hints);
+        assert_eq!(owner.divider_x, None, "form={form}");
+        assert!(!mask.get(648, 345), "form={form}");
     }
 }
