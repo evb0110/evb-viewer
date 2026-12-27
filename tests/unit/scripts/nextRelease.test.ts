@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, truncateSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import * as v from 'valibot';
 import { stringify } from 'yaml';
 import {
     assertNoLiveReleaseInFlight,
@@ -16,6 +17,7 @@ import {
 } from '@scripts/release/cut-next.mjs';
 import { compareSemverTags, parseNightlyTag } from '@scripts/release/releaseTag.mjs';
 import { nativeInstallerNames, nativeMatrix, nativeTargets, stageNativeLeg, type TNativePlatforms } from '@scripts/release/nativeArtifacts';
+import { shippedUpdaterLimits } from '@scripts/release/desktopReleaseFiles.mjs';
 import { verifyNativeFeed } from '@scripts/release/nativeFeed';
 import { draftNext } from '@scripts/release/publish-next.mjs';
 
@@ -1677,5 +1679,74 @@ describe('EVB Viewer Next delivery', () => {
             ).toThrow(/Unexpected Next release or asset digest/u);
             expect(fixture.state().patchCalls).toBe(1);
         }
+    });
+
+    it('enforces shipped 0.2.0 feed, artifact and release-record size limits in native staging', async ({ onTestFinished }) => {
+        const { artifactBytes, feedBytes, releaseRecordBytes } = shippedUpdaterLimits;
+        const root = mkdtempSync(join(tmpdir(), 'native-limits-'));
+        onTestFinished(() => rmSync(root, { force: true, recursive: true }));
+        const input = join(root, 'input');
+        mkdirSync(input);
+        const target = nativeMatrix['win-x64'];
+        const { primary, other } = nativeInstallerNames(target, version, 'nightly');
+        const feedName = other[0]!;
+        const installerData = Buffer.from('installer-bytes');
+        const sha512 = createHash('sha512').update(installerData).digest('base64');
+        const baseFeed = stringify({
+            version,
+            path: primary,
+            sha512,
+            files: [{ url: primary, sha512, size: installerData.length }],
+            releaseDate: date.toISOString(),
+        });
+        writeFileSync(join(input, primary), installerData);
+
+        const padFeed = (targetBytes: number) => baseFeed + '\n'.repeat(targetBytes - Buffer.byteLength(baseFeed, 'utf8'));
+        writeFileSync(join(input, feedName), padFeed(feedBytes));
+        await stageNativeLeg(target, { version, identity: 'nightly', commit: sha }, input, join(root, 'ok-feed'));
+        await verifyNativeFeed(target, version, join(root, 'ok-feed'), 'nightly');
+
+        writeFileSync(join(input, feedName), padFeed(feedBytes + 1));
+        await expect(stageNativeLeg(target, { version, identity: 'nightly', commit: sha }, input, join(root, 'big-feed'))).rejects.toThrow(
+            String(feedBytes),
+        );
+        await expect(verifyNativeFeed(target, version, input, 'nightly')).rejects.toThrow(String(feedBytes));
+
+        if (process.platform !== 'win32') {
+            writeFileSync(join(input, feedName), baseFeed);
+            truncateSync(join(input, primary), artifactBytes + 1);
+            await expect(
+                stageNativeLeg(target, { version, identity: 'nightly', commit: sha }, input, join(root, 'big-bin')),
+            ).rejects.toThrow(String(artifactBytes));
+            await expect(verifyNativeFeed(target, version, input, 'nightly')).rejects.toThrow(String(artifactBytes));
+        }
+
+        const fixture = createPublishFixture({ platforms: 'mac' });
+        const withSizedRecord = (targetBytes: number) => (command: string, args: string[]) => {
+            const raw = fixture.execute(command, args);
+            if (!args.includes('PATCH') && args.includes('repos/{owner}/{repo}/releases/' + fixture.releaseId)) {
+                const parsed = v.parse(v.looseObject({}), JSON.parse(raw));
+                const base = JSON.stringify({ ...parsed, body: '' });
+                const padded = JSON.stringify({ ...parsed, body: 'n'.repeat(targetBytes - Buffer.byteLength(base, 'utf8')) });
+                expect(Buffer.byteLength(padded, 'utf8')).toBe(targetBytes);
+                return padded;
+            }
+            return raw;
+        };
+        expect(() =>
+            publishNextRelease(fixture.targetVersion, {
+                product: 'native',
+                execute: withSizedRecord(releaseRecordBytes + 1),
+                stderr: { write: () => {} },
+            }),
+        ).toThrow(String(releaseRecordBytes));
+        expect(fixture.state().patchCalls).toBe(0);
+        expect(
+            publishNextRelease(fixture.targetVersion, {
+                product: 'native',
+                execute: withSizedRecord(releaseRecordBytes),
+                stderr: { write: () => {} },
+            }).published,
+        ).toBe(true);
     });
 });

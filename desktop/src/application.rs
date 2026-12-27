@@ -1205,6 +1205,7 @@ pub fn run(
     let startup = owner
         .as_ref()
         .and_then(|owner| owner.startup(next_import.ready));
+    let takeover_receipt = next_import.takeover_receipt;
     let next_import = next_import.notice;
     let stable_import = profile
         .as_deref()
@@ -1283,7 +1284,7 @@ pub fn run(
         let folders_read = next_import.and_then(|notice| session::set_next_import(notice, cx));
         session::set_next_exports(next_exports, cx);
         shutdown::install(cx);
-        crate::default_app::install(!diagnostic, cx);
+        crate::default_app::install(!diagnostic, takeover_receipt.as_deref(), cx);
         if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
             update::after_next_import(cx, move |cx| {
                 let (send, mut notices) = mpsc::unbounded();

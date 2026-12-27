@@ -10,6 +10,42 @@ export const windowsFloor = '10.0.17134';
 // has this file. An Electron release must never get it (desktop/updater/src/selector.rs).
 export const nativeMarkerFile = 'evb-viewer-native.json';
 
+// Limits enforced by the shipped 0.2.0 updater (desktop/updater/src/selector.rs:29-32
+// at tag v0.2.0). Every check of final signed assets, feeds and GitHub release records
+// reads from this table so a release never exceeds what installed clients accept.
+export const shippedUpdaterLimits = Object.freeze({
+    landingBytes: 64 * 1024,
+    releaseRecordBytes: 2 * 1024 * 1024,
+    feedBytes: 64 * 1024,
+    artifactBytes: 1024 * 1024 * 1024,
+});
+
+/**
+ * Checks one final desktop release asset size against the shipped 0.2.0 updater cap:
+ * feeds and the native marker are capped at 64 KiB, update files at 1 GiB.
+ * @param {string} name @param {number} size
+ */
+export function assertDesktopAssetSize(name, size) {
+    const limit = name.endsWith('.yml') || name === nativeMarkerFile ? shippedUpdaterLimits.feedBytes : shippedUpdaterLimits.artifactBytes;
+    if (!Number.isSafeInteger(size) || size <= 0 || size > limit) {
+        throw new Error(`${name} is ${size} bytes, outside the 1..${limit} byte limit of shipped 0.2.0 updaters`);
+    }
+}
+
+/**
+ * Checks the UTF-8 byte length of a GitHub release record against the 2 MiB
+ * ceiling of the shipped 0.2.0 updater.
+ * @param {string} label @param {string | Uint8Array} record
+ */
+export function assertReleaseRecordSize(label, record) {
+    const size = typeof record === 'string' ? Buffer.byteLength(record, 'utf8') : record.byteLength;
+    if (size <= 0 || size > shippedUpdaterLimits.releaseRecordBytes) {
+        throw new Error(
+            `${label} is ${size} bytes, outside the 1..${shippedUpdaterLimits.releaseRecordBytes} byte limit of shipped 0.2.0 updaters`,
+        );
+    }
+}
+
 /** @param {string} version @param {string} commit */
 export const nativeMarker = (version, commit) => JSON.stringify({ schema: 1, version, commit }) + '\n';
 
@@ -104,13 +140,16 @@ function assertKeys(name, values, required, optional = []) {
  * @returns {IFeedEntry[]}
  */
 export function readDesktopFeed(name, text, version, app) {
-    const { top, entries } = readFeed(name, text);
     const windows = /^latest-win-(x64|arm64)\.yml$/u.exec(name)?.[1];
     if (!windows && name !== 'latest-mac.yml') {
         throw new Error(`${name} is not an update feed of this app`);
     }
+    assertDesktopAssetSize(name, Buffer.byteLength(text, 'utf8'));
+    const { top, entries } = readFeed(name, text);
     const floor = windows && app === 'native';
-    assertKeys(name, top, ['version', 'files', 'path', 'sha512', ...(floor ? ['minimumSystemVersion'] : [])], ['size', 'releaseDate']);
+    // Shipped 0.2.0 rejects top-level `size` and rejects `minimumSystemVersion`
+    // in latest-mac.yml (desktop/updater/src/selector.rs at tag v0.2.0).
+    assertKeys(name, top, ['version', 'files', 'path', 'sha512', ...(floor ? ['minimumSystemVersion'] : [])], ['releaseDate']);
     if (floor && top.get('minimumSystemVersion') !== windowsFloor) {
         throw new Error(`${name} must have minimumSystemVersion ${windowsFloor}, not ${top.get('minimumSystemVersion')}`);
     }
@@ -126,15 +165,16 @@ export function readDesktopFeed(name, text, version, app) {
     }
     const files = entries.map((entry) => {
         assertKeys(name, entry, ['url', 'sha512', 'size'], ['blockMapSize', 'isAdminRightsRequired']);
+        const url = entry.get('url') ?? '';
         const size = Number(entry.get('size'));
-        if (!Number.isSafeInteger(size) || size <= 0) {
-            throw new Error(`${name} has no valid size for ${entry.get('url')}`);
+        if (!Number.isSafeInteger(size) || size <= 0 || size > shippedUpdaterLimits.artifactBytes) {
+            throw new Error(`${name} has a size outside 1..${shippedUpdaterLimits.artifactBytes} bytes for ${url}`);
         }
-        return { url: entry.get('url') ?? '', sha512: entry.get('sha512') ?? '', size };
+        return { url, sha512: entry.get('sha512') ?? '', size };
     });
     const [first] = files;
-    if (top.get('sha512') !== first?.sha512 || (top.has('size') && Number(top.get('size')) !== first?.size)) {
-        throw new Error(`${name} gives two different values for sha512 or size of ${first?.url}`);
+    if (top.get('sha512') !== first?.sha512) {
+        throw new Error(`${name} gives two different values for sha512 of ${first?.url}`);
     }
     return files;
 }
