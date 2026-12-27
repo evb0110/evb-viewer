@@ -250,6 +250,7 @@ pub(super) struct DetailTile {
 }
 
 pub(super) struct Rendered {
+    edition: Option<preview::RawEdition>,
     pub(super) key: Key,
     pub(super) original: Arc<RenderImage>,
     /// The turned page's size in pixels of `original`.
@@ -1950,6 +1951,7 @@ mod tests {
         };
         let dummy = |key: &Key| {
             Arc::new(Rendered {
+                edition: None,
                 key: key.clone(),
                 original: image_of(image::RgbaImage::new(4, 4), 0),
                 turned: (4, 4),
@@ -2931,6 +2933,7 @@ mod tests {
                     h: 1.0,
                 };
                 let shown = Rendered {
+                    edition: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -3378,6 +3381,7 @@ mod tests {
                     generation: 0,
                 };
                 let shown = Arc::new(Rendered {
+                    edition: None,
                     key: key.clone(),
                     original: image_of(image::RgbaImage::new(800, 1000), 0),
                     turned: (800, 1000),
@@ -3484,6 +3488,7 @@ mod tests {
     #[test]
     fn detail_request_payload_includes_known_output_mode_for_mixed_pages() {
         let make_rendered = |mode: OutputMode| Rendered {
+            edition: None,
             key: Key {
                 page: 1,
                 settings: String::new(),
@@ -3854,6 +3859,7 @@ mod tests {
                 let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
                 let fitted = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(600.)));
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    edition: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -4066,6 +4072,7 @@ mod tests {
         let show_spread = |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
             let split = viewer.scan_options(cx).page(1).manual_split;
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                edition: None,
                 key: Key {
                     page: 1,
                     settings: String::new(),
@@ -4469,6 +4476,7 @@ mod tests {
                 viewer.scan.zone_mode = ZoneToolMode::Picture;
                 let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    edition: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -4642,6 +4650,7 @@ mod tests {
                 );
 
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    edition: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -5442,6 +5451,7 @@ mod tests {
         let whole = |page, settings: &str, generation, layout_known| {
             let img = preview::image_of(image::RgbaImage::new(300, 200), 0);
             Arc::new(Rendered {
+                edition: None,
                 key: Key {
                     page,
                     settings: settings.to_owned(),
@@ -5565,6 +5575,7 @@ mod tests {
                 let img = preview::image_of(image::RgbaImage::new(200, 300), 90);
                 viewer.scan_edit(|o| o.edit_page(1, |p| p.rotate_to(90)), cx);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    edition: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -5602,6 +5613,7 @@ mod tests {
                 viewer.toggle_scan(window, cx);
                 let generation = viewer.shared().map(|s| s.read(cx).generation).unwrap_or(0);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    edition: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -5768,6 +5780,7 @@ mod tests {
                 };
                 let make = |key: Key| {
                     Arc::new(Rendered {
+                        edition: None,
                         key,
                         original: img.clone(),
                         turned: (200, 300),
@@ -5939,6 +5952,7 @@ mod tests {
                 let settings = viewer.scan_options(cx).engine_settings().to_string();
                 let img = preview::image_of(image::RgbaImage::new(300, 200), 0);
                 let shown = Arc::new(Rendered {
+                    edition: None,
                     key: Key {
                         page: 1,
                         settings,
