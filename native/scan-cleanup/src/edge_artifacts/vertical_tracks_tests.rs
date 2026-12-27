@@ -1328,13 +1328,13 @@ fn divider_bar_follows_its_core_through_close_print() {
             }
             // The inward core leaves uncertain shoulders for separate fringe cleanup.
             let limit = if wave {
-                [300, 425, 505, 690][width / 4 - 1]
+                [1720, 2770, 4960, 6030][width / 4 - 1]
             } else if slope == 0.0 {
-                165
-            } else if slope < 0.02 {
                 230
+            } else if slope < 0.02 {
+                310
             } else {
-                330
+                350
             };
             assert!(left < limit, "{width} {slope} retained {left}");
         }

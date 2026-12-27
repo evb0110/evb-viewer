@@ -204,17 +204,13 @@ pub(super) fn resolve(
     {
         split.withdraw_uncertified_cut(full_width, full_height, document_prior);
     }
-    if let Some(x) = ownership.divider_x.filter(|_| {
-        sealed.is_none()
-            && !options.has_split_evidence()
-            && (split.classification != LayoutClassification::TwoPageSpread
-                || split.decision_basis == LayoutDecisionBasis::AbstentionFallback)
+    let proposal = ownership.divider_x.filter(|_| {
+        !options.has_split_evidence()
             && matches!(options.layout, LayoutMode::Auto | LayoutMode::TwoPage)
-    }) {
-        *split = crate::split::observed_spread_at(full_width, full_height, x / scale_x, 0.95);
-        split.diagnostics.decision_x = x;
-        split.diagnostics.whitespace_x = 0.0;
-    }
+            && (ownership.same_fold
+                || split.classification != LayoutClassification::TwoPageSpread
+                || split.decision_basis == LayoutDecisionBasis::AbstentionFallback)
+    });
     let manual_physical_fold = options
         .manual_split_x
         .is_some()
@@ -241,29 +237,19 @@ pub(super) fn resolve(
         );
     let leaf_boundaries = if sealed.is_some() {
         sealed
-    } else if split.classification == LayoutClassification::TwoPageSpread
+    } else if proposal.is_some()
+        || split.classification == LayoutClassification::TwoPageSpread
         || automatic_offcut
         || unseeded_keep_half_spread
     {
         let binary = threshold_global(layout_plane, threshold);
         let mut cutter_owned = ownership.mask(width, height);
-        if let Some(cutter) = split
+        let inset = split
             .cutter_x
-            .filter(|&cutter| split.diagnostics.fold_band.has_suppression(cutter))
-        {
-            let (left, right) = split.diagnostics.fold_band.edges(cutter, full_width);
-            own_tonal_fold(
-                &mut cutter_owned,
-                rotated,
-                (
-                    cut_columns(left * scale_x),
-                    cut_columns((right * scale_x).ceil()).min(width),
-                ),
-                effective_dpi,
-            );
-        }
-        if let Some(physical) = manual_physical_fold {
-            let (left, right) = physical.fold_band.edges(physical.cutter_x, full_width);
+            .filter(|&x| split.diagnostics.fold_band.has_suppression(x));
+        let automatic = inset.map(|x| split.diagnostics.fold_band.edges(x, full_width));
+        let manual = manual_physical_fold.map(|f| f.fold_band.edges(f.cutter_x, full_width));
+        for (left, right) in automatic.into_iter().chain(manual) {
             own_tonal_fold(
                 &mut cutter_owned,
                 rotated,
@@ -283,12 +269,11 @@ pub(super) fn resolve(
                 x_height_px: x_height,
             })
         };
+        if let Some(keep) = manual_protected {
+            cutter_owned = cutter_owned.subtract(keep);
+        }
         // Cut-only acquisition evidence cannot justify dropping a fold.
-        if let Some(x) = split
-            .cutter_x
-            .filter(|&x| split.diagnostics.fold_band.has_suppression(x))
-        {
-            let (l, r) = split.diagnostics.fold_band.edges(x, full_width);
+        if let Some((l, r)) = automatic.filter(|_| ownership.divider_x.is_some()) {
             let band = cut_columns(l * scale_x)..cut_columns((r * scale_x).ceil()).min(width);
             if (0..height).any(|y| {
                 band.clone()
@@ -301,15 +286,28 @@ pub(super) fn resolve(
             ownership.add_cut_support(&mut cutter_owned);
         }
         let support = measure_support(&cutter_owned);
-        if ownership.same_fold
-            && !options.has_split_evidence()
-            && split.classification == LayoutClassification::TwoPageSpread
-            && split
-                .cutter_x
-                .is_some_and(|cut| !support.cut_clear(cut.round() * scale_x))
-        {
-            if let Some(x) = ownership.divider_x {
-                split.move_to_certified_cut(x / scale_x, x, full_width, full_height);
+        if let Some(mid) = proposal.filter(|_| {
+            split.classification != LayoutClassification::TwoPageSpread
+                || split
+                    .cutter_x
+                    .is_none_or(|cut| !support.cut_clear(cut.round() * scale_x))
+        }) {
+            let physical = measure_support(ownership_mask.as_ref().unwrap());
+            let candidates = ownership
+                .core
+                .clone()
+                .map(|x| (x as f64 / scale_x).round() * scale_x);
+            let nearest = |proof: &ProtectedSupport| {
+                candidates
+                    .clone()
+                    .filter(|&x| proof.cut_clear(x))
+                    .min_by(|a, b| (a - mid).abs().total_cmp(&(b - mid).abs()))
+            };
+            if let Some(x) = nearest(&physical).or_else(|| nearest(&support)) {
+                *split =
+                    crate::split::observed_spread_at(full_width, full_height, x / scale_x, 0.95);
+                split.diagnostics.decision_x = x;
+                split.diagnostics.whitespace_x = 0.;
             }
         }
         let scanner_support = || {

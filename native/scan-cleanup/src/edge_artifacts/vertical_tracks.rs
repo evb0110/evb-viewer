@@ -431,6 +431,7 @@ fn has_seed_ink(search: &TrackSearch<'_>, y: usize, from: usize, to: usize) -> b
 pub(crate) struct VerticalOwnership {
     pub(crate) ribbons: Vec<Vec<Knot>>,
     pub(crate) divider_x: Option<f64>,
+    pub(crate) core: std::ops::Range<usize>,
     pub(crate) uncertain_divider: bool,
     pub(crate) same_fold: bool,
     /// Rows `(y, left, right_exclusive)` of every qualified track, including
@@ -593,36 +594,27 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
     let divider = divider_core(search, &components, x_height, &scale, color, &mut owner);
     if !search.seam_supported {
         accepted.retain(|t| {
+            let runs = &t.track.runs;
             t.track.kind != TrackKind::Binding
-                || t.track.runs.len() != height
-                || t.track
-                    .runs
-                    .iter()
-                    .any(|r| r.width() != t.track.runs[0].width())
+                || runs.len() != height
+                || runs.iter().any(|r| r.width() != runs[0].width())
         });
     }
     if let Some((x, knots)) = divider {
+        if let Some((a, b)) = ribbon_columns_at(&knots, height / 2, width, height) {
+            owner.core = a..b;
+        }
         owner.divider_x = Some(x);
         owner.uncertain_divider = false;
-        // A clean gutter stays independent. A slanted, grainy shoulder may
-        // cross the old cut for only part of the height.
-        let overlap = |y: usize, a: usize, b: usize| {
-            ribbon_columns_at(&knots, y, width, height).is_some_and(|(l, r)| {
-                a < r && l < b && (a.max(l)..b.min(r)).any(|x| search.ink.ink.get(x, y))
+        let overlap = |r: &&RowRun| {
+            ribbon_columns_at(&knots, r.y, width, height).is_some_and(|(l, u)| {
+                (l.max(r.left)..u.min(r.right + 1)).any(|x| search.ink.ink.get(x, r.y))
             })
         };
-        let cut = search.binding_hints[0].floor() as usize;
-        owner.same_fold |= overlap(height / 2, cut, cut + 1)
-            && (0..height).filter(|&y| overlap(y, cut, cut + 1)).count() * 2 > height;
         accepted.retain(|t| {
+            let runs = &t.track.runs;
             t.track.kind != TrackKind::Binding
-                || t.track
-                    .runs
-                    .iter()
-                    .filter(|r| overlap(r.y, r.left, r.right + 1))
-                    .count()
-                    * 2
-                    <= t.track.runs.len()
+                || runs.iter().filter(overlap).count() * 2 <= runs.len()
         });
         ribbons.push((f64::INFINITY, knots));
     }
@@ -845,54 +837,58 @@ fn divider_core(
     let labels = vec![false; map.components().len() + 1];
     let protection = protect_rows(search, color, scale, map, &labels, &owned, x_height);
     let track = &owned.track;
-    let envelope = trunk_quantile_envelope(track, pixels(20.0), 1, 2);
-    let mut joined = Vec::new();
-    for (r, &(l, u)) in track.runs.iter().zip(&envelope) {
-        if r.width() as f64 > u - l + 3.0 {
-            joined.push(r.y);
-        }
+    // A sustained stem can dominate a local window. Fit one strip in
+    // sheet coordinates, using the inner quartile of each edge.
+    let runs = &track.runs;
+    let plain = runs.iter().filter(|r| r.width() == typical);
+    let y0 = plain.clone().map(|r| r.y).sum::<usize>() as f64 / plain.clone().count() as f64;
+    let (xy, yy) = plain.fold((0., 0.), |(xy, yy), r| {
+        let dy = r.y as f64 - y0;
+        (xy + dy * r.center(), yy + dy * dy)
+    });
+    let tilt = if yy > 0. {
+        (1000. * xy / yy).round().clamp(-30., 30.)
+    } else {
+        slope as f64
+    };
+    let shift = |y: usize| tilt * y as f64 / 1000.;
+    let edge = |get: fn(&RowRun) -> usize, quartile: usize| {
+        let mut offsets: Vec<_> = runs
+            .iter()
+            .map(|r| get(r) as f64 - shift(r.y).round())
+            .collect();
+        offsets.sort_unstable_by(f64::total_cmp);
+        offsets[runs.len() * quartile / 4]
+    };
+    let (l, r) = (edge(|r| r.left, 3), edge(|r| r.right + 1, 1));
+    if r - l < 2. {
+        return None;
     }
-    let inner = trunk_quantile_envelope(track, pixels(20.0), 1, 4);
-    let mut groups = row_groups(&joined, 3);
-    while groups.len() > 7 {
-        let i = (1..groups.len()).min_by_key(|&i| groups[i].0 - groups[i - 1].1)?;
-        groups[i - 1].1 = groups.remove(i).1;
-    }
-    let mut ys = vec![first, last];
-    for &(a, b) in &groups {
-        ys.extend([a.saturating_sub(1).max(first), a, b, (b + 1).min(last)]);
-    }
-    let extra = MAX_RIBBON_KNOTS - ys.len();
-    ys.extend((1..=extra).map(|i| first + (last - first) * i / (extra + 1)));
-    ys.sort_unstable();
-    ys.dedup();
-    let mut knots: Vec<_> = ys
-        .into_iter()
-        .map(|y| {
-            let i = track.runs.partition_point(|r| r.y < y);
-            let touching = groups.iter().any(|&(a, b)| (a..=b).contains(&y));
-            let (l, u) = if touching || protection.rows[i].1.is_none() {
-                inner[i]
-            } else {
-                envelope[i]
-            };
-            let inset = if touching { 1.05 } else { 0.1 };
-            let left = (l + inset).min(u + 0.1);
-            let right = u + 1.0 - inset;
+    let core = |y| (l + shift(y).round()) as usize..(r + shift(y).round()) as usize;
+    let envelope = trunk_quantile_envelope(track, pixels(20.), 1, 2);
+    let mut knots: Vec<_> = (0..MAX_RIBBON_KNOTS)
+        .map(|i| {
+            let y = last * i / (MAX_RIBBON_KNOTS - 1);
+            let quantize = |x: f64| ((x + shift(y)) / w * 65535.).round() as u16;
             Knot {
                 y: quantize_row(y, height),
-                left: (left / w * 65535.0).round() as u16,
-                right: (right.max(left + 0.1) / w * 65535.0).round() as u16,
+                left: quantize(l + 0.53),
+                right: quantize(r - 0.53),
             }
         })
         .collect();
+    let joined = |i: usize| runs[i].width() as f64 > envelope[i].1 - envelope[i].0 + 3.;
     let protected = |x: usize, y| {
-        let i = track.runs.partition_point(|r| r.y < y);
-        let (l, r) = envelope[i];
-        protection.authored[map.label_at(x, y) as usize]
-            || protection.rows[i] == (y, None) && (x < l as usize || x > r as usize)
+        let i = runs.partition_point(|run| run.y < y);
+        let (a, b) = envelope[i];
+        let contact = usize::from(joined(i));
+        !core(y).contains(&x)
+            || protection.authored[map.label_at(x, y) as usize]
+            || (contact > 0 || protection.rows[i] == (y, None))
+                && (x < a as usize + contact
+                    || x > (b as usize - contact).max(a as usize + contact))
     };
-    for _ in 0..MAX_RIBBON_KNOTS {
+    for _ in 0..2 * MAX_RIBBON_KNOTS {
         let Err((row, col)) = check_envelope(search, color, protected, &knots) else {
             // Texture suggests a position only. Certify individual dark
             // runs on unprotected rows, never the space between them.
@@ -903,7 +899,7 @@ fn divider_core(
                 let l = center(y) - left;
                 let r = center(y) + right + 1;
                 owner.same_fold |= (l..r).contains(&cut) && search.raw.get(cut, y) < 128;
-                if protection.rows[i].1.is_none() || joined.binary_search(&y).is_ok() {
+                if protection.rows[i].1.is_none() {
                     continue;
                 }
                 for x in l..r {
@@ -919,30 +915,30 @@ fn divider_core(
                         continue;
                     }
                     let c = &map.components()[id - 1];
-                    if (run.left..=run.right).contains(&x)
+                    if core(y).contains(&x) && (run.left..=run.right).contains(&x)
                         || c.area <= pixels(2.0) && !crate::content::is_glyph_sized(c, x_height)
                     {
                         owner.track_support.push((y, x, x + 1));
                     }
                 }
             }
-            let (l, r) = inner[track.runs.partition_point(|r| r.y < height / 2)];
-            return Some(((l + r + 1.0) * 0.5, knots));
+            return Some(((l + r) * 0.5 + shift(height / 2), knots));
         };
         // Pull the offending segment inside the protected pixel, then
         // validate the actual decoded envelope again.
         let i = knots
             .partition_point(|k| k.y < quantize_row(row, height))
             .clamp(1, knots.len() - 1);
+        let contact = joined(runs.partition_point(|r| r.y < row));
         for knot in &mut knots[i - 1..=i] {
+            let y = f64::from(knot.y) * h / 65535. - 0.5;
+            let delta = tilt * (y - row as f64) / 1000.;
+            let boundary = col as f64 + if contact { 0. } else { delta };
+            let unit = 65535. / w;
             if col < center(row) {
-                knot.left = knot
-                    .left
-                    .max((((col as f64 + 1.01) / w) * 65535.).ceil() as u16);
+                knot.left = knot.left.max(((boundary + 1.01) * unit).ceil() as u16);
             } else {
-                knot.right = knot
-                    .right
-                    .min((((col as f64 - 0.01) / w) * 65535.).floor() as u16);
+                knot.right = knot.right.min(((boundary - 0.01) * unit).floor() as u16);
             }
             if knot.left >= knot.right {
                 return None;
