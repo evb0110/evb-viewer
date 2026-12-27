@@ -4605,3 +4605,296 @@ fn a_look_for_what_a_save_left_has_a_plain_limit() {
     drive.answer();
     drills::next_start(&fixture.files);
 }
+
+#[test]
+fn copy_new_keeps_a_late_regular_file_and_a_late_directory_at_its_target() {
+    let fixture = Fixture::new("copy-new-late");
+    let source = fixture.file("Source.pdf", ORIGINAL);
+
+    for no_clone in [false, true] {
+        fsio::NO_CLONE.set(no_clone);
+
+        // Late regular file appearing between the absence check and creation.
+        let target = fixture.files.join(format!("late-file-{no_clone}.pdf"));
+        let placed = target.clone();
+        hooks::on("copy-new-checked", move || fs::write(&placed, EXTERNAL));
+        let error = fsio::copy_new(&source, &target).unwrap_err();
+        hooks::clear();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
+
+        // Late directory appearing between the absence check and creation.
+        let dir = fixture.files.join(format!("late-dir-{no_clone}.pdf"));
+        let placed_dir = dir.clone();
+        hooks::on("copy-new-checked", move || {
+            fs::create_dir(&placed_dir)?;
+            fs::write(placed_dir.join("child"), EXTERNAL)
+        });
+        assert!(fsio::copy_new(&source, &dir).is_err());
+        hooks::clear();
+        assert!(dir.is_dir());
+        assert_eq!(fs::read(dir.join("child")).unwrap(), EXTERNAL);
+    }
+
+    // An interrupted copy that this call created is still cleaned up.
+    fsio::NO_CLONE.set(true);
+    let partial = fixture.files.join("interrupted.pdf");
+    hooks::on("piece-copied", || Err(io::Error::other(drill::Forced)));
+    assert!(fsio::copy_new(&source, &partial).is_err());
+    hooks::clear();
+    fsio::NO_CLONE.set(false);
+    assert!(!partial.exists());
+}
+
+#[test]
+fn write_atomic_keeps_an_existing_temp_file_and_cleans_its_own() {
+    let fixture = Fixture::new("write-atomic-collision");
+    let target = fixture.files.join("state.json");
+    fsio::FIXED_HEX.set(Some(0x11));
+    let mut name = target.file_name().unwrap().to_os_string();
+    name.push(format!(".{}.tmp", fsio::random_uuid()));
+    let temp = fixture.files.join(name);
+    fs::write(&temp, EXTERNAL).unwrap();
+    let error = fsio::write_atomic(&target, EDIT_A).unwrap_err();
+    fsio::FIXED_HEX.set(None);
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&temp).unwrap(), EXTERNAL);
+    assert!(!target.exists());
+
+    fs::remove_file(&temp).unwrap();
+    fsio::FIXED_HEX.set(Some(0x22));
+    let mut own_name = target.file_name().unwrap().to_os_string();
+    own_name.push(format!(".{}.tmp", fsio::random_uuid()));
+    let own_temp = fixture.files.join(own_name);
+    hooks::on("manifest-temp-written", || {
+        Err(io::Error::other(drill::Forced))
+    });
+    assert!(fsio::write_atomic(&target, EDIT_A).is_err());
+    hooks::clear();
+    fsio::FIXED_HEX.set(None);
+    assert!(!own_temp.exists());
+    assert!(!target.exists());
+}
+
+#[test]
+fn place_copy_keeps_an_existing_temp_file_and_cleans_its_own() {
+    let fixture = Fixture::new("place-copy-collision");
+    let source = fixture.file("Source.pdf", ORIGINAL);
+    let target = fixture.files.join("Working.pdf");
+    fsio::FIXED_HEX.set(Some(0x33));
+    let mut name = target.file_name().unwrap().to_os_string();
+    name.push(format!(".{}.tmp", fsio::random_uuid()));
+    let temp = fixture.files.join(name);
+    fs::write(&temp, EXTERNAL).unwrap();
+    let error = fsio::copy_new_working(&source, &target).unwrap_err();
+    fsio::FIXED_HEX.set(None);
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&temp).unwrap(), EXTERNAL);
+    assert!(!target.exists());
+
+    // When copy succeeds but target already exists, our created temp is cleaned and target stays.
+    fs::remove_file(&temp).unwrap();
+    fs::write(&target, EXTERNAL).unwrap();
+    fsio::FIXED_HEX.set(Some(0x44));
+    let mut own_name = target.file_name().unwrap().to_os_string();
+    own_name.push(format!(".{}.tmp", fsio::random_uuid()));
+    let own_temp = fixture.files.join(own_name);
+    assert!(fsio::copy_new_working(&source, &target).is_err());
+    fsio::FIXED_HEX.set(None);
+    assert!(!own_temp.exists());
+    assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
+}
+
+#[test]
+fn a_failed_exclusive_revision_creation_keeps_an_existing_entry_and_cleans_its_own() {
+    use std::io::Write;
+
+    let fixture = Fixture::new("revision-exclusive");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let first = append(&mut doc, EDIT_A);
+    let expected = Some(first.id);
+    let next = doc.snapshot().next;
+    let target = fixture.doc_dir().join(format!("r{next}.pdf"));
+
+    // Existing regular file at the next revision path must survive failed exclusive creation.
+    fs::write(&target, EXTERNAL).unwrap();
+    assert!(
+        doc.mutate(
+            expected,
+            Mutation::new(Change::Rewrite {
+                source: Source::Bytes(EDIT_B),
+                imported: false,
+                open_only: false,
+                destination: None,
+            }),
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
+
+    // Existing directory at the next revision path must also survive.
+    fs::remove_file(&target).unwrap();
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("child"), EXTERNAL).unwrap();
+    assert!(
+        doc.mutate(
+            expected,
+            Mutation::new(Change::Rewrite {
+                source: Source::Bytes(EDIT_B),
+                imported: false,
+                open_only: false,
+                destination: None,
+            }),
+        )
+        .is_err()
+    );
+    assert!(target.is_dir());
+    assert_eq!(fs::read(target.join("child")).unwrap(), EXTERNAL);
+
+    // A writer failure after exclusive creation still cleans up the partial file we created.
+    fs::remove_dir_all(&target).unwrap();
+    let mut write_cut = |file: &mut fs::File| -> io::Result<()> {
+        file.write_all(b"partial")?;
+        Err(io::Error::other(drill::Forced))
+    };
+    assert!(
+        doc.mutate(
+            expected,
+            Mutation::new(Change::Rewrite {
+                source: Source::Writer(&mut write_cut),
+                imported: false,
+                open_only: false,
+                destination: None,
+            }),
+        )
+        .is_err()
+    );
+    assert!(!target.exists());
+}
+
+#[test]
+fn adopt_copy_keeps_an_existing_revision_and_source_on_collision() {
+    let fixture = Fixture::new("adopt-copy-exclusive");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let r1 = fixture.doc_dir().join("r1.pdf");
+
+    // Existing regular file at r1.pdf survives a failed Source::Move.
+    let copy = doc.copy_path();
+    fs::write(&copy, ORIGINAL).unwrap();
+    fs::write(&r1, EXTERNAL).unwrap();
+    assert!(doc.adopt_copy(&copy).is_err());
+    assert_eq!(fs::read(&r1).unwrap(), EXTERNAL);
+    assert_eq!(fs::read(&copy).unwrap(), ORIGINAL);
+
+    // Existing directory at r1.pdf survives a failed Source::Move.
+    fs::remove_file(&r1).unwrap();
+    fs::create_dir(&r1).unwrap();
+    fs::write(r1.join("child"), EXTERNAL).unwrap();
+    assert!(doc.adopt_copy(&copy).is_err());
+    assert!(r1.is_dir());
+    assert_eq!(fs::read(r1.join("child")).unwrap(), EXTERNAL);
+    assert_eq!(fs::read(&copy).unwrap(), ORIGINAL);
+}
+
+#[test]
+fn move_into_store_keeps_the_source_copy_when_flush_fails() {
+    let fixture = Fixture::new("move-into-store-flush");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let r1 = fixture.doc_dir().join("r1.pdf");
+    let copy = doc.copy_path();
+    fs::write(&copy, ORIGINAL).unwrap();
+
+    // A failed flush of r1.pdf must not delete the last whole copy.
+    hooks::on("full-sync", || Err(io::Error::other(drill::Forced)));
+    assert!(doc.adopt_copy(&copy).is_err());
+    hooks::clear();
+    assert!(!r1.exists());
+    assert_eq!(fs::read(&copy).unwrap(), ORIGINAL);
+}
+
+#[test]
+fn move_into_store_cleans_target_when_reopen_fails() {
+    let fixture = Fixture::new("move-into-store-reopen");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let r1 = fixture.doc_dir().join("r1.pdf");
+    let copy = doc.copy_path();
+    fs::write(&copy, ORIGINAL).unwrap();
+
+    // A failed reopen of r1.pdf must clean r1.pdf, keep the source copy, and let retry succeed.
+    hooks::on("open-rw", || Err(io::Error::other(drill::Forced)));
+    assert!(doc.adopt_copy(&copy).is_err());
+    hooks::clear();
+    assert!(!r1.exists());
+    assert_eq!(fs::read(&copy).unwrap(), ORIGINAL);
+    doc.adopt_copy(&copy).unwrap();
+    assert_eq!(fs::read(&r1).unwrap(), ORIGINAL);
+}
+
+#[test]
+fn move_to_copy_keeps_an_existing_entry_and_cleans_its_own() {
+    let fixture = Fixture::new("move-to-copy-exclusive");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let first = append(&mut doc, EDIT_A);
+    doc.retain(&[1]).unwrap();
+    let second = append(&mut doc, EDIT_B);
+    doc.retain(&[1, first.id, second.id]).unwrap();
+    assert_eq!(
+        doc.restore(Some(second.id), first.id, DraftsAfter::Clear, None)
+            .unwrap(),
+        RestoreResult::Committed(Some(first))
+    );
+    let target = fixture
+        .doc_dir()
+        .join(format!("r{}.pdf", doc.snapshot().next));
+
+    // Pre-existing regular file at the copy target survives.
+    fs::write(&target, EXTERNAL).unwrap();
+    assert!(doc.own_current_file().is_err());
+    assert_eq!(fs::read(&target).unwrap(), EXTERNAL);
+
+    // Pre-existing directory at the copy target survives.
+    fs::remove_file(&target).unwrap();
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("child"), EXTERNAL).unwrap();
+    assert!(doc.own_current_file().is_err());
+    assert!(target.is_dir());
+    assert_eq!(fs::read(target.join("child")).unwrap(), EXTERNAL);
+
+    // Failure after copy_new_working created target cleans up our copy.
+    fs::remove_dir_all(&target).unwrap();
+    hooks::on("copy-before-cut", || Err(io::Error::other(drill::Forced)));
+    assert!(doc.own_current_file().is_err());
+    hooks::clear();
+    assert!(!target.exists());
+}
+
+#[test]
+fn remove_on_drive_refuses_a_folder_while_remove_cleans_the_store() {
+    let fixture = Fixture::new("remove-on-drive-dir");
+    let folder = fixture.files.join("keep-folder");
+    fs::create_dir(&folder).unwrap();
+    let child = folder.join("child.txt");
+    fs::write(&child, EXTERNAL).unwrap();
+
+    let error = fsio::remove_on_drive(&folder).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::IsADirectory);
+    assert!(folder.is_dir());
+    assert_eq!(fs::read(&child).unwrap(), EXTERNAL);
+
+    let file = fixture.files.join("disposable.tmp");
+    fs::write(&file, EDIT_A).unwrap();
+    fsio::remove_on_drive(&file).unwrap();
+    assert!(!file.exists());
+    fsio::remove_on_drive(&file).unwrap();
+
+    let own = fixture.store.root().join("own-folder");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("child"), EDIT_A).unwrap();
+    fsio::remove(&own).unwrap();
+    assert!(!own.exists());
+}
