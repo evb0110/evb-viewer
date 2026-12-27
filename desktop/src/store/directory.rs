@@ -2543,7 +2543,15 @@ impl DocumentDirectory {
                     (Some(_), true) => Some(&mut expected),
                     _ => None,
                 };
-            let settled = publication::settle(record, expected).ok()?;
+            let settled = match publication::settle(record, expected) {
+                Ok(settled) => settled,
+                Err(error) => {
+                    if record.is_owed() {
+                        log::warn!("recovery of an earlier version is deferred: {error}");
+                    }
+                    return None;
+                }
+            };
             kept_originals.extend(settled.kept_originals);
             Some(settled.witness)
         };

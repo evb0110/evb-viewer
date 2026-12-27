@@ -825,8 +825,9 @@ pub fn settle(
                                 Ok(())
                             };
                         let _kept_lock = lease::beside(temp)?;
+                        let temp_is_file = regular_file(temp)?;
                         let temp_match = match expected_content {
-                            Some(expected) if regular_file(temp)? => holds_once(temp, expected)?,
+                            Some(expected) if temp_is_file => holds_once(temp, expected)?,
                             _ => Some(false),
                         };
                         if temp_match == Some(true) {
@@ -858,7 +859,7 @@ pub fn settle(
                                 kept_originals.push(kept);
                             }
                         } else if temp_match.is_none()
-                            || (expected_content.is_none() && regular_file(temp)?)
+                            || (expected_content.is_none() && temp_is_file)
                         {
                             return Err(replace::changed());
                         }

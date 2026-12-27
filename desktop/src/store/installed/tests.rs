@@ -3915,3 +3915,206 @@ fn linked_owed_cleanup_holds_visible_name_and_keeps_source_if_replaced() {
         assert_eq!(said[0].kept, kept_2, "case={label}");
     }
 }
+
+/// A valid owed receipt whose visible recovery name has become a directory or a symlink must not
+/// cause startup inspection to refuse the whole document: the document still opens and saves
+/// normally, nothing at the recovery name is followed or overwritten, and the receipt stays
+/// deferred until the obstruction is cleared.
+#[test]
+fn obstructed_visible_name_on_owed_receipt_opens_document_and_defers_receipt() {
+    use crate::store::directory::{Change, Init, Mutation, Name, SaveOptions, SaveResult};
+    use crate::store::kept_notices::{self, KeptCause};
+    use crate::store::manifest::PendingPublish;
+
+    #[derive(Clone, Copy)]
+    enum Obstruction {
+        Dir,
+        #[cfg(unix)]
+        SymlinkToDest,
+        #[cfg(unix)]
+        SymlinkToSource,
+        #[cfg(unix)]
+        DanglingSymlink,
+    }
+
+    let cases: &[(&str, Obstruction, bool)] = &[
+        ("dir-with-witness", Obstruction::Dir, true),
+        ("dir-without-witness", Obstruction::Dir, false),
+        #[cfg(unix)]
+        (
+            "symlink-dest-with-witness",
+            Obstruction::SymlinkToDest,
+            true,
+        ),
+        #[cfg(unix)]
+        (
+            "symlink-dest-without-witness",
+            Obstruction::SymlinkToDest,
+            false,
+        ),
+        #[cfg(unix)]
+        (
+            "symlink-source-with-witness",
+            Obstruction::SymlinkToSource,
+            true,
+        ),
+        #[cfg(unix)]
+        (
+            "symlink-source-without-witness",
+            Obstruction::SymlinkToSource,
+            false,
+        ),
+        #[cfg(unix)]
+        ("dangling-symlink", Obstruction::DanglingSymlink, true),
+    ];
+
+    let original_bytes = b"%PDF-1.7\noriginal-doc\n";
+    let earlier_bytes = b"%PDF-1.7\nearlier-kept-copy\n";
+    let edit_a = b"%%edit-a\n";
+    let edit_b = b"%%edit-b\n";
+    let sentinel_bytes = b"must-stay-untouched";
+
+    for &(label, kind, with_content) in cases {
+        let copy = Copy::new();
+        fs::create_dir_all(copy.root.join("documents")).unwrap();
+        let files = copy.base.join("files");
+        fs::create_dir_all(&files).unwrap();
+        let book = fsio::resolve_destination(&files.join("Book.pdf")).unwrap();
+        fs::write(&book, original_bytes).unwrap();
+        let kept = book.with_file_name("Book (original).pdf");
+        let displaced = files.join(".0123456789abcdef.tmp");
+
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let mut doc = DocumentDirectory::create(
+            &store,
+            Name::File("Book.pdf"),
+            Some("book".into()),
+            Init::Destination(&book),
+        )
+        .unwrap();
+        let expected = doc.state().current.map(|current| current.id);
+        doc.mutate(expected, Mutation::new(Change::Append(edit_a)))
+            .unwrap();
+        drop(doc);
+
+        fs::write(&displaced, earlier_bytes).unwrap();
+        let from_witness = witness::file_witness(&displaced, with_content)
+            .unwrap()
+            .unwrap();
+        let record_path = copy.root.join("documents/book/manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record_path).unwrap()).unwrap();
+        manifest.unsettled = Some(vec![PendingPublish::owed(
+            book.to_string_lossy().into_owned(),
+            &kept,
+            KeptCause::FailedSave,
+            Some((&displaced, &from_witness)),
+        )]);
+        fs::write(&record_path, manifest::encode_bytes(&manifest)).unwrap();
+
+        let sentinel = kept.join("keep.txt");
+        match kind {
+            Obstruction::Dir => {
+                fs::create_dir(&kept).unwrap();
+                fs::write(&sentinel, sentinel_bytes).unwrap();
+            }
+            #[cfg(unix)]
+            Obstruction::SymlinkToDest => std::os::unix::fs::symlink(&book, &kept).unwrap(),
+            #[cfg(unix)]
+            Obstruction::SymlinkToSource => std::os::unix::fs::symlink(&displaced, &kept).unwrap(),
+            #[cfg(unix)]
+            Obstruction::DanglingSymlink => {
+                std::os::unix::fs::symlink(files.join("missing.pdf"), &kept).unwrap()
+            }
+        }
+
+        kept_notices::begin(&copy.profile);
+        let prepared = copy.prepare(None).unwrap();
+        assert!(
+            prepared.refused.is_empty(),
+            "case={label}: obstructed visible recovery name must not refuse the document: {:?}",
+            prepared.refused
+        );
+        let store = Store {
+            root: copy.root.clone(),
+            refused: prepared.refused.into(),
+            owner: None,
+        };
+        let mut opened = DocumentDirectory::open(&store, "book").unwrap();
+        assert!(opened.state().dirty, "case={label}");
+        assert_eq!(
+            opened.snapshot().unsettled.as_ref().map(Vec::len),
+            Some(1),
+            "case={label}: owed receipt must remain deferred"
+        );
+        assert!(opened.take_kept_originals().is_empty(), "case={label}");
+        assert_eq!(
+            fs::read(&displaced).unwrap(),
+            earlier_bytes,
+            "case={label}: hidden source must stay untouched"
+        );
+        assert_eq!(
+            fs::read(&book).unwrap(),
+            original_bytes,
+            "case={label}: destination must stay untouched"
+        );
+        match kind {
+            Obstruction::Dir => {
+                assert!(kept.symlink_metadata().unwrap().is_dir(), "case={label}");
+                assert_eq!(fs::read(&sentinel).unwrap(), sentinel_bytes, "case={label}");
+            }
+            #[cfg(unix)]
+            Obstruction::SymlinkToDest
+            | Obstruction::SymlinkToSource
+            | Obstruction::DanglingSymlink => {
+                assert!(
+                    kept.symlink_metadata().unwrap().file_type().is_symlink(),
+                    "case={label}"
+                );
+            }
+        }
+
+        // The opened document can still be mutated and saved normally.
+        let expected = opened.state().current.map(|current| current.id);
+        let saved = opened
+            .save(SaveOptions {
+                expected,
+                commit: Some(Mutation::new(Change::Append(edit_b))),
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        assert!(
+            matches!(saved, SaveResult::Saved { .. }),
+            "case={label}: save failed: {saved:?}"
+        );
+        assert_eq!(
+            fs::read(&book).unwrap(),
+            [original_bytes.as_slice(), edit_a, edit_b].concat(),
+            "case={label}"
+        );
+        assert_eq!(
+            fs::read(&displaced).unwrap(),
+            earlier_bytes,
+            "case={label}: save must leave hidden source untouched while obstructed"
+        );
+        drop(opened);
+
+        // Once the obstruction is removed, the next open settles the deferred owed receipt cleanly.
+        match kind {
+            Obstruction::Dir => fs::remove_dir_all(&kept).unwrap(),
+            #[cfg(unix)]
+            _ => fs::remove_file(&kept).unwrap(),
+        }
+        let mut recovered = DocumentDirectory::open(&store, "book").unwrap();
+        assert!(recovered.snapshot().unsettled.is_none(), "case={label}");
+        assert!(!displaced.exists(), "case={label}");
+        assert_eq!(fs::read(&kept).unwrap(), earlier_bytes, "case={label}");
+        let said = recovered.take_kept_originals();
+        assert_eq!(said.len(), 1, "case={label}: {said:?}");
+        assert_eq!(said[0].kept, kept, "case={label}");
+        assert_eq!(said[0].cause, KeptCause::FailedSave, "case={label}");
+    }
+}

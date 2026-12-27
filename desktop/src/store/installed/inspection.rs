@@ -336,7 +336,15 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
                 "staging file does not belong to this publication",
             ));
         }
-        external(temp)?;
+        if record.is_owed() && !publication::owns_source(record, temp) {
+            if let Err(error) = external(temp) {
+                log::warn!(
+                    "recovery of an earlier version is deferred because its visible name is unavailable: {error}"
+                );
+            }
+        } else {
+            external(temp)?;
+        }
     }
     if let Some((from, _)) = record.kept_from() {
         let from = Path::new(from);
