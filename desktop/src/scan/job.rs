@@ -138,6 +138,8 @@ impl MatchedSizeDriver {
     }
 }
 
+type PaperFormat = ((i32, i32), (f64, f64));
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MatchedSizeReview {
     pub settled: bool,
@@ -149,7 +151,7 @@ pub struct MatchedSizeReview {
     pub reference_height_points: Option<f64>,
     pub width_driver: Option<MatchedSizeDriver>,
     pub height_driver: Option<MatchedSizeDriver>,
-    pub original_papers: [Option<(f64, f64)>; 2],
+    pub original_papers: [Option<PaperFormat>; 2],
     pub cropped_margin_scale: Option<f64>,
 }
 

@@ -5180,7 +5180,7 @@ fn automatic_paper_bounds_a4_preview_grids() -> Result<(), Box<dyn std::error::E
     let mut grids = Vec::new();
     for detail in [serde_json::Value::Null, json!({"outputMode":"mixed"})] {
         let review = json!({"layoutDetectionComplete":true,"detail":detail,
-            "matchedPageSize":{"widthPoints":595.2,"heightPoints":841.92,"originalPapers":[[595.2,841.92],null]}});
+            "matchedPageSize":{"widthPoints":595.2,"heightPoints":841.92,"originalPapers":[[[642,677],[595.2,841.92]],null]}});
         let preview = convert(
             &host,
             &ConvertOptions {
