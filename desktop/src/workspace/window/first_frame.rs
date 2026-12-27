@@ -523,57 +523,71 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
     let review = Action::Reader(Command::ToggleTextReview);
 
     for width in WIDTHS {
-        rig.check("resize", |rig| rig.resize(width));
+        let mut shown = rig.settle();
+        shown = rig.check_from(&shown, "resize", |rig| rig.resize(width));
         for (name, action) in [
             ("split right", Action::SplitRight),
             ("split down", Action::SplitDown),
             ("new pane right", Action::NewPaneRight),
         ] {
-            rig.check(name, |rig| rig.run(action));
+            shown = rig.check_from(&shown, name, |rig| rig.run(action));
             for change in ["maximize", "restore"] {
-                rig.check(&format!("{change} {name}"), |rig| {
+                shown = rig.check_from(&shown, &format!("{change} {name}"), |rig| {
                     rig.run(Action::MaximizePane)
                 });
             }
-            rig.check(&format!("close {name}"), Rig::close_front);
+            shown = rig.check_from(&shown, &format!("close {name}"), Rig::close_front);
         }
-        rig.check("new whiteboard", |rig| {
+        shown = rig.check_from(&shown, "new whiteboard", |rig| {
             rig.whiteboard(|rig| rig.run(Action::NewWhiteboard))
         });
-        rig.check("close whiteboard", Rig::close_front);
-        rig.check("split with whiteboard", |rig| {
+        shown = rig.check_from(&shown, "close whiteboard", Rig::close_front);
+        shown = rig.check_from(&shown, "split with whiteboard", |rig| {
             rig.whiteboard(|rig| {
                 rig.with(|w, window, cx| w.run_split_choice(SplitChoice::NewWhiteboard, window, cx))
             })
         });
-        rig.check("close split whiteboard", Rig::close_front);
+        shown = rig.check_from(&shown, "close split whiteboard", Rig::close_front);
         for (name, action) in [("sidebar", sidebar), ("review", review)] {
-            rig.check(&format!("open {name}"), |rig| rig.viewer_action(action));
-            rig.check(&format!("close {name}"), |rig| rig.viewer_action(action));
+            shown = rig.check_from(&shown, &format!("open {name}"), |rig| {
+                rig.viewer_action(action)
+            });
+            shown = rig.check_from(&shown, &format!("close {name}"), |rig| {
+                rig.viewer_action(action)
+            });
         }
-        rig.check("open the search sidebar", |rig| {
+        shown = rig.check_from(&shown, "open the search sidebar", |rig| {
             rig.viewer_action(Action::Find)
         });
-        rig.check("close the search sidebar", |rig| rig.viewer_action(sidebar));
-        rig.check("open assistant", |rig| rig.run(Action::ToggleAssistant));
-        rig.check("close assistant", |rig| rig.run(Action::ToggleAssistant));
+        shown = rig.check_from(&shown, "close the search sidebar", |rig| {
+            rig.viewer_action(sidebar)
+        });
+        shown = rig.check_from(&shown, "open assistant", |rig| {
+            rig.run(Action::ToggleAssistant)
+        });
+        shown = rig.check_from(&shown, "close assistant", |rig| {
+            rig.run(Action::ToggleAssistant)
+        });
 
-        rig.check("PDF to DjVu", |rig| rig.show(&djvu));
-        rig.check("DjVu to Start", |rig| rig.run(Action::NewTab));
-        rig.check("Start to Settings", |rig| {
+        shown = rig.check_from(&shown, "PDF to DjVu", |rig| rig.show(&djvu));
+        shown = rig.check_from(&shown, "DjVu to Start", |rig| rig.run(Action::NewTab));
+        shown = rig.check_from(&shown, "Start to Settings", |rig| {
             rig.viewer_action(Action::Reader(Command::Settings))
         });
-        rig.check("Settings to Combine", |rig| rig.run(Action::CombineFiles));
-        rig.check("close Combine", Rig::close_front);
+        shown = rig.check_from(&shown, "Settings to Combine", |rig| {
+            rig.run(Action::CombineFiles)
+        });
+        rig.check_from(&shown, "close Combine", Rig::close_front);
         rig.with(|w, window, cx| {
             let front = w.model.active_tab().unwrap().clone();
             if w.tabs[&front].read(cx).is_settings_page() {
                 w.close_tab(&front, window, cx);
             }
         });
-        rig.check("to the scan", |rig| rig.show(&scan));
+        let mut shown = rig.settle();
+        shown = rig.check_from(&shown, "to the scan", |rig| rig.show(&scan));
         for name in ["open scan cleanup", "close scan cleanup"] {
-            rig.check(name, |rig| {
+            shown = rig.check_from(&shown, name, |rig| {
                 rig.viewer_action(Action::Reader(Command::ScanCleanup))
             });
         }
@@ -603,10 +617,11 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
         rig.sweep("an uneven split");
     }
     rig.resize(1100.);
-    rig.check("fill the screen", |rig| {
+    let mut shown = rig.settle();
+    shown = rig.check_from(&shown, "fill the screen", |rig| {
         rig.view.update(|window, _| window.toggle_fullscreen())
     });
-    rig.check("leave full screen", |rig| {
+    rig.check_from(&shown, "leave full screen", |rig| {
         rig.view.update(|window, _| window.toggle_fullscreen())
     });
     rig.viewer_action(sidebar);
@@ -644,14 +659,15 @@ fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
     for width in [480., 1100., 1400.] {
         rig.resize(width);
         rig.viewer_action(sidebar);
+        let mut shown = rig.settle();
         for step in [4, 0] {
-            rig.check("interface size", |rig| {
+            shown = rig.check_from(&shown, "interface size", |rig| {
                 rig.view
                     .update(|_, cx| Settings::set_preference(PreferenceEdit::UiScale(step), cx))
             });
         }
         for code in ["de", "ru", "en"] {
-            rig.check("language", |rig| {
+            shown = rig.check_from(&shown, "language", |rig| {
                 rig.view.update(|_, cx| {
                     Settings::set_preference(PreferenceEdit::Locale(language(code)), cx)
                 })
@@ -858,17 +874,21 @@ fn the_toolbar_knows_the_exact_page_area(cx: &mut TestAppContext) {
     let mut rig = Rig::new(crate::store::testing::scratch("page-area"), cx);
     for scale in [1., 1.25, 1.5, 2.] {
         rig.view.simulate_scale_factor_change(scale);
+        let mut shown = rig.settle();
         for start in [480., 1100.] {
             for step in 0..12 {
-                rig.check("one pixel wider", |rig| rig.resize(start + step as f32));
+                shown = rig.check_from(&shown, "one pixel wider", |rig| {
+                    rig.resize(start + step as f32)
+                });
             }
         }
         for panel in [Command::ToggleSidebar, Command::ToggleTextReview] {
             rig.viewer_action(Action::Reader(panel));
+            let mut shown = rig.settle();
             for step in 0..6 {
                 let panel = format!("one pixel wider with {panel:?}");
-                rig.check(&panel, |rig| rig.resize(1101. + step as f32));
-                rig.check(&panel, |rig| rig.resize(701. + step as f32));
+                shown = rig.check_from(&shown, &panel, |rig| rig.resize(1101. + step as f32));
+                shown = rig.check_from(&shown, &panel, |rig| rig.resize(701. + step as f32));
             }
             rig.viewer_action(Action::Reader(panel));
         }
@@ -880,8 +900,9 @@ fn the_toolbar_knows_the_exact_page_area(cx: &mut TestAppContext) {
                     346.5, 347., 347.5, 348., 348.5, 349., 349.5, 350.5, 351., 477., 611., 733.,
                 ]);
             }
+            let mut shown = rig.settle();
             for step in 0..6 {
-                rig.check("one pixel wider with a split", |rig| {
+                shown = rig.check_from(&shown, "one pixel wider with a split", |rig| {
                     rig.resize(1200. + step as f32)
                 });
             }
