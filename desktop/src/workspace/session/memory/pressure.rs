@@ -8,15 +8,22 @@
 //!   without starting any polling loop.
 use futures::channel::mpsc;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Signal {
+    LowMemory,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Recovered,
+}
+
 pub(super) struct Watcher {
     #[cfg(all(not(test), any(target_os = "linux", target_os = "macos", windows)))]
     _inner: platform::Inner,
     #[cfg(test)]
-    _tx: mpsc::Sender<()>,
+    _tx: mpsc::Sender<Signal>,
 }
 
 impl Watcher {
-    pub(super) fn start(tx: mpsc::Sender<()>) -> Option<Self> {
+    pub(super) fn start(tx: mpsc::Sender<Signal>) -> Option<Self> {
         #[cfg(test)]
         {
             // Keep `TestAppContext` deterministic: never spawn real OS watcher
@@ -38,6 +45,7 @@ impl Watcher {
 #[cfg(target_os = "linux")]
 #[cfg_attr(test, allow(dead_code))]
 mod platform {
+    use super::Signal;
     use futures::channel::mpsc;
     use std::{io, os::fd::RawFd, thread::JoinHandle};
 
@@ -70,7 +78,7 @@ mod platform {
         }
     }
 
-    pub(super) fn start(mut tx: mpsc::Sender<()>) -> Option<Inner> {
+    pub(super) fn start(mut tx: mpsc::Sender<Signal>) -> Option<Inner> {
         // SAFETY: NUL-terminated static path; `O_CLOEXEC` prevents leaking into children.
         let psi_fd = unsafe {
             libc::open(
@@ -131,7 +139,7 @@ mod platform {
                     break;
                 }
                 if (fds[0].revents & libc::POLLPRI) != 0
-                    && matches!(tx.try_send(()), Err(ref err) if err.is_disconnected())
+                    && matches!(tx.try_send(Signal::LowMemory), Err(ref err) if err.is_disconnected())
                 {
                     break;
                 }
@@ -160,6 +168,7 @@ mod platform {
 #[cfg(windows)]
 #[cfg_attr(test, allow(dead_code))]
 mod platform {
+    use super::Signal;
     use futures::channel::mpsc;
     use std::{ptr::null, thread::JoinHandle};
     use windows_sys::Win32::{
@@ -212,7 +221,7 @@ mod platform {
         }
     }
 
-    pub(super) fn start(mut tx: mpsc::Sender<()>) -> Option<Inner> {
+    pub(super) fn start(mut tx: mpsc::Sender<Signal>) -> Option<Inner> {
         // SAFETY: `LOW_MEMORY_RESOURCE_NOTIFICATION` (0) is a documented enum value.
         let mem_handle =
             unsafe { CreateMemoryResourceNotification(LOW_MEMORY_RESOURCE_NOTIFICATION) };
@@ -240,7 +249,8 @@ mod platform {
                     break;
                 }
                 if result == WAIT_OBJECT_0 + 1 {
-                    if matches!(tx.try_send(()), Err(ref err) if err.is_disconnected()) {
+                    if matches!(tx.try_send(Signal::LowMemory), Err(ref err) if err.is_disconnected())
+                    {
                         break;
                     }
                     // Windows `LowMemoryResourceNotification` is level-triggered:
@@ -257,6 +267,12 @@ mod platform {
                         // SAFETY: `mem.0` is a valid memory resource notification handle.
                         let ok = unsafe { QueryMemoryResourceNotification(mem.0, &mut low) };
                         if ok == 0 || low == 0 {
+                            if ok != 0
+                                && low == 0
+                                && matches!(tx.try_send(Signal::Recovered), Err(ref err) if err.is_disconnected())
+                            {
+                                break 'outer;
+                            }
                             break;
                         }
                         wait_ms = next_recovery_wait_ms(wait_ms);
@@ -305,6 +321,7 @@ mod platform {
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 mod platform {
+    use super::Signal;
     use futures::channel::mpsc;
     use std::ffi::c_void;
 
@@ -344,15 +361,15 @@ mod platform {
         if ctx.is_null() {
             return;
         }
-        // SAFETY: `ctx` is a live `Box<mpsc::Sender<()>>` owned by the dispatch source until cancel.
-        let mut tx = unsafe { (*ctx.cast::<mpsc::Sender<()>>()).clone() };
-        let _ = tx.try_send(());
+        // SAFETY: `ctx` is a live `Box<mpsc::Sender<Signal>>` owned by the dispatch source until cancel.
+        let mut tx = unsafe { (*ctx.cast::<mpsc::Sender<Signal>>()).clone() };
+        let _ = tx.try_send(Signal::LowMemory);
     }
 
     unsafe extern "C" fn on_cancel(ctx: *mut c_void) {
         if !ctx.is_null() {
             // SAFETY: GCD invokes the cancel handler once after all event callbacks finish.
-            let _ = unsafe { Box::from_raw(ctx.cast::<mpsc::Sender<()>>()) };
+            let _ = unsafe { Box::from_raw(ctx.cast::<mpsc::Sender<Signal>>()) };
         }
     }
 
@@ -372,7 +389,7 @@ mod platform {
         }
     }
 
-    pub(super) fn start(tx: mpsc::Sender<()>) -> Option<Inner> {
+    pub(super) fn start(tx: mpsc::Sender<Signal>) -> Option<Inner> {
         // SAFETY: standard libdispatch global utility queue and memory-pressure source creation.
         let queue = unsafe { dispatch_get_global_queue(QOS_CLASS_UTILITY, 0) };
         let source = unsafe {

@@ -147,17 +147,45 @@ pub fn host_memory() -> Option<u64> {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_meminfo_available_bytes(meminfo: &str) -> Option<u64> {
+    let line = meminfo
+        .lines()
+        .find(|line| line.starts_with("MemAvailable:"))
+        .or_else(|| meminfo.lines().find(|line| line.starts_with("MemFree:")))?;
+    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kib.saturating_mul(1024))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_available_memory_bytes(
+    page_size: Option<u64>,
+    free_pages: Option<u64>,
+    external_pages: Option<u64>,
+    purgeable_pages: Option<u64>,
+) -> Option<u64> {
+    let page_size = page_size.filter(|&p| p > 0)?;
+    let pages = free_pages?
+        .saturating_add(external_pages.unwrap_or(0))
+        .saturating_add(purgeable_pages.unwrap_or(0));
+    Some(pages.saturating_mul(page_size))
+}
+
+#[cfg(any(windows, test))]
+fn windows_available_memory_bytes(ok: bool, avail_phys: u64) -> Option<u64> {
+    ok.then_some(avail_phys)
+}
+
 /// Available physical memory of this host, when the platform reports it (PR-P08).
+///
+/// A successful OS reading of 0 bytes free returns `Some(0)`; `None` is reserved
+/// for a genuinely failed or unsupported OS query.
 pub fn host_available_memory() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-        let line = text
-            .lines()
-            .find(|line| line.starts_with("MemAvailable:"))
-            .or_else(|| text.lines().find(|line| line.starts_with("MemFree:")))?;
-        let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-        linux_memory::Limits::read((kib > 0).then_some(kib * 1024), true)
+        let host = parse_linux_meminfo_available_bytes(&text)?;
+        linux_memory::Limits::read(Some(host), true)
     }
     #[cfg(target_os = "macos")]
     {
@@ -176,7 +204,7 @@ pub fn host_available_memory() -> Option<u64> {
             };
             (status == 0).then_some(val)
         }
-        fn sysctl_u32(name: &std::ffi::CStr) -> u64 {
+        fn sysctl_u32(name: &std::ffi::CStr) -> Option<u64> {
             let mut val: u32 = 0;
             let mut size = std::mem::size_of::<u32>();
             // SAFETY: a valid NUL-terminated sysctl name and an out-buffer of `size` bytes.
@@ -189,16 +217,17 @@ pub fn host_available_memory() -> Option<u64> {
                     0,
                 )
             };
-            if status == 0 { u64::from(val) } else { 0 }
+            (status == 0).then_some(u64::from(val))
         }
-        let page_size = sysctl_u64(c"hw.pagesize").filter(|&p| p > 0)?;
         // macOS keeps free pages few and fills the rest with cached files it drops
         // on demand, so counting only free pages leaves big jobs one worker. This
         // is what `MemAvailable` counts on Linux.
-        let pages = sysctl_u32(c"vm.page_free_count")
-            + sysctl_u32(c"vm.page_pageable_external_count")
-            + sysctl_u32(c"vm.page_purgeable_count");
-        (pages > 0).then(|| pages.saturating_mul(page_size))
+        macos_available_memory_bytes(
+            sysctl_u64(c"hw.pagesize"),
+            sysctl_u32(c"vm.page_free_count"),
+            sysctl_u32(c"vm.page_pageable_external_count"),
+            sysctl_u32(c"vm.page_purgeable_count"),
+        )
     }
     #[cfg(windows)]
     {
@@ -206,8 +235,10 @@ pub fn host_available_memory() -> Option<u64> {
         // SAFETY: the structure is zeroed with its length set, as the API requires.
         let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
         status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-        (unsafe { GlobalMemoryStatusEx(&mut status) } != 0 && status.ullAvailPhys > 0)
-            .then_some(status.ullAvailPhys)
+        windows_available_memory_bytes(
+            unsafe { GlobalMemoryStatusEx(&mut status) } != 0,
+            status.ullAvailPhys,
+        )
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
@@ -523,6 +554,23 @@ impl Pool {
         !state.speculative_suppressed && state.policy.read_ahead
     }
 
+    /// Whether speculative admission is currently suppressed following low-memory
+    /// pressure (independent of whether the host's base tier enables read-ahead).
+    pub fn is_speculative_suppressed(&self) -> bool {
+        self.0.borrow().speculative_suppressed
+    }
+
+    /// Remaining duration in the sustained healthy confirmation window when
+    /// memory has already recorded a healthy sample while suppressed.
+    pub fn speculative_recovery_remaining(&self, now: Instant) -> Option<Duration> {
+        let state = self.0.borrow();
+        if !state.speculative_suppressed {
+            return None;
+        }
+        let since = state.recovered_since?;
+        Some(SPECULATIVE_RECOVERY_WINDOW.saturating_sub(now.saturating_duration_since(since)))
+    }
+
     /// Updates the pool's policy and tier from a fresh `available_memory`
     /// reading at `now`. Speculative admission returns only after sustained
     /// recovery above `512 MiB + SPECULATIVE_RECOVERY_HYSTERESIS` for
@@ -563,11 +611,6 @@ impl Pool {
         state.policy = policy;
         state.tier = Some(tier);
         changed
-    }
-
-    /// Re-reads the platform's live available physical memory and updates the pool.
-    pub fn refresh_available_at(&self, now: Instant) -> bool {
-        self.update_available_at(host_available_memory(), now)
     }
 
     /// A window's account. It leaves the pool when dropped.
@@ -1122,5 +1165,24 @@ mod tests {
         assert!(!overridden.update_available_at(Some(512 * MIB), start));
         assert!(!overridden.note_low_memory_pressure());
         assert_eq!(overridden.tier(), Some(Tier::Large));
+    }
+
+    #[test]
+    fn host_available_memory_parsers_distinguish_zero_from_failed_query() {
+        assert_eq!(
+            parse_linux_meminfo_available_bytes("MemAvailable: 0 kB\n"),
+            Some(0)
+        );
+        assert_eq!(parse_linux_meminfo_available_bytes(""), None);
+        assert_eq!(
+            macos_available_memory_bytes(Some(16_384), Some(0), Some(0), Some(0)),
+            Some(0)
+        );
+        assert_eq!(
+            macos_available_memory_bytes(Some(16_384), None, Some(0), Some(0)),
+            None
+        );
+        assert_eq!(windows_available_memory_bytes(true, 0), Some(0));
+        assert_eq!(windows_available_memory_bytes(false, 0), None);
     }
 }

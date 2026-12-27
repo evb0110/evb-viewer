@@ -243,6 +243,14 @@ pub fn existing_app() -> Option<Supervisor> {
     APP.get().cloned()
 }
 
+/// Reconsiders queued jobs on the existing app supervisor once after memory
+/// recovers without creating a supervisor if none exists.
+pub(crate) fn reconsider_queued_jobs() {
+    if let Some(supervisor) = existing_app() {
+        supervisor.reconsider_queued();
+    }
+}
+
 /// Detects the host resource tier from logical cores and physical RAM,
 /// matching BASE `resolveDetectedHostResourceTier`.
 pub fn detect_host_tier(logical_cpus: usize, total_ram_bytes: Option<u64>) -> HostTier {
@@ -300,14 +308,14 @@ pub fn native_process_capacity_for(
 }
 
 /// Host tier from physical RAM, dropping to `Low` only while live available RAM
-/// is genuinely tight (`<= 2 GiB`). Normal free-RAM levels on a 16+ GiB host
-/// must not falsely trigger `HostTier::Low`.
+/// is genuinely tight (`<= 2 GiB`, including a successful `Some(0)` reading).
+/// Normal free-RAM levels on a 16+ GiB host must not falsely trigger `HostTier::Low`.
 pub(crate) fn host_tier_for(
     logical_cpus: usize,
     scheduling_total_bytes: Option<u64>,
     available_ram_bytes: Option<u64>,
 ) -> HostTier {
-    if available_ram_bytes.is_some_and(|avail| avail > 0 && avail <= 2 * GIB) {
+    if available_ram_bytes.is_some_and(|avail| avail <= 2 * GIB) {
         return HostTier::Low;
     }
     detect_host_tier(logical_cpus, scheduling_total_bytes)
@@ -316,14 +324,14 @@ pub(crate) fn host_tier_for(
 /// Concurrent `evb-engine` process cap combining total physical RAM policy with
 /// live available RAM without double-subtracting the total-RAM reserve. Keeps
 /// 1 GiB headroom for the OS and desktop UI before admitting extra background
-/// engines under tight memory.
+/// engines under tight memory. A successful `Some(0)` reading produces `1`.
 pub(crate) fn live_native_process_capacity_for(
     logical_cpus: usize,
     scheduling_total_bytes: Option<u64>,
     available_ram_bytes: Option<u64>,
 ) -> usize {
     let base = native_process_capacity_for(logical_cpus, scheduling_total_bytes, None);
-    let Some(avail) = available_ram_bytes.filter(|&bytes| bytes > 0) else {
+    let Some(avail) = available_ram_bytes else {
         return base;
     };
     let avail_bound =
@@ -331,26 +339,86 @@ pub(crate) fn live_native_process_capacity_for(
     base.min(avail_bound).max(1)
 }
 
+/// Like `live_native_process_capacity_for`, keeping `last_known` when the live
+/// OS query failed (`None`) instead of jumping back up to the full base cap.
+pub(crate) fn live_native_process_capacity_or_keep(
+    logical_cpus: usize,
+    scheduling_total_bytes: Option<u64>,
+    available_ram_bytes: Option<u64>,
+    last_known: usize,
+) -> usize {
+    let base = native_process_capacity_for(logical_cpus, scheduling_total_bytes, None);
+    match available_ram_bytes {
+        Some(avail) => {
+            live_native_process_capacity_for(logical_cpus, scheduling_total_bytes, Some(avail))
+        }
+        None if last_known > 0 => last_known.clamp(1, base),
+        None => base,
+    }
+}
+
+static LAST_SAFE_PROCESS_CAPACITY: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+static LAST_SAFE_HOST_TIER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn encode_tier(tier: HostTier) -> u8 {
+    match tier {
+        HostTier::Low => 1,
+        HostTier::Medium => 2,
+        HostTier::High => 3,
+    }
+}
+
+fn decode_tier(value: u8) -> Option<HostTier> {
+    match value {
+        1 => Some(HostTier::Low),
+        2 => Some(HostTier::Medium),
+        3 => Some(HostTier::High),
+        _ => None,
+    }
+}
+
 /// Current host resource tier from logical cores, physical RAM, and tight
-/// live available RAM (`EVB_MEMORY_MIB` aware).
+/// live available RAM (`EVB_MEMORY_MIB` aware). Keeps the last known safe tier
+/// when the live OS memory query fails (`None`).
 pub fn host_tier() -> HostTier {
     let host = crate::ledger::resources::Resources::current();
-    let available = crate::ledger::resources::memory_override()
-        .is_none()
-        .then(crate::ledger::host_available_memory)
-        .flatten();
-    host_tier_for(host.cpus, host.scheduling_memory(), available)
+    if crate::ledger::resources::memory_override().is_some() {
+        return host_tier_for(host.cpus, host.scheduling_memory(), None);
+    }
+    match crate::ledger::host_available_memory() {
+        Some(avail) => {
+            let tier = host_tier_for(host.cpus, host.scheduling_memory(), Some(avail));
+            LAST_SAFE_HOST_TIER.store(encode_tier(tier), Ordering::Relaxed);
+            tier
+        }
+        None => decode_tier(LAST_SAFE_HOST_TIER.load(Ordering::Relaxed))
+            .unwrap_or_else(|| host_tier_for(host.cpus, host.scheduling_memory(), None)),
+    }
 }
 
 /// Engines that may run at once across all windows, bounded by physical RAM
 /// tier rules and live available memory without double-subtracting reserves.
+/// Keeps the last known safe capacity when the live OS memory query fails (`None`).
 pub fn native_process_capacity() -> usize {
     let host = crate::ledger::resources::Resources::current();
-    let available = crate::ledger::resources::memory_override()
-        .is_none()
-        .then(crate::ledger::host_available_memory)
-        .flatten();
-    live_native_process_capacity_for(host.cpus, host.scheduling_memory(), available)
+    if crate::ledger::resources::memory_override().is_some() {
+        return live_native_process_capacity_for(host.cpus, host.scheduling_memory(), None);
+    }
+    match crate::ledger::host_available_memory() {
+        Some(avail) => {
+            let cap =
+                live_native_process_capacity_for(host.cpus, host.scheduling_memory(), Some(avail));
+            LAST_SAFE_PROCESS_CAPACITY.store(cap, Ordering::Relaxed);
+            cap
+        }
+        None => live_native_process_capacity_or_keep(
+            host.cpus,
+            host.scheduling_memory(),
+            None,
+            LAST_SAFE_PROCESS_CAPACITY.load(Ordering::Relaxed),
+        ),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -427,6 +495,8 @@ struct State {
 struct Shared {
     config: Config,
     dynamic_capacity: bool,
+    #[cfg(test)]
+    capacity_override: Option<Arc<std::sync::atomic::AtomicUsize>>,
     engine_identity: String,
     checkpoints: Box<dyn CheckpointStore>,
     state: Mutex<State>,
@@ -467,12 +537,44 @@ impl Supervisor {
                 engine_identity: checkpoint::engine_identity(&config.engine),
                 config,
                 dynamic_capacity,
+                #[cfg(test)]
+                capacity_override: None,
                 checkpoints,
                 state: Mutex::new(State::default()),
                 settled: Condvar::new(),
                 #[cfg(test)]
                 report_waiting: (Mutex::new(0), Condvar::new()),
             }),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_capacity_override_for_test(
+        config: Config,
+        capacity: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        let checkpoints = Box::new(DirCheckpoints::new(&config.root));
+        Self {
+            shared: Arc::new(Shared {
+                engine_identity: checkpoint::engine_identity(&config.engine),
+                config,
+                dynamic_capacity: true,
+                capacity_override: Some(capacity),
+                checkpoints,
+                state: Mutex::new(State::default()),
+                settled: Condvar::new(),
+                report_waiting: (Mutex::new(0), Condvar::new()),
+            }),
+        }
+    }
+
+    /// Re-evaluates queued jobs once after host memory recovers so a long job
+    /// held back during a temporary memory dip starts without waiting for a
+    /// running job to finish.
+    pub(crate) fn reconsider_queued(&self) {
+        let mut state = self.shared.lock();
+        if !state.closed && !state.queue.is_empty() {
+            self.shared.admit(&mut state);
         }
     }
 
@@ -887,6 +989,10 @@ impl Shared {
     }
 
     fn effective_max_running(&self) -> usize {
+        #[cfg(test)]
+        if let Some(override_cap) = &self.capacity_override {
+            return override_cap.load(Ordering::Relaxed).max(1);
+        }
         if self.dynamic_capacity {
             native_process_capacity().max(1)
         } else {
@@ -1322,6 +1428,27 @@ mod capacity_tests {
         assert_eq!(
             live_native_process_capacity_for(2, Some(2 * GIB), Some(GIB)),
             1
+        );
+    }
+
+    #[test]
+    fn zero_available_ram_forces_low_tier_and_minimum_process_capacity() {
+        // A successful OS reading of 0 bytes free must produce HostTier::Low
+        // and the smallest process capacity (1), never falling back to base.
+        assert_eq!(host_tier_for(8, Some(16 * GIB), Some(0)), HostTier::Low);
+        assert_eq!(
+            live_native_process_capacity_for(8, Some(16 * GIB), Some(0)),
+            1
+        );
+        // A genuinely failed OS query (`None`) keeps the last known safe
+        // capacity (1) rather than jumping back up to base (4).
+        assert_eq!(
+            live_native_process_capacity_or_keep(8, Some(16 * GIB), None, 1),
+            1
+        );
+        assert_eq!(
+            live_native_process_capacity_or_keep(8, Some(16 * GIB), Some(8 * GIB), 1),
+            4
         );
     }
 }

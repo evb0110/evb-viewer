@@ -976,3 +976,61 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
     );
     assert!(supervisor.forget(eid));
 }
+
+#[test]
+fn reconsider_queued_admits_waiting_long_job_when_capacity_recovers() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fixture = Fixture::new("reconsider-queued");
+    let capacity = Arc::new(AtomicUsize::new(1));
+    let supervisor = Supervisor::new_with_capacity_override_for_test(
+        Config {
+            engine: fixture.engine.clone(),
+            root: fixture.root.clone(),
+            max_running: 1,
+            inactivity_timeout: DEFAULT_INACTIVITY_TIMEOUT,
+        },
+        capacity.clone(),
+    );
+
+    let gate1_path = fixture.pid_file("gate-1");
+    let gate1 = fs::File::create(&gate1_path).unwrap();
+    gate1.lock().unwrap();
+    let gate2_path = fixture.pid_file("gate-2");
+    let gate2 = fs::File::create(&gate2_path).unwrap();
+    gate2.lock().unwrap();
+
+    let (tx1, rx1) = mpsc::channel();
+    let mut job1 = spec(1, json!({"holdUntilReleased": gate1_path}), false);
+    job1.job["kind"] = json!("images-to-pdf");
+    let id1 = supervisor.submit(job1, tx1).unwrap();
+    assert!(matches!(next(&rx1).report, Report::Started { .. }));
+
+    // While live capacity is 1, a second long job stays queued.
+    let (tx2, rx2) = mpsc::channel();
+    let mut job2 = spec(2, json!({"holdUntilReleased": gate2_path}), false);
+    job2.job["kind"] = json!("optimize");
+    let id2 = supervisor.submit(job2, tx2).unwrap();
+    assert_eq!(supervisor.running(), 1);
+    assert!(
+        supervisor
+            .active_jobs()
+            .iter()
+            .any(|j| j.id == id2 && j.phase == Phase::Queued),
+        "second long job must wait in queue while capacity is 1"
+    );
+
+    // Memory recovers -> capacity grows to 2 -> reconsider_queued() starts job 2
+    // immediately without waiting for job 1 to finish.
+    capacity.store(2, Ordering::SeqCst);
+    supervisor.reconsider_queued();
+    assert!(matches!(next(&rx2).report, Report::Started { .. }));
+    assert_eq!(supervisor.running(), 2);
+
+    drop(gate1);
+    drop(gate2);
+    assert!(matches!(ending(&rx1).report, Report::Completed { .. }));
+    assert!(matches!(ending(&rx2).report, Report::Completed { .. }));
+    assert!(supervisor.forget(id1));
+    assert!(supervisor.forget(id2));
+}

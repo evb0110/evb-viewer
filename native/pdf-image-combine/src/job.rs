@@ -7,7 +7,11 @@ use evb_native_support::{
     job::{Host, Input, InputProgress},
     NativeError, NativeErrorEnvelope,
 };
-use std::{io::Write, path::Path};
+use std::{
+    io::{self, Write},
+    path::Path,
+    sync::atomic::Ordering,
+};
 
 const MAX_PARALLEL_TIFF_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_MAX_IMAGE_INPUT_BYTES: u64 = 512 * 1024 * 1024;
@@ -157,6 +161,12 @@ pub fn write_images(
             budget_bytes,
             cancel.as_deref(),
             |(offset, name)| {
+                if cancel
+                    .as_deref()
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
+                {
+                    return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+                }
                 let index = first + offset;
                 Ok(read(index, name.as_str())
                     .unwrap_or_else(|error| BatchStep::Ready((index, Err(error)))))
@@ -545,4 +555,93 @@ fn combine_polls_live_workers_in_admission_loop_and_drains_in_order() {
         .map(|i| format!("/MediaBox [0 0 {:.4} 80.0000]", (100 + i * 10) as f64))
         .collect();
     assert_eq!(media_boxes, expected);
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn combine_checks_cancel_before_reading_next_input() {
+    use std::io::{self, Write};
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    };
+
+    struct CancelBeforeSecondReadHost {
+        images: Vec<Vec<u8>>,
+        cancel: Arc<AtomicBool>,
+        reads: AtomicUsize,
+    }
+
+    impl Host for CancelBeforeSecondReadHost {
+        fn input(&self, index: usize) -> io::Result<Vec<u8>> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Ok(self.images[index].clone())
+        }
+        fn input_len(&self, index: usize) -> io::Result<u64> {
+            Ok(self.images[index].len() as u64)
+        }
+        fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let src = &self.images[index];
+            let start = offset as usize;
+            let end = start + buffer.len();
+            buffer.copy_from_slice(&src[start..end]);
+            Ok(())
+        }
+        fn create(&self, _name: &str) -> io::Result<Box<dyn Write + '_>> {
+            Ok(Box::new(io::sink()))
+        }
+        fn scratch(&self, _name: &str) -> io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn scratch_len(&self, _name: &str) -> io::Result<Option<u64>> {
+            Ok(None)
+        }
+        fn read_scratch_at(&self, _name: &str, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        }
+        fn rename(&self, _from: &str, _to: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn remove(&self, _name: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn progress(&self, _completed: u32, _total: u32) -> io::Result<()> {
+            self.cancel.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+        fn cancel_flag(&self) -> Option<Arc<AtomicBool>> {
+            Some(Arc::clone(&self.cancel))
+        }
+        fn workers(&self) -> usize {
+            1
+        }
+        fn memory_mb(&self) -> Option<usize> {
+            Some(512)
+        }
+    }
+
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 60)
+        .encode(&vec![128u8; 64 * 64], 64, 64, jpeg_encoder::ColorType::Luma)
+        .unwrap();
+    let host = CancelBeforeSecondReadHost {
+        images: vec![jpeg.clone(), jpeg.clone(), jpeg],
+        cancel: Arc::new(AtomicBool::new(false)),
+        reads: AtomicUsize::new(0),
+    };
+    let names = vec!["a.jpg".to_owned(), "b.jpg".to_owned(), "c.jpg".to_owned()];
+    let mut out = Vec::new();
+    let err = write_images(&host, &mut out, &names, 0, names.len(), None)
+        .expect_err("cancelled combine must abort before reading the next input");
+    assert!(
+        err.to_string().to_lowercase().contains("interrupt")
+            || err.to_string().to_lowercase().contains("cancel"),
+        "expected cancellation error, got: {err}"
+    );
+    assert_eq!(
+        host.reads.load(Ordering::SeqCst),
+        1,
+        "Combine must not read the second input after cancel was requested"
+    );
 }

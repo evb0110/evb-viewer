@@ -54,6 +54,7 @@ struct Context<'a> {
     control: &'a Control,
     notify: &'a dyn Fn(Event),
     workers: usize,
+    last_safe_workers: AtomicUsize,
     memory_mb: Option<usize>,
     available_memory_mb: fn() -> Option<usize>,
 }
@@ -148,7 +149,18 @@ impl Host for Context<'_> {
             0 => self.workers,
             limit => self.workers.min(limit),
         };
-        evb_native_support::batch::live_worker_count(ceiling, (self.available_memory_mb)())
+        match (self.available_memory_mb)() {
+            Some(avail) => {
+                let safe = evb_native_support::batch::live_worker_count(self.workers, Some(avail));
+                self.last_safe_workers.store(safe, Ordering::Relaxed);
+                safe.min(ceiling)
+            }
+            None => evb_native_support::batch::live_worker_count_or_keep(
+                ceiling,
+                None,
+                self.last_safe_workers.load(Ordering::Relaxed),
+            ),
+        }
     }
 
     fn max_workers(&self) -> usize {
@@ -213,11 +225,14 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
     if control.cancelled.load(Ordering::Relaxed) {
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
+    let workers = worker_count(request);
+    let initial_safe = evb_native_support::batch::worker_count(workers, request.memory_mb);
     let mut host = Context {
         files: Files::new(&request.inputs, &request.scratch),
         control,
         notify,
-        workers: worker_count(request),
+        workers,
+        last_safe_workers: AtomicUsize::new(initial_safe),
         memory_mb: request.memory_mb,
         available_memory_mb: evb_native_support::batch::host_available_memory_mb,
     };
@@ -457,6 +472,7 @@ fn context_workers_throttles_during_memory_dip_and_recovers_to_max_workers() {
         control: &control,
         notify: &notify,
         workers: 4,
+        last_safe_workers: AtomicUsize::new(4),
         memory_mb: Some(4096),
         available_memory_mb: simulated_available,
     };
@@ -474,6 +490,47 @@ fn context_workers_throttles_during_memory_dip_and_recovers_to_max_workers() {
     // Explicit control concurrency cap still wins over available memory.
     control.set_concurrency(2);
     assert_eq!(host.workers(), 2);
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn context_workers_treats_zero_as_one_and_failed_query_keeps_last_safe_allowance() {
+    use std::sync::atomic::AtomicI64;
+
+    // -1 simulates a failed OS memory query (`None`); >= 0 simulates a successful reading in MiB.
+    static SIMULATED_AVAIL_MB: AtomicI64 = AtomicI64::new(4096);
+    fn simulated_available() -> Option<usize> {
+        let value = SIMULATED_AVAIL_MB.load(Ordering::SeqCst);
+        usize::try_from(value).ok()
+    }
+
+    let control = Control::default();
+    let notify = |_: Event| {};
+    let scratch = std::env::temp_dir().join(format!("evb-ctx-zero-{}", std::process::id()));
+    let host = Context {
+        files: Files::new(&[], scratch.to_str().unwrap()),
+        control: &control,
+        notify: &notify,
+        workers: 4,
+        last_safe_workers: AtomicUsize::new(4),
+        memory_mb: Some(4096),
+        available_memory_mb: simulated_available,
+    };
+
+    assert_eq!(host.workers(), 4);
+
+    // Successful "0 MiB free" must produce the smallest worker allowance (1).
+    SIMULATED_AVAIL_MB.store(0, Ordering::SeqCst);
+    assert_eq!(host.workers(), 1);
+
+    // A genuinely failed query immediately after a dip must keep the last known
+    // safe allowance (1) rather than jumping back to the full ceiling (4).
+    SIMULATED_AVAIL_MB.store(-1, Ordering::SeqCst);
+    assert_eq!(host.workers(), 1);
+
+    // Recovery only happens after a fresh successful healthy reading.
+    SIMULATED_AVAIL_MB.store(4096, Ordering::SeqCst);
+    assert_eq!(host.workers(), 4);
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

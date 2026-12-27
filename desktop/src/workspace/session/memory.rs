@@ -42,6 +42,14 @@ pub(crate) const LOW_MEMORY_RECOVERY_RESET: Duration = Duration::from_secs(180);
 /// Hysteresis margin above the low-memory threshold before resetting backoff.
 const LOW_MEMORY_RECOVERY_HYSTERESIS: u64 = 128 * MIB;
 
+/// Initial low-frequency check interval while speculative admission is
+/// suppressed after a low-memory episode (never armed during normal idle use).
+pub(crate) const SPECULATIVE_RECOVERY_CHECK_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Maximum interval between bounded low-frequency recovery checks while
+/// low-memory pressure persists (stopped immediately once recovered).
+const SPECULATIVE_RECOVERY_MAX_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
 #[derive(Default)]
 struct PendingGpuDrops {
     queue: Vec<Arc<RenderImage>>,
@@ -54,6 +62,10 @@ pub(crate) struct MemoryReleaser {
     /// One deferred low-memory re-check surviving the active cooldown so a
     /// lasting pressure episode is not missed while the OS waits for recovery.
     pending_deferred: Option<gpui::Task<()>>,
+    /// One bounded low-frequency recovery check active ONLY while speculative
+    /// read-ahead is suppressed after low memory; always `None` in normal use.
+    pending_recovery: Option<gpui::Task<()>>,
+    recovery_checks: u32,
     /// Per-window overflow GPU images awaiting bounded-batch `window.drop_image`.
     pending_gpu_drops: HashMap<WindowId, PendingGpuDrops>,
     last_low_memory: Option<Instant>,
@@ -62,6 +74,10 @@ pub(crate) struct MemoryReleaser {
     _pressure: Option<(pressure::Watcher, gpui::Task<()>)>,
     #[cfg(test)]
     pressure_probe: Option<std::rc::Rc<std::cell::Cell<bool>>>,
+    #[cfg(test)]
+    available_memory_probe: Option<std::rc::Rc<std::cell::Cell<Option<u64>>>>,
+    #[cfg(test)]
+    on_memory_recovered: Option<std::rc::Rc<std::cell::Cell<usize>>>,
 }
 
 /// Schedules a one-shot release for `window` once it stays hidden for
@@ -174,14 +190,146 @@ pub(crate) fn notify_low_memory(cx: &mut App) -> u64 {
     release_all_windows(cx)
 }
 
+fn live_available_memory(cx: &App) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(probe) = cx
+        .try_global::<Session>()
+        .and_then(|session| session.memory.available_memory_probe.as_ref())
+    {
+        return probe.get();
+    }
+    crate::ledger::host_available_memory()
+}
+
+fn recovery_check_delay(checks: u32, confirmation_remaining: Option<Duration>) -> Duration {
+    if let Some(remaining) = confirmation_remaining {
+        return remaining.max(Duration::from_millis(1));
+    }
+    let factor = 1u32.checked_shl(checks.min(2)).unwrap_or(4);
+    SPECULATIVE_RECOVERY_CHECK_INTERVAL
+        .saturating_mul(factor)
+        .min(SPECULATIVE_RECOVERY_MAX_CHECK_INTERVAL)
+}
+
+fn finish_speculative_recovery(cx: &mut App) {
+    if cx.has_global::<Session>() {
+        let mem = &mut cx.global_mut::<Session>().memory;
+        mem.pending_recovery = None;
+        mem.recovery_checks = 0;
+        mem.consecutive_low_memory = 0;
+        #[cfg(test)]
+        if let Some(counter) = mem.on_memory_recovered.as_ref() {
+            counter.set(counter.get().saturating_add(1));
+        }
+    }
+    crate::jobs::reconsider_queued_jobs();
+    for handle in workspaces(cx) {
+        let Ok(ws) = handle.read(cx) else { continue };
+        if !ws.window_is_visible() {
+            continue;
+        }
+        let viewers: Vec<Entity<viewport::Viewer>> = ws
+            .agent_tabs()
+            .1
+            .into_iter()
+            .filter_map(|(_, _, shown, viewer)| shown.then(|| viewer.clone()))
+            .collect();
+        for viewer in viewers {
+            viewer.update(cx, |v, cx| v.resume_speculative_read_ahead(cx));
+        }
+    }
+}
+
+fn schedule_speculative_recovery(cx: &mut App, replace_existing: bool) {
+    if !cx.has_global::<Session>() || !viewport::is_speculative_suppressed(cx) {
+        if cx.has_global::<Session>() {
+            let mem = &mut cx.global_mut::<Session>().memory;
+            mem.pending_recovery = None;
+            mem.recovery_checks = 0;
+        }
+        return;
+    }
+    if !replace_existing && cx.global::<Session>().memory.pending_recovery.is_some() {
+        return;
+    }
+    let checks = cx.global::<Session>().memory.recovery_checks;
+    let remaining = viewport::speculative_recovery_remaining(cx);
+    let delay = recovery_check_delay(checks, remaining);
+    let task = cx.spawn(async move |cx| {
+        cx.background_executor().timer(delay).await;
+        cx.update(|cx| {
+            check_speculative_recovery(cx);
+        });
+    });
+    let mem = &mut cx.global_mut::<Session>().memory;
+    mem.pending_recovery = Some(task);
+    if remaining.is_none() {
+        mem.recovery_checks = mem.recovery_checks.saturating_add(1);
+    }
+}
+
+fn sync_speculative_recovery(cx: &mut App, was_suppressed: bool, replace_existing: bool) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let still_suppressed = viewport::is_speculative_suppressed(cx);
+    if was_suppressed && !still_suppressed {
+        finish_speculative_recovery(cx);
+    } else if still_suppressed {
+        schedule_speculative_recovery(cx, replace_existing);
+    } else {
+        let mem = &mut cx.global_mut::<Session>().memory;
+        mem.pending_recovery = None;
+        mem.recovery_checks = 0;
+    }
+}
+
+fn check_speculative_recovery(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    cx.global_mut::<Session>().memory.pending_recovery = None;
+    let was_suppressed = viewport::is_speculative_suppressed(cx);
+    if !was_suppressed {
+        cx.global_mut::<Session>().memory.recovery_checks = 0;
+        return;
+    }
+    let available = live_available_memory(cx);
+    let _ = viewport::refresh_memory_budget_with(cx, available);
+    sync_speculative_recovery(cx, was_suppressed, true);
+}
+
+/// Handles an OS memory-recovery transition (e.g. Windows
+/// `LowMemoryResourceNotification` leaving the low state) by sampling free
+/// memory immediately and scheduling one confirmation 30 s later if needed.
+pub(crate) fn notify_memory_recovered(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    let was_suppressed = viewport::is_speculative_suppressed(cx);
+    let available = live_available_memory(cx);
+    let total = crate::ledger::host_memory();
+    let _ = viewport::refresh_memory_budget_with(cx, available);
+    if has_memory_recovered(available, total) {
+        cx.global_mut::<Session>().memory.consecutive_low_memory = 0;
+    }
+    if was_suppressed {
+        sync_speculative_recovery(cx, true, true);
+    } else if !is_memory_low(available, total) {
+        crate::jobs::reconsider_queued_jobs();
+    }
+}
+
 fn is_pressure_still_active(cx: &mut App) -> bool {
     #[cfg(test)]
     if let Some(probe) = cx.global::<Session>().memory.pressure_probe.clone() {
         return probe.get();
     }
-    let available = crate::ledger::host_available_memory();
+    let was_suppressed = viewport::is_speculative_suppressed(cx);
+    let available = live_available_memory(cx);
     let total = crate::ledger::host_memory();
-    let _ = viewport::refresh_memory_budget(cx);
+    let _ = viewport::refresh_memory_budget_with(cx, available);
+    sync_speculative_recovery(cx, was_suppressed, false);
     if is_memory_low(available, total) {
         true
     } else {
@@ -271,9 +419,11 @@ pub(crate) fn maybe_release_on_low_available(cx: &mut App) -> u64 {
     if !cx.has_global::<Session>() {
         return 0;
     }
-    let _ = viewport::refresh_memory_budget(cx);
-    let available = crate::ledger::host_available_memory();
+    let was_suppressed = viewport::is_speculative_suppressed(cx);
+    let available = live_available_memory(cx);
     let total = crate::ledger::host_memory();
+    let _ = viewport::refresh_memory_budget_with(cx, available);
+    sync_speculative_recovery(cx, was_suppressed, false);
     if is_memory_low(available, total) {
         notify_low_memory(cx)
     } else {
@@ -298,14 +448,19 @@ pub(crate) fn start_memory_pressure_watcher(cx: &mut App) {
         })
         .detach();
     }
-    let (tx, mut rx) = mpsc::channel::<()>(1);
+    let (tx, mut rx) = mpsc::channel::<pressure::Signal>(2);
     let Some(watcher) = pressure::Watcher::start(tx) else {
         return;
     };
     let task = cx.spawn(async move |cx| {
-        while rx.next().await.is_some() {
-            cx.update(|cx| {
-                let _ = notify_low_memory(cx);
+        while let Some(signal) = rx.next().await {
+            cx.update(|cx| match signal {
+                pressure::Signal::LowMemory => {
+                    let _ = notify_low_memory(cx);
+                }
+                pressure::Signal::Recovered => {
+                    notify_memory_recovered(cx);
+                }
             });
         }
     });
@@ -313,7 +468,7 @@ pub(crate) fn start_memory_pressure_watcher(cx: &mut App) {
 }
 
 /// Stops the OS low-memory pressure watcher and cancels any pending
-/// hidden-window, deferred-pressure, and GPU-drop tasks cleanly on quit.
+/// hidden-window, deferred-pressure, recovery, and GPU-drop tasks cleanly on quit.
 pub(crate) fn stop_memory_pressure_watcher(cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
@@ -321,6 +476,8 @@ pub(crate) fn stop_memory_pressure_watcher(cx: &mut App) {
     let mem = &mut cx.global_mut::<Session>().memory;
     mem.pending_hidden.clear();
     mem.pending_deferred = None;
+    mem.pending_recovery = None;
+    mem.recovery_checks = 0;
     mem.pending_gpu_drops.clear();
     mem._pressure = None;
 }
@@ -590,8 +747,10 @@ fn release_hidden_window(window_id: WindowId, cx: &mut App) -> u64 {
 
 fn release_all_windows(cx: &mut App) -> u64 {
     crate::application::ahead::clear(cx);
-    let _ = viewport::refresh_memory_budget(cx);
+    let available = live_available_memory(cx);
+    let _ = viewport::refresh_memory_budget_with(cx, available);
     let _ = viewport::note_low_memory_pressure(cx);
+    schedule_speculative_recovery(cx, false);
     let mut freed = 0u64;
     let mut released_any_reader = false;
     let mut released_readers = HashSet::new();
@@ -1478,5 +1637,169 @@ mod tests {
             cx.read(|cx| cx.global::<Session>().memory.pending_gpu_drops.is_empty()),
             "bounded GPU drop queue must drain completely on the window loop"
         );
+    }
+
+    #[gpui::test]
+    fn disk_backed_preview_cache_names_do_not_retrigger_deferred_pressure_release(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let page = letter_page();
+        let path = dir.path().join("disk-preview.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n%disk\n").unwrap();
+
+        cx.update(|cx| {
+            let options = test_session(cx);
+            let opened = cx
+                .global::<Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![page; 6]);
+            window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+        });
+        cx.run_until_parked();
+        let handle = cx.read(|cx| workspaces(cx)[0]);
+        draw_window(handle.window(), cx);
+        cx.run_until_parked();
+
+        let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().cloned().unwrap());
+        cx.update(|cx| {
+            viewer.update(cx, |v, cx| {
+                v.seed_memory_test_tiles_for_test(&[3, 4], 32 * 1024, cx);
+                v.seed_disk_preview_cache_page_for_test(dir.path(), 2);
+            });
+        });
+
+        // First pressure release drops off-screen tiles and in-memory JPEG bytes,
+        // intentionally keeping the disk-backed preview page index intact.
+        assert!(cx.update(notify_low_memory) > 0);
+        cx.run_until_parked();
+
+        // Disk-backed page index names alone must NOT count as newly releasable
+        // caches during a deferred pressure recheck.
+        assert!(
+            !cx.read(|cx| viewer
+                .read(cx)
+                .has_releasable_caches(ReleaseScope::KeepVisiblePage)),
+            "disk-backed preview_cached_pages index must not count as releasable RAM"
+        );
+    }
+
+    #[gpui::test]
+    fn speculative_read_ahead_recovers_in_single_tab_without_switching_tabs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const GIB: u64 = 1 << 30;
+        let dir = tempfile::tempdir().unwrap();
+        let page = letter_page();
+        let path = dir.path().join("single-tab-recover.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n%recover\n").unwrap();
+
+        let available = std::rc::Rc::new(std::cell::Cell::new(Some(8 * GIB)));
+        let recovered_calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
+
+        cx.update(|cx| {
+            let mut options = test_session(cx);
+            options.memory = None;
+            viewport::install_memory_pool_for_test(
+                crate::ledger::Pool::for_mode_with_available(
+                    crate::shell::settings::PerformanceMode::Auto,
+                    Some(16 * GIB),
+                    Some(8 * GIB),
+                    None,
+                ),
+                cx,
+            );
+            let mem = &mut cx.global_mut::<Session>().memory;
+            mem.available_memory_probe = Some(available.clone());
+            mem.on_memory_recovered = Some(recovered_calls.clone());
+            let opened = cx
+                .global::<Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![page; 8]);
+            window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+        });
+        cx.run_until_parked();
+        let handle = cx.read(|cx| workspaces(cx)[0]);
+        draw_window(handle.window(), cx);
+        cx.run_until_parked();
+
+        let viewer = cx.read(|cx| handle.read(cx).unwrap().active_viewer().cloned().unwrap());
+        assert!(cx.read(viewport::speculative_admission_allowed));
+        assert!(
+            cx.read(|cx| cx.global::<Session>().memory.pending_recovery.is_none()),
+            "normal idle operation must not arm a recovery timer"
+        );
+        assert!(
+            cx.read(|cx| viewer.read(cx).ahead_count_for_test()) > 0,
+            "initial healthy view should plan read-ahead tiles"
+        );
+
+        // Low-memory pressure suppresses speculative read-ahead and arms ONE
+        // bounded recovery check.
+        available.set(Some(256 * MIB));
+        let _ = cx.update(notify_low_memory);
+        assert!(!cx.read(viewport::speculative_admission_allowed));
+        assert!(cx.read(|cx| cx.global::<Session>().memory.pending_recovery.is_some()));
+        assert_eq!(cx.read(|cx| viewer.read(cx).ahead_count_for_test()), 0);
+
+        // While RAM stays low, bounded recovery check keeps speculation suppressed.
+        cx.executor()
+            .advance_clock(SPECULATIVE_RECOVERY_CHECK_INTERVAL);
+        cx.run_until_parked();
+        assert!(!cx.read(viewport::speculative_admission_allowed));
+        assert_eq!(recovered_calls.get(), 0);
+
+        // Memory recovers while the reader stays in the exact same single tab:
+        // first healthy sample records recovery start, then one 30 s confirmation
+        // restores read-ahead, stops the timer, and reconsiders queued jobs once.
+        available.set(Some(8 * GIB));
+        cx.executor()
+            .advance_clock(SPECULATIVE_RECOVERY_CHECK_INTERVAL * 2);
+        cx.run_until_parked();
+        assert!(
+            !cx.read(viewport::speculative_admission_allowed),
+            "first healthy sample must still wait for the 30s confirmation window"
+        );
+        assert!(cx.read(|cx| cx.global::<Session>().memory.pending_recovery.is_some()));
+
+        cx.executor()
+            .advance_clock(crate::ledger::SPECULATIVE_RECOVERY_WINDOW);
+        cx.run_until_parked();
+        assert!(
+            cx.read(viewport::speculative_admission_allowed),
+            "speculative read-ahead must recover while staying in one tab"
+        );
+        assert!(
+            cx.read(|cx| cx.global::<Session>().memory.pending_recovery.is_none()),
+            "recovery timer must stop immediately once recovered"
+        );
+        assert_eq!(
+            recovered_calls.get(),
+            1,
+            "recovery must reconsider queued long jobs exactly once"
+        );
+        draw_window(handle.window(), cx);
+        cx.run_until_parked();
+        assert!(
+            cx.read(|cx| viewer.read(cx).ahead_count_for_test()) > 0,
+            "active single tab must resume planning read-ahead tiles after recovery"
+        );
+
+        // Windows recovery signal path: low memory -> Signal::Recovered immediately
+        // starts the 30 s confirmation window and recovers cleanly after 30 s.
+        cx.executor().advance_clock(LOW_MEMORY_COOLDOWN);
+        available.set(Some(256 * MIB));
+        let _ = cx.update(notify_low_memory);
+        assert!(!cx.read(viewport::speculative_admission_allowed));
+
+        available.set(Some(8 * GIB));
+        cx.update(notify_memory_recovered);
+        assert!(!cx.read(viewport::speculative_admission_allowed));
+        cx.executor()
+            .advance_clock(crate::ledger::SPECULATIVE_RECOVERY_WINDOW);
+        cx.run_until_parked();
+        assert!(cx.read(viewport::speculative_admission_allowed));
+        assert!(cx.read(|cx| cx.global::<Session>().memory.pending_recovery.is_none()));
+        assert_eq!(recovered_calls.get(), 2);
     }
 }

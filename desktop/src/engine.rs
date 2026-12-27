@@ -559,14 +559,41 @@ pub(crate) fn launch_options_for_view() -> crate::windows_job::LaunchOptions {
     }
 }
 
-/// Launch options for `evb-engine run`: lowers OS priority only for background
-/// batch jobs and sets no hard commit-charge kill that could refuse jobs that
-/// ran in 0.2.0.
-pub(crate) fn launch_options_for_job(job: &Value) -> crate::windows_job::LaunchOptions {
+/// Whether background batch jobs should run at below-normal OS priority on
+/// this host: only on weak hosts (`HostTier::Low`: `<= 8 GiB` RAM, `<= 2`
+/// cores, modest `<= 4` cores + `<= 12 GiB`, or `PerformanceMode::Low`) or
+/// while live available RAM is pressed (`<= 2 GiB`). Strong unpressed hosts
+/// keep full normal OS priority so batch jobs are never slowed down.
+pub(crate) fn should_lower_background_priority_for(
+    host: crate::ledger::resources::Resources,
+    available: Option<u64>,
+) -> bool {
+    crate::jobs::host_tier_for(host.cpus, host.scheduling_memory(), available)
+        == crate::jobs::HostTier::Low
+}
+
+pub(crate) fn launch_options_for_job_on(
+    job: &Value,
+    host: crate::ledger::resources::Resources,
+    available: Option<u64>,
+) -> crate::windows_job::LaunchOptions {
     crate::windows_job::LaunchOptions {
         memory_limit_bytes: None,
-        below_normal_priority: is_background_job(job),
+        below_normal_priority: is_background_job(job)
+            && should_lower_background_priority_for(host, available),
     }
+}
+
+/// Launch options for `evb-engine run`: lowers OS priority only for background
+/// batch jobs on weak or actively pressed hosts and sets no hard commit-charge
+/// kill that could refuse jobs that ran in 0.2.0.
+pub(crate) fn launch_options_for_job(job: &Value) -> crate::windows_job::LaunchOptions {
+    let host = crate::ledger::resources::Resources::current();
+    let available = crate::ledger::resources::memory_override()
+        .is_none()
+        .then(crate::ledger::host_available_memory)
+        .flatten();
+    launch_options_for_job_on(job, host, available)
 }
 
 /// Sustained memory ceiling for a background job request. A short free-RAM dip
@@ -2146,11 +2173,19 @@ mod tests {
 
     #[test]
     fn view_and_interactive_jobs_keep_normal_priority_while_background_jobs_lower_priority() {
+        use crate::ledger::resources::Resources;
+        use crate::shell::settings::PerformanceMode;
+        const GIB: u64 = 1 << 30;
+
         let view = launch_options_for_view();
         assert!(!view.below_normal_priority);
         assert_eq!(view.memory_limit_bytes, None);
 
-        // Interactive jobs stay at normal priority with no hard commit kill.
+        let weak = Resources::for_test(2, Some(4 * GIB), PerformanceMode::Auto);
+        let low_mode = Resources::for_test(16, Some(32 * GIB), PerformanceMode::Low);
+        let strong = Resources::for_test(16, Some(32 * GIB), PerformanceMode::Auto);
+
+        // Interactive jobs stay at normal priority even on weak or pressed hosts.
         for job in [
             json!({"kind": "search", "options": {}}),
             json!({"kind": "pdf-operation", "options": {"operation": "save"}}),
@@ -2160,15 +2195,24 @@ mod tests {
             json!({"kind": "image-export", "options": {"print": true}}),
             json!({"kind": "fingerprint"}),
         ] {
-            let options = launch_options_for_job(&job);
-            assert!(
-                !options.below_normal_priority,
-                "interactive job must stay at normal priority: {job}"
-            );
-            assert_eq!(options.memory_limit_bytes, None);
+            for (host, avail) in [
+                (weak, Some(GIB)),
+                (low_mode, Some(16 * GIB)),
+                (strong, Some(GIB)),
+                (strong, Some(16 * GIB)),
+            ] {
+                let options = launch_options_for_job_on(&job, host, avail);
+                assert!(
+                    !options.below_normal_priority,
+                    "interactive job must stay at normal priority: {job}"
+                );
+                assert_eq!(options.memory_limit_bytes, None);
+            }
         }
 
-        // Background batch jobs run at below-normal priority with no hard commit kill.
+        // Background batch jobs lower priority on weak hosts, Low performance
+        // mode, and pressed strong hosts — and stay at normal priority on
+        // strong unpressed hosts.
         for job in [
             json!({"kind": "ocr", "options": {}}),
             json!({"kind": "scan-detect", "options": {}}),
@@ -2177,12 +2221,26 @@ mod tests {
             json!({"kind": "djvu-to-pdf", "options": {}}),
             json!({"kind": "images-to-pdf", "options": {}}),
         ] {
-            let options = launch_options_for_job(&job);
+            for (host, avail, label) in [
+                (weak, Some(2 * GIB), "weak host"),
+                (low_mode, Some(16 * GIB), "Low performance mode"),
+                (strong, Some(GIB), "pressed strong host"),
+                (strong, Some(0), "zero-free pressed host"),
+            ] {
+                let options = launch_options_for_job_on(&job, host, avail);
+                assert!(
+                    options.below_normal_priority,
+                    "background job must lower priority on {label}: {job}"
+                );
+                assert_eq!(options.memory_limit_bytes, None);
+            }
+
+            let strong_options = launch_options_for_job_on(&job, strong, Some(16 * GIB));
             assert!(
-                options.below_normal_priority,
-                "background job must run at below-normal priority: {job}"
+                !strong_options.below_normal_priority,
+                "strong unpressed host must keep normal priority for background job: {job}"
             );
-            assert_eq!(options.memory_limit_bytes, None);
+            assert_eq!(strong_options.memory_limit_bytes, None);
         }
     }
 

@@ -151,9 +151,15 @@ pub(crate) fn pool_tier(cx: &gpui::App) -> Tier {
 /// Refreshes the process-wide raster pool from live available RAM. Returns
 /// `true` when the active policy or tier changed.
 pub(crate) fn refresh_memory_budget(cx: &mut gpui::App) -> bool {
+    refresh_memory_budget_with(cx, crate::ledger::host_available_memory())
+}
+
+/// Refreshes the process-wide raster pool from a supplied `available` memory
+/// reading. Returns `true` when the active policy or tier changed.
+pub(crate) fn refresh_memory_budget_with(cx: &mut gpui::App, available: Option<u64>) -> bool {
     let now = cx.background_executor().now();
     cx.try_global::<MemoryPool>()
-        .is_some_and(|pool| pool.0.refresh_available_at(now))
+        .is_some_and(|pool| pool.0.update_available_at(available, now))
 }
 
 /// Suppresses speculative read-ahead/warming on the process-wide pool after an
@@ -167,6 +173,25 @@ pub(crate) fn note_low_memory_pressure(cx: &mut gpui::App) -> bool {
 pub(crate) fn speculative_admission_allowed(cx: &gpui::App) -> bool {
     cx.try_global::<MemoryPool>()
         .is_none_or(|pool| pool.0.speculative_allowed())
+}
+
+/// Whether speculative admission is currently suppressed following low-memory pressure.
+pub(crate) fn is_speculative_suppressed(cx: &gpui::App) -> bool {
+    cx.try_global::<MemoryPool>()
+        .is_some_and(|pool| pool.0.is_speculative_suppressed())
+}
+
+/// Remaining duration in the sustained healthy confirmation window when
+/// memory has already recorded a healthy sample while suppressed.
+pub(crate) fn speculative_recovery_remaining(cx: &gpui::App) -> Option<Duration> {
+    let now = cx.background_executor().now();
+    cx.try_global::<MemoryPool>()
+        .and_then(|pool| pool.0.speculative_recovery_remaining(now))
+}
+
+#[cfg(test)]
+pub(crate) fn install_memory_pool_for_test(pool: Pool, cx: &mut gpui::App) {
+    cx.set_global(MemoryPool(pool));
 }
 
 /// How much of a viewer's retained tile cache a memory-release pass may drop.
@@ -1341,7 +1366,11 @@ impl Viewer {
             || !document.dropped_stand_ins.is_empty()
             || document.preview_cached_jpeg_bytes > 0
             || !document.preview_cached_jpegs.is_empty()
-            || !document.preview_cached_pages.is_empty()
+            || (!document.preview_cached_pages.is_empty()
+                && document
+                    .preview_cache
+                    .as_ref()
+                    .is_some_and(|cache| cache.is_in_memory()))
         {
             return true;
         }
@@ -1374,6 +1403,15 @@ impl Viewer {
                 self.send_requests(cx);
                 self.sync_rest_watch(cx);
             }
+        }
+    }
+
+    /// Re-plans and schedules speculative read-ahead for a visible tab after
+    /// host memory recovers from low-memory suppression without requiring a
+    /// tab switch or scroll event.
+    pub(crate) fn resume_speculative_read_ahead(&mut self, cx: &mut Context<Self>) {
+        if self.window_visible && self.pane_visible && self.document.is_some() {
+            cx.notify();
         }
     }
 
@@ -6571,6 +6609,29 @@ impl Viewer {
             doc.preview_cached_jpeg_bytes = preview_bytes;
         }
         self.rested = doc.tiles.viewport_ready();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ahead_count_for_test(&self) -> usize {
+        self.ahead.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_disk_preview_cache_page_for_test(
+        &mut self,
+        dir: &std::path::Path,
+        page: u32,
+    ) {
+        let doc = self.document.as_mut().expect("document");
+        let opened = crate::preview_cache::open_document_with_hash(
+            dir,
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            10,
+            1_000_000,
+        )
+        .expect("open disk preview cache");
+        doc.preview_cache = Some(Arc::new(opened.cache));
+        doc.preview_cached_pages.insert(page);
     }
 
     /// Queues and completes pending visible page tiles through the real

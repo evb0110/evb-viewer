@@ -375,27 +375,13 @@ fn command(program: &Path, args: &[OsString]) -> io::Result<(Command, Option<()>
     use std::os::unix::process::CommandExt;
     let mut command = Command::new(program);
     command.args(args).process_group(0);
-    // SAFETY: `getpriority`/`setpriority` are async-signal-safe syscalls.
-    unsafe {
-        command.pre_exec(|| {
-            let current = libc::getpriority(libc::PRIO_PROCESS, 0);
-            let target = current.clamp(-20, 19).saturating_add(10).min(19);
-            let _ = libc::setpriority(libc::PRIO_PROCESS, 0, target);
-            Ok(())
-        });
-    }
     Ok((command, None))
 }
 
 #[cfg(windows)]
 fn command(program: &Path, args: &[OsString]) -> io::Result<(Command, Option<std::fs::File>)> {
     let launcher = std::env::current_exe()?.with_file_name("evb-windows-job-launcher.exe");
-    let options = crate::windows_job::LaunchOptions {
-        memory_limit_bytes: None,
-        below_normal_priority: true,
-    };
-    let (command, control) =
-        crate::windows_job::command_with_options(&launcher, program, args, "-provider", options)?;
+    let (command, control) = crate::windows_job::command(&launcher, program, args, "-provider")?;
     Ok((command, Some(control)))
 }
 
@@ -426,10 +412,28 @@ fn provider_job_launcher_retains_its_path_and_arguments() {
         !flags.iter().any(|arg| *arg == "--memory-limit-bytes"),
         "assistant helper must not be commit-killed on transient dips: {argv:?}"
     );
-    assert!(flags.iter().any(|arg| *arg == "--below-normal-priority"));
+    assert!(
+        !flags.iter().any(|arg| *arg == "--below-normal-priority"),
+        "interactive assistant helper must stay at normal priority: {argv:?}"
+    );
     assert_eq!(argv[sep + 1], program.as_os_str());
     assert_eq!(argv[sep + 2], args[0].as_os_str());
     assert_eq!(argv[sep + 3], args[1].as_os_str());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn provider_command_keeps_normal_priority() {
+    let parent_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+    let (mut cmd, _) = command(Path::new("/bin/sleep"), &[OsString::from("5")]).unwrap();
+    let mut child = cmd.spawn().expect("spawn sleep");
+    let child_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, child.id() as libc::id_t) };
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        child_nice, parent_nice,
+        "assistant provider must run at normal priority ({parent_nice}), got {child_nice}"
+    );
 }
 
 /// Needs the job launcher beside the test program on Windows, so

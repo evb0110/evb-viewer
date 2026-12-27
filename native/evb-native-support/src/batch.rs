@@ -40,28 +40,76 @@ pub fn live_worker_count(max_workers: usize, available_mb: Option<usize>) -> usi
     }
 }
 
+/// Bounds a job's sustained `max_workers` ceiling by live available host RAM,
+/// treating a successful `Some(0)` reading as the smallest allowance (`1`) and
+/// keeping `last_known` only when the OS memory query failed (`None`).
+pub fn live_worker_count_or_keep(
+    max_workers: usize,
+    available_mb: Option<usize>,
+    last_known: usize,
+) -> usize {
+    let ceiling = max_workers.clamp(1, crate::MAX_WORKER_THREADS);
+    match available_mb {
+        Some(avail) => worker_count(ceiling, Some(avail)).min(ceiling),
+        None => last_known.clamp(1, ceiling),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_meminfo_available_bytes(
+    meminfo: &str,
+    cgroup_max: Option<&str>,
+    cgroup_cur: Option<&str>,
+) -> Option<u64> {
+    let line = meminfo
+        .lines()
+        .find(|line| line.starts_with("MemAvailable:"))
+        .or_else(|| meminfo.lines().find(|line| line.starts_with("MemFree:")))?;
+    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    let mut avail_bytes = kib.saturating_mul(1024);
+    if let (Some(max_raw), Some(cur_raw)) = (cgroup_max, cgroup_cur) {
+        if let (Ok(max), Ok(cur)) = (max_raw.trim().parse::<u64>(), cur_raw.trim().parse::<u64>()) {
+            avail_bytes = avail_bytes.min(max.saturating_sub(cur));
+        }
+    }
+    Some(avail_bytes)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_available_memory_bytes(
+    page_size: Option<u64>,
+    free_pages: Option<u64>,
+    external_pages: Option<u64>,
+    purgeable_pages: Option<u64>,
+) -> Option<u64> {
+    let page_size = page_size.filter(|&p| p > 0)?;
+    let pages = free_pages?
+        .saturating_add(external_pages.unwrap_or(0))
+        .saturating_add(purgeable_pages.unwrap_or(0));
+    Some(pages.saturating_mul(page_size))
+}
+
+#[cfg(any(windows, test))]
+fn windows_available_memory_bytes(ok: bool, avail_phys: u64) -> Option<u64> {
+    ok.then_some(avail_phys)
+}
+
 /// Live available physical memory in MiB, used to adapt per-page worker
 /// admission mid-job without relying on a stale start-of-job snapshot.
+///
+/// A successful reading of 0 bytes free returns `Some(0)`; `None` is reserved
+/// for a genuinely failed or unsupported OS query.
 pub fn host_available_memory_mb() -> Option<usize> {
     #[cfg(target_os = "linux")]
     {
         let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-        let line = text
-            .lines()
-            .find(|line| line.starts_with("MemAvailable:"))
-            .or_else(|| text.lines().find(|line| line.starts_with("MemFree:")))?;
-        let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-        let mut avail_bytes = (kib > 0).then_some(kib.saturating_mul(1024))?;
-        if let (Ok(max_raw), Ok(cur_raw)) = (
-            std::fs::read_to_string("/sys/fs/cgroup/memory.max"),
-            std::fs::read_to_string("/sys/fs/cgroup/memory.current"),
-        ) {
-            if let (Ok(max), Ok(cur)) =
-                (max_raw.trim().parse::<u64>(), cur_raw.trim().parse::<u64>())
-            {
-                avail_bytes = avail_bytes.min(max.saturating_sub(cur));
-            }
-        }
+        let cgroup_max = std::fs::read_to_string("/sys/fs/cgroup/memory.max").ok();
+        let cgroup_cur = std::fs::read_to_string("/sys/fs/cgroup/memory.current").ok();
+        let avail_bytes = parse_linux_meminfo_available_bytes(
+            &text,
+            cgroup_max.as_deref(),
+            cgroup_cur.as_deref(),
+        )?;
         usize::try_from(avail_bytes >> 20).ok()
     }
     #[cfg(target_os = "macos")]
@@ -81,7 +129,7 @@ pub fn host_available_memory_mb() -> Option<usize> {
             };
             (status == 0).then_some(val)
         }
-        fn sysctl_u32(name: &std::ffi::CStr) -> u64 {
+        fn sysctl_u32(name: &std::ffi::CStr) -> Option<u64> {
             let mut val: u32 = 0;
             let mut size = std::mem::size_of::<u32>();
             // SAFETY: valid NUL-terminated sysctl name and out-buffer of `size` bytes.
@@ -94,17 +142,14 @@ pub fn host_available_memory_mb() -> Option<usize> {
                     0,
                 )
             };
-            if status == 0 {
-                u64::from(val)
-            } else {
-                0
-            }
+            (status == 0).then_some(u64::from(val))
         }
-        let page_size = sysctl_u64(c"hw.pagesize").filter(|&p| p > 0)?;
-        let pages = sysctl_u32(c"vm.page_free_count")
-            + sysctl_u32(c"vm.page_pageable_external_count")
-            + sysctl_u32(c"vm.page_purgeable_count");
-        let bytes = (pages > 0).then(|| pages.saturating_mul(page_size))?;
+        let bytes = macos_available_memory_bytes(
+            sysctl_u64(c"hw.pagesize"),
+            sysctl_u32(c"vm.page_free_count"),
+            sysctl_u32(c"vm.page_pageable_external_count"),
+            sysctl_u32(c"vm.page_purgeable_count"),
+        )?;
         usize::try_from(bytes >> 20).ok()
     }
     #[cfg(windows)]
@@ -128,10 +173,9 @@ pub fn host_available_memory_mb() -> Option<usize> {
         // SAFETY: `MemoryStatusEx` matches Win32 `MEMORYSTATUSEX` with `length` set.
         let mut status: MemoryStatusEx = unsafe { std::mem::zeroed() };
         status.length = std::mem::size_of::<MemoryStatusEx>() as u32;
-        if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 || status.avail_phys == 0 {
-            return None;
-        }
-        usize::try_from(status.avail_phys >> 20).ok()
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
+        let bytes = windows_available_memory_bytes(ok, status.avail_phys)?;
+        usize::try_from(bytes >> 20).ok()
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
@@ -1476,11 +1520,48 @@ mod tests {
 
     #[test]
     fn live_worker_count_throttles_during_dip_and_recovers_to_ceiling() {
+        assert_eq!(live_worker_count(8, Some(0)), 1);
         assert_eq!(live_worker_count(8, Some(512)), 1);
         assert_eq!(live_worker_count(8, Some(1024)), 2);
         assert_eq!(live_worker_count(8, Some(4096)), 8);
         assert_eq!(live_worker_count(2, Some(4096)), 2);
         assert_eq!(live_worker_count(4, None), 4);
+    }
+
+    #[test]
+    fn zero_bytes_free_gives_minimum_workers_while_failed_query_keeps_last_known() {
+        assert_eq!(live_worker_count_or_keep(8, Some(0), 6), 1);
+        assert_eq!(live_worker_count_or_keep(8, None, 1), 1);
+        assert_eq!(live_worker_count_or_keep(8, None, 6), 6);
+        assert_eq!(live_worker_count_or_keep(3, None, 6), 3);
+
+        // Platform parsers preserve a valid 0-bytes-free reading as Some(0)
+        // and reserve None for failed/unreadable OS queries.
+        assert_eq!(
+            parse_linux_meminfo_available_bytes("MemAvailable:       0 kB\n", None, None),
+            Some(0)
+        );
+        assert_eq!(
+            parse_linux_meminfo_available_bytes(
+                "MemAvailable: 1048576 kB\n",
+                Some("1048576\n"),
+                Some("1048576\n")
+            ),
+            Some(0)
+        );
+        assert_eq!(parse_linux_meminfo_available_bytes("", None, None), None);
+
+        assert_eq!(
+            macos_available_memory_bytes(Some(16_384), Some(0), Some(0), Some(0)),
+            Some(0)
+        );
+        assert_eq!(
+            macos_available_memory_bytes(Some(16_384), None, Some(0), Some(0)),
+            None
+        );
+
+        assert_eq!(windows_available_memory_bytes(true, 0), Some(0));
+        assert_eq!(windows_available_memory_bytes(false, 0), None);
     }
 
     #[cfg(not(target_family = "wasm"))]
