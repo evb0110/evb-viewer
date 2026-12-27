@@ -788,36 +788,60 @@ pub fn settle(
                     if let Some((from_path, from_witness)) = record.kept_from() {
                         let from = Path::new(from_path);
                         let cause = record.kept_cause();
-                        let holds_content = |path: &Path| -> io::Result<bool> {
-                            let Some(expected_content) = witness::content_fact(from_witness) else {
-                                return Ok(true);
+                        let expected_content = witness::content_fact(from_witness);
+                        let holds_once =
+                            |path: &Path, expected: &str| -> io::Result<Option<bool>> {
+                                Ok(witness::read_once(path, |file, length| {
+                                    Ok(expected.starts_with(&format!("content-v2:{length}:"))
+                                        && witness::content_of_file(file, length)? == expected)
+                                })?
+                                .map(|(same, _)| same))
                             };
-                            Ok(witness::read_once(path, witness::content_of_file)?
-                                .is_some_and(|(content, _)| content == expected_content))
-                        };
-                        if witness::same(witness::path_fact(from)?.as_deref(), Some(from_witness)) {
-                            if !regular_file(from)? || !holds_content(from)? {
-                                return Err(replace::changed());
-                            }
-                            if fsio::is_proved_same_file(temp, from).unwrap_or(false) {
+                        let finish_linked =
+                            |kept_originals: &mut Vec<(PathBuf, KeptCause)>| -> io::Result<()> {
+                                if let Some(expected) = expected_content
+                                    && !witness::holds(from, expected)?
+                                {
+                                    return Err(replace::changed());
+                                }
                                 kept_notices::expect(destination, temp, temp, cause)?;
                                 fsio::remove_on_drive(from)?;
                                 kept_originals.push((temp.to_owned(), cause));
+                                Ok(())
+                            };
+                        let temp_match = match expected_content {
+                            Some(expected) if regular_file(temp)? => holds_once(temp, expected)?,
+                            _ => Some(false),
+                        };
+                        if temp_match == Some(true) {
+                            if fsio::is_proved_same_file(temp, from).unwrap_or(false) {
+                                finish_linked(&mut kept_originals)?;
+                            } else {
+                                kept_notices::expect(destination, temp, temp, cause)?;
+                                kept_originals.push((temp.to_owned(), cause));
+                            }
+                        } else if regular_file(from)? {
+                            let source_proved = match expected_content {
+                                Some(expected) => holds_once(from, expected)? == Some(true),
+                                None => witness::same(
+                                    witness::path_fact(from)?.as_deref(),
+                                    Some(from_witness),
+                                ),
+                            };
+                            if !source_proved {
+                                return Err(replace::changed());
+                            }
+                            if fsio::is_proved_same_file(temp, from).unwrap_or(false) {
+                                finish_linked(&mut kept_originals)?;
                             } else {
                                 regular_file(destination)?;
                                 let kept = keep_beside(from, destination, Some(cause), None)?;
                                 kept_originals.push((kept, cause));
                             }
-                        } else if witness::content_fact(from_witness).is_some()
-                            && regular_file(temp)?
-                            && witness::same_length(
-                                witness::path_fact(temp)?.as_deref(),
-                                Some(from_witness),
-                            )
-                            && holds_content(temp)?
+                        } else if temp_match.is_none()
+                            || (expected_content.is_none() && regular_file(temp)?)
                         {
-                            kept_notices::expect(destination, temp, temp, cause)?;
-                            kept_originals.push((temp.to_owned(), cause));
+                            return Err(replace::changed());
                         }
                     }
                 } else if regular_file(temp)? {

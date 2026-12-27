@@ -3330,3 +3330,319 @@ fn unrelated_same_folder_file_and_mismatched_source_content_are_refused() {
         "refused settle must leave the owed record in manifest.unsettled"
     );
 }
+
+/// Real-start coverage for owed kept-original receipts when the hidden source's metadata changes,
+/// when its content differs (or has no content witness), when a leftover receipt stays across open
+/// and Save, and when the visible copy is already present alongside a new hidden file of the same name.
+#[test]
+fn owed_receipt_handles_changed_source_metadata_content_mismatch_and_reused_hidden_name() {
+    use crate::store::directory::{
+        Change, Init, Mutation, MutationResult, Name, SaveOptions, SaveResult,
+    };
+    use crate::store::kept_notices::{self, KeptCause};
+    use crate::store::{publication, witness};
+    use std::time::{Duration, SystemTime};
+
+    let original = b"%PDF-1.4\noriginal version bytes\n";
+    let earlier_copy = b"%PDF-1.4\nearlier displaced copy\n";
+    let edit_a = b"% edit a\n";
+    let edit_b = b"% edit b\n";
+    let edited_a: Vec<u8> = [original.as_slice(), edit_a.as_slice()].concat();
+    let edited_ab: Vec<u8> = [edited_a.as_slice(), edit_b.as_slice()].concat();
+
+    // Produces a real owed receipt in `manifest.unsettled` with `manifest.pending_publish == None`:
+    // preflight `keep_displaced` records the owed move while the notice list is blocked, either cut
+    // right before the move (`after_move = false`) or finished alongside a completed Save (`true`).
+    let make_cut = |after_move: bool| {
+        let copy = Copy::new();
+        let list = kept_notices::path(&copy.profile);
+        kept_notices::begin(&copy.profile);
+        fs::create_dir_all(copy.root.join("documents")).unwrap();
+        let files = copy.base.join("files");
+        fs::create_dir(&files).unwrap();
+        let book = files.join("Book.pdf");
+        fs::write(&book, original).unwrap();
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let mut document = DocumentDirectory::create(
+            &store,
+            Name::File("Book.pdf"),
+            Some("book".into()),
+            Init::Destination(&book),
+        )
+        .unwrap();
+        document
+            .mutate(None, Mutation::new(Change::Append(edit_a)))
+            .unwrap();
+        let state = document.state();
+        let book = PathBuf::from(state.destination.clone().unwrap());
+        let kept = book.with_file_name("Book (original).pdf");
+        let displaced = publication::displaced_path(&book);
+        fs::write(&displaced, earlier_copy).unwrap();
+
+        fs::create_dir(&list).unwrap();
+        let dir = copy.root.join("documents/book");
+        let at_the_cut = copy.base.join("cut");
+        if !after_move {
+            let (from, to) = (dir.clone(), at_the_cut.clone());
+            hooks::on("kept-listed", move || {
+                fs::create_dir(&to)?;
+                for name in fsio::list(&from)? {
+                    fs::copy(from.join(&name), to.join(&name))?;
+                }
+                Err(io::Error::other(crate::store::drill::Forced))
+            });
+        }
+        let saved = document.save(SaveOptions {
+            expected: state.current.map(|current| current.id),
+            byte_revision: Some(state.byte_revision),
+            ..SaveOptions::default()
+        });
+        hooks::clear();
+        drop(document);
+        if !after_move {
+            assert!(saved.is_err());
+            assert!(!kept.exists());
+            fs::remove_dir_all(&dir).unwrap();
+            fs::rename(&at_the_cut, &dir).unwrap();
+        } else {
+            assert!(
+                matches!(
+                    saved,
+                    Ok(SaveResult::Saved {
+                        acknowledgment_error: None,
+                        ..
+                    })
+                ),
+                "{saved:?}"
+            );
+            assert_eq!(fs::read(&kept).unwrap(), earlier_copy);
+            assert!(!displaced.exists());
+        }
+        let manifest =
+            manifest::decode_bytes(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        assert!(
+            manifest.pending_publish.is_none(),
+            "owed receipt must be the sole unsettled record"
+        );
+        assert_eq!(manifest.unsettled.as_ref().map(Vec::len), Some(1));
+        fs::remove_dir(&list).unwrap();
+        (copy, book, kept, displaced)
+    };
+
+    // 1. Only the hidden source's timestamp changed (content unchanged): moved once, one notice,
+    // and receipt retired.
+    {
+        let (copy, book, kept, displaced) = make_cut(false);
+        let manifest_path = copy.root.join("documents/book/manifest.json");
+        let before_manifest = manifest::decode_bytes(&fs::read(&manifest_path).unwrap()).unwrap();
+        let owed = &before_manifest.unsettled.as_ref().unwrap()[0];
+        let recorded_witness = owed.kept_from().unwrap().1.to_owned();
+
+        let earlier = SystemTime::now() - Duration::from_secs(120);
+        fs::File::options()
+            .write(true)
+            .open(&displaced)
+            .unwrap()
+            .set_modified(earlier)
+            .unwrap();
+        assert!(
+            !witness::same(
+                witness::path_fact(&displaced).unwrap().as_deref(),
+                Some(&recorded_witness),
+            ),
+            "mtime shift must invalidate metadata-only witness match"
+        );
+
+        kept_notices::begin(&copy.profile);
+        let (refused, _) = copy.start().unwrap();
+        assert!(refused.is_empty(), "{refused:?}");
+        let store = Store {
+            root: copy.root.clone(),
+            refused: refused.into(),
+            owner: None,
+        };
+        let mut opened = DocumentDirectory::open(&store, "book").unwrap();
+        let len = opened.state().current.unwrap().length;
+        assert_eq!(opened.read(0, len).unwrap(), edited_a);
+        assert!(!displaced.exists(), "hidden source must have been moved");
+        assert_eq!(fs::read(&kept).unwrap(), earlier_copy);
+        assert!(opened.snapshot().unsettled.is_none());
+        let said = opened.take_kept_originals();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].kept, kept);
+        assert_eq!(said[0].cause, KeptCause::FailedSave);
+        let listed = kept_notices::find(&copy.profile, &book);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].kept, kept);
+
+        drop(opened);
+        let (refused_again, _) = copy.start().unwrap();
+        assert!(refused_again.is_empty());
+        let store_again = Store {
+            root: copy.root.clone(),
+            refused: refused_again.into(),
+            owner: None,
+        };
+        let mut reopened = DocumentDirectory::open(&store_again, "book").unwrap();
+        assert!(reopened.take_kept_originals().is_empty());
+    }
+
+    // 2. Hidden source differs in metadata and content (and also when no content witness is stored):
+    // both files and the receipt stay, and the document still opens and saves normally.
+    for strip_content in [false, true] {
+        let (copy, book, kept, displaced) = make_cut(false);
+        let different = b"%PDF-1.4\ncompletely different bytes\n";
+        fs::write(&displaced, different).unwrap();
+        let manifest_path = copy.root.join("documents/book/manifest.json");
+        let mut before_manifest =
+            manifest::decode_bytes(&fs::read(&manifest_path).unwrap()).unwrap();
+        if strip_content {
+            let owed = &mut before_manifest.unsettled.as_mut().unwrap()[0];
+            let (from_path, from_witness) = owed.kept_from().unwrap();
+            let meta_only = from_witness
+                .split(' ')
+                .find(|part| part.starts_with("file-v2:"))
+                .unwrap()
+                .to_owned();
+            let from_path = PathBuf::from(from_path);
+            let cause = owed.kept_cause();
+            *owed = manifest::PendingPublish::owed(
+                owed.destination.clone(),
+                &kept,
+                cause,
+                Some((&from_path, &meta_only)),
+            );
+            fs::write(&manifest_path, manifest::encode_bytes(&before_manifest)).unwrap();
+        }
+        let expected_unsettled = before_manifest.unsettled.clone();
+
+        kept_notices::begin(&copy.profile);
+        let (refused, _) = copy.start().unwrap();
+        assert!(refused.is_empty(), "strip_content={strip_content}");
+        let store = Store {
+            root: copy.root.clone(),
+            refused: refused.into(),
+            owner: None,
+        };
+        let mut opened = DocumentDirectory::open(&store, "book").unwrap();
+        let len = opened.state().current.unwrap().length;
+        assert_eq!(opened.read(0, len).unwrap(), edited_a);
+        assert_eq!(fs::read(&book).unwrap(), original);
+        assert_eq!(fs::read(&displaced).unwrap(), different);
+        assert!(!kept.exists(), "strip_content={strip_content}");
+        assert!(opened.take_kept_originals().is_empty());
+        assert!(kept_notices::find(&copy.profile, &book).is_empty());
+        assert_eq!(
+            opened.snapshot().unsettled,
+            expected_unsettled,
+            "strip_content={strip_content}: receipt must remain deferred"
+        );
+
+        // The document with the leftover owed receipt still mutates and saves normally.
+        let before_edit = opened.state().current.map(|current| current.id);
+        let mutated = opened
+            .mutate(before_edit, Mutation::new(Change::Append(edit_b)))
+            .unwrap();
+        assert!(
+            matches!(mutated, MutationResult::Committed(_)),
+            "strip_content={strip_content}: {mutated:?}"
+        );
+        let state = opened.state();
+        let saved = opened
+            .save(SaveOptions {
+                expected: state.current.map(|current| current.id),
+                byte_revision: Some(state.byte_revision),
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        assert!(
+            matches!(
+                saved,
+                SaveResult::Saved {
+                    acknowledgment_error: None,
+                    ..
+                }
+            ),
+            "strip_content={strip_content}: {saved:?}"
+        );
+        assert!(!opened.state().dirty, "strip_content={strip_content}");
+        assert_eq!(fs::read(&book).unwrap(), edited_ab);
+    }
+
+    // 3. Visible copy is already there from the finished move, and a new hidden file later appeared
+    // under the same hidden name: visible copy settles first, notice is written, receipt retires,
+    // and the new hidden file stays untouched.
+    {
+        let (copy, book, kept, displaced) = make_cut(true);
+        let newer_hidden = b"%PDF-1.4\nnewer hidden file\n";
+        fs::write(&displaced, newer_hidden).unwrap();
+        let earlier = SystemTime::now() - Duration::from_secs(120);
+        fs::File::options()
+            .write(true)
+            .open(&kept)
+            .unwrap()
+            .set_modified(earlier)
+            .unwrap();
+
+        kept_notices::begin(&copy.profile);
+        let (refused, _) = copy.start().unwrap();
+        assert!(refused.is_empty(), "{refused:?}");
+        let store = Store {
+            root: copy.root.clone(),
+            refused: refused.into(),
+            owner: None,
+        };
+        let mut opened = DocumentDirectory::open(&store, "book").unwrap();
+        assert!(!opened.state().dirty);
+        assert_eq!(fs::read(&book).unwrap(), edited_a);
+        assert_eq!(fs::read(&kept).unwrap(), earlier_copy);
+        assert_eq!(
+            fs::read(&displaced).unwrap(),
+            newer_hidden,
+            "new hidden file under the reused name must stay untouched"
+        );
+        assert!(opened.snapshot().unsettled.is_none());
+        let said = opened.take_kept_originals();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].kept, kept);
+        assert_eq!(said[0].cause, KeptCause::FailedSave);
+        let listed = kept_notices::find(&copy.profile, &book);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].kept, kept);
+    }
+
+    // 4. Interrupted link-then-unlink move (hardlink alias at `displaced` pointing to `kept`):
+    // approved content check authorizes removing the hidden alias while keeping `kept`.
+    {
+        let (copy, book, kept, displaced) = make_cut(true);
+        if fs::hard_link(&kept, &displaced).is_ok() {
+            kept_notices::begin(&copy.profile);
+            let (refused, _) = copy.start().unwrap();
+            assert!(refused.is_empty(), "{refused:?}");
+            let store = Store {
+                root: copy.root.clone(),
+                refused: refused.into(),
+                owner: None,
+            };
+            let mut opened = DocumentDirectory::open(&store, "book").unwrap();
+            assert!(!opened.state().dirty);
+            assert!(
+                !displaced.exists(),
+                "hardlinked hidden alias must be removed"
+            );
+            assert_eq!(fs::read(&kept).unwrap(), earlier_copy);
+            assert!(opened.snapshot().unsettled.is_none());
+            let said = opened.take_kept_originals();
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert_eq!(said[0].kept, kept);
+            assert_eq!(said[0].cause, KeptCause::FailedSave);
+            let listed = kept_notices::find(&copy.profile, &book);
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert_eq!(listed[0].kept, kept);
+        }
+    }
+}
