@@ -9,22 +9,7 @@ use evb_scan_cleanup::job;
 use serde_json::{json, Value as V};
 use std::io::Write;
 
-// Two separate nearby printed sheets must corroborate the contrast.
-fn neighboring_print(metadata: &[V], index: usize) -> Option<u8> {
-    let mut samples = (index.saturating_sub(4)..(index + 5).min(metadata.len()))
-        .filter(|&i| i != index)
-        .filter_map(|i| {
-            metadata[i]["outputs"]
-                .as_array()?
-                .iter()
-                .filter_map(|o| u8::try_from(o["printContrast"].as_u64()?).ok())
-                .min()
-        });
-    let first = samples.next()?;
-    Some(first.min(samples.min()?))
-}
-
-fn project(m: &V, s: &Sheet, number: usize, boxes: bool, print: Option<u8>) -> V {
+fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
     let rotation = &m["rotationDegrees"];
     let swap = rotation == 90 || rotation == 270;
     let mut page = s.view(m["alternateView"] == true).clone();
@@ -100,13 +85,6 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool, print: Option<u8>) -> V
             "kept"
         } else if !boxes {
             "unknown"
-        } else if let (Some(grain), Some(ink)) = (out["grainContrast"].as_u64(), print) {
-            if grain < u64::from(ink / 2) {
-                plan["neighboringPrintContrast"] = json!(ink);
-                "blank"
-            } else {
-                "kept"
-            }
         } else {
             out["blankVerdict"].as_str().unwrap_or("unknown")
         };
@@ -292,7 +270,6 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                     &chunk[i],
                     index + 1,
                     options.settings["autoDewarp"] != true,
-                    neighboring_print(&metadata, i),
                 );
                 let data = serde_json::to_vec(&record)?;
                 host.checkpoint(&format!("record-{index}"), &data)?;
@@ -395,17 +372,11 @@ mod tests {
         };
         let leaf = |half: &str, x: u32| {
             json!({"half":half,"inputWidthPx":600,"inputHeightPx":800,
-            "sourceRegion":{"xPx":x,"yPx":0,"widthPx":300,"heightPx":800},"blankVerdict":"kept","grainContrast":60})
+            "sourceRegion":{"xPx":x,"yPx":0,"widthPx":300,"heightPx":800},"blankVerdict":"blank"})
         };
         let m = json!({"rotationDegrees":0,"outputs":[leaf("left",0),leaf("right",300)]});
-        let printed = json!({"outputs":[{"printContrast":180}]});
-        let pages = [printed.clone(), m.clone(), printed];
-        let outputs = |pages: &[V]| {
-            project(&m, &sheet, 2, true, neighboring_print(pages, 1))["pagePlanEvidence"]["outputs"]
-                .clone()
-        };
-        assert_eq!(outputs(&pages[..2])["left"]["blankVerdict"], "kept");
-        let plan = outputs(&pages);
+        let record = project(&m, &sheet, 2, true);
+        let plan = &record["pagePlanEvidence"]["outputs"];
         assert_eq!(plan["left"]["blankVerdict"], "blank");
         assert_eq!(plan["right"]["blankVerdict"], "kept");
     }

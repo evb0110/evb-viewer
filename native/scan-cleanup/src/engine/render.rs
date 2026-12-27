@@ -1060,10 +1060,6 @@ pub enum BlankVerdict {
 pub struct AnalysisOutputMetadata {
     #[serde(default)]
     pub blank_verdict: BlankVerdict,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grain_contrast: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub print_contrast: Option<u8>,
     pub half: PageHalf,
     #[serde(with = "pixel_rect_serde")]
     pub source_region: Rect,

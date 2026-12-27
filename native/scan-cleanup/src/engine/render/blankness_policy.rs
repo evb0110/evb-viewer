@@ -1,19 +1,12 @@
 //! Single owner for leaf blankness classification and bilevel-collapse rescue.
 
 use super::*;
-use crate::coherent_edges::SourceMarks;
 
-pub(super) fn leaf_marks(source: &GrayImage, dpi: f64) -> SourceMarks {
-    let marks = crate::coherent_edges::source_marks(source);
-    if matches!(marks, SourceMarks::Ink)
+pub(super) fn unexplained_mark_on_leaf(source: &GrayImage, dpi: f64) -> bool {
+    crate::coherent_edges::has_unexplained_source_mark(source)
         || crate::coherent_edges::has_coherent_edge_structure(
             &build_analysis_level(source, dpi, ANALYSIS_DPI_CEILING).image,
         )
-    {
-        SourceMarks::Ink
-    } else {
-        marks
-    }
 }
 
 pub(super) struct BlanknessPolicyInput<'a> {
@@ -85,14 +78,8 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
             || (!content_present
                 && unowned_ink
                 && leaf_interior_is_blank(canonical_leaf_source, canonical_routing_dpi)));
-    let marks = if blank_candidate {
-        leaf_marks(canonical_leaf_source, canonical_routing_dpi)
-    } else {
-        SourceMarks::None
-    };
-    let dust = matches!(marks,SourceMarks::Scattered(strength) if options.neighboring_print_contrast.is_some_and(|print| strength < print/2));
-    let unexplained_mark = !dust && !matches!(marks, SourceMarks::None);
-
+    let unexplained_mark =
+        blank_candidate && unexplained_mark_on_leaf(canonical_leaf_source, canonical_routing_dpi);
     let force_clean_blank = force_clean_blank && !manual_content_declared && !unexplained_mark;
     let pale_tonal_structure = !force_clean_blank && raw_pale_tonal_structure;
     let effectively_blank = force_clean_blank

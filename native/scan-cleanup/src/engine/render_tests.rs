@@ -57,6 +57,134 @@ mod tests {
         GrayImage::from_vec(source.width(), source.height(), source.width(), decoded).unwrap()
     }
 
+    // Independent holdout. The generator is deliberately not a classifier:
+    // an isolated intentional dot can be identical to a speck of dust.
+    #[test]
+    #[ignore = "400 JPEG leaves, run explicitly with --ignored --nocapture"]
+    fn jpeg_blank_holdout() {
+        let mut seed = 0x2841_0ca7_u32;
+        let mut draw = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % n
+        };
+        let mut kept = 0;
+        let mut lost = 0;
+        let mut gray_count = [0; 2];
+        for i in 0..400 {
+            let marked = i >= 200;
+            let scale = [1, 2, 4][i % 3];
+            let dpi = (150 * scale) as f64;
+            let (w, h) = (240 * scale, 320 * scale);
+            let mut page = GrayImage::new(w, h, 0);
+            let paper = 222 + draw(25);
+            for pixel in page.data_mut() {
+                *pixel = (paper + draw(9) - 4) as u8;
+            }
+            let (x, y) = ((80 + draw(60)) * scale, (90 + draw(120)) * scale);
+            let mut put = |a, b, tone| page.set(a, b, tone);
+            if marked {
+                let tone = (30 + draw(100)) as u8;
+                for j in 0..(2 + draw(2)) * scale {
+                    for k in 0..2 * scale {
+                        match (i - 200) % 6 {
+                            0 => put(x + j, y + k, tone),
+                            1 => {
+                                for n in 0..5 {
+                                    put(x + j + n * 9 * scale, y + k, tone);
+                                }
+                            }
+                            2 | 5 => {
+                                for n in 0..9 * scale {
+                                    let v = if (i - 200) % 6 == 5 {
+                                        (paper - 38 - draw(18)) as u8
+                                    } else {
+                                        tone
+                                    };
+                                    put(x + n, y + k + n.abs_diff(3 * scale), v);
+                                }
+                            }
+                            3 => {
+                                for n in 0..12 * scale {
+                                    put(x + k, y + n, (paper - 55) as u8);
+                                }
+                            }
+                            _ => {
+                                for n in 0..8 * scale {
+                                    put(x + k, y + n, tone);
+                                    put(x + n, y + k, tone);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                for _ in 0..4 + draw(15) {
+                    let (a, b) = ((15 + draw(200)) * scale, (15 + draw(280)) * scale);
+                    let tone = (paper - 28 - draw(128)) as u8;
+                    let (cw, ch) = ((2 + draw(3)) * scale, (2 + draw(3)) * scale);
+                    for r in 0..ch {
+                        for c in 0..cw {
+                            if draw(6) != 0 {
+                                put(a + c, b + r, tone);
+                            }
+                        }
+                    }
+                }
+            }
+            let mut blurred = page.clone();
+            for r in 1..h - 1 {
+                for c in 1..w - 1 {
+                    let neighbors = [
+                        page.get(c - 1, r),
+                        page.get(c + 1, r),
+                        page.get(c, r - 1),
+                        page.get(c, r + 1),
+                    ];
+                    let sum = neighbors.into_iter().map(u16::from).sum::<u16>();
+                    blurred.set(c, r, ((sum + 4 * u16::from(page.get(c, r))) / 8) as u8);
+                }
+            }
+            let quality = 60 + draw(31) as u8;
+            let source = jpeg_luma_roundtrip(&blurred, quality);
+            let options = CleanupOptions {
+                dpi,
+                source_dpi: Some(dpi),
+                output_mode: OutputMode::Bw,
+                layout: crate::LayoutMode::Single,
+                crop_content: false,
+                match_page_size: false,
+                skip_blank_pages: true,
+                manual_skew_degrees: Some(0.),
+                ..CleanupOptions::default()
+            };
+            let result = clean_page(&source, &options, 0).unwrap();
+            if let Some(out) = result.outputs.first() {
+                gray_count[usize::from(marked)] += usize::from(out.image.bilevel().is_none());
+            }
+            if marked {
+                let visible = result.outputs.first().is_some_and(|out| {
+                    let image = out.image.to_gray();
+                    ((y - scale) * image.height() / h..(y + 14 * scale) * image.height() / h).any(
+                        |r| {
+                            ((x - scale) * image.width() / w..(x + 13 * scale) * image.width() / w)
+                                .any(|c| usize::from(image.get(c, r)) + 20 < paper)
+                        },
+                    )
+                });
+                if !visible {
+                    lost += 1;
+                    println!("lost {i} dpi {dpi} quality {quality}");
+                }
+            } else {
+                kept += result.outputs.len();
+            }
+        }
+        println!("holdout kept {kept}/200 lost {lost}/200 gray dust/marks {gray_count:?}");
+        assert_eq!(lost, 0);
+    }
+
     #[test]
     fn identity_gray_alpha_field_keeps_zero_edges_unprotected() {
         for size in [1, 3] {

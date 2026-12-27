@@ -460,13 +460,7 @@ impl Sheet {
                 }
             }
         }
-        let mut options: evb_scan_cleanup::CleanupOptions =
-            serde_json::from_value(effective(&input))?;
-        if replay && !detect {
-            options.neighboring_print_contrast = evidence["neighboringPrintContrast"]
-                .as_u64()
-                .and_then(|v| u8::try_from(v).ok());
-        }
+        let options: evb_scan_cleanup::CleanupOptions = serde_json::from_value(effective(&input))?;
         let alternate = self.media.as_ref().filter(|_| detect).map(|media| {
             let (w, h) = physical(media);
             let mut alt = options.clone();

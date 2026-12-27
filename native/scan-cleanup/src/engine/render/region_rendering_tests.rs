@@ -2070,7 +2070,6 @@ fn facing_page_proof_handles_diagonal_unrelated_moved_divider_and_tilted_page() 
 #[ignore = "print per-leaf measurements with --ignored --nocapture"]
 fn generated_leaf_measurements() {
     let options = CleanupOptions {
-        neighboring_print_contrast: Some(191),
         dpi: 150.0,
         source_dpi: Some(150.0),
         output_mode: OutputMode::Bw,
@@ -2159,9 +2158,9 @@ fn generated_leaf_measurements() {
 }
 
 #[test]
-fn weak_scattered_grains_need_print_evidence_and_a_single_dot_survives() {
+fn ambiguous_dots_and_a_full_stop_stay_on_white_paper() {
     let mut gray = GrayImage::new(620, 877, 236);
-    let mut options = CleanupOptions {
+    let options = CleanupOptions {
         dpi: 150.,
         source_dpi: Some(150.),
         output_mode: OutputMode::Bw,
@@ -2181,8 +2180,7 @@ fn weak_scattered_grains_need_print_evidence_and_a_single_dot_survives() {
         clean_page_with_color(g, None, options, 0).unwrap()
     };
     assert_eq!(render(&gray, &options).outputs.len(), 1);
-    options.neighboring_print_contrast = Some(190);
-    assert_eq!(render(&gray, &options).blank_outputs_skipped, 1);
+
     for r in 560..562 {
         gray.row_mut(r)[310..312].fill(35);
     }
