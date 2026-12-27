@@ -698,7 +698,7 @@ pub(super) fn run_in(
             {
                 // With its token under the old name nothing of it counts as committed.
                 fsio::retry_windows(|| fs::rename(&folder, next))?;
-                fsio::sync_parent(next);
+                let _ = fsio::sync_parent(next);
                 drill::point("next-restarted")?;
                 fsio::remove(&path)?;
             } else {
@@ -1032,7 +1032,7 @@ fn commit(next: &Path, id: &str, lock: ProfileLock) -> io::Result<()> {
     };
     drill::point("next-rename")?;
     fsio::retry_windows(|| fs::rename(next, aside(next, id)))?;
-    fsio::sync_parent(next);
+    let _ = fsio::sync_parent(next);
     drop(held);
     Ok(())
 }

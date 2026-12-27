@@ -4605,3 +4605,194 @@ fn a_look_for_what_a_save_left_has_a_plain_limit() {
     drive.answer();
     drills::next_start(&fixture.files);
 }
+
+#[cfg(unix)]
+fn try_save(doc: &mut DocumentDirectory) -> Result<SaveResult, StoreError> {
+    let state = doc.state();
+    doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        ..SaveOptions::default()
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_parent_folder_flush_leaves_save_unconfirmed_until_a_later_save_confirms() {
+    let fixture = Fixture::new("parent-flush-unconfirmed");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+
+    // 1. Real folder flush error after rename: file is in place, Save is unconfirmed (not Saved).
+    hooks::on("parent-dir-sync", || {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    });
+    let err = try_save(&mut doc).unwrap_err();
+    match &err {
+        StoreError::Publication(failure) => {
+            assert_eq!(failure.external_write_committed, None);
+            assert!(failure.pending_publish.is_some());
+        }
+        other => panic!("expected unconfirmed publication error, got {other:?}"),
+    }
+    assert_eq!(
+        crate::pilot_edit::store_error(err).user_reason,
+        Some(crate::engine::UserReason::PublicationUncertain)
+    );
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    assert!(doc.state().dirty);
+    assert!(doc.snapshot().pending_publish.is_some());
+    let kept = doc.take_kept_originals();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(fs::read(&kept[0].kept).unwrap(), ORIGINAL);
+
+    // 2. Retrying Save while flush still fails stays unconfirmed (never Conflict / stranger's change).
+    let retry_err = try_save(&mut doc).unwrap_err();
+    match &retry_err {
+        StoreError::Publication(failure) => {
+            assert_eq!(failure.external_write_committed, None);
+            assert!(failure.pending_publish.is_some());
+        }
+        other => panic!("expected unconfirmed publication error on retry, got {other:?}"),
+    }
+    assert!(doc.state().dirty);
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+
+    // 3. Once the drive confirms the folder flush, Save confirms cleanly without rewriting or conflict.
+    hooks::clear();
+    assert_saved(&save(&mut doc));
+    assert!(!doc.state().dirty);
+    assert!(doc.snapshot().pending_publish.is_none());
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+
+    // 4. An extra edit on top of an unconfirmed Save is kept and confirmed once flush recovers.
+    append(&mut doc, EDIT_B);
+    hooks::on("parent-dir-sync", || {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    });
+    assert!(matches!(
+        try_save(&mut doc),
+        Err(StoreError::Publication(failure)) if failure.external_write_committed.is_none()
+    ));
+    append(&mut doc, EDIT_A);
+    assert!(matches!(
+        try_save(&mut doc),
+        Err(StoreError::Publication(failure)) if failure.external_write_committed.is_none()
+    ));
+    assert!(doc.state().dirty);
+    hooks::clear();
+    assert_saved(&save(&mut doc));
+    assert!(!doc.state().dirty);
+    assert!(doc.snapshot().pending_publish.is_none());
+    assert_eq!(
+        fs::read(&book).unwrap(),
+        concat(&[ORIGINAL, EDIT_A, EDIT_B, EDIT_A])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_keeps_pending_publish_until_parent_folder_flush_succeeds() {
+    let fixture = Fixture::new("parent-flush-recovery");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+
+    hooks::on("parent-dir-sync", || {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    });
+    assert!(matches!(
+        try_save(&mut doc),
+        Err(StoreError::Publication(failure)) if failure.external_write_committed.is_none()
+    ));
+    drop(doc);
+
+    // Reopening while parent folder flush still fails keeps pending_publish and dirty state.
+    let reopened = fixture.reopen();
+    assert!(reopened.snapshot().pending_publish.is_some());
+    assert!(reopened.state().dirty);
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    drop(reopened);
+
+    // Reopening after flush recovers settles pending_publish and confirms the saved bytes.
+    hooks::clear();
+    let confirmed = fixture.reopen();
+    assert!(confirmed.snapshot().pending_publish.is_none());
+    assert!(!confirmed.state().dirty);
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+#[cfg(unix)]
+#[test]
+fn unsupported_parent_folder_flush_succeeds_while_real_flush_errors_fail() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new("parent-flush-support");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+
+    // Volumes that do not support directory fsync keep today's silent-success behaviour.
+    for code in [
+        libc::EINVAL,
+        libc::ENOTSUP,
+        libc::EOPNOTSUPP,
+        libc::ENOTTY,
+        libc::ENOSYS,
+    ] {
+        append(&mut doc, EDIT_A);
+        hooks::on("parent-dir-sync", move || {
+            Err(io::Error::from_raw_os_error(code))
+        });
+        let result = try_save(&mut doc);
+        hooks::clear();
+        assert_saved(&result.unwrap_or_else(|e| panic!("errno {code} should succeed: {e:?}")));
+        assert!(!doc.state().dirty);
+        assert!(doc.snapshot().pending_publish.is_none());
+    }
+    append(&mut doc, EDIT_A);
+    hooks::on("parent-dir-sync", || {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    });
+    let result = try_save(&mut doc);
+    hooks::clear();
+    assert_saved(&result.unwrap());
+    assert!(!doc.state().dirty);
+
+    // A Unix drop folder (mode 0300: write+exec, no read handle) also continues to succeed.
+    let drop_dir = fixture.files.join("drop");
+    fs::create_dir(&drop_dir).unwrap();
+    fs::set_permissions(&drop_dir, fs::Permissions::from_mode(0o300)).unwrap();
+    let drop_target = drop_dir.join("Dropped.pdf");
+    let drop_result = save_as(&mut doc, &drop_target);
+    fs::set_permissions(&drop_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_saved(&drop_result.unwrap());
+    assert!(!doc.state().dirty);
+
+    // Real flush failures after rename must NOT be dropped silently.
+    for code in [
+        libc::EIO,
+        libc::ENOSPC,
+        libc::EDQUOT,
+        libc::EROFS,
+        libc::EACCES,
+    ] {
+        append(&mut doc, EDIT_B);
+        hooks::on("parent-dir-sync", move || {
+            Err(io::Error::from_raw_os_error(code))
+        });
+        let result = try_save(&mut doc);
+        hooks::clear();
+        assert!(
+            matches!(
+                &result,
+                Err(StoreError::Publication(failure)) if failure.external_write_committed.is_none()
+            ),
+            "errno {code} should report unconfirmed Save, got {result:?}"
+        );
+        assert!(doc.state().dirty);
+        // Let the next Save confirm before the next errno iteration.
+        assert_saved(&save(&mut doc));
+        assert!(!doc.state().dirty);
+    }
+}

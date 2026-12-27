@@ -1189,7 +1189,7 @@ mod tests {
                         let _ = never.recv();
                         Ok(())
                     });
-                    fsio::sync_parent(&target);
+                    let _ = fsio::sync_parent(&target);
                     hooks::clear();
                 })
                 .unwrap_err();
@@ -1630,5 +1630,38 @@ mod tests {
         assert!(!is_silent(dir.path()));
         assert!(!is_silent(&dir.path().join("missing/none.pdf")));
         assert!(require(&dir.path().join("missing")).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_folder_flush_during_recovery_names_the_file_and_does_not_hang() {
+        use crate::store::drill::testing as hooks;
+        use crate::store::manifest::PendingPublish;
+
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other.pdf");
+        let book_dir = dir.path().join("book-directory");
+        std::fs::create_dir_all(&book_dir).unwrap();
+        let sibling = book_dir.join("a-sibling.pdf");
+        let file = book_dir.join("book.pdf");
+        for path in [&other, &sibling, &file] {
+            std::fs::write(path, b"%PDF-1.4\n%%EOF\n").unwrap();
+        }
+        let pending = PendingPublish {
+            destination: file.to_string_lossy().into_owned(),
+            ..PendingPublish::default()
+        };
+        let (ends, never) = mpsc::channel::<()>();
+        let (left, _work, arrives) = watched(&[other, sibling, file.clone()], SHORT, move || {
+            hooks::on("parent-dir-sync", move || {
+                let _ = never.recv();
+                Ok(())
+            });
+            let _ = crate::store::publication::settle(&pending, None);
+            hooks::clear();
+        })
+        .unwrap_err();
+        drop(ends);
+        assert_eq!((left, arrives), (file, false));
     }
 }

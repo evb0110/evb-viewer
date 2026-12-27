@@ -92,9 +92,58 @@ fn sync_dir_for(dir: &Path, owner: &Path) -> io::Result<()> {
     sync_file(&File::open(dir)?)
 }
 
-pub fn sync_parent(path: &Path) {
-    if let Some(parent) = path.parent() {
-        let _ = sync_dir_for(parent, path);
+/// Makes `path`'s parent folder entries durable where the volume supports flushing folders.
+/// Returns an error when the drive refuses a real flush; volumes that do not support folder
+/// flushing (FAT or network shares answering `EINVAL`/`ENOTSUP`/`ENOTTY`/`ENOSYS`, write-only
+/// drop folders refusing read-open with `EACCES`, and Windows) succeed.
+pub fn sync_parent(path: &Path) -> io::Result<()> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    let dir = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    sync_parent_dir(dir, path)
+}
+
+#[cfg(unix)]
+fn is_folder_flush_unsupported(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[allow(
+        unreachable_patterns,
+        reason = "ENOTSUP and EOPNOTSUPP share a value on Linux"
+    )]
+    {
+        matches!(
+            error.raw_os_error(),
+            Some(libc::EINVAL | libc::ENOTSUP | libc::EOPNOTSUPP | libc::ENOTTY | libc::ENOSYS)
+        )
+    }
+}
+
+fn sync_parent_dir(dir: &Path, owner: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = (dir, owner);
+        Ok(())
+    }
+    #[cfg(unix)]
+    {
+        let _step = super::reach::step(owner);
+        let directory = match File::open(dir) {
+            Ok(directory) => directory,
+            Err(error) if error.raw_os_error() == Some(libc::EACCES) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        match super::drill::point("parent-dir-sync").and_then(|()| sync_file(&directory)) {
+            Ok(()) => Ok(()),
+            Err(error) if is_folder_flush_unsupported(&error) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -115,7 +164,7 @@ pub fn ensure_dir(dir: &Path) -> io::Result<()> {
         }
         Err(error) => return Err(error),
     }
-    sync_parent(dir);
+    let _ = sync_parent(dir);
     Ok(())
 }
 

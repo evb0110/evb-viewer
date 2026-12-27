@@ -379,7 +379,7 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
         }
         return undo(error);
     }
-    fsio::sync_parent(root);
+    let _ = fsio::sync_parent(root);
     Ok(())
 }
 

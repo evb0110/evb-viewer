@@ -456,13 +456,13 @@ fn settle_displaced(
     if replace::inspect(destination) == PathState::Missing {
         match fsio::move_to_missing(&displaced, destination, false) {
             Ok(()) => {
-                fsio::sync_parent(destination);
+                fsio::sync_parent(destination)?;
                 return Ok(None);
             }
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
             Err(_) if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) => {
                 fsio::remove_on_drive(&displaced)?;
-                fsio::sync_parent(destination);
+                fsio::sync_parent(destination)?;
                 return Ok(None);
             }
             // Another file appeared at the destination meanwhile: never overwrite it.
@@ -472,7 +472,7 @@ fn settle_displaced(
     // In doubt it is another file: its bytes decide below, or it is kept.
     if fsio::is_proved_same_file(destination, &displaced).unwrap_or(false) {
         fsio::remove_on_drive(&displaced)?;
-        fsio::sync_parent(destination);
+        fsio::sync_parent(destination)?;
         return Ok(None);
     }
     let known = || match original {
@@ -495,7 +495,7 @@ fn settle_displaced(
             staging.filter(|staging| fsio::rename_to_missing(&displaced, staging).is_ok());
         drill::point("s5-set-aside")?;
         fsio::remove_on_drive(removed.unwrap_or(&displaced))?;
-        fsio::sync_parent(destination);
+        fsio::sync_parent(destination)?;
         return Ok(None);
     }
     keep_original_beside(&displaced, destination).map(Some)
@@ -517,10 +517,13 @@ fn holds_only_staged(temp: &Path, is_staged: impl FnOnce(&str) -> bool) -> bool 
 }
 
 /// Result of settling an interrupted publish (`settleInterruptedPublish`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct Settled {
     pub witness: Option<String>,
     pub kept_originals: Vec<PathBuf>,
+    /// A real parent-folder flush failure after verifying the destination: kept separate so
+    /// `kept_originals` are never dropped while the publish stays unconfirmed.
+    pub sync_error: Option<io::Error>,
 }
 
 /// `settleInterruptedPublish`: ends what an interrupted publish left at its destination and answers the
@@ -636,9 +639,11 @@ pub fn settle(
         Some(content) if last == after => last.map(|fact| format!("{fact} {content}")),
         _ => last,
     };
+    let sync_error = fsio::sync_parent(destination).err();
     Ok(Settled {
         witness,
         kept_originals,
+        sync_error,
     })
 }
 

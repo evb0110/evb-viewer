@@ -157,7 +157,7 @@ fn publish_under_free_name(
         let path = directory.join(file_name);
         match fsio::move_to_missing(staged, &path, true) {
             Ok(()) => {
-                fsio::sync_parent(&path);
+                let _ = fsio::sync_parent(&path);
                 return Ok(path);
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,

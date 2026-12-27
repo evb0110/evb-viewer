@@ -479,7 +479,7 @@ impl Entry {
         } else {
             current()?;
             fsio::move_to_new(&self.temp, &self.target)?;
-            fsio::sync_parent(&self.target);
+            fsio::sync_parent(&self.target)?;
         }
         // A volume that lost the replaced file left no backup. The export is all there is.
         if !is_moved(
@@ -588,7 +588,7 @@ impl Entry {
                 restore(&self.backup, &self.target, committed && installed, kept)?;
             }
         }
-        fsio::sync_parent(&self.target);
+        let _ = fsio::sync_parent(&self.target);
         Ok(installed)
     }
 }

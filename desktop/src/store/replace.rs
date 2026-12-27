@@ -325,7 +325,10 @@ fn write_journal(destination: &Path, value: &Value) -> io::Result<()> {
             let _step = reach::step(&path);
             fsio::retry_windows(|| fs::rename(&temp, &path))?;
         }
-        fsio::sync_parent(&path);
+        if let Err(error) = fsio::sync_parent(&path) {
+            let _ = remove_journal_file(&path);
+            return Err(error);
+        }
         Ok(())
     })();
     if written.is_err() {
@@ -413,6 +416,7 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
                 fs::remove_file(&journal.backup)
             })?;
         }
+        fsio::sync_parent(destination)?;
         remove_journal(destination)?;
         return Ok(true);
     }
@@ -425,6 +429,7 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
     assert_matches(&journal.backup, &journal.destination, content_only)?;
     fsio::move_to_missing(&journal.backup, destination, false)?;
     assert_matches(destination, &journal.destination, content_only)?;
+    fsio::sync_parent(destination)?;
     remove_journal(destination)?;
     Ok(true)
 }
@@ -639,7 +644,11 @@ pub fn atomic_replace(
     let (_, mut lost_rights) = follow(destination, temp)?;
     let installed = |lost_rights| {
         let stamp = Stamp::take(destination);
-        fsio::sync_parent(destination);
+        if matches!(target, Target::Cache) {
+            let _ = fsio::sync_parent(destination);
+        } else {
+            fsio::sync_parent(destination)?;
+        }
         Ok(Replaced { lost_rights, stamp })
     };
     if matches!(target, Target::Missing) {
@@ -690,7 +699,7 @@ pub fn atomic_replace(
                 return Err(error);
             }
             fsync_path(backup);
-            fsio::sync_parent(destination);
+            fsio::sync_parent(destination)?;
             return Ok(Replaced { lost_rights, stamp });
         }
         retry_before_displacement(
@@ -779,7 +788,7 @@ fn journaled_replace(
             destination.display()
         )));
     }
-    fsio::sync_parent(destination);
+    fsio::sync_parent(destination)?;
     if fsio::remove_on_drive(&backup).is_ok() {
         // Never a folder that took the name.
         let _ = remove_journal(destination);
