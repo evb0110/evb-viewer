@@ -801,6 +801,13 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
                 assert_eq!(viewer.agent_tab(cx).file_name.as_deref(), Some("scan.tif"));
                 let export = viewer.output_source_for_test(cx).unwrap();
                 assert_eq!(export.destination, source);
+                assert_eq!(export.originals.len(), 1);
+                let original = &export.originals[0];
+                assert_eq!(original.path, source);
+                assert_eq!(
+                    original.version,
+                    crate::store::witness::path_fact(&source).unwrap()
+                );
                 assert_eq!(
                     export.snapshot_bytes_for_test().unwrap(),
                     crate::whiteboard::build_blank_pdf(1)

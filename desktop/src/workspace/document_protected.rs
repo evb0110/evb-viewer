@@ -85,8 +85,11 @@ fn may_be_one_file(own: Option<&str>, fact: &str) -> bool {
         || witness::same_length(Some(own), Some(fact))
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Original {
+    #[serde(rename = "rawPath")]
     pub path: PathBuf,
+    #[serde(rename = "versionFact")]
     pub version: Option<String>,
 }
 
@@ -106,7 +109,7 @@ impl Original {
 
 impl SharedDocument {
     pub fn originals(&self) -> Vec<Original> {
-        let mut originals = Vec::new();
+        let mut originals: Vec<_> = self.picture.clone().into_iter().collect();
         if self.protected {
             originals.push(Original {
                 path: self.destination(),

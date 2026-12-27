@@ -130,7 +130,7 @@ pub struct SharedDocument {
     destination: PathBuf,
     /// False while destination is only the suggested name of an unpublished document.
     published_destination: bool,
-    picture: Option<PathBuf>,
+    picture: Option<Original>,
     directory: Option<String>,
     /// The revision its first view read: the first drafts or Save checks the file still has it.
     revision: String,
@@ -875,7 +875,8 @@ impl SharedDocument {
 
     pub(crate) fn clean_picture(&self) -> Option<&Path> {
         self.picture
-            .as_deref()
+            .as_ref()
+            .map(|image| image.path.as_path())
             .filter(|_| !self.published_destination && !self.unsaved())
     }
 

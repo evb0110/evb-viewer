@@ -383,11 +383,12 @@ impl Checkpoints {
                     && !manifest.is_dirty()
                     && let Some(original) = manifest.picture()
                 {
-                    tab.file_name = Path::new(&original.raw_path)
+                    tab.file_name = original
+                        .path
                         .file_name()
                         .map(|s| s.to_string_lossy().into_owned());
                     tab.picture = true;
-                    tab.source_ref = Some(original.raw_path);
+                    tab.source_ref = Some(original.path.to_string_lossy().into_owned());
                     tab.requires_save_as_on_first_save = None;
                     continue;
                 }

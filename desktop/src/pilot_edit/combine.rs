@@ -504,7 +504,10 @@ impl PilotEdit {
             store,
             combined_name(&[image.to_owned()]),
             bytes,
-            Some(&crate::store::signed::capture(image)),
+            Some(&crate::workspace::document::Original {
+                path: image.to_owned(),
+                version: crate::store::witness::path_fact(image)?,
+            }),
         )
     }
 
@@ -516,7 +519,10 @@ impl PilotEdit {
         progress: &mut dyn FnMut(Progress),
     ) -> Result<(Self, PathBuf), Option<Error>> {
         let grant = crate::application::grant::Grant::acquire(image.to_owned()).map_err(Some)?;
-        let original = crate::store::signed::capture_opened(image, Some(&grant.fact()));
+        let original = crate::workspace::document::Original {
+            path: image.to_owned(),
+            version: Some(grant.fact()),
+        };
         let input = Scratch::create().map_err(|error| Some(super::scratch_error(error)))?;
         let snapshot = input
             .path()
@@ -535,7 +541,7 @@ impl PilotEdit {
         store: &Store,
         name: PathBuf,
         bytes: &Path,
-        image: Option<&crate::store::signed::Protected>,
+        image: Option<&crate::workspace::document::Original>,
     ) -> Result<Self, Error> {
         use crate::store::directory::{Init, Name, Source};
         let file = name

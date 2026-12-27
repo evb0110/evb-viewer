@@ -250,7 +250,7 @@ struct Shown {
     /// None: the file the document was opened from.
     destination: Option<PathBuf>,
     published_destination: bool,
-    picture: Option<PathBuf>,
+    picture: Option<crate::workspace::document::Original>,
     directory: Option<String>,
     requires_save_as: bool,
     pages_missing: bool,
@@ -418,10 +418,7 @@ impl Slot {
         let state = document.state();
         let published_destination = state.destination.is_some();
         Shown {
-            picture: document
-                .snapshot()
-                .picture()
-                .map(|original| original.raw_path.into()),
+            picture: document.snapshot().picture(),
             destination: state.destination.map(PathBuf::from),
             published_destination,
             directory: Some(state.id),
@@ -989,7 +986,7 @@ impl Shaped {
 pub(crate) struct DocumentProjection {
     pub destination: PathBuf,
     pub published_destination: bool,
-    pub picture: Option<PathBuf>,
+    pub picture: Option<crate::workspace::document::Original>,
     pub directory: Option<String>,
     pub requires_save_as: bool,
     /// The bytes come from a damaged destination and may lack pages it still holds.

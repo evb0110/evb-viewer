@@ -306,13 +306,13 @@ impl Manifest {
     }
 
     // Older stores preserve unknown fields and still see the conversion's clean baseline.
-    pub(super) fn set_picture(&mut self, original: &signed::Protected) {
+    pub(super) fn set_picture(&mut self, original: &crate::workspace::document::Original) {
         self.extra
-            .insert("evbViewedPicture".into(), signed::encode(original));
+            .insert("evbViewedPicture".into(), serde_json::json!(original));
     }
 
-    pub(crate) fn picture(&self) -> Option<signed::Protected> {
-        signed::decode(self.extra.get("evbViewedPicture")?)
+    pub(crate) fn picture(&self) -> Option<crate::workspace::document::Original> {
+        serde_json::from_value(self.extra.get("evbViewedPicture")?.clone()).ok()
     }
 
     /// `isDirty`: drafts exist, a publish is unresolved, or the current bytes are not known to be the baseline.

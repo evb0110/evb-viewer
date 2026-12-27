@@ -5172,6 +5172,8 @@ fn viewed_picture_first_note_recovers_and_undo_returns_to_the_picture() {
         .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
         .unwrap();
     drop(edits);
+    let moved = root.path().join("moved.pdf");
+    std::fs::rename(&image, &moved).unwrap();
     std::fs::write(&image, b"replacement").unwrap();
     let directory = DocumentDirectory::open(&store, &id).unwrap();
     let (mut back, _) = PilotEdit::recover(
@@ -5185,6 +5187,10 @@ fn viewed_picture_first_note_recovers_and_undo_returns_to_the_picture() {
     back.import(vec![], &revision).unwrap();
     assert_eq!(back.get(&key).unwrap().fields["contents"], "First change");
     assert!(back.dirty() && back.needs_save_as());
+    let original = back.projection().picture.unwrap();
+    assert_eq!(original.path, image);
+    let fact = crate::store::witness::path_fact(&moved).unwrap();
+    assert!(original.matches(&moved, fact.as_deref()));
     assert_eq!(
         back.save(None, &revision, &[page()]).err().unwrap().code,
         "save-as"

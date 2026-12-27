@@ -199,7 +199,7 @@ pub enum Name<'a> {
     Ext(&'a str),
     /// The file name the document is created under; its extension, or `bin`, names the revision files.
     File(&'a str),
-    Picture(&'a str, &'a Protected),
+    Picture(&'a str, &'a crate::workspace::document::Original),
 }
 
 pub enum Init<'a> {
@@ -1943,10 +1943,8 @@ impl DocumentDirectory {
                 Err(error) => Err(error.into()),
             };
         }
-        if self
-            .manifest
-            .picture()
-            .is_some_and(|image| signed::is_same(target, &image))
+        if let Some(image) = self.manifest.picture()
+            && image.matches(target, witness::path_fact(target)?.as_deref())
         {
             return Err(StoreError::NameTaken);
         }

@@ -1904,7 +1904,7 @@ pub(crate) fn convert_image(
 ) -> Option<PictureOpen> {
     let Some(store) = cx.global::<Session>().store.clone() else {
         if let Some(restore) = restore {
-            restore(Err(Some(Error::new("store", "No document store"))), cx);
+            cx.defer(move |cx| restore(Err(Some(Error::new("store", "No document store"))), cx));
         } else {
             show_error_with_reason("errors.file.open", Some(path), None, target, external, cx);
         }

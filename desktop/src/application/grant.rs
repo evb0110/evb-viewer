@@ -135,22 +135,20 @@ impl Grant {
     // The engine accepts paths. Give it a private snapshot of the granted revision.
     pub(crate) fn copy_picture(&self, path: &Path, stop: &crate::jobs::Stop) -> Result<(), Error> {
         use std::io::{Read, Seek, Write};
-        if fsio::clone_new_working(&self.path, path).is_err() {
-            let pin = held::Held::new(self.handle.try_clone()?);
-            let mut input = pin.bytes()?;
-            input.rewind()?;
-            let mut output = File::create_new(path)?;
-            let mut buffer = vec![0; 256 * 1024];
-            loop {
-                if stop.stopped() {
-                    return Err(Error::new("cancelled", "Open cancelled"));
-                }
-                let count = input.read(&mut buffer)?;
-                if count == 0 {
-                    break;
-                }
-                output.write_all(&buffer[..count])?;
+        let pin = held::Held::new(self.handle.try_clone()?);
+        let mut input = pin.bytes()?;
+        input.rewind()?;
+        let mut output = File::create_new(path)?;
+        let mut buffer = vec![0; 256 * 1024];
+        loop {
+            if stop.stopped() {
+                return Err(Error::new("cancelled", "Open cancelled"));
             }
+            let count = input.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            output.write_all(&buffer[..count])?;
         }
         self.check_picture()
     }
