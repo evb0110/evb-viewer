@@ -1459,17 +1459,22 @@ jobs:
       - if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
         working-directory: desktop
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
-      - env: { DESKTOP_CRATES: '${{ needs.changed_areas.outputs.desktop_crates }}' }
+      - env:
+          DESKTOP_CRATES: '${{ needs.changed_areas.outputs.desktop_crates }}'
+          STAGE_BIN: '${{ matrix.lane == ''shard-1'' && needs.changed_areas.outputs.complete_set == ''true'' && format(''{0}/stage/program/desktop-tests'', runner.temp) || '''' }}'
         run: |
           set -euo pipefail
           t0="$(date +%s)"; setup_s="$((t0 - LANE_T0))"
           pkg_args=(); while IFS= read -r c; do [ -n "$c" ] && pkg_args+=(-p "$c"); done < <(jq -er '.[]' <<< "${DESKTOP_CRATES:-[]}" 2>/dev/null | tr -d '\r' || true)
           ((${#pkg_args[@]} == 0)) && pkg_args=(--workspace)
-          (cd desktop && cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples --message-format=json > "$RUNNER_TEMP/ex.jsonl")
+          (cd desktop && cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples)
           (cd desktop && cargo test --no-run --locked --offline --target "$TARGET" "${pkg_args[@]}" --message-format=json > "$RUNNER_TEMP/tests.jsonl")
           compile_s="$(($(date +%s) - t0))"
-          node scripts/ci/desktop-test-shards.mjs plan desktop "$RUNNER_TEMP/stage" "" "$RUNNER_TEMP/ex.jsonl" "$RUNNER_TEMP/tests.jsonl"
-          SETUP_S="$setup_s" DOWNLOAD_S="0" COMPILE_S="$compile_s" node scripts/ci/desktop-test-shards.mjs run "${{ matrix.lane }}" "$RUNNER_TEMP/stage/plan" desktop "$RUNNER_TEMP/stage/program/desktop-tests" "$RUNNER_TEMP/receipt/${{ matrix.lane }}.json" "" "$RUNNER_TEMP/stage/extras"
+          node scripts/ci/desktop-test-shards.mjs plan desktop "$RUNNER_TEMP/stage/plan" "$STAGE_BIN" "$RUNNER_TEMP/tests.jsonl"
+          SETUP_S="$setup_s" DOWNLOAD_S="0" COMPILE_S="$compile_s" node scripts/ci/desktop-test-shards.mjs run "${{ matrix.lane }}" "$RUNNER_TEMP/stage/plan" desktop "$RUNNER_TEMP/receipt/${{ matrix.lane }}.json"
+      - if: ${{ matrix.lane == 'shard-1' && needs.changed_areas.outputs.complete_set == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with: { name: desktop-test-program-Linux, path: '${{ runner.temp }}/stage/program/desktop-tests', compression-level: 1, if-no-files-found: error, retention-days: 1 }
       - if: ${{ matrix.lane == 'shard-1' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with: { name: desktop-test-plan-Linux, path: '${{ runner.temp }}/stage/plan', compression-level: 1, if-no-files-found: error, retention-days: 1 }
@@ -2006,7 +2011,7 @@ jobs:
   desktop_engine_tests:
     name: Desktop Engine Tests (${{ matrix.platform }})
     if: ${{ !cancelled() && needs.changed_areas.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.complete_set == 'true' }}
-    needs: [changed_areas, desktop_native, build_native_linux, windows_atomic_pdf_replacement]
+    needs: [changed_areas, desktop_native, desktop_native_linux_tests, build_native_linux, windows_atomic_pdf_replacement]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:

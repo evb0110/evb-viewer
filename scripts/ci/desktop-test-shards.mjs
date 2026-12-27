@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Single-build sharding, exact-SHA execution, and fail-closed union check for Linux desktop CI. */
+/** Deterministic sharding, exact-SHA execution, and fail-closed union check for Linux desktop CI. */
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -23,17 +23,14 @@ export const EARLY_START_TESTS = Object.freeze([
 ]);
 /** @type {Readonly<Record<string, number>>} */
 const WEIGHTS_MS = Object.freeze({
-    [`${MAIN_BIN_ID}::${EARLY_START_TESTS[0]}`]: 55_000,
-    [`${MAIN_BIN_ID}::${EARLY_START_TESTS[1]}`]: 50_000,
+    [`${MAIN_BIN_ID}::viewport::controls`]: 55_000,
     [`${MAIN_BIN_ID}::store::installed`]: 48_000,
-    [`${MAIN_BIN_ID}::viewport::controls`]: 48_000,
-    [`${MAIN_BIN_ID}::workspace::session::tests`]: 45_000,
     [`${MAIN_BIN_ID}::workspace::window`]: 42_000,
-    [`${MAIN_BIN_ID}::viewport::input`]: 30_000,
-    [`${MAIN_BIN_ID}::workspace::session::tests::recovery`]: 28_000,
-    [`${MAIN_BIN_ID}::viewport::editor`]: 25_000,
-    'evb-updater:test:selector': 18_000,
-    'evb-desktop:lib:evb-desktop': 10_000,
+    [`${MAIN_BIN_ID}::viewport::editor`]: 40_000,
+    [`${MAIN_BIN_ID}::viewport::input`]: 38_000,
+    [`${MAIN_BIN_ID}::viewport::scan`]: 35_000,
+    [`${MAIN_BIN_ID}::${EARLY_START_TESTS[0]}`]: 20_000,
+    [`${MAIN_BIN_ID}::${EARLY_START_TESTS[1]}`]: 20_000,
 });
 
 const ok = (/** @type {unknown} */ v, /** @type {string} */ m) => {
@@ -43,24 +40,13 @@ const ok = (/** @type {unknown} */ v, /** @type {string} */ m) => {
 };
 const lines = (/** @type {string} */ p) => fs.readFileSync(p, 'utf8').split(/\r?\n/u).filter(Boolean);
 const readJson = (/** @type {string} */ p) => JSON.parse(fs.readFileSync(p, 'utf8'));
+const wr = (/** @type {string} */ p, /** @type {string} */ s) => {
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, s);
+};
 export const sha256File = (/** @type {string} */ p) => createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 export const parseTestList = (/** @type {string} */ s) =>
     [...new Set(s.split(/\r?\n/u).flatMap((l) => (l.trim().endsWith(': test') ? [l.trim().slice(0, -6)] : [])))].sort();
-const cpExec = (/** @type {string} */ s, /** @type {string} */ d) => {
-    fs.mkdirSync(path.dirname(d), { recursive: true });
-    fs.copyFileSync(s, d);
-    fs.chmodSync(d, 0o755);
-};
-const cpTree = (/** @type {string} */ s, /** @type {string} */ d) => {
-    if (!fs.existsSync(s)) {
-        return;
-    }
-    for (const r of fs.readdirSync(s, { recursive: true }).map(String)) {
-        if (fs.statSync(path.join(s, r)).isFile()) {
-            cpExec(path.join(s, r), path.join(d, r));
-        }
-    }
-};
 
 /** @param {Readonly<Record<string, readonly string[]>>} testsByBinary */
 export function planShards(testsByBinary) {
@@ -73,14 +59,14 @@ export function planShards(testsByBinary) {
     const allTests = [];
     /** @type {Record<string, string[]>} */
     const groups = {};
-    const shards = NORMAL_SHARDS.map((id) => ({ id, ms: 0, early: 0, items: /** @type {string[]} */ ([]) }));
+    const shards = NORMAL_SHARDS.map((id) => ({ id, ms: 0, items: /** @type {string[]} */ ([]) }));
     const s1 = /** @type {(typeof shards)[number]} */ (shards[0]);
     const wt = (/** @type {string} */ k, /** @type {number} */ n) => WEIGHTS_MS[k] ?? (k.includes('#') ? 11_250 : Math.max(100, n * 120));
     for (const binId of Object.keys(testsByBinary).sort()) {
         const list = [...new Set(testsByBinary[binId] ?? [])].sort();
         list.forEach((n) => allTests.push(`${binId}::${n}`));
         if (binId !== MAIN_BIN_ID) {
-            s1.ms += wt(binId, list.length);
+            s1.ms += list.length > 0 && s1.ms === 0 ? 38_000 : 0;
             s1.items.push(...list.map((n) => `${binId}::${n}`));
             continue;
         }
@@ -88,31 +74,15 @@ export function planShards(testsByBinary) {
             const full = `${binId}::${name}`;
             const p = name.split('::');
             const p2 = `${p[0]}::${p[1] ?? ''}`;
-            const k =
-                WEIGHTS_MS[full] !== undefined
-                    ? full
-                    : p2 === 'workspace::session' && p[2] === 'tests'
-                      ? p.length >= 5
-                          ? `${binId}::${p.slice(0, 4).join('::')}`
-                          : `${binId}::session#${i % 4}`
-                      : `${binId}::${p2}`;
+            const sKey = p.length >= 5 ? `${binId}::${p.slice(0, 4).join('::')}` : `${binId}::session#${i % 4}`;
+            const k = WEIGHTS_MS[full] !== undefined ? full : p2 === 'workspace::session' && p[2] === 'tests' ? sKey : `${binId}::${p2}`;
             (groups[k] ??= []).push(full);
         });
     }
-    const ranked = Object.entries(groups)
-        .map(([k, items]) => ({
-            k,
-            items: items.sort(),
-            ms: wt(k, items.length),
-            early: items.length === 1 && EARLY_START_TESTS.includes((items[0] ?? '').slice(MAIN_BIN_ID.length + 2)),
-        }))
-        .sort((a, b) => Number(b.early) - Number(a.early) || b.ms - a.ms || a.k.localeCompare(b.k));
-    for (const g of ranked) {
-        const t = /** @type {(typeof shards)[number]} */ (
-            [...shards].sort((a, b) => (g.early ? a.early - b.early : 0) || a.ms - b.ms || a.id.localeCompare(b.id))[0]
-        );
+    const ranked = Object.entries(groups).map(([k, items]) => ({ k, items: items.sort(), ms: wt(k, items.length) }));
+    for (const g of ranked.sort((a, b) => b.ms - a.ms || a.k.localeCompare(b.k))) {
+        const t = /** @type {(typeof shards)[number]} */ ([...shards].sort((a, b) => a.ms - b.ms || a.id.localeCompare(b.id))[0]);
         t.ms += g.ms;
-        t.early += Number(g.early);
         t.items.push(...g.items);
     }
     /** @type {Record<string, string[]>} */
@@ -121,7 +91,7 @@ export function planShards(testsByBinary) {
         ok(s.items.length > 0, `Planned lane ${s.id} is empty`);
         lanes[s.id] = s.items.sort();
     }
-    return { allTests: allTests.sort(), lanes, estimatedMs: Object.fromEntries(shards.map((s) => [s.id, s.ms])) };
+    return { allTests: allTests.sort(), lanes };
 }
 
 /** @param {{allTests: readonly string[], mainSha256: string, receipts: ReadonlyArray<{lane: string, mainSha256: string, passed?: readonly string[], failed?: readonly string[], scenarios?: number, failedCount?: number, timing?: Record<string, number>}>, expectedMainSha256?: string}} input */
@@ -159,15 +129,10 @@ export function verifyReceipts({ allTests, mainSha256, receipts, expectedMainSha
     return { total: allTests.length, uniquePassed: seen.size, mainSha256, perLaneCounts, roundtripScenarios: rt.scenarios ?? 0 };
 }
 
-/** @returns {Promise<string[]>} */
-const runLibtest = (
-    /** @type {string} */ exe,
-    /** @type {readonly string[]} */ names,
-    /** @type {string} */ cwd,
-    /** @type {number | undefined} */ threads,
-) =>
+/** @param {string} exe @param {readonly string[]} names @param {string} cwd @param {number | undefined} th @returns {Promise<string[]>} */
+const runLibtest = (exe, names, cwd, th) =>
     new Promise((resolve, reject) => {
-        const c = spawn(exe, ['--exact', ...(threads ? [`--test-threads=${threads}`] : []), ...names], {
+        const c = spawn(exe, ['--exact', ...(th ? [`--test-threads=${th}`] : []), ...names], {
             cwd,
             env: process.env,
             stdio: ['ignore', 'pipe', 'pipe'],
@@ -187,25 +152,22 @@ const runLibtest = (
         });
     });
 
-function cmdPlan(/** @type {string[]} */ [desktopArg = 'desktop', stageArg = '', ghOut = '', ...jsonFiles]) {
-    const [desktopDir, stageDir] = [path.resolve(desktopArg), path.resolve(stageArg)];
-    /** @type {Map<string, {id: string, kind: string, name: string, abs: string, rel: string, test: boolean}>} */
+/** @param {string[]} args */
+function cmdPlan(args) {
+    const [desktopArg = 'desktop', planArg = '', stageBinArg = '', ...jsonFiles] = args;
+    const [desktopDir, planDir] = [path.resolve(desktopArg), path.resolve(planArg)];
+    /** @type {Map<string, {id: string, abs: string, rel: string}>} */
     const bins = new Map();
     for (const raw of jsonFiles.flatMap(lines).filter((l) => l.startsWith('{'))) {
         const m = JSON.parse(raw);
-        const [name, kind, test] = [String(m?.target?.name ?? ''), String(m?.target?.kind?.[0] ?? 'bin'), m?.profile?.test === true];
-        if (m?.reason === 'compiler-artifact' && typeof m.executable === 'string' && (test || kind === 'bin' || kind === 'example')) {
+        if (m?.reason === 'compiler-artifact' && m?.profile?.test === true && typeof m.executable === 'string') {
+            const name = String(m?.target?.name ?? '');
+            const kind = String(m?.target?.kind?.[0] ?? 'bin');
             const p = String(m.package_id ?? '');
             const pkg = (p.split('#')[1] ?? p).split(/[@\s]/u)[0] ?? name;
             const abs = path.resolve(m.executable);
-            bins.set(`${test}:${pkg}:${kind}:${name}`, {
-                id: `${pkg}:${kind}:${name}`,
-                kind,
-                name,
-                abs,
-                rel: path.relative(desktopDir, abs).replaceAll('\\', '/'),
-                test,
-            });
+            const id = `${pkg}:${kind}:${name}`;
+            bins.set(id, { id, abs, rel: path.relative(desktopDir, abs).replaceAll('\\', '/') });
         }
     }
     /** @type {Record<string, string[]>} */
@@ -217,7 +179,6 @@ function cmdPlan(/** @type {string[]} */ [desktopArg = 'desktop', stageArg = '',
         return parseTestList(r.stdout);
     };
     const binaries = [...bins.values()]
-        .filter((b) => b.test)
         .sort((x, y) => x.id.localeCompare(y.id))
         .map((b) => {
             const ign = new Set(list(b.abs, ['--ignored']));
@@ -226,62 +187,37 @@ function cmdPlan(/** @type {string[]} */ [desktopArg = 'desktop', stageArg = '',
             return { id: b.id, relPath: b.rel, sha256: sha256File(b.abs) };
         });
     const mainBin = binaries.find((b) => b.id === MAIN_BIN_ID);
-    const fp = [...bins.values()].find((h) => !h.test && h.kind === 'example' && h.name === 'fake-provider');
-    ok(mainBin && fp, `Missing ${MAIN_BIN_ID} or fake-provider`);
-    const { allTests, lanes, estimatedMs } = planShards(testsByBinary);
+    ok(mainBin, `Missing ${MAIN_BIN_ID}`);
+    const { allTests, lanes } = planShards(testsByBinary);
     const active = binaries.filter((b) => (testsByBinary[b.id]?.length ?? 0) > 0);
-    const extras = [
-        ...active.filter((b) => b.id !== MAIN_BIN_ID).map((b) => b.relPath),
-        ...[...bins.values()].filter((h) => !h.test && h !== fp).map((h) => h.rel),
-    ];
-    const planDir = path.join(stageDir, 'plan');
-    fs.mkdirSync(path.join(planDir, 'lanes'), { recursive: true });
-    fs.writeFileSync(path.join(planDir, 'all.txt'), `${allTests.join('\n')}\n`);
-    fs.writeFileSync(
+    wr(path.join(planDir, 'all.txt'), `${allTests.join('\n')}\n`);
+    wr(
         path.join(planDir, 'meta.json'),
         `${JSON.stringify({ mainRelPath: mainBin?.relPath, mainSha256: mainBin?.sha256, totalIgnored, binaries: active })}\n`,
     );
-    TEST_LANES.forEach((l) => fs.writeFileSync(path.join(planDir, 'lanes', `${l}.txt`), `${(lanes[l] ?? []).join('\n')}\n`));
-    cpExec(path.join(desktopDir, String(mainBin?.relPath)), path.join(stageDir, 'program', 'desktop-tests'));
-    cpExec(path.join(desktopDir, String(fp?.rel)), path.join(planDir, 'helpers', String(fp?.rel)));
-    extras.forEach((rel) => cpExec(path.join(desktopDir, rel), path.join(stageDir, 'extras', rel)));
-    if (ghOut) {
-        fs.appendFileSync(ghOut, `test_binary_sha256=${mainBin?.sha256}\nhas_extras=${extras.length > 0}\n`);
+    TEST_LANES.forEach((l) => wr(path.join(planDir, 'lanes', `${l}.txt`), `${(lanes[l] ?? []).join('\n')}\n`));
+    if (stageBinArg) {
+        const dst = path.resolve(stageBinArg);
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(path.join(desktopDir, String(mainBin?.relPath)), dst);
+        fs.chmodSync(dst, 0o755);
     }
-    process.stdout.write(`Planned ${allTests.length} runnable (${totalIgnored} ignored) sha256=${mainBin?.sha256.slice(0, 12)}\n`);
-    TEST_LANES.forEach((l) =>
-        process.stdout.write(
-            `  ${l}: ${(lanes[l] ?? []).length} tests${estimatedMs[l] ? `, est ${(estimatedMs[l] / 1000).toFixed(1)}s` : ''}\n`,
-        ),
-    );
+    process.stdout.write(`Planned ${allTests.length} (${totalIgnored} ignored) sha256=${mainBin?.sha256.slice(0, 12)}\n`);
 }
 
-async function cmdRun(
-    /** @type {string[]} */ [
-        lane = '',
-        planArg = '',
-        desktopArg = 'desktop',
-        programArg = '',
-        receiptArg = '',
-        expectedSha = '',
-        extrasArg = '',
-    ],
-) {
+/** @param {string[]} args */
+async function cmdRun(args) {
+    const [lane = '', planArg = '', desktopArg = 'desktop', receiptArg = ''] = args;
     const [desktopDir, planDir] = [path.resolve(desktopArg), path.resolve(planArg)];
-    /** @type {{mainRelPath: string, mainSha256: string, binaries: Array<{id: string, relPath: string, sha256: string}>}} */
+    /** @type {{mainSha256: string, binaries: Array<{id: string, relPath: string, sha256: string}>}} */
     const meta = readJson(path.join(planDir, 'meta.json'));
-    ok(!expectedSha || meta.mainSha256 === expectedSha, 'Main binary SHA mismatch');
-    cpExec(path.resolve(programArg), path.join(desktopDir, meta.mainRelPath));
-    cpTree(path.join(planDir, 'helpers'), desktopDir);
-    if (extrasArg) {
-        cpTree(path.resolve(extrasArg), desktopDir);
-    }
     const binById = new Map(meta.binaries.map((b) => [b.id, b]));
     /** @type {Map<string, string[]>} */
     const byBin = new Map();
     for (const q of lines(path.join(planDir, 'lanes', `${lane}.txt`))) {
         const i = q.indexOf('::');
-        (byBin.get(q.slice(0, i)) ?? byBin.set(q.slice(0, i), []).get(q.slice(0, i)))?.push(q.slice(i + 2));
+        const k = q.slice(0, i);
+        (byBin.get(k) ?? byBin.set(k, []).get(k))?.push(q.slice(i + 2));
     }
     const cpus = Math.max(2, os.availableParallelism ? os.availableParallelism() : os.cpus().length);
     const t0 = Date.now();
@@ -295,11 +231,10 @@ async function cmdRun(
         ok(sha256File(exe) === bin?.sha256, `SHA mismatch for ${binId}`);
         const early = binId === MAIN_BIN_ID ? names.filter((n) => EARLY_START_TESTS.includes(n)) : [];
         const rest = names.filter((n) => !early.includes(n));
+        const th = early.length > 0 ? Math.max(1, cpus - early.length) : undefined;
         const runs = [
             ...early.map((n) => runLibtest(exe, [n], desktopDir, 1)),
-            ...(rest.length > 0
-                ? [runLibtest(exe, rest, desktopDir, early.length > 0 ? Math.max(1, cpus - early.length) : undefined)]
-                : []),
+            ...(rest.length > 0 ? [runLibtest(exe, rest, desktopDir, th)] : []),
         ];
         (await Promise.all(runs)).flat().forEach((n) => passed.push(`${binId}::${n}`));
     }
@@ -309,17 +244,15 @@ async function cmdRun(
         compileSeconds: Number(process.env.COMPILE_S || 0),
         runSeconds: Number(((Date.now() - t0) / 1000).toFixed(2)),
     };
-    fs.mkdirSync(path.dirname(path.resolve(receiptArg)), { recursive: true });
-    fs.writeFileSync(
-        path.resolve(receiptArg),
-        `${JSON.stringify({ lane, mainSha256: meta.mainSha256, passed: passed.sort(), failed: [], timing })}\n`,
-    );
+    wr(path.resolve(receiptArg), `${JSON.stringify({ lane, mainSha256: meta.mainSha256, passed: passed.sort(), failed: [], timing })}\n`);
     process.stdout.write(
         `TIMING lane=${lane} setup=${timing.setupSeconds}s download=${timing.downloadSeconds}s compile=${timing.compileSeconds}s run=${timing.runSeconds}s tests=${passed.length} sha256=${meta.mainSha256.slice(0, 12)}\n`,
     );
 }
 
-function cmdVerify(/** @type {string[]} */ [planArg = '', receiptsArg = '', expectedMainSha256 = '']) {
+/** @param {string[]} args */
+function cmdVerify(args) {
+    const [planArg = '', receiptsArg = '', expectedMainSha256 = ''] = args;
     const planDir = path.resolve(planArg);
     const meta = readJson(path.join(planDir, 'meta.json'));
     const rDir = path.resolve(receiptsArg);
@@ -334,33 +267,27 @@ function cmdVerify(/** @type {string[]} */ [planArg = '', receiptsArg = '', expe
         receipts,
         ...(expectedMainSha256 ? { expectedMainSha256 } : {}),
     });
-    const report = [
+    const rows = [...TEST_LANES, ROUNDTRIP_LANE].map((l) => {
+        const t = receipts.find((x) => x.lane === l)?.timing ?? {};
+        return `| ${l} | ${l === ROUNDTRIP_LANE ? s.roundtripScenarios : s.perLaneCounts[l]} | ${t.setupSeconds ?? 0}s | ${t.downloadSeconds ?? 0}s | ${t.compileSeconds ?? 0}s | ${t.runSeconds ?? 0}s |`;
+    });
+    const out = [
         `## Desktop Linux Gate (${s.uniquePassed}/${s.total} tests exact-once, ${meta.totalIgnored} ignored, ${s.roundtripScenarios} roundtrip, sha256=${s.mainSha256.slice(0, 12)})`,
-        ...(process.env.BUILD_TIMING ? [`- Build: ${process.env.BUILD_TIMING}`] : []),
         '| Lane | Count | Setup | Transfer | Compile | Run |',
         '|---|---:|---:|---:|---:|---:|',
-        ...[...TEST_LANES, ROUNDTRIP_LANE].map((l) => {
-            const t = receipts.find((x) => x.lane === l)?.timing ?? {};
-            return `| ${l} | ${l === ROUNDTRIP_LANE ? `${s.roundtripScenarios} scenarios` : `${s.perLaneCounts[l]} tests`} | ${t.setupSeconds ?? 0}s | ${t.downloadSeconds ?? 0}s | ${t.compileSeconds ?? 0}s | ${t.runSeconds ?? 0}s |`;
-        }),
+        ...rows,
     ].join('\n');
-    process.stdout.write(`${report}\n`);
+    process.stdout.write(`${out}\n`);
     if (process.env.GITHUB_STEP_SUMMARY) {
-        fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${report}\n`);
+        fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${out}\n`);
     }
 }
 
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const [cmd, ...rest] = process.argv.slice(2);
-    Promise.resolve(
-        cmd === 'plan'
-            ? cmdPlan(rest)
-            : cmd === 'run'
-              ? cmdRun(rest)
-              : cmd === 'verify'
-                ? cmdVerify(rest)
-                : ok(false, 'Usage: plan | run | verify'),
-    ).catch((e) => {
+    /** @type {Record<string, (a: string[]) => unknown>} */
+    const fns = { plan: cmdPlan, run: cmdRun, verify: cmdVerify };
+    Promise.resolve(fns[cmd ?? ''] ? fns[cmd ?? '']?.(rest) : ok(false, 'Usage: plan | run | verify')).catch((e) => {
         process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`);
         process.exitCode = 1;
     });

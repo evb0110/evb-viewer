@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -121,6 +121,10 @@ describe('desktop-test-shards', () => {
         expect(() => verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: badShardSha })).toThrow(
             'Lane shard-1 SHA mismatch',
         );
+
+        expect(() => verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: [...base, base[0]!] })).toThrow(
+            'Duplicate receipt for lane',
+        );
     });
 
     it('runs end-to-end plan -> run -> verify with a real fake libtest executable', () => {
@@ -145,6 +149,9 @@ if (args.includes('--list')) {
 }
 const names = args.filter((a) => !a.startsWith('-'));
 console.log('running ' + names.length + ' tests');
+if (names.length > 1) {
+  console.log('test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out');
+}
 for (const n of names) console.log('test ' + n + ' ... ok');
 console.log('test result: ok. ' + names.length + ' passed; 0 failed; 0 ignored; 0 measured; 0 filtered out');
 `,
@@ -175,34 +182,24 @@ console.log('test result: ok. ' + names.length + ' passed; 0 failed; 0 ignored; 
             );
 
             const script = path.resolve('scripts/ci/desktop-test-shards.mjs');
-            const stageDir = path.join(tmp, 'stage');
-            const ghOut = path.join(tmp, 'gh.out');
-            execFileSync(process.execPath, [script, 'plan', desktopDir, stageDir, ghOut, jsonFile]);
+            const planDir = path.join(tmp, 'plan');
+            const stagedBin = path.join(tmp, 'staged', 'desktop-tests');
+            execFileSync(process.execPath, [script, 'plan', desktopDir, planDir, stagedBin, jsonFile]);
 
             const mainSha = sha256File(mainExe);
-            expect(readFileSync(ghOut, 'utf8')).toContain(`test_binary_sha256=${mainSha}`);
+            expect(sha256File(stagedBin)).toBe(mainSha);
+            expect(statSync(stagedBin).mode & 0o111).not.toBe(0);
 
             const receiptsDir = path.join(tmp, 'receipts');
             for (const lane of TEST_LANES) {
-                const runDesktop = path.join(tmp, `run-${lane}`, 'desktop');
-                mkdirSync(runDesktop, { recursive: true });
-                execFileSync(process.execPath, [
-                    script,
-                    'run',
-                    lane,
-                    path.join(stageDir, 'plan'),
-                    runDesktop,
-                    path.join(stageDir, 'program', 'desktop-tests'),
-                    path.join(receiptsDir, `${lane}.json`),
-                    mainSha,
-                ]);
+                execFileSync(process.execPath, [script, 'run', lane, planDir, desktopDir, path.join(receiptsDir, `${lane}.json`)]);
             }
             writeFileSync(
                 path.join(receiptsDir, 'roundtrip.json'),
                 JSON.stringify({ lane: ROUNDTRIP_LANE, mainSha256: mainSha, scenarios: 141, failedCount: 0 }),
             );
 
-            const out = execFileSync(process.execPath, [script, 'verify', path.join(stageDir, 'plan'), receiptsDir, mainSha], {
+            const out = execFileSync(process.execPath, [script, 'verify', planDir, receiptsDir, mainSha], {
                 encoding: 'utf8',
             });
             expect(out).toContain('8/8 tests exact-once, 1 ignored, 141 roundtrip');
