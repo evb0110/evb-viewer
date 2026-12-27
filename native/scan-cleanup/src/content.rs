@@ -500,21 +500,31 @@ fn detect_content_at_analysis_scale(
     let crop_artifacts = early_picture_qualification
         .as_ref()
         .map(|qualification| borders.or(&qualification.excluded));
-    // Take the census before despeckling. The rail map still has the
-    // original components, including thin type that never forms a block.
+    // Only the part outside the measured strip can extend the shipped crop.
+    // Keep it out of the size vote by using this map only for the census.
     let mut detached = Vec::new();
+    let mut rail_map = rail_map;
     if matches!(purpose, ContentAnalysisPurpose::Crop { .. }) {
-        let owned = rail_map.mask_counts_by_component(crop_artifacts.as_ref().unwrap_or(&borders));
+        let artifacts = crop_artifacts.as_ref().unwrap_or(&borders);
+        if artifacts.count_black() > 0 {
+            let mut residual = rail_source.subtract(artifacts);
+            if let Some(body) =
+                crate::engine::edge_band::measured_rail_mask(&rail_map, &rails, &horizontal_rails)
+            {
+                residual = residual.or(&rails.or(&horizontal_rails).subtract(&body));
+                if let Some(acq) = &effective_acquisition {
+                    residual = residual.subtract(acq);
+                }
+            }
+            rail_map = ComponentMap::from_binary(&residual);
+        }
         let minimum = (calibration.effective_dpi / 25.4).round() as usize;
         let (w, h) = (working.width(), working.height());
         for component in rail_map.components() {
             let rect = component_bounds(component);
             let long = rect.width().max(rect.height());
             let short = rect.width().min(rect.height());
-            if long < minimum
-                || touches_raster_edge(component, w, h)
-                || owned[component.label as usize] * 2 >= component.area
-            {
+            if long < minimum || touches_raster_edge(component, w, h) {
                 continue;
             }
             // A filled spot or hole has no stroke. Keep even a solid stem.
@@ -601,7 +611,7 @@ fn detect_content_at_analysis_scale(
     let (neighborhood_x, neighborhood_y) = calibration.content_neighborhood();
     let dirt_radius_squared = calibration.content_dirt_radius_squared();
     let centers = ComponentCenterGrid::build(map.components(), neighborhood_x, neighborhood_y);
-    let beds = scanner_bed_labels(&map, &cleaned, calibration.nominal_text_height());
+    let (beds, _) = scanner_bed_labels(&map, &cleaned, calibration.nominal_text_height());
     for (index, component) in map.components().iter().enumerate() {
         let width = component.right - component.left + 1;
         let height = component.bottom - component.top + 1;
@@ -632,45 +642,25 @@ fn detect_content_at_analysis_scale(
             picture_mask_overlap_pixels,
         });
     }
-    // A surviving component is acquisition-owned only when positively certified
-    // physical acquisition ink (never heuristic `borders` or rejected picture
-    // masks) owned the majority of its pre-subtraction connected ink object and
-    // the surviving piece itself hugs the carved boundary as a thin residual
-    // rim. A separate printed rule one pixel beside a scan edge — or a rule
-    // touching a scan edge end-on — stays unowned.
-    let acquisition_owned = certified_acquisition
+    // Only a complete rim of certified ink is explained. A nearby empty
+    // mask cannot turn an unrelated rule into scanner residue.
+    let certified_rim = certified_acquisition
         .as_ref()
-        .zip(effective_acquisition.as_ref())
-        .map(|(certified, effective)| {
-            let raw_map = ComponentMap::from_binary(&binary);
-            let raw_certified_counts = raw_map.mask_counts_by_component(certified);
-            let raw_certified_owned: Vec<bool> = std::iter::once(false)
-                .chain(raw_map.components().iter().map(|component| {
-                    raw_certified_counts[component.label as usize].saturating_mul(2)
-                        >= component.area
-                }))
-                .collect();
-            let mut from_certified_raw = vec![0usize; map.components().len() + 1];
-            map.for_each_run(|y, start, end, label| {
-                let mut count = 0usize;
-                for x in start..end {
-                    let raw_label = raw_map.label_at(x, y) as usize;
-                    if raw_certified_owned[raw_label] {
-                        count += 1;
-                    }
-                }
-                from_certified_raw[label as usize] += count;
-            });
-            let carved_rim = dilate(effective, 1, 1);
-            let rim_counts = map.mask_counts_by_component(&carved_rim);
-            std::iter::once(false)
-                .chain(map.components().iter().map(|component| {
-                    let slot = component.label as usize;
-                    from_certified_raw[slot].saturating_mul(10) >= component.area.saturating_mul(9)
-                        && rim_counts[slot].saturating_mul(4) >= component.area.saturating_mul(3)
-                }))
-                .collect::<Vec<_>>()
-        });
+        .map(|mask| dilate(&mask.and(rail_source), 2, 2));
+    let acquisition_owned = certified_rim.as_ref().map(|rim| {
+        let counts = map.mask_counts_by_component(rim);
+        std::iter::once(false)
+            .chain(
+                map.components()
+                    .iter()
+                    .map(|c| counts[c.label as usize] == c.area),
+            )
+            .collect::<Vec<_>>()
+    });
+    if let Some(rim) = &certified_rim {
+        let counts = rail_map.mask_counts_by_component(rim);
+        detached.retain(|&(_, label, area)| counts[label as usize] < area);
+    }
     let clustered = cluster_content_blocks(
         &map,
         &candidates,
@@ -5123,6 +5113,76 @@ mod tests {
             "the numeric margin was cropped with the rejected rail: {bounds:?}"
         );
         assert!(bounds.right() >= 335.0, "body text was cropped: {bounds:?}");
+    }
+
+    #[test]
+    fn crop_conserves_a_digit_joined_to_a_rail_without_a_size_vote() {
+        let mut image = GrayImage::new(600, 800, 246);
+        for row in 0..12 {
+            draw_glyph_line(&mut image, 100, 60 + row * 34, 18, 7, 18, 14);
+        }
+        let mut acquisition = BinaryImage::new(600, 800);
+        for y in 0..800 {
+            for x in 0..4 {
+                acquisition.set(x, y, true);
+                image.set(x, y, 0);
+            }
+        }
+        let crop = |page: &GrayImage| {
+            detect_content_and_margins_calibrated_with_crop_authority(
+                page,
+                None,
+                None,
+                [None, None],
+                Some(&acquisition),
+                150.0,
+                None,
+                Some([0.; 4]),
+                PageCalibration {
+                    effective_dpi: 150.,
+                    stroke_width_px: 3.,
+                    x_height_px: 14.,
+                    valid: true,
+                    config: CalibrationConfig::default(),
+                },
+            )
+        };
+        let reference = crop(&image);
+        for y in 400..414 {
+            for x in 4..15 {
+                if y == 400 || (x >= 7 && (!(9..13).contains(&x) || y >= 412)) {
+                    image.set(x, y, 0);
+                }
+            }
+        }
+        let result = crop(&image);
+        let body = reference.content.unwrap();
+        let shipped = result.content.unwrap();
+        assert!(
+            body.x > 50. && shipped.x <= 7.,
+            "body {body:?} crop {shipped:?}"
+        );
+        let diagnostics = result.diagnostics.unwrap();
+        assert_eq!(
+            diagnostics.size_voting_bounds,
+            reference.diagnostics.unwrap().shipped_bounds
+        );
+    }
+
+    #[test]
+    fn scanner_bed_does_not_claim_a_connected_thin_stem() {
+        let mut image = GrayImage::new(600, 800, 246);
+        for y in 0..800 {
+            for x in 0..40 {
+                image.set(x, y, 10);
+            }
+        }
+        for x in 40..60 {
+            image.set(x, 400, 10);
+        }
+        let bed = crate::edge_artifacts::scanner_bed_mask(&image, 14.);
+        assert!(bed.get(20, 400));
+        assert!(!bed.get(58, 400));
     }
 
     #[test]

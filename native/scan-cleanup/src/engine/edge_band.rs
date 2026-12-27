@@ -166,6 +166,25 @@ pub(crate) fn rail_removal_optional(
     body
 }
 
+/// Candidate masks contain whole labels. Only their measured strips belong to the scanner.
+pub(crate) fn measured_rail_mask(
+    map: &ComponentMap,
+    sides: &BinaryImage,
+    ends: &BinaryImage,
+) -> Option<BinaryImage> {
+    let (w, h) = (sides.width(), sides.height());
+    let mut body = None;
+    for c in map.components() {
+        let Some(x) = (c.left..=c.right).find(|&x| map.label_at(x, c.top) == c.label) else {
+            continue;
+        };
+        if sides.get(x, c.top) || ends.get(x, c.top) {
+            mark_rail_body(map, c, body.get_or_insert_with(|| BinaryImage::new(w, h)));
+        }
+    }
+    body
+}
+
 /// Measure across the rail, from its outer edge. A short bridge to print
 /// cannot widen the strip beyond the 90th percentile of its cross sections.
 pub(crate) fn mark_rail_body(map: &ComponentMap, c: &Component, body: &mut BinaryImage) {

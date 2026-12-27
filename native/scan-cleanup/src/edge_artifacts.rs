@@ -298,7 +298,7 @@ pub(crate) fn scanner_bed_labels(
     components: &ComponentMap,
     binary: &BinaryImage,
     nominal_height: f64,
-) -> Vec<bool> {
+) -> (Vec<bool>, BinaryImage) {
     let (width, height) = (binary.width(), binary.height());
     let solid_radius = ((nominal_height - 1.0) / 2.0).ceil().max(1.0) as usize;
     let solid = open(binary, solid_radius, 0).and(&open(binary, 0, solid_radius));
@@ -314,7 +314,7 @@ pub(crate) fn scanner_bed_labels(
             >= component.area
             && (behind_a_margin || is_scanner_border_shadow(component, width, height));
     }
-    beds
+    (beds, solid)
 }
 
 /// The solid scanner beds of the raw scan. Normalization can hollow a bed to a
@@ -322,8 +322,10 @@ pub(crate) fn scanner_bed_labels(
 pub(crate) fn scanner_bed_mask(raw: &GrayImage, nominal_height: f64) -> BinaryImage {
     let binary = threshold_global(raw, otsu_threshold(raw));
     let components = ComponentMap::from_binary(&binary);
-    let beds = scanner_bed_labels(&components, &binary, nominal_height);
-    components.retain(|component| beds[component.label as usize])
+    let (beds, solid) = scanner_bed_labels(&components, &binary, nominal_height);
+    components
+        .retain(|component| beds[component.label as usize])
+        .and(&solid)
 }
 
 /// Reconstructs the long, edge-attached objects used by content detection as
