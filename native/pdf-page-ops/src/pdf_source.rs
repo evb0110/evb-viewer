@@ -126,6 +126,55 @@ fn load_xfa_form_hints<S: ByteSource>(target: &mut TargetedLoader<'_, '_, S>) ->
     Ok(())
 }
 
+pub(crate) fn load_catalog_projection<S: ByteSource>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    include_bookmarks: bool,
+) -> Result<()> {
+    let mut seeds = Vec::new();
+    let mut names = None;
+    let mut load_named_dests = include_bookmarks;
+    if let Ok(catalog) = target.document.catalog_mut() {
+        // This is the private in-memory projection, not the source PDF.
+        // Drop the edge before seeding the loader or reading the report.
+        if !include_bookmarks {
+            catalog.remove(b"Outlines");
+            // Neither the default first page nor an explicit destination
+            // array consults the document's named link destinations.
+            if matches!(catalog.get(b"OpenAction"), Err(_) | Ok(Object::Array(_))) {
+                catalog.remove(b"Dests");
+                load_named_dests = false;
+            } else {
+                load_named_dests = true;
+            }
+        }
+        for key in [
+            b"Outlines".as_slice(),
+            b"PageLabels",
+            b"Dests",
+            b"OpenAction",
+        ] {
+            if let Ok(value) = catalog.get(key) {
+                collect_object_references(value, &mut seeds);
+            }
+        }
+        if load_named_dests {
+            names = catalog.get(b"Names").ok().cloned();
+        }
+    }
+    // Only what the XFA notice and Extract options read; damaged extras stay quiet.
+    let _ = load_xfa_form_hints(target);
+    load_catalog_extras_shallow(target);
+    if let Some(names) = names {
+        if let Object::Dictionary(names) = target.ensure_resolved_object(names)? {
+            if let Ok(dests) = names.get(b"Dests") {
+                collect_object_references(dests, &mut seeds);
+            }
+        }
+    }
+    target.load_subgraph_stopping_at_pages(seeds)?;
+    Ok(())
+}
+
 /// Shallowly loads the catalog and trailer objects checked for document-wide
 /// attachments (`/Names /EmbeddedFiles`, `/AF`, `/Collection`) and metadata
 /// (trailer `/Info`, catalog `/Metadata`) without loading attachment streams.
@@ -427,48 +476,7 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
             let mut target = TargetedLoader::new(&reader, &index);
             target.load_page_tree_all(true)?;
             check_indexed_page_count(&target.document)?;
-            let mut seeds = Vec::new();
-            let mut names = None;
-            let mut load_named_dests = include_bookmarks;
-            if let Ok(catalog) = target.document.catalog_mut() {
-                // This is the private in-memory projection, not the source PDF.
-                // Drop the edge before seeding the loader or reading the report.
-                if !include_bookmarks {
-                    catalog.remove(b"Outlines");
-                    // Neither the default first page nor an explicit destination
-                    // array consults the document's named link destinations.
-                    if matches!(catalog.get(b"OpenAction"), Err(_) | Ok(Object::Array(_))) {
-                        catalog.remove(b"Dests");
-                        load_named_dests = false;
-                    } else {
-                        load_named_dests = true;
-                    }
-                }
-                for key in [
-                    b"Outlines".as_slice(),
-                    b"PageLabels",
-                    b"Dests",
-                    b"OpenAction",
-                ] {
-                    if let Ok(value) = catalog.get(key) {
-                        collect_object_references(value, &mut seeds);
-                    }
-                }
-                if load_named_dests {
-                    names = catalog.get(b"Names").ok().cloned();
-                }
-            }
-            // Only what the XFA notice and Extract options read; damaged extras stay quiet.
-            let _ = load_xfa_form_hints(&mut target);
-            load_catalog_extras_shallow(&mut target);
-            if let Some(names) = names {
-                if let Object::Dictionary(names) = target.ensure_resolved_object(names)? {
-                    if let Ok(dests) = names.get(b"Dests") {
-                        collect_object_references(dests, &mut seeds);
-                    }
-                }
-            }
-            target.load_subgraph_stopping_at_pages(seeds)?;
+            load_catalog_projection(&mut target, include_bookmarks)?;
             target.into_parts()
         };
         Ok(SourcePdf::from_targeted_parts_pub(parts, bytes, len))

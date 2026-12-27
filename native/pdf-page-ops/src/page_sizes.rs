@@ -1182,6 +1182,29 @@ fn damage_to_repair(error: Box<dyn std::error::Error>) -> Box<dyn std::error::Er
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExactPageGeometryEntry {
+    page_number: u32,
+    x_points: f64,
+    y_points: f64,
+    width_points: f64,
+    height_points: f64,
+    rotation: i64,
+    user_unit: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_viewport: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mark: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExactPageGeometryTable {
+    page_count: u32,
+    pages: Vec<ExactPageGeometryEntry>,
+}
+
 /// Reads the complete metadata-only page geometry table (effective crop box,
 /// rotation, and direct `/UserUnit` per page) by range from `bytes`, touching
 /// only the cross-reference index and page-tree objects. With `marks` it also
@@ -1191,29 +1214,16 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(
     len: u64,
     marks: bool,
 ) -> Result<Vec<u8>> {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct ExactPageGeometryEntry {
-        page_number: u32,
-        x_points: f64,
-        y_points: f64,
-        width_points: f64,
-        height_points: f64,
-        rotation: i64,
-        user_unit: f64,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        has_viewport: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        mark: Option<String>,
-    }
+    Ok(serde_json::to_vec(&load_geometry_table(
+        bytes, len, marks,
+    )?)?)
+}
 
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct ExactPageGeometryTable {
-        page_count: u32,
-        pages: Vec<ExactPageGeometryEntry>,
-    }
-
+pub(crate) fn load_geometry_table<S: ByteSource>(
+    bytes: S,
+    len: u64,
+    marks: bool,
+) -> Result<ExactPageGeometryTable> {
     let document = if marks {
         SourcePdf::open_plaintext(bytes, len)
     } else {
@@ -1221,7 +1231,14 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(
     }
     .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))
     .map_err(damage_to_repair)?;
-    let page_resolver = PageTreeResolver::new(&document).map_err(damage_to_repair)?;
+    geometry_table(&document, marks)
+}
+
+pub(crate) fn geometry_table<S: ByteSource>(
+    document: &SourcePdf<S>,
+    marks: bool,
+) -> Result<ExactPageGeometryTable> {
+    let page_resolver = PageTreeResolver::new(document).map_err(damage_to_repair)?;
     let declared_page_count = page_resolver.page_count();
     if declared_page_count == 0 {
         return Err(domain_error(
@@ -1234,11 +1251,11 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(
         .try_reserve_exact(declared_page_count as usize)
         .map_err(|_| "Page-geometry table exceeds available memory")?;
     let mut page_number = 0_u32;
-    let mut page_marks = marks.then(|| PageMarks::new(&document));
+    let mut page_marks = marks.then(|| PageMarks::new(document));
     let mut inheritance = PageTreeInheritanceStack::default();
     let mut geometry_cache = PageGeometryCache::default();
     page_resolver
-        .for_each_page_id_with_ancestors_and_count(&document, |page_id, ancestors| {
+        .for_each_page_id_with_ancestors_and_count(document, |page_id, ancestors| {
             page_number = page_number
                 .checked_add(1)
                 .ok_or("Page-size page number overflow")?;
@@ -1250,11 +1267,11 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(
                     ),
                 ));
             }
-            let state = inheritance.page_state(&document, page_id, ancestors);
+            let state = inheritance.page_state(document, page_id, ancestors);
             let (_, _, page_view) =
-                geometry_cache.resolve_page_boxes(&document, page_id, state)?;
-            let rotation = geometry_cache.resolve_rotation(&document, page_id, state, false)?;
-            let user_unit = resolve_page_user_unit(&document, page_id)?;
+                geometry_cache.resolve_page_boxes(document, page_id, state)?;
+            let rotation = geometry_cache.resolve_rotation(document, page_id, state, false)?;
+            let user_unit = resolve_page_user_unit(document, page_id)?;
             pages.push(ExactPageGeometryEntry {
                 page_number,
                 x_points: page_view.x1,
@@ -1263,7 +1280,7 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(
                 height_points: page_view.height(),
                 rotation,
                 user_unit,
-                has_viewport: page_has_measurement_viewport(&document, page_id),
+                has_viewport: page_has_measurement_viewport(document, page_id),
                 mark: page_marks
                     .as_mut()
                     .and_then(|marks| marks.mark(page_id, state)),
@@ -1277,10 +1294,10 @@ pub(crate) fn read_page_geometry_table<S: ByteSource>(
                 domain_error(NativeErrorCode::CorruptXref, error.to_string())
             }
         })?;
-    Ok(serde_json::to_vec(&ExactPageGeometryTable {
+    Ok(ExactPageGeometryTable {
         page_count: declared_page_count,
         pages,
-    })?)
+    })
 }
 
 /// Streams the exact JSONL page-sizes sidecar (with or without dominant-image

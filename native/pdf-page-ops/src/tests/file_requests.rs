@@ -22,6 +22,7 @@ use std::{
 #[derive(Clone)]
 struct MemoryHost {
     sources: Rc<Vec<Vec<u8>>>,
+    bytes_read: Rc<Cell<usize>>,
     sink: Rc<RefCell<Vec<u8>>>,
     sink_writes: Rc<Cell<usize>>,
     corrupt_sink_read_at: Option<u64>,
@@ -31,6 +32,7 @@ impl MemoryHost {
     fn new(sources: Vec<Vec<u8>>) -> Self {
         Self {
             sources: Rc::new(sources),
+            bytes_read: Rc::default(),
             sink: Rc::new(RefCell::new(Vec::new())),
             sink_writes: Rc::new(Cell::new(0)),
             corrupt_sink_read_at: None,
@@ -55,6 +57,7 @@ impl FileRequestIo for MemoryHost {
             .sources
             .get(index as usize)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing source"))?;
+        self.bytes_read.set(self.bytes_read.get() + buffer.len());
         source.as_slice().read_at(offset, buffer)
     }
 
@@ -1487,5 +1490,74 @@ fn opening_metadata_preserves_geometry_when_the_optional_catalog_is_broken() {
                 .code
         };
         assert_eq!(code(operation), code(FileOperation::ReadPageSizes));
+    }
+}
+
+#[test]
+fn opening_metadata_matches_both_sparse_projections() {
+    let mut doc = Document::load_mem(&test_pdf_bytes()).unwrap();
+    let first = doc.get_pages()[&1];
+    let parent = doc
+        .get_dictionary(first)
+        .unwrap()
+        .get(b"Parent")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let second = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => parent, "Rotate" => 90, "UserUnit" => 2,
+        "MediaBox" => vec![(-24).into(), 15.into(), 512.into(), 900.into()],
+        "VP" => vec![Object::Dictionary(dictionary!{})],
+    });
+    let tree = doc.get_dictionary_mut(parent).unwrap();
+    tree.set("Count", 2);
+    tree.set(
+        "Kids",
+        vec![Object::Reference(first), Object::Reference(second)],
+    );
+    let action = Object::Array(vec![second.into(), Object::Name(b"Fit".to_vec())]);
+    let names = doc.add_object(
+        dictionary! {"Names" => vec![Object::string_literal("chapter"), action.clone()]},
+    );
+    let large = doc.add_object(Stream::new(dictionary! {}, vec![42; 4 << 20]));
+    let catalog = doc.catalog_mut().unwrap();
+    catalog.set("Names", dictionary!{"Dests" => names, "EmbeddedFiles" => dictionary!{"Names" => vec![Object::string_literal("file"), large.into()]}});
+    catalog.set(
+        "PageLabels",
+        dictionary! {"Nums" => vec![Object::Integer(0), dictionary!{"S" => "r"}.into()]},
+    );
+    catalog.set("Outlines", large);
+    catalog.set(
+        "AcroForm",
+        dictionary! {"XFA" => Object::string_literal("xfa"), "Fields" => Vec::<Object>::new()},
+    );
+    for dest in [action, Object::string_literal("chapter")] {
+        doc.catalog_mut().unwrap().set("OpenAction", dest);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let run = |operation| {
+            let host = MemoryHost::new(vec![bytes.clone()]);
+            let report = FileRequestRunner::new(host.clone())
+                .execute(FileRequest {
+                    operation,
+                    source_count: 1,
+                    after_page: 0,
+                    pages: &[],
+                    payload: &[],
+                })
+                .unwrap();
+            (
+                serde_json::from_slice::<serde_json::Value>(&report.data).unwrap(),
+                host.bytes_read.get(),
+            )
+        };
+        let (geometry, g) = run(FileOperation::ReadPageSizes);
+        let (catalog, c) = run(FileOperation::ReadOpeningCatalog);
+        let (combined, n) = run(FileOperation::ReadOpeningMetadata);
+        assert_eq!(combined["sizes"], geometry);
+        assert_eq!(combined["catalog"], catalog);
+        assert_eq!(catalog["openingPageIndex"], 1);
+        assert!(n < bytes.len() / 2, "loaded {n} bytes");
+        eprintln!("opening reads: separate {} combined {n}", g + c);
     }
 }

@@ -164,6 +164,7 @@ const OPERATIONS: [&str; 30] = [
     "printLayoutFile",
     "readCatalog",
     "readOpeningCatalog",
+    "readOpeningMetadata",
     "readPageSizes",
     "readPageSizesSidecar",
     "readViewerData",

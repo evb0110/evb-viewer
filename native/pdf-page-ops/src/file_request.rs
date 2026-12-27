@@ -43,6 +43,7 @@ pub enum FileOperation {
     GetPageGeometry,
     ReadCatalog,
     ReadOpeningCatalog,
+    ReadOpeningMetadata,
     Conformance,
     OcrTextVisibility,
     ReadPageSizes,
@@ -647,6 +648,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             GetPageGeometry
             | ReadCatalog
             | ReadOpeningCatalog
+            | ReadOpeningMetadata
             | Conformance
             | OcrTextVisibility
             | ReadPageSizes
@@ -781,32 +783,14 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 };
                 FileReport::json(serde_json::to_vec(&append_admission_json(admission))?)
             }
+            ReadOpeningMetadata => opening_metadata(self.source(0), len),
             ReadCatalog | ReadOpeningCatalog => {
                 let include_bookmarks = operation == ReadCatalog;
                 let source =
                     &SourcePdf::open_catalog_projection(self.source(0), len, include_bookmarks)?
                         .document;
                 let catalog = if tail.is_empty() {
-                    let mut catalog = read_pdf_document_catalog_with_opening_page(source);
-                    if let (ReadOpeningCatalog, Some(fields)) = (operation, catalog.as_object_mut())
-                    {
-                        fields.remove("bookmarks");
-                    }
-                    if let Some(kind) = catalog_xfa_form(source) {
-                        catalog["xfaForm"] = kind.into();
-                    }
-                    match catalog_extras(source) {
-                        Ok((files, metadata)) => {
-                            if files {
-                                catalog["hasAttachments"] = true.into();
-                            }
-                            if metadata {
-                                catalog["hasMetadata"] = true.into();
-                            }
-                        }
-                        Err(_) => catalog["extrasUnknown"] = true.into(),
-                    }
-                    catalog
+                    catalog_report(source, include_bookmarks)
                 } else {
                     let mutations: NativeMutationsFile =
                         parse_json_sidecar_bytes(tail, "native mutations")?;
@@ -1542,6 +1526,69 @@ struct CropMarginsPayload {
     bottom: f64,
     left: f64,
     right: f64,
+}
+
+fn catalog_report(source: &Document, include_bookmarks: bool) -> serde_json::Value {
+    let mut catalog = read_pdf_document_catalog_with_opening_page(source);
+    if let (false, Some(fields)) = (include_bookmarks, catalog.as_object_mut()) {
+        fields.remove("bookmarks");
+    }
+    if let Some(kind) = catalog_xfa_form(source) {
+        catalog["xfaForm"] = kind.into();
+    }
+    match catalog_extras(source) {
+        Ok((files, metadata)) => {
+            if files {
+                catalog["hasAttachments"] = true.into();
+            }
+            if metadata {
+                catalog["hasMetadata"] = true.into();
+            }
+        }
+        Err(_) => catalog["extrasUnknown"] = true.into(),
+    }
+    catalog
+}
+
+/// The catalog accepts a stricter file envelope than geometry. If its index
+/// or page tree cannot be admitted, let the geometry reader decide whether
+/// to open, unlock or repair the file, exactly as for a standalone size read.
+fn opening_metadata(bytes: impl ByteSource, len: u64) -> Result<FileReport> {
+    #[derive(serde::Serialize)]
+    struct Opening {
+        sizes: page_sizes::ExactPageGeometryTable,
+        catalog: Option<serde_json::Value>,
+    }
+    let cached = RangeCacheSource::new(bytes);
+    let geometry_only = || {
+        let sizes = page_sizes::load_geometry_table(&cached, len, false)?;
+        FileReport::json(serde_json::to_vec(&Opening {
+            sizes,
+            catalog: None,
+        })?)
+    };
+    let Ok((reader, index)) = open_append_base_index(&cached, len) else {
+        return geometry_only();
+    };
+    let mut tree = TargetedLoader::new(&reader, &index);
+    if tree
+        .load_page_tree_all(true)
+        .and_then(|_| PageTreeResolver::with_both_ends(&tree.document))
+        .and_then(|pages| check_page_count_ceiling(pages.page_count() as usize))
+        .is_err()
+    {
+        return geometry_only();
+    }
+    // The source owns exact real spellings. Finish geometry before the
+    // optional projection removes outline links or follows a broken name.
+    let source = SourcePdf::from_targeted_parts_pub(tree.into_parts(), &cached, len);
+    let sizes = page_sizes::geometry_table(&source, false)?;
+    let mut target = TargetedLoader::new(&reader, &index);
+    target.document = source.document;
+    let catalog = load_catalog_projection(&mut target, false)
+        .ok()
+        .map(|()| catalog_report(&target.document, false));
+    FileReport::json(serde_json::to_vec(&Opening { sizes, catalog })?)
 }
 
 fn catalog_extras(document: &Document) -> Result<(bool, bool)> {
