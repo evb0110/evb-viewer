@@ -888,9 +888,9 @@ pub struct Viewer {
     scroll: Scroll,
     /// Last committed scroll position, used to derive scroll direction and motion.
     last_scroll: Scroll,
-    /// At a jump landing, two partially visible facing pages can tie. Keep the
-    /// requested page until the reader moves away from this position.
-    spread_landing: Option<Scroll>,
+    /// A facing spread can tie, and a low bookmark can show more of the next
+    /// page. Keep the requested page until the reader moves away.
+    jump_landing: Option<Scroll>,
     /// Last non-zero scroll direction `(x, y)` (`-1`, `0`, `+1`) for read-ahead (V-R04).
     scroll_dir: (i8, i8),
     /// The page the indicator shows; in single mode the page shown.
@@ -1136,7 +1136,7 @@ impl Viewer {
             rotation: 0,
             scroll: Scroll::default(),
             last_scroll: Scroll::default(),
-            spread_landing: None,
+            jump_landing: None,
             scroll_dir: (0, 1),
             page: 1,
             layout_cache: std::cell::RefCell::new(layout::LayoutCache::default()),
@@ -2700,7 +2700,7 @@ impl Viewer {
         self.hold_for_jump(anchor.page);
         self.set_current_page(anchor.page);
         self.land(&anchor);
-        self.spread_landing =
+        self.jump_landing =
             (self.continuous && self.view_mode != layout::ViewMode::Single).then_some(self.scroll);
         self.resize_anchor = None;
         self.rested = false;
@@ -2776,32 +2776,17 @@ impl Viewer {
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.selected = target;
         }
-        let previous = self.page;
-        self.hold_for_jump(target);
-        self.set_current_page(target);
-        let fraction = fraction.clamp(0., 1.);
-        let anchor = if fraction > 0.0 {
-            Anchor {
-                page: self.geometry_page(self.page),
-                page_x_fraction: 0.5,
-                page_y_fraction: fraction,
-                viewport_x_fraction: 0.5,
-                viewport_y_fraction: 0.0,
-                affinity: layout::Affinity::Center,
-                row_gap_fraction: None,
-                pointer_y: None,
-            }
-        } else {
-            Anchor::page_start(self.geometry_page(self.page))
-        };
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        self.scroll = geometry.scroll_for_anchor(&anchor, None);
-        self.geometry = Some(geometry);
-        self.resize_anchor = None;
-        self.rested = false;
-        if !self.continuous && self.page != previous {
-            self.publish_paged_turn(previous);
-        }
+        self.position_anchor(Anchor {
+            page: target,
+            page_x_fraction: 0.5,
+            page_y_fraction: fraction.clamp(0., 1.),
+            viewport_x_fraction: 0.5,
+            viewport_y_fraction: 0.0,
+            affinity: layout::Affinity::Center,
+            row_gap_fraction: None,
+            pointer_y: None,
+        });
+        self.jump_landing = self.continuous.then_some(self.scroll);
     }
 
     fn rotate(&mut self, quarter_turns: u16) {
@@ -3458,7 +3443,7 @@ impl Viewer {
     }
 
     fn indicated_page(&self, geometry: &Geometry, scroll: Scroll) -> usize {
-        if self.spread_landing == Some(scroll) {
+        if self.jump_landing == Some(scroll) {
             self.page
         } else {
             geometry.page_indicator(scroll, self.page)
@@ -3521,8 +3506,8 @@ impl Viewer {
                 self.last_scroll = self.scroll;
             }
         }
-        if self.spread_landing != Some(self.scroll) {
-            self.spread_landing = None;
+        if self.jump_landing != Some(self.scroll) {
+            self.jump_landing = None;
         }
         if self.continuous {
             self.set_current_page(self.indicated_page(&geometry, self.scroll));
