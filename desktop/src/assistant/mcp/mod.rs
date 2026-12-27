@@ -4,6 +4,7 @@
 //! prompt and instruction comes from it. Each capability is dispatched here
 //! or reported unavailable with a reason, so a client can tell what this
 //! build does without trying it.
+mod advertise;
 pub mod bookmarks;
 mod input;
 mod markup;
@@ -77,6 +78,7 @@ pub struct Contract {
     pub advertised: Value,
     pub instructions: String,
     pub tools: Vec<Value>,
+    advertised_tools: Vec<Value>,
     pub internal_overrides: Map<String, Value>,
     pub assistant_tools: Vec<String>,
     pub resource_templates: Value,
@@ -138,11 +140,6 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
                 }
             }
             "evb_read_action" | "evb_run_action" => {
-                let description = tool["description"].as_str().unwrap_or_default();
-                tool["description"] = format!(
-                    r#"Call {name} with {{"id":"<capability id>","input":{{}}}}. {description}"#
-                )
-                .into();
                 if let Some(branches) = tool
                     .get_mut("inputSchema")
                     .and_then(|s| s.get_mut("oneOf"))
@@ -213,6 +210,7 @@ pub fn contract() -> &'static Contract {
                 .as_str()
                 .unwrap_or_default()
                 .into(),
+            advertised_tools: advertise::tools(&tools, &capabilities),
             tools,
             internal_overrides: serde_json::from_value(take(&mut data, "internalOverrides"))
                 .unwrap_or_default(),
@@ -296,7 +294,7 @@ impl Identity {
             "ok": true, "name": self.name, "title": self.title, "appName": self.app_name,
             "version": self.version, "isPackaged": self.is_packaged,
             "userDataPath": self.user_data_path, "host": "127.0.0.1", "port": self.port,
-            "tools": c.tools.iter().map(|t| t["name"].clone()).collect::<Vec<_>>(),
+            "tools": c.advertised_tools.iter().map(|t| t["name"].clone()).collect::<Vec<_>>(),
             "resources": resources,
             "prompts": c.prompts.iter().map(|p| p["name"].clone()).collect::<Vec<_>>(),
         })
@@ -346,7 +344,25 @@ fn result_response(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-fn tool_result(data: Value) -> Value {
+fn tool_result(mut data: Value) -> Value {
+    // Capture already bounds PNG size and dimensions. Deliver its bytes once, as
+    // an MCP image, so clients never have to interpret base64 as document text.
+    if data["image"]["mimeType"] == "image/png"
+        && let Some(page) = data["pageNumber"].as_u64()
+        && let Some(bytes) = data["image"]["sizeBytes"].as_u64()
+        && let Some(image) = data["image"].as_object_mut()
+        && let Some(Value::String(png)) = image.remove("data")
+    {
+        let text = format!("PDF page {page} · PNG · {bytes} bytes");
+        let mut result = json!({"content": [
+            {"type": "text", "text": text},
+            {"type": "image", "mimeType": "image/png"}
+        ]});
+        result["content"][1]["data"] = Value::String(png);
+        result["structuredContent"] = data;
+        return result;
+    }
+
     json!({"content": [{"type": "text", "text": data.to_string()}], "structuredContent": data})
 }
 
@@ -515,9 +531,10 @@ impl Context<'_> {
             .to_owned();
         let flag =
             |a: &str, b: &str| input::boolean(&object, a).or_else(|| input::boolean(&object, b));
-        let occurrence = input::number(&object, "occurrence")
-            .or_else(|| input::number(&object, "matchIndex"))
-            .map_or(1, |n| n.trunc().max(1.0) as usize);
+        let occurrence = object
+            .get("occurrence")
+            .and_then(Value::as_u64)
+            .unwrap_or(1) as usize;
         let query = crate::search::Query {
             text: text.trim().to_owned(),
             match_case: flag("caseSensitive", "matchCase") == Some(true),
@@ -748,7 +765,7 @@ impl Context<'_> {
             .into_iter()
             .take(limit)
             .map(|hit| {
-                json!({
+                let mut result = json!({
                     "pageNumber": hit.page_number,
                     "pageMatchIndex": hit.page_match_index,
                     "matchIndex": hit.match_index,
@@ -761,7 +778,11 @@ impl Context<'_> {
                         "match": crate::search::text::joined(&hit.excerpt.matched),
                         "after": crate::search::text::joined(&hit.excerpt.after),
                     },
-                })
+                });
+                if !use_regex {
+                    result["occurrence"] = (hit.page_match_index + 1).into();
+                }
+                result
             })
             .collect();
         let path = tab.path.as_ref().map(|p| p.to_string_lossy().into_owned());
@@ -1003,13 +1024,26 @@ fn readiness(view: &WorkspaceView, tab: Option<String>) -> Value {
     json!({"activePaneId": view.active_pane, "activeTabId": view.active_tab, "tabs": tabs})
 }
 
+fn normalize_position(input: &mut Value, key: &str) -> Result<(), String> {
+    let Some(value) = input.get_mut(key) else {
+        return Ok(());
+    };
+    let number = value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse::<u64>().ok().map(|n| n as f64));
+    let Some(n) =
+        number.filter(|n| n.fract() == 0.0 && (1.0..=9_007_199_254_740_991.0).contains(n))
+    else {
+        return Err(format!("{key} must be a positive whole number."));
+    };
+    *value = (n as u64).into();
+    Ok(())
+}
+
 fn page_param(params: &Value) -> Result<u64, String> {
-    params
-        .get("page")
-        .and_then(Value::as_f64)
-        .filter(|n| n.is_finite())
-        .map(|n| n.trunc().max(1.0) as u64)
-        .ok_or_else(|| "page must be a finite number.".into())
+    params["page"]
+        .as_u64()
+        .ok_or_else(|| "page must be a positive whole number.".into())
 }
 
 fn run_action(params: &Value, cx: &Context, read_only: bool) -> Result<Value, String> {
@@ -1272,6 +1306,9 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
                 "targetTabId": target.map(|t| t.tab_id.clone()),
                 "example": action_example(id),
                 "capability": descriptor(template, target, true)});
+            if id.starts_with("bookmarks.") {
+                result["exampleNote"] = "Example revisions and paths are invented. Use the latest bookmarks.read result.".into();
+            }
             if requested != id {
                 result["requestedId"] = requested.into();
             }
@@ -1311,6 +1348,26 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
 
 fn action_example(id: &str) -> Value {
     let input = match id {
+        "document.set_opening_page" => json!({"page": 1}),
+        "page_labels.preview" | "page_labels.apply_plan" => {
+            json!({"ranges":[{"startPage":1,"style":"D"}]})
+        }
+        "bookmarks.preview_tree"
+        | "bookmarks.apply_plan"
+        | "bookmarks.set_tree"
+        | "bookmarks.add_batch" => json!({"revision":1,"bookmarks":[{"title":"Example","page":1}]}),
+        "bookmarks.add" => json!({"title":"Example","page":1}),
+        "bookmarks.delete_batch" => json!({"revision":1,"paths":[[0]]}),
+        "bookmarks.set_style" => json!({"path":[0],"bold":true}),
+        "annotation.open_note" | "annotation.focus" | "annotation.delete" => {
+            json!({"stableKey":"example"})
+        }
+        "annotation.update_note" => json!({"stableKey":"example","text":"Example"}),
+        "annotation.update_text_markup_color" => json!({"stableKey":"example","color":"#ffd54f"}),
+        "annotation.create_text_markup" => json!({"text":"Example"}),
+        "annotation.create_shape" => {
+            json!({"shape":"rectangle","x":0.1,"y":0.1,"width":0.2,"height":0.2})
+        }
         "document.search" => json!({"query": "example"}),
         "view.go_to_page" => json!({"page": 1}),
         "view.set_mode" => json!({"mode": "single"}),
@@ -1328,6 +1385,34 @@ fn action_example(id: &str) -> Value {
     json!({"id": id, "input": input})
 }
 
+// Only argument refusals need a corrected call. A runtime failure may have
+// already changed the document, so never suggest retrying it here.
+fn action_hint(name: &str, arguments: &Value, error: String) -> String {
+    if !matches!(name, "evb_run_action" | "evb_read_action") {
+        return error;
+    }
+    let id = alias(arguments["id"].as_str().unwrap_or_default().trim());
+    let Some(cap) = template(id) else {
+        return format!(
+            "{error}\nUse evb_list_capabilities to choose an id. Example: {}",
+            action_example("workspace.snapshot")
+        );
+    };
+    if name == "evb_read_action" && cap["risk"] != "read" {
+        return error;
+    }
+    let note = if id.starts_with("bookmarks.") {
+        " Revisions and paths are examples only. Use bookmarks.read first."
+    } else {
+        ""
+    };
+    format!(
+        "{error}\n{}{note}\nExample: {}",
+        advertise::line(cap),
+        action_example(id)
+    )
+}
+
 fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
     let tool = contract()
         .tools
@@ -1337,6 +1422,9 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
     let mut arguments = arguments.clone();
     if arguments.is_null() {
         arguments = json!({});
+    }
+    if name == "evb_go_to_page" {
+        normalize_position(&mut arguments, "page")?;
     }
     let label = format!("{name} arguments");
     if matches!(name, "evb_run_action" | "evb_read_action") {
@@ -1358,16 +1446,32 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
                 fields.insert("input".into(), input);
             }
         }
-        let requested = arguments.get("id").and_then(Value::as_str).map(str::trim)
+        let requested = fields.get("id").and_then(Value::as_str).map(str::trim)
             .filter(|id| !id.is_empty())
             .ok_or_else(|| format!("{label} did not match its advertised schema: /id Expected a capability id string"))?;
-        if template(alias(requested)).is_none() {
+        let Some(capability) = template(alias(requested)) else {
             return Err(format!(
                 "{label} did not match its advertised schema: /id Unknown capability id"
             ));
+        };
+        let id = capability["id"].as_str().unwrap();
+        if let Some(input) = fields.get_mut("input") {
+            if matches!(
+                id,
+                "view.go_to_page"
+                    | "annotation.create_text_markup"
+                    | "annotation.create_shape"
+                    | "annotation.create_note_at_point"
+            ) {
+                normalize_position(input, "page")?;
+                normalize_position(input, "pageNumber")?;
+            }
+            if id == "annotation.create_text_markup" {
+                normalize_position(input, "occurrence")?;
+            }
         }
         let mut canonical = arguments.clone();
-        canonical["id"] = alias(requested).into();
+        canonical["id"] = id.into();
         if canonical.get("input").is_none() {
             canonical["input"] = json!({});
         }
@@ -1382,8 +1486,7 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
                 return Err(format!(
                     "Capability {} is {}; use evb_run_action for non-read capabilities.",
                     canonical["id"].as_str().unwrap_or_default(),
-                    template(alias(requested))
-                        .map_or("", |t| t["risk"].as_str().unwrap_or_default())
+                    capability["risk"].as_str().unwrap_or_default()
                 ));
             }
         }
@@ -1395,7 +1498,7 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
 
 fn tools_for(caller: &Caller) -> Vec<Value> {
     let c = contract();
-    c.tools
+    c.advertised_tools
         .iter()
         .map(|tool| {
             match (
@@ -1405,10 +1508,6 @@ fn tools_for(caller: &Caller) -> Vec<Value> {
             ) {
                 (Caller::Internal { .. }, Some(over)) => {
                     let mut tool = tool.clone();
-                    // The run action already has the shared calling convention above.
-                    if tool["name"] != "evb_run_action" {
-                        tool["description"] = over["description"].clone();
-                    }
                     tool["annotations"] = over["annotations"].clone();
                     tool
                 }
@@ -1459,7 +1558,11 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": c.advertised,
                 "serverInfo": {"name": cx.identity.name, "title": cx.identity.title, "version": cx.identity.version},
-                "instructions": c.instructions,
+                // Embedded providers already receive the role prompt, including the safety rules.
+                "instructions": match cx.caller {
+                    Caller::External => c.instructions.as_str(),
+                    Caller::Internal { .. } => "Read at most 50 pages per call. If truncated, pass every continuation field returned. For navigation, search and read candidate pages before selecting a destination. Read notes and annotations before updating them. For labels and bookmarks, verify against text and images when uncertain. For DjVu or images, suggest PDF conversion before deep analysis.",
+                },
                 "_meta": {"evb": {"appName": cx.identity.app_name, "isPackaged": cx.identity.is_packaged,
                     "userDataPath": cx.identity.user_data_path,
                     "mcp": {"host": "127.0.0.1", "port": cx.identity.port}}},
@@ -1489,8 +1592,9 @@ pub fn process(request: &Value, cx: &Context) -> Option<Value> {
                     ),
                 ));
             }
-            let outcome =
-                validate_tool(name, &arguments).and_then(|args| call_tool(name, &args, cx));
+            let outcome = validate_tool(name, &arguments)
+                .map_err(|error| action_hint(name, &arguments, error))
+                .and_then(|args| call_tool(name, &args, cx));
             Ok(outcome.unwrap_or_else(|error| tool_error(&error, &arguments)))
         }
         "resources/list" => list_resources(cx),
@@ -1627,7 +1731,7 @@ mod action_tests {
             workspace: &crate::assistant::workspace::double::Fake::new(vec![]),
             cancel: &Cancel::default(),
         };
-        for tool in &contract().tools {
+        for tool in &tools_for(&Caller::External) {
             let name = tool["name"].as_str().unwrap();
             if matches!(name, "evb_read_action" | "evb_run_action") {
                 let first = tool["description"]
@@ -1637,7 +1741,8 @@ mod action_tests {
                     .next()
                     .unwrap();
                 assert!(first.contains("\"id\"") && first.contains("\"input\""));
-                for option in tool["inputSchema"]["oneOf"].as_array().unwrap() {
+                let strict = contract().tools.iter().find(|t| t["name"] == name).unwrap();
+                for option in strict["inputSchema"]["oneOf"].as_array().unwrap() {
                     let id = option["properties"]["id"]["const"].as_str().unwrap();
                     let result = tests::tool(&cx, "evb_describe_capability", json!({"id":id}));
                     let example = &result["structuredContent"]["example"];

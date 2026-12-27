@@ -29,7 +29,9 @@ fn page_number(value: Option<f64>, total: u32, id: &str) -> Result<u32, String> 
     let Some(page) = value else {
         return Err(format!("{id} requires a valid one-based page number."));
     };
-    let page = page.trunc();
+    if page.fract() != 0.0 {
+        return Err(format!("{id} page must be a positive whole number."));
+    }
     if page < 1.0 || page > f64::from(total) {
         return Err(format!(
             "{id} page {} is outside the document.",

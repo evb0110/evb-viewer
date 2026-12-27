@@ -749,8 +749,15 @@ impl Viewer {
             }
             "page_ops.insert_pages" => {
                 let total = self.pages().len() as u32;
-                let after = number(input, "afterPage")
-                    .map_or(total, |p| p.trunc().clamp(0.0, f64::from(total)) as u32);
+                let after = match number(input, "afterPage") {
+                    None => total,
+                    Some(n) if n.fract() == 0.0 && n >= 0.0 && n <= f64::from(total) => n as u32,
+                    _ => {
+                        return Err(format!(
+                            "afterPage must be a whole number from 0 to {total}."
+                        ));
+                    }
+                };
                 self.agent_page_op(
                     Action::InsertPagesAfter,
                     json!({}),

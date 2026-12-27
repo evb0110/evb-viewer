@@ -1321,8 +1321,14 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
     })
 }
 
+/// Events delivered to a `Session` on its reply channel.
+pub enum ReplyEvent {
+    Reply(u64, Result<Reply, Error>),
+    Wake,
+}
+
 /// Replies of view processes, each tagged with the epoch of its process.
-pub type Replies = mpsc::Sender<(u64, Result<Reply, Error>)>;
+pub type Replies = mpsc::Sender<ReplyEvent>;
 
 /// One `evb-engine view` process. A thread forwards its checked replies
 /// until the process ends or breaks the protocol.
@@ -1350,7 +1356,7 @@ impl ViewProcess {
                         ANSWERED.store(true, Ordering::Relaxed);
                     }
                     let last = reply.is_err();
-                    if replies.send((epoch, reply)).is_err() || last {
+                    if replies.send(ReplyEvent::Reply(epoch, reply)).is_err() || last {
                         break;
                     }
                 }

@@ -257,18 +257,97 @@ pub enum Load {
     Unsupported(String),
 }
 
+/// Maker and display name, avoiding duplication when the name already starts with the maker.
+pub fn maker_label(instance: &Instance) -> String {
+    let (label, maker) = (instance.label(), instance.driver.label());
+    let has_maker = label
+        .get(..maker.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(maker))
+        && label[maker.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+    if has_maker {
+        label
+    } else {
+        format!("{maker} · {label}")
+    }
+}
+
+/// Splits a disambiguated provider label across `pool` into `(primary, detail)`, where `detail`
+/// is `Some` when an account email and/or stable non-secret instance id was needed to distinguish
+/// two providers with the same maker and display name.
+pub fn clear_label_parts(
+    instance: &Instance,
+    pool: &[Instance],
+    statuses: &std::collections::HashMap<String, account::Status>,
+    with_maker: bool,
+) -> (String, Option<String>) {
+    let label = instance.label();
+    let dup_label = pool
+        .iter()
+        .any(|o| o.id != instance.id && o.label().eq_ignore_ascii_case(&label));
+    if !with_maker && !dup_label {
+        return (label, None);
+    }
+    let detail_of = |inst: &Instance| -> Option<String> {
+        let base = maker_label(inst);
+        let dup_base = pool
+            .iter()
+            .any(|o| o.id != inst.id && maker_label(o).eq_ignore_ascii_case(&base));
+        if !dup_base {
+            return None;
+        }
+        statuses
+            .get(&inst.id)
+            .and_then(account::Status::account_email)
+            .map(str::to_owned)
+    };
+    let base = maker_label(instance);
+    let email = detail_of(instance);
+    let join = |inst: &Instance, d: Option<String>| match d {
+        Some(d) => format!("{} · {d}", maker_label(inst)),
+        None => maker_label(inst),
+    };
+    let candidate = join(instance, email.clone());
+    let still_dup = pool
+        .iter()
+        .any(|o| o.id != instance.id && join(o, detail_of(o)).eq_ignore_ascii_case(&candidate));
+    let detail = match (email, still_dup) {
+        (Some(email), true) => Some(format!("{email} · {}", instance.id)),
+        (Some(email), false) => Some(email),
+        (None, true) => Some(instance.id.clone()),
+        (None, false) => None,
+    };
+    (base, detail)
+}
+
+/// Disambiguated name across `pool`: adds maker when `with_maker` or another shares the label,
+/// appends known account email when maker + name still collide, and appends the stable non-secret
+/// instance id if two labels would still be identical (including before account checks finish).
+pub fn clear_label(
+    instance: &Instance,
+    pool: &[Instance],
+    statuses: &std::collections::HashMap<String, account::Status>,
+    with_maker: bool,
+) -> String {
+    match clear_label_parts(instance, pool, statuses, with_maker) {
+        (primary, Some(detail)) => format!("{primary} · {detail}"),
+        (primary, None) => primary,
+    }
+}
+
 /// The instances in T3 Code order: each driver's default slot, then its own
 /// explicit instances. The file is only read.
 pub fn load(profile: &Path) -> Load {
-    match store::read(profile) {
-        Ok(file) => Load::Ok(
-            store::derive(store::records(&file))
-                .into_iter()
-                .map(|(_, instance)| instance)
-                .collect(),
-        ),
-        Err(why) => Load::Unsupported(why),
-    }
+    load_resolved(profile).map_or_else(Load::Unsupported, |(i, _)| Load::Ok(i))
+}
+
+pub(crate) type IdRemaps = Vec<(String, String)>;
+
+pub(crate) fn load_resolved(profile: &Path) -> Result<(Vec<Instance>, IdRemaps), String> {
+    let (derived, remapped) = store::derive_with_remaps(store::records(&store::read(profile)?));
+    Ok((derived.into_iter().map(|(_, i)| i).collect(), remapped))
 }
 
 /// Host-session markers a provider child must not inherit (`CLAUDE_HOST_ENV`),
@@ -686,6 +765,7 @@ pub fn start(driver: Driver, start: Start, events: Events) -> Result<Box<dyn Ses
 pub struct Report {
     pub models: Vec<Model>,
     pub auth: account::Auth,
+    pub email: Option<String>,
 }
 
 /// Reads the instance's model catalog and login from its CLI without starting a
