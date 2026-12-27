@@ -1,4 +1,4 @@
-//! Read only painted body text. No recognition, model access or output PDF.
+//! Read-only checks on two selected pages. Only the scan job receives a model.
 use super::{Host, OcrPdfSession, Result};
 use evb_ocr_policy::{language::identify, Script};
 use std::collections::HashSet;
@@ -9,6 +9,7 @@ pub enum LanguageEvidence {
     Empty,
     Uncertain,
     Suggested(String),
+    Scan(String),
 }
 
 pub(crate) fn inspect(host: &impl Host, numbers: [u32; 2]) -> Result<LanguageEvidence> {
@@ -65,6 +66,10 @@ fn body(page: &str) -> Vec<String> {
 }
 
 fn agree(a: &str, b: &str) -> Option<&'static str> {
+    agreement(a, b, false)
+}
+
+fn agreement(a: &str, b: &str, scan: bool) -> Option<&'static str> {
     let (a, b) = (body(a), body(b));
     // Drop repeated running lines, including folios that differ only by number.
     let left: HashSet<_> = a.iter().collect();
@@ -98,8 +103,12 @@ fn agree(a: &str, b: &str) -> Option<&'static str> {
                 return None;
             }
         }
-        let reading = identify(text, script?, true);
-        if !reading.plausible
+        if scan && script? != Script::Latin {
+            return None;
+        }
+        let reading = identify(text, script?, !scan);
+        if (scan && reading.early_print)
+            || !reading.plausible
             || reading.likelihood < -2.65
             || reading.margin < 0.08
             || *winner.get_or_insert(reading.code) != reading.code
@@ -110,13 +119,79 @@ fn agree(a: &str, b: &str) -> Option<&'static str> {
     if count < 150 {
         return None;
     }
-    let pooled = identify(&pages.join(" "), script?, true);
+    let pooled = identify(&pages.join(" "), script?, !scan);
     winner.filter(|&code| {
-        code == pooled.code
+        (!scan || !pooled.early_print)
+            && code == pooled.code
             && pooled.plausible
             && pooled.likelihood >= -2.50
             && pooled.margin >= 0.12
     })
+}
+
+/// Only the two selected interior pages. The desktop limits the whole process.
+pub(crate) fn scan(host: &impl Host, pages: [u32; 2]) -> Result<LanguageEvidence> {
+    let mut pdf = OcrPdfSession::open(host)?;
+    let n = pdf.page_count();
+    if pages[0] <= 1 || pages[0] >= pages[1] || pages[1] >= n {
+        return Ok(LanguageEvidence::Empty);
+    }
+    let visibility = pdf.inspect_text_visibility(&pages)?;
+    if visibility.len() != 2
+        || visibility.iter().any(|p| {
+            p.image_coverage < 0.5
+                || p.painted_text
+                || p.hidden_text
+                || p.evb_ocr_layer
+                || p.uncertain.is_some()
+                || p.unsupported.is_some()
+        })
+    {
+        return Ok(LanguageEvidence::Empty);
+    }
+    let model = evb_ocr::Model::from_bytes("eng", &host.input(1)?)?;
+    let pool = super::PageThreads::new(1)?;
+    let reader = evb_ocr::Recognizer::new(
+        vec![model],
+        evb_ocr::Options {
+            dpi: 200,
+            ..Default::default()
+        },
+    )?;
+    let mut texts = Vec::new();
+    for page in pages {
+        let dpi = pdf.bounded_page_dpi(page, 200.)?.unwrap_or(200.).min(200.);
+        let (w, h, pixels) = pdf.prepare_page_raster(page, dpi)?.into_rgb()?;
+        let (pixels, _) = evb_scan_cleanup::ocr::classify_ocr_paper(w, h, pixels)?;
+        let mut raster = super::raster::OcrRaster::from_rgb(w, h, pixels);
+        raster.compact_grayscale();
+        let lines = pool.run(|threads| {
+            reader.recognize_borrowed_with_threads(raster.as_ocr_image(), threads)
+        })?;
+        // Require a majority of sure words on each page before trusting their script.
+        let words = lines.iter().flat_map(|l| &l.words);
+        let count = words.clone().count();
+        if count < 50 || words.filter(|w| w.confidence >= 75).count() * 2 <= count {
+            return Ok(LanguageEvidence::Uncertain);
+        }
+        let text = lines
+            .into_iter()
+            .map(|line| {
+                line.words
+                    .into_iter()
+                    .map(|word| word.text)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        texts.push(text);
+    }
+    Ok(
+        agreement(&texts[0], &texts[1], true).map_or(LanguageEvidence::Uncertain, |code| {
+            LanguageEvidence::Scan(code.into())
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -136,6 +211,11 @@ mod tests {
         let first = format!("Buch 15\n{}", a.repeat(3));
         let second = format!("Buch 31\n{}", b.repeat(3));
         assert_eq!(agree(&first, &second), Some("deu"));
+        assert_eq!(agreement(&first, &second, true), Some("deu"));
+        assert_eq!(
+            agreement(&first.replace("ist", "iſt"), &format!("ſ {second}"), true),
+            None
+        );
         assert_eq!(agree(&first, &first.replace("15", "20")), None);
         assert_eq!(agree(a, b), None);
         assert_eq!(agree(&first,&"Everyone has the right to work and to education. Every child has a right to live in a home with food and shelter and the support of their family. ".repeat(3)),None);

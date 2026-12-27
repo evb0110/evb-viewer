@@ -163,7 +163,9 @@ impl Session {
             return;
         }
         self.stop_suggesting();
-        if let Some(language) = report["Suggested"].as_str().and_then(registry::language) {
+        if let Some(language) = report["Scan"].as_str().and_then(registry::language) {
+            self.origin = Origin::Proposal(language.code);
+        } else if let Some(language) = report["Suggested"].as_str().and_then(registry::language) {
             if self.settings.languages.len() != 1 {
                 self.origin = Origin::Proposal(language.code);
                 return;

@@ -1367,6 +1367,7 @@ impl Viewer {
         }
         self.pane_visible = visible;
         if !visible {
+            self.drop_ocr_probe();
             self.health.clear_rest_watch();
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();

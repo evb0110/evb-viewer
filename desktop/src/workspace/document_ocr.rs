@@ -16,6 +16,54 @@ use futures::StreamExt;
 use gpui::{AppContext as _, Context};
 use serde_json::json;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "macos")]
+fn on_mains() -> bool {
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOPSGetTimeRemainingEstimate() -> f64;
+    }
+    // SAFETY: no arguments or ownership transfer. Only kIOPSTimeRemainingUnlimited is AC.
+    unsafe { IOPSGetTimeRemainingEstimate() == -2.0 }
+}
+
+#[cfg(target_os = "linux")]
+fn on_mains() -> bool {
+    let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
+        return false;
+    };
+    let mut battery = false;
+    let mut online = false;
+    for entry in entries {
+        let Ok(e) = entry else { return false };
+        let read = |name: &str| std::fs::read_to_string(e.path().join(name)).unwrap_or_default();
+        match read("type").trim() {
+            "" | "Unknown" => return false,
+            "Battery" => {
+                battery = true;
+                if !matches!(read("status").trim(), "Charging" | "Full" | "Not charging") {
+                    return false;
+                }
+            }
+            _ => online |= read("online").trim() == "1",
+        }
+    }
+    !battery || online
+}
+
+#[cfg(target_os = "windows")]
+fn on_mains() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: the output pointer is valid for the duration of the call.
+    unsafe { GetSystemPowerStatus(&mut status) != 0 && status.ACLineStatus == 1 }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn on_mains() -> bool {
+    false
+}
 
 impl SharedDocument {
     pub fn suggest_ocr(
@@ -40,35 +88,84 @@ impl SharedDocument {
         self.ocr.pending = pending.clone();
         let (path, lease) = self.view_source();
         let worker = pending.clone();
+        let models = ocr_session::models(cx);
+        let allow_scan = crate::viewport::speculative_admission_allowed(cx);
         let task = cx.background_spawn(async move {
-            let _lease = lease;
-            let stopped = || {
+            use crate::{
+                engine,
+                ledger::{host_available_memory_or_last, resources::Resources},
+                store::reach,
+            };
+            let stopped = move || {
                 worker
                     .upgrade()
                     .is_none_or(|r| !r.load(std::sync::atomic::Ordering::Relaxed))
             };
-            let current =
-                || crate::engine::file_revision(&path).is_ok_and(|r| r == revision.as_ref());
-            if stopped() || !current() {
+            let current = move |file: &std::path::Path| {
+                engine::file_revision(file).is_ok_and(|r| r == revision.as_ref())
+            };
+            let check = || {
+                let file = path.clone();
+                let current = current.clone();
+                reach::within(&path, reach::BRIEF, move || current(&file)) == Some(true)
+            };
+            if stopped() || reach::is_known_silent(&path) || !check() {
                 return None;
             }
-            let outcome = crate::engine::run_cancellable(
+            let text = engine::run_cancellable(
                 &[&path],
-                &crate::engine::Scratch::create().ok()?,
+                &engine::Scratch::create().ok()?,
                 json!({"kind":"ocr-language","options":sample}),
                 &stopped,
                 |_, _| {},
             )
-            .ok()?;
-            current().then_some(outcome.report)
+            .ok()?
+            .report;
+            if text != "Empty" || !allow_scan || sample[0] <= 1 {
+                return (!stopped() && check()).then_some(text);
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            reach::within(
+                &path.clone(),
+                deadline.saturating_duration_since(Instant::now()),
+                move || {
+                    let _lease = lease;
+                    let supervisor = jobs::app().ok()?;
+                    let cancel = || {
+                        stopped() || Instant::now() >= deadline || supervisor.probe_interrupted()
+                    };
+                    if cancel()
+                        || Resources::current().worker(None).0 <= 2
+                        || host_available_memory_or_last().is_none_or(|n| n < 2 << 30)
+                        || !current(&path)
+                        || !on_mains()
+                        || models.state("eng") != crate::ocr::models::State::Installed
+                    {
+                        return None;
+                    }
+                    let scratch = engine::Scratch::create().ok()?;
+                    let permit = supervisor.language_probe()?;
+                    let result = engine::run_cancellable(
+                        &[&path, &models.path("eng")],
+                        &scratch,
+                        json!({"kind":"ocr-scan-language","options":sample}),
+                        &cancel,
+                        |_, _| {},
+                    );
+                    if scratch.exit_unconfirmed() {
+                        // The worker may still be alive. Forbid further probes for this session.
+                        std::mem::forget(permit);
+                    }
+                    (!cancel() && current(&path) && !cancel()).then_some(result.ok()?.report)
+                },
+            )?
         });
         cx.spawn(async move |this, cx| {
-            if let Some(report) = task.await {
-                let _ = this.update(cx, |doc, cx| {
-                    doc.ocr.accept(&pending, &report);
-                    cx.notify();
-                });
-            }
+            let report = task.await.unwrap_or_default();
+            let _ = this.update(cx, |doc, cx| {
+                doc.ocr.accept(&pending, &report);
+                cx.notify();
+            });
         })
         .detach();
         Some(request)

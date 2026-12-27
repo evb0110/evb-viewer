@@ -302,11 +302,13 @@ impl Viewer {
             }),
             cx.observe(&document, |viewer, _, cx| {
                 viewer.refresh_ocr_states(cx);
-                if viewer.ocr_document().is_some_and(|d| {
-                    let o = &d.read(cx).ocr;
-                    o.origin == session::Origin::Default
-                        && (o.sample.is_none() || o.pending.strong_count() > 0)
-                }) {
+                if viewer.pane_visible
+                    && viewer.ocr_document().is_some_and(|d| {
+                        let o = &d.read(cx).ocr;
+                        o.origin == session::Origin::Default
+                            && (o.sample.is_none() || o.pending.strong_count() > 0)
+                    })
+                {
                     viewer.refresh_language_request(cx);
                 }
                 viewer.sync_ocr_choices(cx);
@@ -422,6 +424,12 @@ impl Viewer {
                 document.ocr.unseen = false;
                 cx.notify();
             });
+        }
+    }
+
+    pub(in crate::viewport) fn drop_ocr_probe(&mut self) {
+        if let Some(dialog) = self.ocr_dialog_mut() {
+            dialog.suggestion = None;
         }
     }
 
@@ -2485,9 +2493,9 @@ mod tests {
                 pair.dir.clone(),
             )
         });
-        open(&a, cx);
-        open(&b, cx);
         cx.update(|window, cx| {
+            a.update(cx, |v, cx| v.open_ocr(window, cx));
+            b.update(cx, |v, cx| v.open_ocr(window, cx));
             let request = shared.read(cx).ocr.pending.clone();
             assert!(request.strong_count() > 0);
             b.update(cx, |viewer, cx| {
@@ -2506,20 +2514,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn suggest_german(doc: &mut SharedDocument) {
+        let report = serde_json::json!({"Suggested":"deu"});
+        doc.ocr.accept(&doc.ocr.pending.clone(), &report);
+    }
+
     #[gpui::test]
     fn a_proposal_preserves_multiple_languages(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("ocr-many", cx);
         cx.update(|_, cx| Settings::remember_ocr_languages(&["rus", "eng"], cx));
-        open(&view, cx);
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_ocr(window, cx));
             let shared = view.read(cx).ocr_document().unwrap();
-            shared.update(cx, |doc, _| {
-                doc.ocr.accept(
-                    &doc.ocr.pending.clone(),
-                    &serde_json::json!({"Suggested":"deu"}),
-                );
-                assert_eq!(doc.ocr.settings.languages, ["rus", "eng"]);
-            });
+            shared.update(cx, |doc, _| suggest_german(doc));
+            assert_eq!(shared.read(cx).ocr.settings.languages, ["rus", "eng"]);
             assert!(view.read(cx).ocr_targets(cx).contains(&Act::Use("deu")));
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -2528,15 +2536,10 @@ mod tests {
     #[gpui::test]
     fn a_new_range_retracts_the_previous_suggestion(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("ocr-range", cx);
-        open(&view, cx);
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_ocr(window, cx));
             let shared = view.read(cx).ocr_document().unwrap();
-            shared.update(cx, |doc, _| {
-                doc.ocr.accept(
-                    &doc.ocr.pending.clone(),
-                    &serde_json::json!({"Suggested":"deu"}),
-                )
-            });
+            shared.update(cx, |doc, _| suggest_german(doc));
             assert_eq!(shared.read(cx).ocr.settings.languages, ["deu"]);
             view.update(cx, |v, cx| {
                 v.edit_ocr(cx, |s| {
@@ -2550,7 +2553,7 @@ mod tests {
             let shared = view.read(cx).ocr_document().unwrap();
             assert_eq!(shared.read(cx).ocr.settings.languages, ["eng"]);
             assert_eq!(shared.read(cx).ocr.sample, Some([1, 2]));
-            assert!(shared.read(cx).ocr.pending.upgrade().is_some());
+            assert!(shared.read(cx).ocr.pending.upgrade().is_none());
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2561,14 +2564,10 @@ mod tests {
         cx.executor().allow_parking();
         open(&view, cx);
         cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.refresh_language_request(cx));
             window.draw(cx).clear(cx);
             let shared = view.read(cx).ocr_document().unwrap();
-            shared.update(cx, |doc, _| {
-                doc.ocr.accept(
-                    &doc.ocr.pending.clone(),
-                    &serde_json::json!({"Suggested":"deu"}),
-                )
-            });
+            shared.update(cx, |doc, _| suggest_german(doc));
             crate::ocr::run::HOLD_UNTIL_CANCELLED.set(true);
             view.update(cx, |v, cx| v.ocr_activate(Act::Start, window, cx));
             assert!(view.read(cx).ocr_dialog_open() && !shared.read(cx).ocr.active());
@@ -2581,20 +2580,95 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_hidden_or_closed_dialog_cannot_receive_a_scan_question(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("scan-question", cx);
+        cx.executor().allow_parking();
+        for close in [true, false] {
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| v.open_ocr(window, cx));
+                let shared = view.read(cx).ocr_document().unwrap();
+                let request = shared.read(cx).ocr.pending.clone();
+                assert!(request.strong_count() > 0);
+                view.update(cx, |v, cx| {
+                    if close {
+                        v.ocr_activate(Act::Close, window, cx);
+                    } else {
+                        v.set_pane_visible(true);
+                        v.set_pane_visible(false);
+                    }
+                });
+                shared.update(cx, |doc, _| {
+                    doc.ocr.accept(&request, &serde_json::json!({"Scan":"deu"}))
+                });
+                assert_eq!(shared.read(cx).ocr.settings.languages, ["eng"]);
+                assert_eq!(request.strong_count(), 0);
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn scan_proposal(view: &Entity<Viewer>, cx: &mut App) -> Entity<SharedDocument> {
+        view.update(cx, |v, cx| v.refresh_language_request(cx));
+        let shared = view.read(cx).ocr_document().unwrap();
+        shared.update(cx, |doc, _| {
+            doc.ocr
+                .accept(&doc.ocr.pending.clone(), &serde_json::json!({"Scan":"deu"}))
+        });
+        assert!(view.read(cx).ocr_targets(cx).contains(&Act::Use("deu")));
+        shared
+    }
+
+    #[gpui::test]
+    fn starting_without_accepting_the_scan_keeps_english(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-ignore-scan", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        cx.update(|window, cx| {
+            let shared = scan_proposal(&view, cx);
+            window.draw(cx).clear(cx);
+            crate::ocr::run::HOLD_UNTIL_CANCELLED.set(true);
+            view.update(cx, |v, cx| v.ocr_activate(Act::Start, window, cx));
+            let run = shared.read(cx).ocr.run.as_ref().unwrap();
+            assert_eq!(run.settings.languages, ["eng"]);
+            shared.update(cx, |doc, cx| doc.cancel_ocr(cx));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_scan_asks_about_the_language_and_a_manual_change_wins(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("scan-question-manual", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        cx.update(|window, cx| {
+            let shared = scan_proposal(&view, cx);
+            let strings = crate::shell::catalog::Strings::default();
+            assert_eq!(shared.read(cx).ocr.summary(&strings), "English");
+            view.update(cx, |v, cx| v.ocr_activate(Act::Use("deu"), window, cx));
+            assert_eq!(shared.read(cx).ocr.summary(&strings), "German");
+            view.update(cx, |v, cx| {
+                use Act::{EditorDone, Languages, Toggle};
+                for act in [Languages, Toggle("fra"), Toggle("deu"), EditorDone] {
+                    v.ocr_activate(act, window, cx);
+                }
+            });
+            assert_eq!(shared.read(cx).ocr.summary(&strings), "French");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn starting_with_suggested_german_does_not_set_the_next_books_language(
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) = editable_tab("ocr-suggestion", cx);
         cx.executor().allow_parking();
-        open(&view, cx);
-        cx.update(|_, cx| {
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_ocr(window, cx));
             let shared = view.read(cx).ocr_document().unwrap();
             Settings::remember_ocr_languages(&["fra"], cx);
             shared.update(cx, |doc, cx| {
-                doc.ocr.accept(
-                    &doc.ocr.pending.clone(),
-                    &serde_json::json!({"Suggested":"deu"}),
-                );
+                suggest_german(doc);
                 assert_eq!(
                     doc.ocr.summary(&crate::shell::catalog::Strings::default()),
                     "German · suggested"
