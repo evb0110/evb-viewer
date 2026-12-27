@@ -17,6 +17,7 @@
 //! with auto-expand on collapsed parents and edge scrolling) and a trailing `⋯` actions menu
 //! trigger shown on hover, on the selected/current row, and with keyboard focus.
 use super::{Source, Viewer};
+use crate::selection::layer::Destination;
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::{
@@ -183,6 +184,7 @@ struct Row {
     title: String,
     page: Option<u64>,
     page_y_ratio: Option<f64>,
+    destination: Destination,
     external_action: Option<ExternalAction>,
     children: bool,
     bold: bool,
@@ -288,7 +290,6 @@ struct OutlineCache {
     /// Inputs to the closed branch set and any spliced pending new bookmark, not the highlighted row.
     shown_for: (DisplayMode, BTreeSet<Path>, BTreeSet<Path>, Option<Path>),
     rows: Arc<Vec<Row>>,
-    page_index: PageIndex,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,6 +414,7 @@ pub(super) struct Outline {
     /// Branches the reader opened by hand (Stable's `expandedIds`).
     expanded: BTreeSet<Path>,
     pub scroll: UniformListScrollHandle,
+    followed_page: Option<usize>,
     /// The height of the drawn rows. The timers of a drag run without a window, when the current
     /// scale can be that of another one.
     row_height: f32,
@@ -475,6 +477,7 @@ impl Default for Outline {
             display: DisplayMode::default(),
             expanded: BTreeSet::new(),
             scroll: UniformListScrollHandle::new(),
+            followed_page: None,
             active: None,
             marked: None,
             held: None,
@@ -995,6 +998,7 @@ fn rows(items: &[Value], collapsed: &BTreeSet<Path>) -> Vec<Row> {
                 title: item["title"].as_str().unwrap_or_default().to_owned(),
                 page,
                 page_y_ratio: page.and_then(|_| page_y_ratio(item)),
+                destination: Destination::bookmark(&item["originalDestination"]),
                 external_action,
                 children: !kids.is_empty(),
                 bold: item["bold"].as_bool().unwrap_or(false),
@@ -1476,30 +1480,87 @@ enum OutlineSource<'a> {
     None,
 }
 
-impl Viewer {
+/// Shared by the panel and the scroll badge, including before a sidebar exists.
+#[derive(Default)]
+pub(super) struct ReadingPlace {
+    source: Option<(u64, u64)>,
+    index: PageIndex,
+    page: usize,
+    sticky: Option<Path>,
+    paths: BTreeSet<Path>,
+    title: Option<SharedString>,
+}
+
+impl super::Document {
     fn outline_source(&self) -> OutlineSource<'_> {
-        let Some(document) = self.document.as_ref() else {
-            return OutlineSource::None;
-        };
-        match &document.source {
+        match &self.source {
             Source::Djvu(view) => OutlineSource::Djvu {
-                key: (document.id, 0),
+                key: (self.id, 0),
                 items: view.outline.as_deref().map(Vec::as_slice),
             },
             Source::Pdf(_) => {
-                let Some(edits) = document.edits.as_ref() else {
+                let Some(edits) = self.edits.as_ref() else {
                     return OutlineSource::Pdf {
-                        key: (document.id, 0),
+                        key: (self.id, 0),
                         items: None,
                         ready: false,
                     };
                 };
                 OutlineSource::Pdf {
-                    key: (document.id, edits.generation()),
+                    key: (self.id, edits.generation()),
                     items: edits.metadata().bookmarks.as_deref(),
                     ready: edits.ready(),
                 }
             }
+        }
+    }
+}
+
+impl Viewer {
+    fn outline_source(&self) -> OutlineSource<'_> {
+        self.document
+            .as_ref()
+            .map_or(OutlineSource::None, super::Document::outline_source)
+    }
+
+    fn reading_place(&mut self) -> Option<&ReadingPlace> {
+        let (key, items) = match self.document.as_ref()?.outline_source() {
+            OutlineSource::Djvu { key, items } | OutlineSource::Pdf { key, items, .. } => {
+                (key, items?)
+            }
+            OutlineSource::None => return None,
+        };
+        let outline = self.tab.sidebar.as_ref().map(|s| &s.outline);
+        let sticky = outline.and_then(|o| o.active.as_ref());
+        let place = &mut self.reading;
+        let changed = place.source != Some(key);
+        if changed {
+            place.index = PageIndex::build(items);
+            place.source = Some(key);
+        }
+        if changed || place.page != self.page || place.sticky.as_ref() != sticky {
+            place.page = self.page;
+            place.sticky = sticky.cloned();
+            place.paths = place.index.active_path_set(self.page, sticky);
+            place.title = place
+                .paths
+                .last()
+                .and_then(|path| entry_at(items, path))
+                .and_then(|item| item["title"].as_str())
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(|text| text.replace(['\n', '\r'], " ").into());
+        }
+        Some(place)
+    }
+
+    pub(super) fn reading_title(&mut self) -> Option<SharedString> {
+        self.reading_place()?.title.clone()
+    }
+
+    pub(super) fn clear_active_bookmark(&mut self) {
+        if let Some(outline) = self.outline() {
+            outline.active = None;
         }
     }
 
@@ -1659,14 +1720,12 @@ impl Viewer {
             }
 
             if tree_changed || outline.cache.is_none() || doc_changed {
-                let page_index = PageIndex::build(&items);
                 outline.cache = Some(OutlineCache {
                     source_key,
                     parents: all_parent_paths(&items),
                     tree: items,
                     shown_for: Default::default(),
                     rows: Default::default(),
-                    page_index,
                 });
             } else if let Some(cache) = outline.cache.as_mut() {
                 // Only non-bookmark edits (e.g. annotations) bumped the generation: keep state.
@@ -1674,6 +1733,8 @@ impl Viewer {
             }
         }
 
+        let active_paths = self.reading_place()?.paths.clone();
+        let outline = self.outline()?;
         outline.marked.take_if(|(on, _)| *on != page);
         if outline.rename.is_none() {
             outline.held.take_if(|held| held.over);
@@ -1690,9 +1751,7 @@ impl Viewer {
         };
         let pending_path = pending_new.as_ref().map(|(path, _, _)| path.clone());
         let cache = outline.cache.as_mut()?;
-        let active_paths = cache
-            .page_index
-            .active_path_set(page, outline.active.as_ref());
+
         // A pending rename stays in view even when the page moves on.
         let mut current = BTreeSet::new();
         if outline.display == DisplayMode::ExpandCurrentPath {
@@ -1924,25 +1983,95 @@ impl Viewer {
         }
     }
 
-    fn current_bookmark_place(&self) -> (u32, f64) {
-        let page_one_based = self.page.max(1);
-        let page_index = page_one_based.saturating_sub(1) as u32;
-        let ratio = self
-            .geometry
-            .as_ref()
-            .and_then(|geometry| {
-                let geom_page = self.geometry_page(page_one_based);
-                if self.page_of(geom_page.saturating_sub(1)) != page_one_based {
-                    return None;
-                }
-                let rect = geometry.page_rects.get(geom_page.checked_sub(1)?)?;
-                let top = self.scroll.top + geometry.physical_scroll_origin;
-                (rect.height > 0.0 && top > rect.top && top < rect.bottom())
-                    .then(|| ((top - rect.top) / rect.height).clamp(0.0, 1.0))
-            })
-            .filter(|ratio| ratio.is_finite())
-            .unwrap_or(0.0);
-        (page_index, ratio)
+    /// PDF XYZ names the left and top edges of the window, even after a view turn.
+    fn reading_point(&self, clip: bool) -> Option<[f64; 2]> {
+        let g = self.geometry.as_ref()?;
+        let page = *self.pages().get(self.page.checked_sub(1)?)?;
+        let local = self.geometry_page(self.page).checked_sub(1)?;
+        if self.page_of(local) != self.page {
+            return None;
+        }
+        let rect = g.page_rects.get(local)?;
+        let x = (self.scroll.left - rect.left) / rect.width;
+        let y = (self.scroll.top + g.physical_scroll_origin - rect.top) / rect.height;
+        let turned = crate::layout::PageBox {
+            rotation: (page.rotation + self.rotation) % 360,
+            ..page
+        };
+        let point = if clip {
+            [x, y].map(|v| v.clamp(0., 1.))
+        } else {
+            [x, y]
+        };
+        Some(crate::pilot_edit::geometry::pdf_point(turned, point))
+    }
+
+    fn current_bookmark(&self, title: &str) -> Value {
+        let index = self.page.saturating_sub(1);
+        let Some([x, y]) = self.reading_point(true) else {
+            return new_entry_at(title, index as u32, 0.);
+        };
+        let [_, ratio] = crate::pilot_edit::geometry::marker_point(self.pages()[index], [x, y]);
+        let mut entry = new_entry_at(title, index as u32, ratio);
+        entry["originalDestination"] = json!({
+            "sourceTarget": index, "kind": "XYZ", "coordinates": [x, y, null]
+        });
+        entry
+    }
+
+    pub(super) fn pdf_anchor(
+        &self,
+        number: usize,
+        dest: Destination,
+        ratio: Option<f64>,
+    ) -> Option<super::NavigationTarget> {
+        let page = *self.pages().get(number.checked_sub(1)?)?;
+        let axes = dest
+            .fractions(page, self.rotation)
+            .map(|v| v.map(|x| x.clamp(0., 1.)));
+        let keep = axes.map(|v| dest.xyz && v.is_none());
+        let same = number == self.page;
+        let [mut x, mut y] = if keep.contains(&true) {
+            // A retained edge can lie on the neighbouring leaf. Only the viewport
+            // bounds constrain it, even when it falls outside the destination page.
+            let inherited = dest
+                .retaining(|| self.reading_point(false))
+                .fractions(page, self.rotation);
+            [axes[0].or(inherited[0]), axes[1].or(inherited[1])]
+        } else {
+            axes
+        };
+        if !dest.xyz
+            && x.is_none()
+            && y.is_none()
+            && let Some(v) = ratio.filter(|v| *v > 0.)
+        {
+            match self.rotation {
+                90 => x = Some(1. - v),
+                180 => y = Some(1. - v),
+                270 => x = Some(v),
+                _ => y = Some(v),
+            }
+        }
+        let mut anchor = y.map_or_else(
+            || crate::layout::Anchor::page_start(number),
+            |v| self.destination_anchor(number, v, 0.),
+        );
+        if let Some(x) = x {
+            anchor.page_x_fraction = x;
+            anchor.viewport_x_fraction = if dest.centred() { 0.5 } else { 0. };
+        }
+        if keep[1]
+            && let Some(y) = y
+        {
+            anchor.page_y_fraction = y;
+            anchor.affinity = crate::layout::Affinity::Center;
+        }
+        Some(super::NavigationTarget {
+            page: number,
+            anchor,
+            keep: keep.map(|axis| same && axis),
+        })
     }
 
     fn default_bookmark_title(&self, page_one_based: usize, cx: &gpui::App) -> String {
@@ -1985,9 +2114,8 @@ impl Viewer {
         if is_djvu {
             return;
         }
-        let (page, page_y_ratio) = self.current_bookmark_place();
-        let fallback_title = self.default_bookmark_title(page as usize + 1, cx);
-        let entry = new_entry_at(&fallback_title, page, page_y_ratio);
+        let fallback_title = self.default_bookmark_title(self.page.max(1), cx);
+        let entry = self.current_bookmark(&fallback_title);
         let Some((new_path, anchor)) = self
             .tab
             .sidebar
@@ -3275,14 +3403,17 @@ impl Viewer {
 
     fn go_to_bookmark(&mut self, row: &Row, cx: &mut Context<Self>) {
         if let Some(page) = row.page {
+            let Some(anchor) =
+                self.pdf_anchor(page as usize + 1, row.destination, row.page_y_ratio)
+            else {
+                return;
+            };
+            if let Some(sidebar) = &mut self.tab.sidebar {
+                sidebar.selected = anchor.page;
+            }
+            self.explicit_anchor(anchor, None, cx);
             if let Some(outline) = self.outline() {
                 outline.active = Some(row.path.clone());
-            }
-            match row.page_y_ratio {
-                Some(ratio) if ratio > 0.0 => {
-                    self.jump_to_page_fraction(page as usize + 1, ratio, cx)
-                }
-                _ => self.sidebar_jump(page as usize + 1, cx),
             }
             self.record(json!({
                 "event": "bookmark-followed",
@@ -3472,6 +3603,28 @@ impl Viewer {
         let strings = active.strings.clone();
         let tokens = crate::ui::contrast::palette(active.dark);
         let synced = self.sync_outline();
+        // A manual scroll owns the list until the reader changes page again.
+        let page = self.page;
+        if let Some((shown, paths, _)) = &synced
+            && let Some(outline) = self.outline()
+            && outline.followed_page.replace(page) != Some(page)
+            && outline.rename.is_none()
+            && outline.drag.is_none()
+            && outline.held.is_none()
+            && let Some(path) = outline.current_row(paths)
+        {
+            // Visible paths are in tree order. A closed branch stands for its children.
+            for depth in (1..=path.len()).rev() {
+                if let Ok(index) =
+                    shown.binary_search_by(|row| row.path.as_slice().cmp(&path[..depth]))
+                {
+                    outline
+                        .scroll
+                        .scroll_to_item(index, ScrollStrategy::Nearest);
+                    break;
+                }
+            }
+        }
         let Some(sidebar) = self.tab.sidebar.as_ref() else {
             return div().into_any_element();
         };
@@ -4800,14 +4953,14 @@ mod tests {
 
     #[test]
     fn large_outline_flattens_and_indexes_cleanly() {
-        let items: Vec<Value> = (0..5_000)
+        let items: Vec<Value> = (0..10_000)
             .map(|i| json!({"title": format!("Entry {i}"), "pageIndex": i % 500, "items": []}))
             .collect();
         let shown = rows(&items, &BTreeSet::new());
-        assert_eq!(shown.len(), 5_000);
+        assert_eq!(shown.len(), 10_000);
         let index = PageIndex::build(&items);
         assert_eq!(index.sorted_pages.len(), 500);
-        assert!(index.resolve_active(250, None).is_some());
+        assert_eq!(index.resolve_active(250, None), Some(vec![9749]));
     }
 
     #[test]
@@ -6604,6 +6757,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn reading_place_leaves_manual_scrolling_alone_until_the_next_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut items = vec![new_entry("Start", 0)];
+        items.extend((0..60).map(|i| new_entry(&format!("Section {i}"), 1)));
+        let (dir, view, cx) = outline_tab("bookmark-follow", items, cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(500.)));
+        let list = cx.read(|cx| {
+            view.read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .outline
+                .scroll
+                .0
+                .borrow()
+                .base_handle
+                .clone()
+        });
+        let turn = |page, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |viewer, cx| {
+                viewer.jump(page);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        turn(2, cx);
+        let bottom = list.offset().y;
+        assert!(bottom < px(-100.));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: list.bounds().center(),
+            delta: gpui::ScrollDelta::Lines(point(0., 5.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(list.offset().y > bottom);
+        turn(3, cx);
+        assert_eq!(list.offset().y, bottom);
+        turn(1, cx);
+        assert_eq!(list.offset().y, px(0.));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn plus_opens_closed_parent_scrolls_into_view_escape_cancels_and_empty_blur_uses_page_label(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -6759,6 +6959,75 @@ mod tests {
     }
 
     #[gpui::test]
+    #[ignore = "requires evb-engine, qpdf and the page process test directories"]
+    fn qpdf_reads_the_turned_bookmarks_window_edges(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages[0].view_box = [0., 0., 300., 200.];
+            doc.pages_generation += 1;
+            viewer.rotation = 90;
+            viewer.zoom = crate::viewport::Zoom::Manual(20.);
+            viewer.jump(1);
+            let sheet = viewer.geometry.as_ref().unwrap().page_rects[0];
+            viewer.scroll.left = sheet.left + sheet.width * 0.4;
+            viewer.scroll.top = sheet.top + sheet.height * 0.25;
+            let entry = viewer.current_bookmark("Edges");
+            let reopened = crate::pilot_edit::page_process_tests::saved_outline(entry);
+            viewer.rotation = 0;
+            viewer.jump(2);
+            viewer.go_to_bookmark(&rows(&[reopened], &BTreeSet::new())[0], cx);
+            let rect = viewer.geometry.as_ref().unwrap().page_rects[0];
+            assert!((viewer.scroll.left - rect.left - rect.width * 0.25).abs() < 1.);
+            assert!((viewer.scroll.top - rect.top - rect.height * 0.6).abs() < 1.);
+        });
+    }
+
+    #[gpui::test]
+    fn a_turned_bookmark_keeps_its_pdf_point_after_the_view_turns(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = outline_tab("turned-bookmark", Vec::new(), cx);
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(500.)));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, cx| {
+                viewer.zoom = crate::viewport::Zoom::Manual(6.);
+                viewer.continuous = true;
+                viewer.rotation = 90;
+                viewer.jump(2);
+                let g = viewer.geometry.as_ref().unwrap();
+                let rect = g.page_rects[1];
+                viewer.scroll.left = rect.left + rect.width * 0.5;
+                viewer.scroll.top = rect.top + rect.height * 0.25 - g.physical_scroll_origin;
+                viewer.add_bookmark_from_toolbar(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Corner");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        for (rotation, x, y) in [(0, 0.25, 0.5), (180, 0.75, 0.5), (270, 0.5, 0.75)] {
+            view.update(cx, |viewer, cx| {
+                viewer.rotation = rotation;
+                viewer.jump(1);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            press_title(0, 1, cx);
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let g = viewer.geometry.as_ref().unwrap();
+                let rect = g.page_rects[1];
+                let left = rect.left + x * rect.width - viewer.scroll.left;
+                let top = rect.top + y * rect.height - g.physical_scroll_origin - viewer.scroll.top;
+                assert_eq!(viewer.page, 2);
+                assert!(left.abs() < 1., "{rotation}: {left}");
+                assert!(top.abs() < 1., "{rotation}: {top}");
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn the_first_bookmark_is_typed_in_the_add_button_slot(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = outline_tab("first-bookmark-slot", vec![], cx);
         let slot = cx.debug_bounds("bookmark-first-slot").unwrap();
@@ -6769,6 +7038,54 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds("bookmark-first-slot"), Some(slot));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn clicked_bookmark_stays_current_through_landing(cx: &mut gpui::TestAppContext) {
+        use crate::layout::ViewMode::{FacingFirstSingle, Single};
+        let items = vec![
+            json!({"title":"Low","pageIndex":1,"pageYRatio":0.95,"items":[]}),
+            json!({"title":"Right","pageIndex":2,"pageYRatio":0.4,"items":[]}),
+            json!({"title":"Last","pageIndex":3,"pageYRatio":0.95,"items":[]}),
+        ];
+        let (dir, view, cx) = outline_tab("bookmark-landings", items, cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(500.)));
+        let mut current = Vec::new();
+        for (mode, id) in [
+            (Single, "bookmark-row-0"),
+            (FacingFirstSingle, "bookmark-row-1"),
+            (Single, "bookmark-row-2"),
+        ] {
+            view.update(cx, |viewer, cx| {
+                viewer.view_mode = mode;
+                viewer.continuous = true;
+                viewer.zoom = crate::viewport::Zoom::FitWidth;
+                viewer.jump(1);
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let mut landing = None;
+            for _ in 0..2 {
+                press_on(id, cx);
+                for _ in 0..3 {
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                }
+                let scroll = cx.read(|cx| view.read(cx).scroll);
+                assert!(scroll.top > 0., "{id}");
+                assert_eq!(*landing.get_or_insert(scroll), scroll, "{id}");
+                current.push(marked(&view, cx).unwrap_or_default());
+            }
+            if id == "bookmark-row-0" {
+                view.update(cx, |viewer, cx| {
+                    viewer.scroll_by(0., 80.);
+                    cx.notify();
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                assert_eq!(marked(&view, cx).as_deref(), Some("Right"));
+            }
+        }
+        assert_eq!(current, ["Low", "Low", "Right", "Right", "Last", "Last"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -6784,6 +7101,13 @@ mod tests {
                 viewer.scroll.top = rect.top + rect.height * 0.45;
                 viewer.scroll
             })
+        });
+        click(&view, "B", gpui::Modifiers::none(), cx);
+        assert_eq!(cx.read(|cx| view.read(cx).scroll), before);
+        view.update(cx, |viewer, _| {
+            viewer.jump(3);
+            viewer.jump(2);
+            viewer.scroll = before;
         });
         click(&view, "B", gpui::Modifiers::none(), cx);
         assert_eq!(cx.read(|cx| view.read(cx).scroll), before);

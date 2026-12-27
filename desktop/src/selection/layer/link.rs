@@ -78,6 +78,7 @@ pub(crate) fn address(url: &url::Url) -> String {
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(crate) struct Destination {
+    pub(crate) xyz: bool,
     left: Option<f64>,
     top: Option<f64>,
     /// FitR's opposite corner: right, bottom.
@@ -86,47 +87,73 @@ pub(crate) struct Destination {
 
 impl Destination {
     fn parse(dest: &Value) -> Self {
-        match dest[1]["name"].as_str() {
-            Some("XYZ") => Self {
-                left: dest[2].as_f64(),
-                top: dest[3].as_f64(),
-                far: None,
-            },
-            Some("FitH" | "FitBH") => Self {
-                top: dest[2].as_f64(),
-                ..Self::default()
-            },
-            // [left, bottom, right, top]
-            Some("FitR") => match (dest[4].as_f64(), dest[3].as_f64()) {
-                (Some(right), Some(bottom)) => Self {
-                    left: dest[2].as_f64(),
-                    top: dest[5].as_f64(),
-                    far: Some([right, bottom]),
-                },
-                _ => Self::default(),
-            },
-            _ => Self::default(),
-        }
+        Self::coordinates(dest[1]["name"].as_str(), dest, 2)
     }
 
-    /// Only one PDF axis contributes to the displayed height. A null
-    /// coordinate on the other axis is valid (e.g. XYZ with no left).
-    pub fn fraction(self, page: PageBox, rotation: u16) -> Option<f64> {
-        let ([_, b, _, d, _, y], _, height) = page_transform(
+    pub fn bookmark(dest: &Value) -> Self {
+        Self::coordinates(dest["kind"].as_str(), &dest["coordinates"], 0)
+    }
+
+    fn coordinates(kind: Option<&str>, values: &Value, offset: usize) -> Self {
+        let number = |i: usize| values[offset + i].as_f64();
+        let mut dest = Self::default();
+        match kind {
+            Some("XYZ") => {
+                dest.xyz = true;
+                dest.left = number(0);
+                dest.top = number(1);
+            }
+            Some("FitH" | "FitBH") => dest.top = number(0),
+            Some("FitV" | "FitBV") => dest.left = number(0),
+            Some("FitR") => {
+                dest.left = number(0);
+                dest.top = number(3);
+                dest.far = number(2).zip(number(1)).map(|(x, y)| [x, y]);
+            }
+            _ => {}
+        }
+        dest
+    }
+
+    pub fn centred(self) -> bool {
+        self.far.is_some()
+    }
+
+    pub fn retaining(mut self, current: impl FnOnce() -> Option<[f64; 2]>) -> Self {
+        if self.xyz
+            && (self.left.is_none() || self.top.is_none())
+            && let Some([x, y]) = current()
+        {
+            self.left.get_or_insert(x);
+            self.top.get_or_insert(y);
+        }
+        self
+    }
+
+    /// Each displayed axis depends on just one PDF axis, even on a quarter turn.
+    /// Centre a rectangle across the view and start at its upper edge.
+    pub fn fractions(self, page: PageBox, rotation: u16) -> [Option<f64>; 2] {
+        let ([a, b, c, d, x, y], width, height) = page_transform(
             page.view_box,
             page.user_unit,
             1.,
             (page.rotation + rotation) % 360,
         );
-        let mut offset = if b != 0. {
-            b * self.left?
-        } else {
-            d * self.top?
+        let axis = |u: f64, v: f64, offset: f64, size: f64, horizontal: bool| {
+            let (first, far, scale) = if u != 0. {
+                (self.left?, self.far.map(|p| p[0]), u)
+            } else {
+                (self.top?, self.far.map(|p| p[1]), v)
+            };
+            let project = |value: f64| (scale * value + offset) / size;
+            let start = project(first);
+            Some(match far.map(project) {
+                Some(end) if horizontal => (start + end) / 2.,
+                Some(end) => start.min(end),
+                None => start,
+            })
         };
-        if let Some([right, bottom]) = self.far {
-            offset = offset.min(if b != 0. { b * right } else { d * bottom });
-        }
-        Some(((offset + y) / height).clamp(0., 1.))
+        [axis(a, c, x, width, true), axis(b, d, y, height, false)]
     }
 }
 

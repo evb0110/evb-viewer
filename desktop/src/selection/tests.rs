@@ -463,7 +463,7 @@ fn fit_bounding_links_keep_their_height() {
         let Some(layer::LinkTarget::Page(1, at)) = text.target_at(pointer(120., 92.)) else {
             panic!("no link");
         };
-        assert_eq!(at.fraction(page, 0), Some(expected));
+        assert_eq!(at.fractions(page, 0)[1], Some(expected));
     }
 }
 
@@ -1038,7 +1038,7 @@ fn a_named_destination_resolves_through_the_catalog_and_page_reference() {
         user_unit: 1.,
         rotation: 0,
     };
-    assert_eq!(at.fraction(page, 0), Some(232. / 792.));
+    assert_eq!(at.fractions(page, 0)[1], Some(232. / 792.));
 }
 
 #[test]
@@ -1088,9 +1088,18 @@ fn xyz_and_fit_h_keep_the_destination_coordinate_and_normalized_uri() {
     let Some(layer::LinkTarget::External(url)) = text.target_at(pointer(310., 92.)) else {
         panic!()
     };
-    assert_eq!(xyz.fraction(page, 0), Some(0.25));
-    assert_eq!(xyz.fraction(page, 90), Some(0.25));
-    assert_eq!(fit.fraction(page, 0), Some(0.5));
+    assert_eq!(xyz.fractions(page, 0), [Some(0.25), Some(0.25)]);
+    assert_eq!(xyz.fractions(page, 90), [Some(0.75), Some(0.25)]);
+    assert_eq!(fit.fractions(page, 0), [None, Some(0.5)]);
+    for kind in ["FitV", "FitBV"] {
+        let dest = layer::Destination::bookmark(&json!({"kind":kind,"coordinates":[480]}));
+        assert_eq!(dest.fractions(page, 0), [Some(0.75), None]);
+        assert_eq!(dest.fractions(page, 270), [None, Some(0.25)]);
+    }
+    let rect =
+        layer::Destination::bookmark(&json!({"kind":"FitR","coordinates":[330,240,630,640]}));
+    assert_eq!(rect.fractions(page, 0), [Some(0.75), Some(0.25)]);
+    assert_eq!(rect.fractions(page, 90), [Some(0.5), Some(0.5)]);
     assert_eq!(url.as_str(), "http://example.invalid/a%20b");
 }
 

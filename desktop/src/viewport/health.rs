@@ -835,7 +835,7 @@ mod tests {
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame: frame.clone(),
-                kind: HoldKind::Turn { same_page: false },
+                kind: HoldKind::Turn(false),
                 marks: Vec::new(),
                 pressed: false,
                 deadline: None,
@@ -856,7 +856,7 @@ mod tests {
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame,
-                kind: HoldKind::Turn { same_page: false },
+                kind: HoldKind::Turn(false),
                 marks: Vec::new(),
                 pressed: false,
                 deadline: None,

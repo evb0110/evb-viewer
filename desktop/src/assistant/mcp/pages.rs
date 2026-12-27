@@ -1,51 +1,52 @@
 //! Bounded page reads with continuation fields, ported from `mcpPageSelection.ts`.
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 pub const MAX_PAGES: usize = 50;
 pub const MAX_SEARCH_PAGES: usize = 50_000;
-const MAX_PAGE: f64 = 2_147_483_647.0;
-
-pub fn normalize(value: &Value, count: Option<u64>) -> Option<u64> {
-    let number = value.as_f64().filter(|n| n.is_finite())?;
-    let page = number.trunc().clamp(1.0, MAX_PAGE) as u64;
-    Some(count.map_or(page, |count| page.min(count)))
-}
-
 struct Set {
     explicit: Vec<u64>,
     range: Option<(u64, u64)>,
 }
 
-fn parse(params: &Map<String, Value>, fallback: Option<u64>, count: Option<u64>) -> Set {
+fn parse(
+    params: &Map<String, Value>,
+    fallback: Option<u64>,
+    count: Option<u64>,
+) -> Result<Set, String> {
+    let page = |v: &Value| {
+        super::input::page_number(
+            v.as_f64(),
+            count.unwrap_or(i32::MAX as u64),
+            "Page selection",
+        )
+    };
     let mut explicit = BTreeSet::new();
-    for page in params
-        .get("pages")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if let Some(page) = normalize(page, count) {
-            explicit.insert(page);
+    if let Some(value) = params.get("pages") {
+        let pages = value
+            .as_array()
+            .filter(|v| !v.is_empty())
+            .ok_or("pages must be a nonempty list.")?;
+        for value in pages {
+            explicit.insert(page(value)?);
         }
     }
-    let start = params.get("startPage").and_then(|v| normalize(v, count));
-    let end = params.get("endPage").and_then(|v| normalize(v, count));
-    let range = (start.is_some() || end.is_some()).then(|| {
-        let a = start.or(end).unwrap_or(1);
-        let b = end.or(start).unwrap_or(1);
-        (a.min(b), a.max(b))
-    });
+    let start = params.get("startPage").map(page).transpose()?;
+    let end = params.get("endPage").map(page).transpose()?;
+    let range = start.or(end).zip(end.or(start));
+    if range.is_some_and(|(a, b)| a > b) {
+        return Err("endPage must be greater than or equal to startPage.".into());
+    }
     if explicit.is_empty()
         && range.is_none()
-        && let Some(page) = fallback.and_then(|p| normalize(&json!(p), count))
+        && let Some(page) = fallback
     {
-        explicit.insert(page);
+        explicit.insert(page.min(count.unwrap_or(u64::MAX)));
     }
-    Set {
+    Ok(Set {
         explicit: explicit.into_iter().collect(),
         range,
-    }
+    })
 }
 
 fn requested(set: &Set) -> u64 {
@@ -100,8 +101,12 @@ pub struct Plan {
     pub fields: Map<String, Value>,
 }
 
-pub fn plan_read(params: &Map<String, Value>, fallback: Option<u64>, count: Option<u64>) -> Plan {
-    let set = parse(params, fallback, count);
+pub fn plan_read(
+    params: &Map<String, Value>,
+    fallback: Option<u64>,
+    count: Option<u64>,
+) -> Result<Plan, String> {
+    let set = parse(params, fallback, count)?;
     let total = requested(&set);
     let pages = take(&set, MAX_PAGES, 0);
     let remaining = total - pages.len() as u64;
@@ -112,7 +117,7 @@ pub fn plan_read(params: &Map<String, Value>, fallback: Option<u64>, count: Opti
     if remaining == 0 {
         fields.insert("remainingPageCount".into(), 0.into());
         fields.insert("truncated".into(), false.into());
-        return Plan { pages, fields };
+        return Ok(Plan { pages, fields });
     }
     fields.insert("remainingPageCount".into(), remaining.into());
     fields.insert("truncated".into(), true.into());
@@ -129,7 +134,7 @@ pub fn plan_read(params: &Map<String, Value>, fallback: Option<u64>, count: Opti
     {
         fields.insert("nextStartPage".into(), first_remaining.into());
         fields.insert("nextEndPage".into(), last_remaining.into());
-        return Plan { pages, fields };
+        return Ok(Plan { pages, fields });
     }
     let rest = set
         .range
@@ -148,12 +153,12 @@ pub fn plan_read(params: &Map<String, Value>, fallback: Option<u64>, count: Opti
     if !next.is_empty() {
         fields.insert("nextPages".into(), next.into());
     }
-    Plan { pages, fields }
+    Ok(Plan { pages, fields })
 }
 
 /// The pages a scoped search covers; empty means the whole document.
 pub fn search_pages(params: &Map<String, Value>, count: Option<u64>) -> Result<Vec<u64>, String> {
-    let set = parse(params, None, count);
+    let set = parse(params, None, count)?;
     let total = requested(&set);
     if total == 0 || (count == Some(total) && total > MAX_PAGES as u64) {
         return Ok(Vec::new());
@@ -169,9 +174,10 @@ pub fn search_pages(params: &Map<String, Value>, count: Option<u64>) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn plan(params: Value, fallback: Option<u64>, count: Option<u64>) -> Value {
-        let plan = plan_read(params.as_object().unwrap(), fallback, count);
+        let plan = plan_read(params.as_object().unwrap(), fallback, count).unwrap();
         let mut fields = plan.fields;
         fields.insert("pages".into(), plan.pages.into());
         Value::Object(fields)

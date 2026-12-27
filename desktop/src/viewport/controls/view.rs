@@ -1399,8 +1399,6 @@ impl Viewer {
             .flex()
             .items_center()
             .justify_center()
-            .when(pending.is_none(), |item| item.w(px(zoom_w)))
-            .when(pending.is_some(), |item| item.min_w(px(zoom_w)))
             .h(px(control_h))
             .px(px(6.0 * scale))
             .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
@@ -1411,13 +1409,12 @@ impl Viewer {
             .whitespace_nowrap()
             .when_some(pending, |item, (shown, wanted)| {
                 let s = &active.strings;
-                item.child(Self::format_zoom_pct(s, shown)).child(
-                    div()
-                        .text_color(theme.muted)
-                        .child(format!(" → {}", Self::format_zoom_pct(s, wanted))),
-                )
+                let arrow = format!(" → {}", Self::format_zoom_pct(s, wanted));
+                item.min_w(px(zoom_w))
+                    .child(Self::format_zoom_pct(s, shown))
+                    .child(div().text_color(theme.muted).child(arrow))
             })
-            .when(pending.is_none(), |item| item.child(zoom))
+            .when(pending.is_none(), |item| item.w(px(zoom_w)).child(zoom))
             .when(!enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
@@ -5502,6 +5499,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             let viewer = view.read(cx);
+            assert!(viewer.can_navigate(crate::workspace::navigation::Step::Back, cx));
             assert_eq!(viewer.page, 2);
             assert!(viewer.controls.page_editor_field().is_none());
             assert!(
@@ -5847,6 +5845,16 @@ mod tests {
             show(cx, continuous, Zoom::FitHeight);
             assert_eq!(press(cx, "space").0, 2, "continuous: {continuous}");
             assert_eq!(press(cx, "shift-space").0, 1, "continuous: {continuous}");
+        }
+        show(cx, true, Zoom::FitHeight);
+        for (key, direction) in [("space", 1.), ("shift-space", -1.)] {
+            let (before, height) = view.update(cx, |v, _| {
+                v.jump(2);
+                v.scroll_by(0., -direction * v.viewport.1 / 4.);
+                (v.scroll.top, v.viewport.1)
+            });
+            let distance = (press(cx, key).1 - before) * direction;
+            assert!(distance > 0. && distance < height);
         }
         let _ = std::fs::remove_dir_all(dir);
     }
