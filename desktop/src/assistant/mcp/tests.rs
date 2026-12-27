@@ -1191,6 +1191,7 @@ fn search_uses_stable_hit_fields_regex_and_25_100_result_limits() {
     let first = &body["results"][0];
     assert_eq!(first["pageNumber"], 1);
     assert_eq!(first["pageMatchIndex"], 0);
+    assert!(first.get("occurrence").is_none());
     assert_eq!(first["matchIndex"], 0);
     assert_eq!(first["startOffset"], 0);
     assert_eq!(first["endOffset"], 9);

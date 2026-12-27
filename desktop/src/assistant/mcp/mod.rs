@@ -765,7 +765,7 @@ impl Context<'_> {
             .into_iter()
             .take(limit)
             .map(|hit| {
-                json!({
+                let mut result = json!({
                     "pageNumber": hit.page_number,
                     "pageMatchIndex": hit.page_match_index,
                     "matchIndex": hit.match_index,
@@ -778,7 +778,11 @@ impl Context<'_> {
                         "match": crate::search::text::joined(&hit.excerpt.matched),
                         "after": crate::search::text::joined(&hit.excerpt.after),
                     },
-                })
+                });
+                if !use_regex {
+                    result["occurrence"] = (hit.page_match_index + 1).into();
+                }
+                result
             })
             .collect();
         let path = tab.path.as_ref().map(|p| p.to_string_lossy().into_owned());
