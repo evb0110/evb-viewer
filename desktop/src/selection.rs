@@ -234,6 +234,9 @@ impl Inventory {
                 text.push('\n');
             }
         }
+        if !bands.is_empty() {
+            Run::limit_margins(&mut runs, &text);
+        }
         Ok(Self {
             stops: stops(&text),
             text,
