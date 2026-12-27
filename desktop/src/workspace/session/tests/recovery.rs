@@ -1180,6 +1180,191 @@ fn a_quit_waits_for_a_kept_version_recovered_at_startup(cx: &mut TestAppContext)
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Even when Quit arrives after startup receives recovered kept-original copies and restores
+/// windows, before startup finishes showing notices, Quit still waits for the local receipt and
+/// holds if the profile disk refuses.
+#[gpui::test]
+fn a_quit_before_startup_notices_waits_for_recovered_kept_original_receipt(
+    cx: &mut TestAppContext,
+) {
+    use crate::store::{fsio, kept_notices, manifest, publication};
+    let root = crate::store::testing::scratch("startup-kept-note-before-notices");
+    let root = fsio::resolve_destination(&root).unwrap();
+    let disk = Disk::open(&root, cx);
+    let profile = root.join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let pdf = root.join("Book.pdf");
+    std::fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+
+    // First session creates a store directory and workspace checkpoint for Book.pdf.
+    cx.update(|cx| {
+        cx.global_mut::<Session>().profile = Some(profile.clone());
+        let seed = disk.seed("Book.pdf", Some(written("Before crash")), cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    end(cx);
+
+    // Simulate an interrupted publish whose displaced original is brought back at the next start.
+    let displaced = publication::displaced_path(&pdf);
+    std::fs::write(&displaced, b"%PDF-1.4 externally modified before crash\n").unwrap();
+    let docs_dir = disk.store.root().join(manifest::DOCUMENTS_DIR);
+    let doc_dir = std::fs::read_dir(&docs_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let manifest_path = doc_dir.join(manifest::MANIFEST_NAME);
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    record["pendingPublish"] = serde_json::json!({
+        "destination": pdf.to_string_lossy(),
+        "witness": "size:999",
+    });
+    std::fs::write(&manifest_path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+
+    // Block the profile's kept-notices file and pause start() before notices are shown.
+    let list = kept_notices::path(&profile);
+    std::fs::create_dir_all(&list).unwrap();
+    let (reached_tx, mut reached_rx) = futures::channel::oneshot::channel();
+    let (resume_tx, resume_rx) = futures::channel::oneshot::channel();
+    let _readers = cx.update(|cx| {
+        cx.global_mut::<Session>().orderly_end = false;
+        cx.global_mut::<Session>().pause_before_notices = Some((reached_tx, resume_rx));
+        cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE)
+    });
+
+    let options = disk.options.clone();
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    disk.settle(cx);
+    assert_eq!(
+        reached_rx.try_recv(),
+        Ok(Some(())),
+        "start must pause after restoring windows and before showing notices"
+    );
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 1);
+
+    // Quit while startup is still paused before notices: it must wait for the receipt and hold.
+    cx.update(quit);
+    disk.settle(cx);
+    assert_eq!(
+        cx.read(|cx| workspaces(cx).len()),
+        1,
+        "quit before startup notices must still wait for and hold on an unwritten kept-original receipt"
+    );
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        assert!(toasts.item_for_test("quit-preservation-held").is_some());
+    });
+
+    // Unblock the profile while still paused before notices: the next Quit writes the receipt.
+    std::fs::remove_dir(&list).unwrap();
+    cx.update(quit);
+    disk.settle(cx);
+    assert!(
+        cx.read(|cx| workspaces(cx).is_empty()),
+        "quit must complete once the local receipt is written"
+    );
+    let written_list = std::fs::read_to_string(&list).unwrap();
+    assert!(
+        written_list.contains("Book (original).pdf"),
+        "kept-original evidence must be persisted for the next start: {written_list}"
+    );
+
+    let _ = resume_tx.send(());
+    disk.settle(cx);
+    cx.update(cancel_quit);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Windowless Quit uses the same bounded wait for kept-original receipts as ordinary Quit:
+/// a failed receipt holds the quit and opens a front window, and retrying after the profile
+/// becomes writable finishes the quit and writes the receipt.
+#[gpui::test]
+fn a_windowless_quit_waits_for_kept_original_receipt_and_holds_on_failure(cx: &mut TestAppContext) {
+    use crate::store::{
+        fsio,
+        kept_notices::{self, KeptCause, KeptOriginal},
+    };
+    let root = crate::store::testing::scratch("windowless-kept-note-holds");
+    let root = fsio::resolve_destination(&root).unwrap();
+    let disk = Disk::open(&root, cx);
+    let profile = root.join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let pdf = root.join("Book.pdf");
+    let kept_path = root.join("Book (original).pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    std::fs::write(&kept_path, b"%PDF-1.4 original\n").unwrap();
+
+    // Open a window with this profile, then close it so the app is running windowless.
+    cx.update(|cx| {
+        cx.global_mut::<Session>().profile = Some(profile.clone());
+        let seed = disk.seed("Book.pdf", None, cx);
+        window::open(disk.options.clone(), vec![seed], None, cx);
+    });
+    disk.settle(cx);
+    for handle in cx.read(workspaces) {
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+    disk.settle(cx);
+    assert!(cx.read(|cx| workspaces(cx).is_empty()));
+
+    // Block the profile's kept-notices file so the local receipt fails.
+    let list = kept_notices::path(&profile);
+    std::fs::create_dir_all(&list).unwrap();
+    let notice = KeptOriginal::new(&pdf, kept_path, KeptCause::FailedSave);
+    cx.update(|cx| remember_kept_originals(vec![notice], cx));
+    disk.settle(cx);
+
+    // Windowless Quit must hold on the failed receipt and open a front window with the held toast.
+    cx.update(quit);
+    disk.settle(cx);
+    assert!(
+        !cx.read(quit_ended),
+        "windowless quit must not end while a kept-original receipt failed"
+    );
+    assert_eq!(
+        cx.read(|cx| workspaces(cx).len()),
+        1,
+        "held windowless quit must open a front window to tell the reader"
+    );
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        assert!(toasts.item_for_test("quit-preservation-held").is_some());
+    });
+
+    // Unblock the profile, return to windowless state, and Quit again: the retry succeeds.
+    std::fs::remove_dir(&list).unwrap();
+    handle
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    disk.settle(cx);
+    assert!(cx.read(|cx| workspaces(cx).is_empty()));
+
+    cx.update(quit);
+    disk.settle(cx);
+    assert!(
+        cx.read(quit_ended),
+        "windowless quit must finish once the kept-original receipt is written"
+    );
+    let written_list = std::fs::read_to_string(&list).unwrap();
+    assert!(
+        written_list.contains("Book (original).pdf"),
+        "windowless quit retry must persist the kept-original notice: {written_list}"
+    );
+
+    cx.update(cancel_quit);
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// #3235: a picture that is still being placed comes back where it was, and a cancelled one does not.
 #[gpui::test]
 fn a_picture_being_placed_comes_back_where_it_was(cx: &mut TestAppContext) {
