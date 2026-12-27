@@ -385,16 +385,26 @@ fn scan_filter_starts_at_first_finding_and_omits_clean_pages(cx: &mut TestAppCon
 fn scan_picture_areas_leave_the_stage_in_place(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("scan-picture-areas", PAGES, cx);
     checked(&view, &dir, cx, &[]);
+    preview(&view, cx);
+    click(cx, "scan-preview-view-mode-0");
     let stage = cx.debug_bounds("scan-preview-stage").unwrap();
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| {
-            v.scan.zone_editing = true;
-            cx.notify();
-        })
+    let sheet = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).scan.image.unwrap());
+    let fit = sheet(cx);
+    click(cx, "icon-button:scan-preview-zone-toggle");
+    assert_eq!(cx.debug_bounds("scan-preview-stage"), Some(stage));
+    assert_eq!(sheet(cx), fit);
+    let bar = cx.debug_bounds("scan-zone-controls").unwrap();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: stage.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(400.))),
+        touch_phase: gpui::TouchPhase::Moved,
+        ..Default::default()
     });
     draw(cx);
-    assert!(shown(cx, "scan-zone-controls"));
-    assert_eq!(cx.debug_bounds("scan-preview-stage"), Some(stage));
+    assert!(sheet(cx).top() > bar.bottom());
+    assert_eq!(sheet(cx).size, fit.size);
+    click(cx, "icon-button:scan-zone-close");
+    assert_eq!(sheet(cx), fit);
     let _ = std::fs::remove_dir_all(dir);
 }
 

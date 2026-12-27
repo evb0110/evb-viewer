@@ -2,9 +2,7 @@
 //! findings cards, and mixed-scope edits.
 
 use super::super::{Viewer, unit::Unit};
-use super::{
-    EditScope, PreviewViewMode, SettingsTab, Side, ZoneToolMode, overlays::FIXED_ALIGNMENTS, text,
-};
+use super::{EditScope, PreviewViewMode, SettingsTab, Side, overlays::FIXED_ALIGNMENTS, text};
 use crate::shell::status::{Message as _, Voice};
 use crate::{
     ocr::session::fill,
@@ -2641,10 +2639,7 @@ impl Viewer {
                 // The box is shown and changed on the source page.
                 self.scan_consume_auto_switch();
                 self.scan.preview_view_mode = PreviewViewMode::Original;
-                self.scan.zone_editing = false;
-                self.scan.zone_mode = ZoneToolMode::Off;
-                self.scan.zone_drag = None;
-                self.scan.selected_zone = None;
+                self.scan_close_zones();
                 self.scan.compare_original_held = false;
                 self.scan.crop_focus = Some(half);
                 if let Some(focus) = self.scan.focus.clone() {

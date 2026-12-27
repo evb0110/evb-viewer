@@ -791,8 +791,8 @@ impl Viewer {
                 ui::SegmentOption::new(
                     false,
                     format!(
-                        "{} {total}",
-                        strings.text("scanCleanup.settings.applyScopes.allPages")
+                        "{} · {total}",
+                        strings.text("scanCleanup.settings.tabs.document")
                     ),
                 ),
                 ui::SegmentOption::new(true, needs_review_label).disabled(flagged_count == 0),

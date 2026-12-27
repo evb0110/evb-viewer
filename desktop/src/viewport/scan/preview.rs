@@ -129,6 +129,7 @@ pub(super) struct PaintedLoading {
 pub(super) struct PreviewUiState {
     pub(super) pan_drag: Option<PanDrag>,
     pub(super) stage_bounds: Option<Bounds<Pixels>>,
+    zone_bottom: Pixels,
     /// The sheet at Fit, before zoom and pan.
     pub(super) fitted: Option<Bounds<Pixels>>,
     /// Logical pixels per preview pixel at Fit, before pan or detail tiles.
@@ -1370,7 +1371,13 @@ impl Viewer {
     fn scan_pan_to(&mut self, pan: (f32, f32), cx: &mut Context<Self>) {
         self.scan_consume_auto_switch();
         let (fitted, stage) = self.scan_fitted();
-        let (x, y) = preview_pan_ranges(fitted, stage, self.scan.zoom);
+        let (x, mut y) = preview_pan_ranges(fitted, stage, self.scan.zoom);
+        // Let the top edge clear the tools on a wheel scroll, even at Fit.
+        if self.scan.zone_editing {
+            let covered = self.scan.preview_ui.zone_bottom + px(8.) - fitted.top();
+            let extra = f64::from(f32::from(covered) / f32::from(fitted.size.height).max(1.));
+            y.max = y.widened(extra.max(0.)).1;
+        }
         let (was, slack) = (self.scan.pan, self.scan.pan_slack);
         let (pan_x, slack_x) = x.scroll(was.0.into(), pan.0.into(), slack.x);
         let (pan_y, slack_y) = y.scroll(was.1.into(), pan.1.into(), slack.y);
@@ -2038,9 +2045,7 @@ impl Viewer {
                     viewer.scan.crop_focus = None;
                     viewer.scan.compare_original_held = false;
                 } else {
-                    viewer.scan.zone_mode = ZoneToolMode::Off;
-                    viewer.scan.selected_zone = None;
-                    viewer.scan.zone_drag = None;
+                    viewer.scan_close_zones();
                 }
                 cx.notify();
             });
@@ -2098,6 +2103,16 @@ impl Viewer {
             .justify_center()
             .child(pill)
             .into_any_element()
+    }
+
+    pub(super) fn scan_close_zones(&mut self) {
+        self.scan.zone_editing = false;
+        self.scan.zone_mode = ZoneToolMode::Off;
+        self.scan.selected_zone = None;
+        self.scan.zone_drag = None;
+        if self.scan.pan_slack.y == 0. {
+            self.scan.pan.1 = self.scan.pan.1.min(preview_pan_limit(self.scan.zoom));
+        }
     }
 
     fn scan_zone_editor_bar(
@@ -2266,10 +2281,7 @@ impl Viewer {
             .icon_size(px(icon_sm))
             .on_click(move |_, _, cx| {
                 close_entity.update(cx, |viewer, cx| {
-                    viewer.scan.zone_editing = false;
-                    viewer.scan.zone_mode = ZoneToolMode::Off;
-                    viewer.scan.selected_zone = None;
-                    viewer.scan.zone_drag = None;
+                    viewer.scan_close_zones();
                     cx.notify();
                 });
             }),
@@ -3740,6 +3752,11 @@ impl Viewer {
             .relative()
             .child(stage)
             .children(zone_bar)
+            .on_children_prepainted(move |bounds, _, cx| {
+                if let [_, bar] = bounds.as_slice() {
+                    entity.update(cx, |v, _| v.scan.preview_ui.zone_bottom = bar.bottom());
+                }
+            })
             .into_any_element()
     }
 }
