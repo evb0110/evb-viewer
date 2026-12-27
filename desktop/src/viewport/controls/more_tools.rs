@@ -1902,6 +1902,7 @@ mod tests {
                 ],
                 "wide PDF menu must be short, ordered, and free of toolbar duplicates"
             );
+            assert!(matches!(viewer.controls.choice("export-pdf",cx),Some(Choice::Command{pages:Some(targets),..}) if targets.pages.is_empty()),"A current page alone must not limit Export PDF");
             // None of the commands already on the toolbar may appear in the top-level menu or submenus.
             let choices = viewer.controls.choices(cx);
             for dup in [

@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog::{OptionalContentMode, OptionalContentSource, merge_optional_content};
+use crate::catalog::{merge_optional_content, OptionalContentMode, OptionalContentSource};
 use crate::split_pages::PdfMatrix;
 use serde::Serialize;
 #[path = "print_plan.rs"]
@@ -1851,9 +1851,7 @@ mod tests {
         assert!(text_content.contains(
             "/ActualText <FEFF0046006F0072006500690067006E002000460072006500650054006500780074>"
         ));
-        assert!(
-            text_content.contains("/ActualText <FEFF041F044004380432043504420020043C04380440>")
-        );
+        assert!(text_content.contains("/ActualText <FEFF041F044004380432043504420020043C04380440>"));
         assert!(sheet.get(b"Annots").is_err());
     }
 
@@ -1941,11 +1939,9 @@ mod tests {
     #[test]
     fn optional_page_annots_reader_handles_missing_null_dangling_and_propagates_errors() {
         let missing = Dictionary::new();
-        assert!(
-            read_optional_page_annots_with(&missing, |_| unreachable!())
-                .unwrap()
-                .is_none()
-        );
+        assert!(read_optional_page_annots_with(&missing, |_| unreachable!())
+            .unwrap()
+            .is_none());
 
         let direct_null = dictionary! { "Annots" => Object::Null };
         assert!(

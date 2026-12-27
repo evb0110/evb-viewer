@@ -2463,7 +2463,8 @@ impl Viewer {
         cx: &App,
     ) -> ui::MenuItem<Choice> {
         // With no page selected a crop is for the page it is drawn on, not for the current page.
-        let pages = if action == Action::Reader(Command::Crop) {
+        // Export also needs the explicit selection, since no checks means all pages.
+        let pages = if matches!(action, Action::Reader(Command::Crop) | Action::ExportPdf) {
             self.selected_page_targets()
         } else {
             pages
