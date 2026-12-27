@@ -2730,3 +2730,179 @@ fn a_match_inside_a_glyph_of_several_letters_marks_the_whole_glyph() {
     assert_eq!(marked("ice"), [51., 87.]);
     assert_eq!(marked("ce"), [67., 87.]);
 }
+
+#[test]
+fn t476_p1_copy_hyphens_document_evidence_scripts_and_digits() {
+    // Hard hyphen: hyphenated form elsewhere keeps the hyphen.
+    assert_eq!(
+        copy::collapse_paragraphs("A well-\nknown fact is well-known."),
+        "A well-known fact is well-known."
+    );
+    // Sentence-initial case-insensitivity for document evidence.
+    assert_eq!(
+        copy::collapse_paragraphs("Well-\nknown fact is well-known."),
+        "Well-known fact is well-known."
+    );
+    // Hard hyphen: joined form elsewhere joins even when the continuation starts capital.
+    assert_eq!(
+        copy::collapse_paragraphs("Re-\nEntry is called ReEntry."),
+        "ReEntry is called ReEntry."
+    );
+    // Joined evidence wins over hyphenated evidence.
+    assert_eq!(
+        copy::collapse_paragraphs("A multi-\ncolumn layout: multi-column and multicolumn."),
+        "A multicolumn layout: multi-column and multicolumn."
+    );
+    // Soft hyphen joins letters/all-caps, never digits.
+    assert_eq!(copy::collapse_paragraphs("AUTO\u{00ad}\nBAHN"), "AUTOBAHN");
+    assert_eq!(
+        copy::collapse_paragraphs("1914\u{00ad}\n1918"),
+        "1914\u{00ad} 1918"
+    );
+    // Non-word hyphen emits a space.
+    assert_eq!(copy::collapse_paragraphs("foo -\nbar"), "foo - bar");
+    // Digits never join, and keep the hyphen tight.
+    assert_eq!(
+        copy::collapse_paragraphs("In 1914-\n1918 and 19141918."),
+        "In 1914-1918 and 19141918."
+    );
+    assert_eq!(copy::collapse_paragraphs("COVID-\n19"), "COVID-19");
+    // Compound proper name keeps the hyphen tight (no inserted space).
+    assert_eq!(
+        copy::collapse_paragraphs("Rimsky-\nKorsakov"),
+        "Rimsky-Korsakov"
+    );
+    // German capital nouns and hyphenated names.
+    assert_eq!(
+        copy::collapse_paragraphs("Donaudampf-\nschiff"),
+        "Donaudampfschiff"
+    );
+    assert_eq!(
+        copy::collapse_paragraphs("Nordrhein-\nWestfalen"),
+        "Nordrhein-Westfalen"
+    );
+    assert_eq!(
+        copy::collapse_paragraphs("Auto-\nBahn und Autobahn"),
+        "Auto-Bahn und Autobahn"
+    );
+    // Cyrillic with and without hyphenated evidence.
+    assert_eq!(copy::collapse_paragraphs("пере-\nнос"), "перенос");
+    assert_eq!(
+        copy::collapse_paragraphs("по-\nрусски, а также по-русски"),
+        "по-русски, а также по-русски"
+    );
+    // Mixed scripts do not join.
+    assert_eq!(
+        copy::collapse_paragraphs("TCP-\nсоединение"),
+        "TCP-соединение"
+    );
+    // Paragraph break checked before joining.
+    assert_eq!(copy::collapse_paragraphs("end-\n\nnext"), "end-\n\nnext");
+    // A failed page breaks the word so pages before and after never join across it.
+    let request = copy::CopyRequest {
+        first_page: 1,
+        first_offset: 0,
+        last_page: 3,
+        last_offset: None,
+        first_text: Some("hy-".into()),
+        last_text: Some("phen".into()),
+    };
+    let outcome = copy::copy_in_portions(&request, true, copy::MAX_COPY_BYTES, |pages, emit| {
+        for p in pages {
+            emit(p, Err("unreadable".into()));
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(outcome.text, "hy-\n\nphen");
+
+    // Document evidence from an external resident page slice (without reading extra pages).
+    assert_eq!(
+        copy::collapse_paragraphs_with_evidence(
+            "A well-\nknown fact.",
+            &["Earlier page says well-known."],
+        ),
+        "A well-known fact."
+    );
+    assert_eq!(
+        copy::collapse_paragraphs_with_evidence(
+            "A well-\nknown fact.",
+            &["Earlier page says wellknown."],
+        ),
+        "A wellknown fact."
+    );
+    // Born-digital DOCX catalog `BROKEN_LINE` resolution uses the same ONE rule.
+    assert_eq!(
+        super::hyphen::resolve_broken_lines(
+            "Years 1914\u{00ad}1918 and Rimsky\u{00ad}Korsakov and well\u{00ad}known, end\u{00ad}\nnext",
+            &["well-known appears elsewhere"],
+        ),
+        "Years 1914-1918 and Rimsky-Korsakov and well-known, end-\nnext"
+    );
+}
+
+#[test]
+#[ignore]
+fn t476_bench_copy_1_50_1000_pages() {
+    use std::time::Instant;
+    let mut page = String::with_capacity(3200);
+    for i in 0..48 {
+        match i % 12 {
+            0 => page.push_str(
+                "This is a regular prose line in a printed book with well-known words.\n",
+            ),
+            3 => {
+                page.push_str("Historical editions from 1914-1918 explain the layout and multi-\n")
+            }
+            4 => page
+                .push_str("column structure across European archives and reference collections.\n"),
+            9 => {
+                page.push_str("Another paragraph mentions Rimsky-Korsakov and German Donaudampf-\n")
+            }
+            10 => {
+                page.push_str("schiff alongside Russian перенос and ordinary prose sentences.\n\n")
+            }
+            _ => page
+                .push_str("The reader expects every copied paragraph to preserve exact wording.\n"),
+        }
+    }
+    let measure = |pages: usize, iters: usize| -> f64 {
+        let req = copy::CopyRequest {
+            first_page: 1,
+            first_offset: 0,
+            last_page: pages,
+            last_offset: None,
+            first_text: None,
+            last_text: None,
+        };
+        let run = || {
+            copy::copy_in_portions(&req, true, copy::MAX_COPY_BYTES, |slice, emit| {
+                for p in slice {
+                    emit(p, Ok(page.clone()));
+                }
+                Ok(())
+            })
+            .unwrap()
+        };
+        std::hint::black_box(run());
+        let mut runs = Vec::with_capacity(iters);
+        for _ in 0..iters {
+            let start = Instant::now();
+            let outcome = std::hint::black_box(run());
+            runs.push(start.elapsed().as_secs_f64() * 1e3);
+            assert_eq!(outcome.copied_pages, pages);
+        }
+        runs.sort_by(f64::total_cmp);
+        runs[runs.len() / 2]
+    };
+    let ms_1 = measure(1, 200);
+    let ms_50 = measure(50, 30);
+    let ms_1000 = measure(1000, 9);
+    println!(
+        "BENCH_COPY page_bytes={} p1_ms={:.4} p50_ms={:.4} p1000_ms={:.4}",
+        page.len(),
+        ms_1,
+        ms_50,
+        ms_1000
+    );
+}

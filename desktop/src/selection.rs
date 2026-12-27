@@ -12,6 +12,7 @@
 //! bounds or a reconstruction of arbitrary PDF glyph positioning.
 pub(crate) mod copy;
 mod geometry;
+pub(crate) mod hyphen;
 pub(crate) mod layer;
 mod marked;
 #[cfg(test)]

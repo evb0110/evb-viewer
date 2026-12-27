@@ -13,7 +13,7 @@ use super::{
 };
 use flate2::{Compression, Crc, write::DeflateEncoder};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     io::{self, Write},
 };
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
@@ -25,6 +25,7 @@ const TEXT_WIDTH_TWIPS: u32 = 9360;
 const FULL_WIDTH: u32 = 5000;
 const MAX_RUNNING_HEADER_MEMORY: usize = 64;
 const RUNNING_HEADER_LOOKBACK: u32 = 4;
+const MAX_EVIDENCE_BYTES: usize = 64 * 1024;
 
 /// Which paragraphs of a page's column or cell the reader set a direction for: by region (before
 /// running headers are dropped) and column or cell, then paragraph.
@@ -282,22 +283,13 @@ fn looks_open(text: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    layout::ends_hyphenated(trimmed)
+    crate::selection::hyphen::ends_line_hyphen(trimmed)
         || (trimmed.encode_utf16().count() >= 20 && !ends_sentence(trimmed))
 }
 
 /// `joinCrossPageParagraphs`
-fn join_across(previous: &str, next: &str) -> String {
-    let left = previous.trim_end();
-    let right = next.trim_start();
-    if layout::ends_hyphenated(left) && layout::starts_lowercase(right) {
-        let mut joined = left.to_owned();
-        joined.pop();
-        joined.push_str(right);
-        joined
-    } else {
-        format!("{left} {right}")
-    }
+fn join_across(previous: &str, next: &str, evidence: &[&str]) -> String {
+    crate::selection::hyphen::join_pair(previous, next, evidence)
 }
 
 /// `normalizeRunningHeaderKey`
@@ -345,9 +337,39 @@ struct Body {
     pending: Option<(String, bool)>,
     seen_headers: HashSet<String>,
     numbered_headers: Vec<NumberedHeader>,
+    recent_evidence: VecDeque<String>,
+    recent_evidence_bytes: usize,
 }
 
 impl Body {
+    fn record_evidence(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let bytes = text.len();
+        if bytes >= MAX_EVIDENCE_BYTES {
+            self.recent_evidence.clear();
+            self.recent_evidence_bytes = 0;
+            let mut start = bytes - MAX_EVIDENCE_BYTES;
+            while start < bytes && !text.is_char_boundary(start) {
+                start += 1;
+            }
+            let slice = &text[start..];
+            self.recent_evidence_bytes = slice.len();
+            self.recent_evidence.push_back(slice.to_owned());
+            return;
+        }
+        while self.recent_evidence_bytes + bytes > MAX_EVIDENCE_BYTES {
+            if let Some(old) = self.recent_evidence.pop_front() {
+                self.recent_evidence_bytes -= old.len();
+            } else {
+                break;
+            }
+        }
+        self.recent_evidence_bytes += bytes;
+        self.recent_evidence.push_back(text.to_owned());
+    }
+
     fn rtl(&self, text: &str) -> bool {
         review::paragraph_rtl(text, self.fallback_rtl)
     }
@@ -552,6 +574,7 @@ impl Body {
 
     fn flush_pending(&mut self, out: &mut Vec<Part>) {
         if let Some((text, rtl)) = self.pending.take() {
+            self.record_evidence(&text);
             out.push(Part::Paragraph {
                 text,
                 rtl,
@@ -594,6 +617,7 @@ impl Body {
                 .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
                 .collect();
             self.paragraphs(&mut out, &lines, None, None);
+            self.record_evidence(&page.text);
             return out;
         };
         let continued = self.pending.as_ref().is_some_and(|(tail, _)| {
@@ -603,7 +627,7 @@ impl Body {
                 .filter(|r| plain_prose(r))
                 .and_then(|r| r.columns[0].first())
                 .is_some_and(|lead| {
-                    layout::ends_hyphenated(tail.trim_end())
+                    crate::selection::hyphen::has_line_break_hyphen(tail, lead)
                         || layout::starts_lowercase(lead.trim_start())
                 })
         });
@@ -628,10 +652,22 @@ impl Body {
         match (&self.pending, lead) {
             (Some((tail, _)), Some(lead))
                 if !lead_overridden
-                    && (layout::ends_hyphenated(tail.trim_end())
+                    && (crate::selection::hyphen::has_line_break_hyphen(tail, lead)
                         || layout::starts_lowercase(lead.trim_start())) =>
             {
-                let joined = join_across(tail, lead);
+                let mut evidence: Vec<&str> = Vec::with_capacity(self.recent_evidence.len() + 8);
+                evidence.push(tail.as_str());
+                for item in &self.recent_evidence {
+                    evidence.push(item.as_str());
+                }
+                for &(_, region) in &regions {
+                    for column in &region.columns {
+                        for paragraph in column {
+                            evidence.push(paragraph.as_str());
+                        }
+                    }
+                }
+                let joined = join_across(tail, lead, &evidence);
                 self.pending = None;
                 merged_lead = true;
                 if regions.len() == 1 && first.columns[0].len() == 1 && looks_open(&joined) {
@@ -640,6 +676,7 @@ impl Body {
                     return out;
                 }
                 let rtl = self.rtl(&joined);
+                self.record_evidence(&joined);
                 out.push(Part::Paragraph {
                     text: joined,
                     rtl,
@@ -681,6 +718,7 @@ impl Body {
                 let to = if hold { column.len() - 1 } else { column.len() };
                 for (i, text) in column.iter().enumerate().take(to).skip(from) {
                     let rtl = overrides.get(&i).copied().unwrap_or_else(|| self.rtl(text));
+                    self.record_evidence(text);
                     out.push(Part::Paragraph {
                         text: text.clone(),
                         rtl,
@@ -709,6 +747,9 @@ impl Body {
                 } else {
                     column.clone()
                 };
+                for text in &texts {
+                    self.record_evidence(text);
+                }
                 self.paragraphs(&mut out, &texts, None, Some((index, c)));
                 out.push(Part::Markup("</w:tc>".into()));
             }
@@ -788,6 +829,8 @@ impl DocumentXml {
                 pending: None,
                 seen_headers: HashSet::new(),
                 numbered_headers: Vec::new(),
+                recent_evidence: VecDeque::new(),
+                recent_evidence_bytes: 0,
             },
             started: false,
         }

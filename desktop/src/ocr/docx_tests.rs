@@ -379,3 +379,57 @@ fn ambiguous_short_numbered_titles_do_not_disappear() {
         }
     }
 }
+
+#[test]
+fn t476_p1_docx_cross_page_hyphen_evidence_digits_and_names() {
+    let mut writer = DocumentXml::new(false);
+    let p1 = page(
+        &serde_json::json!({"text":"","pageNumber":1,"layout":{"regions":[
+            {"columns":[["A well-known rule ends well-"]],"direction":"ltr","kind":"prose"}
+        ]}}),
+    );
+    let p2 = page(
+        &serde_json::json!({"text":"","pageNumber":2,"layout":{"regions":[
+            {"columns":[["known, and Rimsky-"]],"direction":"ltr","kind":"prose"}
+        ]}}),
+    );
+    let p3 = page(
+        &serde_json::json!({"text":"","pageNumber":3,"layout":{"regions":[
+            {"columns":[["Korsakov lived 1844-"]],"direction":"ltr","kind":"prose"}
+        ]}}),
+    );
+    let p4 = page(
+        &serde_json::json!({"text":"","pageNumber":4,"layout":{"regions":[
+            {"columns":[["1908."]],"direction":"ltr","kind":"prose"}
+        ]}}),
+    );
+    let mut xml = writer.page(&p1);
+    xml.push_str(&writer.page(&p2));
+    xml.push_str(&writer.page(&p3));
+    xml.push_str(&writer.page(&p4));
+    xml.push_str(&writer.end());
+    assert!(
+        xml.contains("ends well-known, and Rimsky-Korsakov lived 1844-1908."),
+        "got xml: {xml}"
+    );
+
+    // An unreadable/skipped page between two pages must never join a hyphen across the gap.
+    let mut writer = DocumentXml::new(false);
+    let g1 = page(
+        &serde_json::json!({"text":"","pageNumber":1,"layout":{"regions":[
+            {"columns":[["Split across a gap hy-"]],"direction":"ltr","kind":"prose"}
+        ]}}),
+    );
+    let g3 = page(
+        &serde_json::json!({"text":"","pageNumber":3,"layout":{"regions":[
+            {"columns":[["phenated."]],"direction":"ltr","kind":"prose"}
+        ]}}),
+    );
+    let mut gap_xml = writer.page(&g1);
+    gap_xml.push_str(&writer.page(&g3));
+    gap_xml.push_str(&writer.end());
+    assert!(
+        gap_xml.contains("hy-</w:t>") && gap_xml.contains(">phenated.<"),
+        "must not join across missing page 2: {gap_xml}"
+    );
+}

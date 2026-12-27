@@ -4,7 +4,11 @@
 //! short-lived engine session, extracts plain text page by page, and appends
 //! directly into one output `String` so a 2,000-page "Select All -> Copy"
 //! never holds all pages' inventories or text twice in memory.
-use super::{Inventory, djvu_text_query, text_query};
+use super::{
+    Inventory, djvu_text_query,
+    hyphen::{self, PendingHyphen, StreamStep},
+    text_query,
+};
 use crate::{
     application::grant::Grant,
     djvu,
@@ -104,9 +108,25 @@ pub(crate) fn extract_plain_text(data: Value) -> Result<String, String> {
 }
 
 /// Normalizes line breaks inside paragraphs while preserving blank-line breaks.
+#[cfg(test)]
 pub(crate) fn collapse_paragraphs(text: &str) -> String {
-    let mut output = String::new();
-    append_page_text(&mut output, text, true, usize::MAX, &mut false);
+    collapse_paragraphs_with_evidence(text, &[])
+}
+
+/// Normalizes line breaks inside paragraphs using any already-extracted
+/// `extra_evidence` slices to resolve line-end hard hyphens.
+pub(crate) fn collapse_paragraphs_with_evidence(text: &str, extra_evidence: &[&str]) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut pending = Vec::new();
+    append_page_text(
+        &mut output,
+        text,
+        true,
+        usize::MAX,
+        &mut false,
+        &mut pending,
+    );
+    hyphen::resolve_in_place(&mut output, &pending, extra_evidence);
     output
 }
 
@@ -118,6 +138,7 @@ fn append_page_text(
     collapse: bool,
     max_bytes: usize,
     paragraph_break: &mut bool,
+    pending: &mut Vec<PendingHyphen>,
 ) -> bool {
     if raw.is_empty() {
         return true;
@@ -148,8 +169,9 @@ fn append_page_text(
     let last_hyphen = output
         .chars()
         .next_back()
-        .filter(|c| matches!(c, '-' | '\u{ad}'));
+        .filter(|c| matches!(c, '-' | '\u{2010}' | '\u{00ad}'));
     let restore_at = output.len() - last_hyphen.map_or(0, char::len_utf8);
+    let restore_pending = pending.len();
     let mut blank = *paragraph_break;
     for line in text.split('\n') {
         let piece = line.trim();
@@ -157,32 +179,47 @@ fn append_page_text(
             blank = true;
             continue;
         }
-        let joined = if !blank && piece.chars().next().is_some_and(char::is_lowercase) {
-            output
-                .strip_suffix(['-', '\u{ad}'])
-                .filter(|prefix| prefix.chars().next_back().is_some_and(char::is_alphabetic))
-                .map(str::len)
-        } else {
-            None
-        };
-        let sep = if output.is_empty() || joined.is_some() {
-            ""
+        let (end, sep, deferred) = if output.is_empty() {
+            (0, "", None)
         } else if blank {
-            "\n\n"
+            (output.len(), "\n\n", None)
+        } else if !hyphen::maybe_ends_hyphen(output) {
+            (output.len(), " ", None)
         } else {
-            " "
+            match hyphen::classify_stream(output, piece) {
+                StreamStep::JoinNow { hyphen_len } => (output.len() - hyphen_len, "", None),
+                StreamStep::KeepHyphenNow => (output.len(), "", None),
+                StreamStep::DeferHardHyphen {
+                    left_start,
+                    hyphen_len,
+                    right_end,
+                } => (
+                    output.len(),
+                    "",
+                    Some(PendingHyphen {
+                        word_start: left_start,
+                        hyphen_byte: output.len() - usize::from(hyphen_len),
+                        hyphen_len,
+                        word_end: output.len() + right_end,
+                    }),
+                ),
+                StreamStep::Space => (output.len(), " ", None),
+            }
         };
-        let end = joined.unwrap_or(output.len());
         if end.saturating_add(sep.len()).saturating_add(piece.len()) > max_bytes {
             output.truncate(restore_at);
             if let Some(c) = last_hyphen {
                 output.push(c);
             }
+            pending.truncate(restore_pending);
             return false;
         }
         output.truncate(end);
         output.push_str(sep);
         output.push_str(piece);
+        if let Some(item) = deferred {
+            pending.push(item);
+        }
         blank = false;
     }
     *paragraph_break = blank;
@@ -205,6 +242,7 @@ where
 {
     let mut output = String::new();
     let mut paragraph_break = false;
+    let mut pending_hyphens = Vec::new();
     let mut copied_pages = 0usize;
     let mut failed_pages = 0usize;
     let mut truncated = false;
@@ -247,6 +285,7 @@ where
                 collapse_paragraphs,
                 max_bytes,
                 &mut paragraph_break,
+                &mut pending_hyphens,
             ) {
                 copied_pages += 1;
             } else {
@@ -265,6 +304,7 @@ where
                         collapse_paragraphs,
                         max_bytes,
                         &mut paragraph_break,
+                        &mut pending_hyphens,
                     ) {
                         copied_pages += 1;
                         full.set(output.len() == max_bytes && p != last_read);
@@ -272,7 +312,10 @@ where
                         full.set(true);
                     }
                 }
-                Err(_) => failed_pages += 1,
+                Err(_) => {
+                    failed_pages += 1;
+                    paragraph_break = true;
+                }
             })?;
             truncated = full.get();
         }
@@ -289,6 +332,7 @@ where
                 collapse_paragraphs,
                 max_bytes,
                 &mut paragraph_break,
+                &mut pending_hyphens,
             ) {
                 copied_pages += 1;
             } else {
@@ -297,6 +341,10 @@ where
         }
 
         page = end.saturating_add(1);
+    }
+
+    if collapse_paragraphs {
+        hyphen::resolve_in_place(&mut output, &pending_hyphens, &[]);
     }
 
     Ok(CopyOutcome {

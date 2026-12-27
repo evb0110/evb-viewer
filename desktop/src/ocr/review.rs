@@ -1372,13 +1372,14 @@ Per"
 
     #[test]
     fn correction_handles_search_only_normalizations_reordering_and_split_words() {
-        // Uppercase after hyphen: search normalization removes `-\n`, layout keeps two words.
+        // Uppercase after hyphen: layout keeps the hyphen tight (`Well-Known`), marking the
+        // combined token unmappable while later words keep their exact stored word indices.
         let upper = ocr_page(&[
             ocr_line(0, "Well-", 20.0, 200.0, 200.0),
             ocr_line(0, "Known 12 12", 20.0, 200.0, 180.0),
         ]);
         let mut draft = Draft::new(&upper);
-        draft.edit(0, "Well- Known 12 13".into(), Choice::Auto);
+        draft.edit(0, "Well-Known 12 13".into(), Choice::Auto);
         assert_eq!(
             correction(&upper, &draft.paragraphs),
             Some(json!({"pageIndex": 0, "words": [{"index": 3, "before": "12", "after": "13"}]})),

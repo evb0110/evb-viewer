@@ -1297,6 +1297,24 @@ impl Layer {
         result
     }
 
+    /// Already-extracted resident page texts, borrowed without reading extra pages.
+    pub fn resident_evidence(&self) -> Vec<&str> {
+        let mut slices = Vec::with_capacity(self.pages.len() + self.retained.len());
+        for page in self.pages.values() {
+            if let State::Ready(text) = &page.state
+                && !text.text().is_empty()
+            {
+                slices.push(text.text());
+            }
+        }
+        for text in self.retained.values() {
+            if !text.text().is_empty() {
+                slices.push(text.text());
+            }
+        }
+        slices
+    }
+
     /// The first and last page the selection takes text from. A selection that only touches the
     /// end of one page or the start of the next takes none from it.
     pub fn copied_pages(&self) -> Option<(usize, usize)> {
@@ -1370,15 +1388,20 @@ impl Layer {
             }
         }
         let mut out = String::with_capacity(total_bytes + non_empty_count.saturating_sub(1));
+        let mut had_gap = false;
         for number in first.page..=last.page {
-            if let Some(inv) = lookup(number)
-                && let Some(sel) = self.slice_page(inv, number, first, last)
-                && !sel.text.is_empty()
-            {
-                if !out.is_empty() {
-                    out.push('\n');
+            if let Some(inv) = lookup(number) {
+                if let Some(sel) = self.slice_page(inv, number, first, last)
+                    && !sel.text.is_empty()
+                {
+                    if !out.is_empty() {
+                        out.push_str(if had_gap { "\n\n" } else { "\n" });
+                    }
+                    out.push_str(sel.text);
+                    had_gap = false;
                 }
-                out.push_str(sel.text);
+            } else if !out.is_empty() {
+                had_gap = true;
             }
         }
         if failed_pages > 0 {

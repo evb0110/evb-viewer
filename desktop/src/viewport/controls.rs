@@ -774,7 +774,9 @@ impl Viewer {
 
     pub(super) fn copy_selection(&mut self, form: CopyForm, cx: &mut Context<Self>) {
         use crate::selection::{
-            copy::{TextSource, collapse_paragraphs as collapse, copy_file},
+            copy::{
+                TextSource, collapse_paragraphs_with_evidence as collapse_with_evidence, copy_file,
+            },
             layer::CopyPlan,
         };
         let collapse_paragraphs = form != CopyForm::Lines;
@@ -790,16 +792,17 @@ impl Viewer {
             }
             text
         };
+        self.controls.copy_notice = None;
+        self.controls.copy_task = None;
         let Some(document) = &self.document else {
             return;
         };
-        self.controls.copy_notice = None;
-        self.controls.copy_task = None;
         match document.text.copy_plan() {
             CopyPlan::Empty => {}
             CopyPlan::Immediate(text) => {
                 let text = if collapse_paragraphs {
-                    collapse(&text)
+                    let evidence = document.text.resident_evidence();
+                    collapse_with_evidence(&text, &evidence)
                 } else {
                     text
                 };
@@ -809,7 +812,8 @@ impl Viewer {
             }
             CopyPlan::Partial { text, failed_pages } => {
                 let text = if collapse_paragraphs {
-                    collapse(&text)
+                    let evidence = document.text.resident_evidence();
+                    collapse_with_evidence(&text, &evidence)
                 } else {
                     text
                 };
@@ -3954,4 +3958,75 @@ fn copy_failure_has_localized_description_and_details(cx: &mut gpui::TestAppCont
                 .is_some_and(|d| d.contains("COPY_SENTINEL"))
         );
     });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn t476_copy_modes_use_shared_hyphen_rule_and_resident_evidence(cx: &mut gpui::TestAppContext) {
+    use crate::selection::{Inventory, layer};
+
+    let (dir, view, cx) = super::tab::tests::editable_tab("t476-copy-hyphens", cx);
+    let copied = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    };
+    let make_inv = |lines: &[(&str, f64)]| {
+        let items: Vec<serde_json::Value> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, &(s, y))| {
+                json!({
+                    "str": s, "dir": "ltr", "transform": [12., 0., 0., 12., 50., y],
+                    "width": 120., "height": 12., "fontName": "f",
+                    "hasEOL": i + 1 < lines.len()
+                })
+            })
+            .collect();
+        Inventory::from_data(json!({
+            "kind": "text",
+            "content": {
+                "items": items,
+                "styles": {"f": {"fontFamily": "sans-serif", "ascent": 0.8, "descent": -0.2}}
+            }
+        }))
+        .unwrap()
+    };
+
+    view.update_in(cx, |viewer, _, cx| {
+        let doc = viewer.document.as_mut().unwrap();
+        let p1 = doc.text.placement(1).unwrap();
+        let mut text = layer::Layer::default();
+        text.place(std::iter::once(p1));
+        text.request(1, 1);
+        text.receive(
+            1,
+            Some(layer::PageData::Text(make_inv(&[
+                ("A well-", 700.),
+                ("known fact is well-known.", 680.),
+            ]))),
+        );
+        assert!(text.select_all());
+        doc.text = text;
+        cx.notify();
+    });
+    for (choice, expected) in [
+        (
+            CanvasChoice::CopySelection,
+            "A well-\nknown fact is well-known.",
+        ),
+        (
+            CanvasChoice::CopySelectionParagraphs,
+            "A well-known fact is well-known.",
+        ),
+        (
+            CanvasChoice::CopySelectionWithPage,
+            "A well-known fact is well-known. (p. 1)",
+        ),
+    ] {
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.run_canvas_choice(choice, window, cx);
+        });
+        assert_eq!(copied(cx).as_deref(), Some(expected));
+    }
+
+    std::fs::remove_dir_all(dir).unwrap();
 }

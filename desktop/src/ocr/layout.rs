@@ -185,6 +185,7 @@ fn letters(text: &str) -> usize {
 }
 
 /// `/\p{L}-$/u`
+#[cfg(test)]
 pub fn ends_hyphenated(text: &str) -> bool {
     let mut tail = text.chars().rev();
     tail.next() == Some('-') && tail.next().is_some_and(is_letter)
@@ -462,27 +463,39 @@ fn looks_like_untagged_heading(block: &Block, body: Option<f64>) -> bool {
     !matches!(text.trim_end().chars().last(), Some(',' | ';' | '-'))
 }
 
-/// Appends `line_text` and its stored-word indices to an existing paragraph. When `hyphen_join`
-/// removes a line-end hyphen, the two joined words become a single unmappable (`None`) token so
-/// later words keep their exact stored indices while edits to the joined word are refused.
+/// Appends `line_text` and its stored-word indices to an existing paragraph. When `join`
+/// merges or keeps a line-end hyphen tight across two lines, the combined word becomes a single
+/// unmappable (`None`) token so later words keep their exact stored indices while edits to the
+/// combined word are refused.
 fn append_line_to_paragraph(
     text: &mut String,
     words: &mut Vec<Option<usize>>,
     line_text: &str,
     line_words: &[Option<usize>],
-    hyphen_join: bool,
+    join: crate::selection::hyphen::LineJoin,
 ) {
-    if hyphen_join {
-        text.pop();
-        text.push_str(line_text);
-        if let Some(last) = words.last_mut() {
-            *last = None;
+    use crate::selection::hyphen::LineJoin;
+    match join {
+        LineJoin::Join => {
+            text.pop();
+            text.push_str(line_text);
+            if let Some(last) = words.last_mut() {
+                *last = None;
+            }
+            words.extend(line_words.iter().skip(1).copied());
         }
-        words.extend(line_words.iter().skip(1).copied());
-    } else {
-        text.push(' ');
-        text.push_str(line_text);
-        words.extend_from_slice(line_words);
+        LineJoin::KeepHyphen => {
+            text.push_str(line_text);
+            if let Some(last) = words.last_mut() {
+                *last = None;
+            }
+            words.extend(line_words.iter().skip(1).copied());
+        }
+        LineJoin::Space => {
+            text.push(' ');
+            text.push_str(line_text);
+            words.extend_from_slice(line_words);
+        }
     }
 }
 
@@ -490,6 +503,7 @@ fn append_line_to_paragraph(
 fn paragraphs_of<'a>(
     blocks: impl IntoIterator<Item = &'a Block>,
     direction: Direction,
+    evidence: &[&str],
 ) -> (Vec<String>, WordMap) {
     let lines: Vec<(&LineOf, bool)> = blocks
         .into_iter()
@@ -536,29 +550,28 @@ fn paragraphs_of<'a>(
             && end(lines[index - 1].0) < near(index - 1, &end) - SHORT_LINE_SHARE * line.size;
         let hyphenated = paragraphs
             .last()
-            .is_some_and(|previous| ends_hyphenated(previous));
+            .is_some_and(|previous| crate::selection::hyphen::ends_line_hyphen(previous));
         let lower = starts_lowercase(text);
+        let starts_new_paragraph = line.paragraph_break == Some(true)
+            || indented
+            || after_short
+            || (*starts_block && !hyphenated && !lower);
         match paragraphs.last_mut().zip(word_map.last_mut()) {
-            Some((previous, previous_words))
-                if hyphenated && lower && !indented && !after_short =>
-            {
-                append_line_to_paragraph(previous, previous_words, text, &line.words, true);
-            }
             None => {
                 paragraphs.push(text.to_owned());
                 word_map.push(line.words.clone());
             }
-            Some(_)
-                if line.paragraph_break == Some(true)
-                    || indented
-                    || after_short
-                    || (*starts_block && !hyphenated && !lower) =>
-            {
+            Some(_) if starts_new_paragraph => {
                 paragraphs.push(text.to_owned());
                 word_map.push(line.words.clone());
             }
             Some((previous, previous_words)) => {
-                append_line_to_paragraph(previous, previous_words, text, &line.words, false);
+                let join = if hyphenated {
+                    crate::selection::hyphen::decide_pair(previous, text, evidence)
+                } else {
+                    crate::selection::hyphen::LineJoin::Space
+                };
+                append_line_to_paragraph(previous, previous_words, text, &line.words, join);
             }
         }
     }
@@ -566,7 +579,11 @@ fn paragraphs_of<'a>(
 }
 
 /// A region of columns given left to right, listed in the order the region reads them.
-fn region_of(columns: Vec<Vec<&Block>>, kind: Option<Kind>) -> (Region, WordMap) {
+fn region_of(
+    columns: Vec<Vec<&Block>>,
+    kind: Option<Kind>,
+    evidence: &[&str],
+) -> (Region, WordMap) {
     let direction = direction_of(columns.iter().flatten().copied());
     let mut ordered = columns;
     if direction == Direction::Rtl {
@@ -575,8 +592,11 @@ fn region_of(columns: Vec<Vec<&Block>>, kind: Option<Kind>) -> (Region, WordMap)
     let mut column_paragraphs = Vec::with_capacity(ordered.len());
     let mut word_map = Vec::new();
     for blocks in &ordered {
-        let (paragraphs, words) =
-            paragraphs_of(blocks.iter().copied(), direction_of(blocks.iter().copied()));
+        let (paragraphs, words) = paragraphs_of(
+            blocks.iter().copied(),
+            direction_of(blocks.iter().copied()),
+            evidence,
+        );
         column_paragraphs.push(paragraphs);
         word_map.extend(words);
     }
@@ -592,7 +612,7 @@ fn region_of(columns: Vec<Vec<&Block>>, kind: Option<Kind>) -> (Region, WordMap)
     )
 }
 
-fn heading_region_of(block: &Block, body: Option<f64>) -> (Region, WordMap) {
+fn heading_region_of(block: &Block, body: Option<f64>, evidence: &[&str]) -> (Region, WordMap) {
     let mut joined = String::new();
     let mut words = Vec::new();
     for line in &block.lines {
@@ -604,8 +624,12 @@ fn heading_region_of(block: &Block, body: Option<f64>) -> (Region, WordMap) {
             joined = text.to_owned();
             words = line.words.clone();
         } else {
-            let hyphen_join = ends_hyphenated(&joined) && starts_lowercase(text);
-            append_line_to_paragraph(&mut joined, &mut words, text, &line.words, hyphen_join);
+            let join = if crate::selection::hyphen::ends_line_hyphen(&joined) {
+                crate::selection::hyphen::decide_pair(&joined, text, evidence)
+            } else {
+                crate::selection::hyphen::LineJoin::Space
+            };
+            append_line_to_paragraph(&mut joined, &mut words, text, &line.words, join);
         }
     }
     let (columns, word_map) = if joined.is_empty() {
@@ -625,7 +649,7 @@ fn heading_region_of(block: &Block, body: Option<f64>) -> (Region, WordMap) {
     )
 }
 
-fn table_region_of(blocks: &[&Block]) -> (Region, WordMap) {
+fn table_region_of(blocks: &[&Block], evidence: &[&str]) -> (Region, WordMap) {
     let direction = direction_of(blocks.iter().copied());
     let (mut rows, mut cols) = (0, 0);
     let mut grouped: Vec<(TableCell, Vec<&Block>)> = Vec::new();
@@ -644,7 +668,7 @@ fn table_region_of(blocks: &[&Block]) -> (Region, WordMap) {
         }
     }
     if rows == 0 || cols == 0 || rows > MAX_TABLE_ROWS || cols > MAX_TABLE_COLS {
-        return region_of(vec![blocks.to_vec()], None);
+        return region_of(vec![blocks.to_vec()], None, evidence);
     }
     // Stable, as `Array.prototype.sort`: equal keys keep their first-seen order.
     grouped.sort_by_key(|(cell, _)| (cell.row, cell.col));
@@ -653,7 +677,8 @@ fn table_region_of(blocks: &[&Block]) -> (Region, WordMap) {
     let mut fallback: BTreeMap<u32, Vec<String>> = BTreeMap::new();
     for (cell, members) in &grouped {
         let cell_direction = direction_of(members.iter().copied());
-        let (paragraphs, cell_words) = paragraphs_of(members.iter().copied(), cell_direction);
+        let (paragraphs, cell_words) =
+            paragraphs_of(members.iter().copied(), cell_direction, evidence);
         let summary = paragraphs.join(" ").trim().to_owned();
         if !summary.is_empty() {
             fallback.entry(cell.row).or_default().push(summary);
@@ -702,11 +727,28 @@ pub fn read(lines: &[Line]) -> Layout {
 }
 
 /// `readOcrLayerLayout`, carrying each layout paragraph's original stored word ordinals.
+#[cfg(test)]
 pub fn read_mapped(lines: &[Line]) -> (Layout, WordMap) {
+    read_mapped_with_evidence(lines, &[])
+}
+
+/// `readOcrLayerLayout`, using `extra_evidence` (already extracted from sibling pages)
+/// alongside the page's own lines for the line-end hyphen rule.
+pub(crate) fn read_mapped_with_evidence(
+    lines: &[Line],
+    extra_evidence: &[&str],
+) -> (Layout, WordMap) {
     let blocks = blocks_of(lines);
     if blocks.is_empty() {
         return (Layout::default(), Vec::new());
     }
+    let mut evidence: Vec<&str> = Vec::with_capacity(lines.len() + extra_evidence.len());
+    for line in lines {
+        if !line.text.is_empty() {
+            evidence.push(line.text.as_str());
+        }
+    }
+    evidence.extend_from_slice(extra_evidence);
     let body = estimate_body_size(&blocks);
     let page_low = blocks.iter().map(|b| b.low).fold(f64::INFINITY, f64::min);
     let page_high = blocks
@@ -791,11 +833,11 @@ pub fn read_mapped(lines: &[Line]) -> (Layout, WordMap) {
                 tops.fold(f64::INFINITY, f64::min) > bottoms.fold(f64::NEG_INFINITY, f64::max)
             };
             regions.push(if overlap {
-                region_of(sides, None)
+                region_of(sides, None, &evidence)
             } else {
                 let mut all: Vec<&Block> = sides.into_iter().flatten().collect();
                 all.sort_by(|a, b| b.top.total_cmp(&a.top));
-                region_of(vec![all], None)
+                region_of(vec![all], None, &evidence)
             });
         };
         let mut index = 0;
@@ -813,13 +855,13 @@ pub fn read_mapped(lines: &[Line]) -> (Layout, WordMap) {
                     index += 1;
                     table.push(flow[index]);
                 }
-                regions.push(table_region_of(&table));
+                regions.push(table_region_of(&table, &evidence));
                 index += 1;
                 continue;
             }
             if block.role == Some(Role::Heading) {
                 close(&mut open, &mut regions);
-                regions.push(heading_region_of(block, body));
+                regions.push(heading_region_of(block, body, &evidence));
                 index += 1;
                 continue;
             }
@@ -833,14 +875,14 @@ pub fn read_mapped(lines: &[Line]) -> (Layout, WordMap) {
             };
             if kind.is_some() {
                 close(&mut open, &mut regions);
-                regions.push(region_of(vec![vec![block]], kind));
+                regions.push(region_of(vec![vec![block]], kind, &evidence));
                 index += 1;
                 continue;
             }
             let side = side_of(block);
             if side.is_none() && block.role.is_none() && looks_like_untagged_heading(block, body) {
                 close(&mut open, &mut regions);
-                regions.push(heading_region_of(block, body));
+                regions.push(heading_region_of(block, body, &evidence));
                 index += 1;
                 continue;
             }
@@ -856,7 +898,7 @@ pub fn read_mapped(lines: &[Line]) -> (Layout, WordMap) {
             }
             let Some(side) = side else {
                 close(&mut open, &mut regions);
-                regions.push(region_of(vec![vec![block]], None));
+                regions.push(region_of(vec![vec![block]], None, &evidence));
                 index += 1;
                 continue;
             };
@@ -870,7 +912,7 @@ pub fn read_mapped(lines: &[Line]) -> (Layout, WordMap) {
         close(&mut open, &mut regions);
     }
     if !asides.is_empty() {
-        regions.push(region_of(vec![asides], None));
+        regions.push(region_of(vec![asides], None, &evidence));
     }
     let mut merged: Vec<(Region, WordMap)> = Vec::new();
     for (region, words) in regions
@@ -926,5 +968,40 @@ mod tests {
         assert_eq!(strong_direction("12 —"), None);
         assert!(ends_hyphenated("exam-") && !ends_hyphenated("12-"));
         assert!(starts_lowercase("élan") && !starts_lowercase("Élan"));
+    }
+
+    #[test]
+    fn t476_p1_layout_paragraph_break_evidence_digits_and_names() {
+        let line = |text: &str, baseline: f64, paragraph_break: Option<bool>| Line {
+            text: text.into(),
+            block: 0,
+            left: 100.0,
+            right: 500.0,
+            baseline,
+            size: 12.0,
+            role: None,
+            heading_level: None,
+            table_cell: None,
+            paragraph_break,
+        };
+        // Explicit paragraph break checked BEFORE hyphen join.
+        let layout = read(&[
+            line("first-", 100.0, None),
+            line("second", 116.0, Some(true)),
+        ]);
+        assert_eq!(layout.regions[0].columns[0], vec!["first-", "second"]);
+
+        // Document evidence, digits, and compound name.
+        let layout = read(&[
+            line("A well-", 100.0, None),
+            line("known fact is well-known.", 116.0, None),
+            line("Years 1914-", 132.0, None),
+            line("1918 and Rimsky-", 148.0, None),
+            line("Korsakov.", 164.0, None),
+        ]);
+        assert_eq!(
+            layout.regions[0].columns[0],
+            vec!["A well-known fact is well-known. Years 1914-1918 and Rimsky-Korsakov."]
+        );
     }
 }

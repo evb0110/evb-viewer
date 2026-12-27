@@ -1,5 +1,5 @@
 //! The words a text mark covers, read back from the page's text.
-use super::{Inventory, copy::collapse_paragraphs};
+use super::{Inventory, copy::collapse_paragraphs_with_evidence};
 use crate::{
     layout::PageBox,
     pilot_edit::geometry::{Rect, marker_point},
@@ -47,7 +47,7 @@ impl Inventory {
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .collect();
-        collapse_paragraphs(&lines.join("\n"))
+        collapse_paragraphs_with_evidence(&lines.join("\n"), &[&self.text])
     }
 
     fn whole_graphemes(&self, bytes: Range<usize>) -> Range<usize> {

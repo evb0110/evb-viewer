@@ -64,14 +64,23 @@ pub fn read_page(path: &Path, number: u32) -> Result<Read, Error> {
 }
 
 /// Builds a review `Page` from a pure EVB OCR layer's decoded lines.
+#[cfg(test)]
 pub(crate) fn from_evb_ocr_lines(number: u32, lines: &[layout::Line]) -> Read {
+    from_evb_ocr_lines_with_evidence(number, lines, &[])
+}
+
+pub(crate) fn from_evb_ocr_lines_with_evidence(
+    number: u32,
+    lines: &[layout::Line],
+    extra_evidence: &[&str],
+) -> Read {
     let text = search::text::joined(&search::text::ocr_lines_text(
         lines.iter().map(|line| line.text.as_str()),
     ));
     if text.trim().is_empty() {
         Read::Empty
     } else {
-        let (layout, word_map) = layout::read_mapped(lines);
+        let (layout, word_map) = layout::read_mapped_with_evidence(lines, extra_evidence);
         Read::Page(Page {
             number,
             incomplete: false,
@@ -102,7 +111,8 @@ pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Erro
     }
     let pages: Vec<Numbered> = serde_json::from_value(inspected.report["data"]["pages"].clone())
         .map_err(|error| Error::new("protocol", error))?;
-    let mut read: std::collections::BTreeMap<u32, Read> = std::collections::BTreeMap::new();
+    let mut ocr_pages: Vec<(u32, Vec<layout::Line>)> = Vec::new();
+    let mut ocr_numbers: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     for Numbered {
         page_number: number,
         visibility: page,
@@ -115,16 +125,17 @@ pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Erro
             && page.unsupported.is_none()
             && let Some(lines) = page.evb_ocr_lines
         {
-            read.insert(number, from_evb_ocr_lines(number, &lines));
+            ocr_numbers.insert(number);
+            ocr_pages.push((number, lines));
         }
     }
     let rest: Vec<u32> = numbers
         .iter()
         .copied()
-        .filter(|n| !read.contains_key(n))
+        .filter(|n| !ocr_numbers.contains(n))
         .collect();
-    if !rest.is_empty() {
-        let fetched = collect_text_pages(&rest, |chunk_pages| {
+    let fetched = if !rest.is_empty() {
+        collect_text_pages(&rest, |chunk_pages| {
             let result = engine::run(
                 &[path],
                 &scratch,
@@ -142,27 +153,51 @@ pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Erro
             }
             let _ = std::fs::remove_file(&output);
             Ok((parsed, page_count))
-        })?;
-        for (number, text) in fetched {
-            read.insert(
-                number,
-                match text {
-                    PageText::Text { text, incomplete } if !text.trim().is_empty() => {
-                        let text = search::text::joined(&text);
-                        Read::Page(Page {
-                            number,
-                            incomplete,
-                            digest: digest(&text, None),
-                            layout: None,
-                            word_map: None,
-                            text,
-                        })
-                    }
-                    PageText::Text { .. } => Read::Empty,
-                    PageText::Unavailable | PageText::OverBudget => Read::Unavailable,
-                },
-            );
+        })?
+    } else {
+        std::collections::BTreeMap::new()
+    };
+    let mut evidence: Vec<&str> = Vec::new();
+    for (_, lines) in &ocr_pages {
+        for line in lines {
+            if !line.text.is_empty() {
+                evidence.push(line.text.as_str());
+            }
         }
+    }
+    for page_text in fetched.values() {
+        if let PageText::Text { text, .. } = page_text
+            && !text.is_empty()
+        {
+            evidence.push(text.as_str());
+        }
+    }
+    let mut read: std::collections::BTreeMap<u32, Read> = std::collections::BTreeMap::new();
+    for (number, lines) in &ocr_pages {
+        read.insert(
+            *number,
+            from_evb_ocr_lines_with_evidence(*number, lines, &evidence),
+        );
+    }
+    for (number, text) in &fetched {
+        read.insert(
+            *number,
+            match text {
+                PageText::Text { text, incomplete } if !text.trim().is_empty() => {
+                    let text = crate::selection::hyphen::resolve_broken_lines(text, &evidence);
+                    Read::Page(Page {
+                        number: *number,
+                        incomplete: *incomplete,
+                        digest: digest(&text, None),
+                        layout: None,
+                        word_map: None,
+                        text,
+                    })
+                }
+                PageText::Text { .. } => Read::Empty,
+                PageText::Unavailable | PageText::OverBudget => Read::Unavailable,
+            },
+        );
     }
     Ok(read.into_iter().collect())
 }
