@@ -9,6 +9,47 @@ pub(super) fn unexplained_mark_on_leaf(source: &GrayImage, dpi: f64) -> bool {
         )
 }
 
+// Let the normal blankness policy handle explained residue. A small area
+// alone cannot identify dirt: even a solitary pencil dot may be intentional.
+fn explained_residue(raw: &GrayImage, dpi: f64, paper: u8, grain: u8, depth: u8) -> bool {
+    use scan_primitives::{threshold::threshold_global, ComponentMap};
+
+    if depth > paper / 3 {
+        return false;
+    }
+    let map = ComponentMap::from_binary(&threshold_global(raw, paper - 10));
+    let marks = map.components();
+    if let [band] = marks {
+        // A fold spans much of the sheet and fades on both sides of its core.
+        let width = band.right - band.left + 1;
+        let height = band.bottom - band.top + 1;
+        if width < 3 || height < raw.height() / 2 || height < 100 * width {
+            return false;
+        }
+        let faded = (band.top..=band.bottom)
+            .filter(|&y| {
+                let row = &raw.row(y)[band.left..=band.right];
+                let core = *row.iter().min().unwrap();
+                row[0] > core + 8 && row[width - 1] > core + 8
+            })
+            .count();
+        return faded * 10 >= height * 9;
+    }
+    // On grainy stock, require several weak grains scattered across both
+    // axes. Protect rows, columns, strokes and stronger ink on the same leaf.
+    if grain < 10 || depth > paper / 5 || marks.len() < 2 {
+        return false;
+    }
+    let mm = dpi / 25.4;
+    marks.iter().enumerate().all(|(i, m)| {
+        (m.right - m.left + 1).max(m.bottom - m.top + 1) as f64 <= 0.6 * mm
+            && marks[..i].iter().all(|other| {
+                m.left.abs_diff(other.left) as f64 > 5.0 * mm
+                    && m.top.abs_diff(other.top) as f64 > 5.0 * mm
+            })
+    })
+}
+
 /// A sparse leaf is never a reason to discard pixels. The paper estimate
 /// controls only the lift to white, never which marks will be printed.
 #[derive(Clone, Copy)]
@@ -55,6 +96,14 @@ pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind 
         .iter()
         .sum::<usize>();
     if uniform && low > 0 && low <= data.len() / 200 {
+        let grain = rank(data.len() * 9 / 10) - rank(data.len() / 10);
+        if explained_residue(raw, dpi, paper, grain, paper - rank(0)) {
+            return if candidate && !unexplained_mark_on_leaf(raw, dpi) {
+                LeafKind::Blank
+            } else {
+                LeafKind::Ordinary
+            };
+        }
         if !candidate && crate::print_landmarks::has_print_line(raw, paper, dpi) {
             return LeafKind::Ordinary;
         }
