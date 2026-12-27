@@ -1375,55 +1375,72 @@ pub fn run(
         Arc::new(AtomicBool::new(false)),
         Arc::new((Mutex::new(false), Condvar::new())),
     );
-    let ((outcome_tx, outcome_rx), (p, c, d)) = (
-        oneshot::channel(),
-        (profile.clone(), cancel.clone(), done.clone()),
-    );
-    std::thread::Builder::new()
-        .name("evb-startup-store".into())
-        .spawn(move || {
-            let mut res = (|| -> std::io::Result<_> {
-                let inst = owner
-                    .as_ref()
-                    .and_then(|o| o.installed_profile().map(Path::to_path_buf));
-                let mut chosen = inst.as_deref().map(crate::store::installed::Chosen::find);
-                if c.load(Ordering::Acquire) {
-                    return Ok(None);
-                }
-                if matches!(chosen, Some(Ok(_))) {
-                    crate::store::Store::begin_name_locks()?;
-                }
-                let (next_import, next_exports) = match (inst.as_deref(), &mut chosen) {
-                    (Some(p), Some(Ok(ch))) if takes_over_next => {
-                        crate::store::installed::next::run(p, ch)
+    let (outcome_tx, outcome_rx) = oneshot::channel();
+    if diagnostic {
+        let store = crate::store::Store::for_session(None, None, None)
+            .map_err(|e| startup::Failure(e, settings.active.strings.clone()))?;
+        let recent = crate::workspace::recent::Recent::load(None, false)
+            .map_err(|e| startup::Failure(e, settings.active.strings.clone()))?;
+        let _ = outcome_tx.send(Ok(Some((
+            store,
+            recent,
+            None,
+            None,
+            Default::default(),
+            Default::default(),
+        ))));
+    } else {
+        let (p, c, d) = (profile.clone(), cancel.clone(), done.clone());
+        std::thread::Builder::new()
+            .name("evb-startup-store".into())
+            .spawn(move || {
+                let mut res = (|| -> std::io::Result<_> {
+                    let inst = owner
+                        .as_ref()
+                        .and_then(|o| o.installed_profile().map(Path::to_path_buf));
+                    let mut chosen = inst.as_deref().map(crate::store::installed::Chosen::find);
+                    if c.load(Ordering::Acquire) {
+                        return Ok(None);
                     }
-                    _ => Default::default(),
-                };
-                let startup = owner.as_ref().and_then(|o| o.startup(next_import.ready));
-                let store =
-                    crate::store::Store::for_session(owner, chosen.transpose()?, Some(c.clone()))?;
+                    if matches!(chosen, Some(Ok(_))) {
+                        crate::store::Store::begin_name_locks()?;
+                    }
+                    let (next_import, next_exports) = match (inst.as_deref(), &mut chosen) {
+                        (Some(p), Some(Ok(ch))) if takes_over_next => {
+                            crate::store::installed::next::run(p, ch)
+                        }
+                        _ => Default::default(),
+                    };
+                    let startup = owner.as_ref().and_then(|o| o.startup(next_import.ready));
+                    let store = crate::store::Store::for_session(
+                        owner,
+                        chosen.transpose()?,
+                        Some(c.clone()),
+                    )?;
+                    if c.load(Ordering::Acquire) {
+                        return Ok(None);
+                    }
+                    let recent =
+                        crate::workspace::recent::Recent::load(p.as_deref(), inst.is_some())?;
+                    let updates = update_settings.map(evb_desktop::updates::Updates::start);
+                    Ok(Some((
+                        store,
+                        recent,
+                        updates,
+                        startup,
+                        next_import,
+                        next_exports,
+                    )))
+                })();
                 if c.load(Ordering::Acquire) {
-                    return Ok(None);
+                    res = Ok(None);
                 }
-                let recent = crate::workspace::recent::Recent::load(p.as_deref(), inst.is_some())?;
-                let updates = update_settings.map(evb_desktop::updates::Updates::start);
-                Ok(Some((
-                    store,
-                    recent,
-                    updates,
-                    startup,
-                    next_import,
-                    next_exports,
-                )))
-            })();
-            if c.load(Ordering::Acquire) {
-                res = Ok(None);
-            }
-            let _ = outcome_tx.send(res);
-            *d.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
-            d.1.notify_all();
-        })
-        .map_err(|error| startup::Failure(error, settings.active.strings.clone()))?;
+                let _ = outcome_tx.send(res);
+                *d.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                d.1.notify_all();
+            })
+            .map_err(|error| startup::Failure(error, settings.active.strings.clone()))?;
+    }
     #[cfg(target_os = "macos")]
     if let Some(log) = &options.log
         && let Err(error) = frame_log::start(log)
