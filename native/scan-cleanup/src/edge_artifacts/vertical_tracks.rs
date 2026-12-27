@@ -432,7 +432,7 @@ pub(crate) struct VerticalOwnership {
     pub(crate) ribbons: Vec<Vec<Knot>>,
     pub(crate) divider_x: Option<f64>,
     pub(crate) core: std::ops::Range<usize>,
-    pub(crate) uncertain_divider: bool,
+    pub(crate) divider_detected: bool,
     pub(crate) same_fold: bool,
     /// Rows `(y, left, right_exclusive)` of every qualified track, including
     /// rows where removal abstains beside a disjoint glyph, but never a row a
@@ -605,7 +605,6 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
             owner.core = a..b;
         }
         owner.divider_x = Some(x);
-        owner.uncertain_divider = false;
         let overlap = |r: &&RowRun| {
             ribbon_columns_at(&knots, r.y, width, height).is_some_and(|(l, u)| {
                 (l.max(r.left)..u.min(r.right + 1)).any(|x| search.ink.ink.get(x, r.y))
@@ -796,7 +795,7 @@ fn divider_core(
     if !search.seam_supported && widths.iter().all(|&n| n == typical) && runs.len() == height {
         return None;
     }
-    owner.uncertain_divider = true;
+    owner.divider_detected = true;
     if first != 0
         || last + 1 != height
         || search.raw.get(center(0), 0) >= 128
@@ -837,8 +836,7 @@ fn divider_core(
     let labels = vec![false; map.components().len() + 1];
     let protection = protect_rows(search, color, scale, map, &labels, &owned, x_height);
     let track = &owned.track;
-    // A sustained stem can dominate a local window. Fit one strip in
-    // sheet coordinates, using the inner quartile of each edge.
+    // A long attached rule may dominate even the whole-sheet median.
     let runs = &track.runs;
     let plain = runs.iter().filter(|r| r.width() == typical);
     let y0 = plain.clone().map(|r| r.y).sum::<usize>() as f64 / plain.clone().count() as f64;
@@ -846,21 +844,30 @@ fn divider_core(
         let dy = r.y as f64 - y0;
         (xy + dy * r.center(), yy + dy * dy)
     });
-    let tilt = if yy > 0. {
-        (1000. * xy / yy).round().clamp(-30., 30.)
-    } else {
-        slope as f64
-    };
+    let tilt = (1000. * xy / yy.max(1.)).round().clamp(-30., 30.);
     let shift = |y: usize| tilt * y as f64 / 1000.;
-    let edge = |get: fn(&RowRun) -> usize, quartile: usize| {
-        let mut offsets: Vec<_> = runs
-            .iter()
-            .map(|r| get(r) as f64 - shift(r.y).round())
-            .collect();
-        offsets.sort_unstable_by(f64::total_cmp);
-        offsets[runs.len() * quartile / 4]
+    let edges = |band: &[RowRun]| {
+        let edge = |get: fn(&RowRun) -> usize, q: usize| {
+            let mut offsets: Vec<_> = band
+                .iter()
+                .map(|r| get(r) as f64 - shift(r.y).round())
+                .collect();
+            offsets.sort_unstable_by(f64::total_cmp);
+            offsets[band.len() * q / 4]
+        };
+        (edge(|r| r.left, 3), edge(|r| r.right + 1, 1))
     };
-    let (l, r) = (edge(|r| r.left, 3), edge(|r| r.right + 1, 1));
+    let (mut l, mut r) = edges(runs);
+    // A sustained narrower width in any height band limits the whole ribbon.
+    for band in runs.chunks(height.div_ceil(16)) {
+        let span = band[band.len() / 2].width();
+        let stable = band.iter().filter(|a| a.width() == span).count();
+        if span < typical && stable * 10 >= band.len() * 9 {
+            let (a, b) = edges(band);
+            l = l.max(a);
+            r = r.min(b);
+        }
+    }
     if r - l < 2. {
         return None;
     }
@@ -894,11 +901,12 @@ fn divider_core(
             // runs on unprotected rows, never the space between them.
             let [left, right] = grain_hint(search, &center, pixels(14.0));
             let cut = search.binding_hints[0].round() as usize;
+            let mut overlap = 0;
             for (i, run) in track.runs.iter().enumerate() {
                 let y = run.y;
                 let l = center(y) - left;
                 let r = center(y) + right + 1;
-                owner.same_fold |= (l..r).contains(&cut) && search.raw.get(cut, y) < 128;
+                overlap += usize::from((l..r).contains(&cut) && search.raw.get(cut, y) < 128);
                 if protection.rows[i].1.is_none() {
                     continue;
                 }
@@ -922,6 +930,7 @@ fn divider_core(
                     }
                 }
             }
+            owner.same_fold = overlap * 20 >= height;
             return Some(((l + r) * 0.5 + shift(height / 2), knots));
         };
         // Pull the offending segment inside the protected pixel, then

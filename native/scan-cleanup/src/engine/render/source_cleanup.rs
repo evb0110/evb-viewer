@@ -197,7 +197,7 @@ pub(super) fn resolve(
             })
         }
     };
-    if ownership.uncertain_divider
+    if ownership.divider_detected
         && matches!(options.layout, LayoutMode::Auto)
         && !options.has_split_evidence()
         && split.classification == LayoutClassification::SingleUncutPage
@@ -211,15 +211,9 @@ pub(super) fn resolve(
                 || split.classification != LayoutClassification::TwoPageSpread
                 || split.decision_basis == LayoutDecisionBasis::AbstentionFallback)
     });
-    let manual_physical_fold = options
-        .manual_split_x
-        .is_some()
-        .then(|| {
-            split
-                .physical_fold
-                .filter(|fold| fold.fold_band.has_suppression(fold.cutter_x))
-        })
-        .flatten();
+    let manual_physical_fold = split.physical_fold.filter(|fold| {
+        options.manual_split_x.is_some() && fold.fold_band.has_suppression(fold.cutter_x)
+    });
     // An offset shadow can be measured all the way back to the divider.
     // Only inset a manual leaf when the cut actually runs through the fold.
     if let (Some(fold), Some(cut)) = (manual_physical_fold, split.cutter_x) {
@@ -273,11 +267,15 @@ pub(super) fn resolve(
             cutter_owned = cutter_owned.subtract(keep);
         }
         // Cut-only acquisition evidence cannot justify dropping a fold.
-        if let Some((l, r)) = automatic.filter(|_| ownership.divider_x.is_some()) {
+        if let Some((l, r)) = automatic {
             let band = cut_columns(l * scale_x)..cut_columns((r * scale_x).ceil()).min(width);
             if (0..height).any(|y| {
-                band.clone()
-                    .any(|x| (binary.get(x, y) || ink.ink.get(x, y)) && !cutter_owned.get(x, y))
+                band.clone().any(|x| {
+                    manual_protected.is_some_and(|m| m.get(x, y))
+                        || ownership.divider_x.is_some()
+                            && (binary.get(x, y) || ink.ink.get(x, y))
+                            && !cutter_owned.get(x, y)
+                })
             }) {
                 split.collapse_fold_band(full_width, full_height);
             }
@@ -286,30 +284,6 @@ pub(super) fn resolve(
             ownership.add_cut_support(&mut cutter_owned);
         }
         let support = measure_support(&cutter_owned);
-        if let Some(mid) = proposal.filter(|_| {
-            split.classification != LayoutClassification::TwoPageSpread
-                || split
-                    .cutter_x
-                    .is_none_or(|cut| !support.cut_clear(cut.round() * scale_x))
-        }) {
-            let physical = measure_support(ownership_mask.as_ref().unwrap());
-            let candidates = ownership
-                .core
-                .clone()
-                .map(|x| (x as f64 / scale_x).round() * scale_x);
-            let nearest = |proof: &ProtectedSupport| {
-                candidates
-                    .clone()
-                    .filter(|&x| proof.cut_clear(x))
-                    .min_by(|a, b| (a - mid).abs().total_cmp(&(b - mid).abs()))
-            };
-            if let Some(x) = nearest(&physical).or_else(|| nearest(&support)) {
-                *split =
-                    crate::split::observed_spread_at(full_width, full_height, x / scale_x, 0.95);
-                split.diagnostics.decision_x = x;
-                split.diagnostics.whitespace_x = 0.;
-            }
-        }
         let scanner_support = || {
             let mut frame = scanner_frame_support(
                 rotated,
@@ -331,7 +305,7 @@ pub(super) fn resolve(
             }
             (frame.count_black() != 0).then(|| measure_support(&cutter_owned.or(&frame)))
         };
-        if automatic_offcut {
+        let certified = if automatic_offcut {
             let cutter = split.cutter_x.expect("an offcut has a cutter").round() * scale_x;
             // A populated offcut is a fragment of the adjacent leaf. Its own
             // ink may be discarded, while the cut still has to clear print.
@@ -377,7 +351,31 @@ pub(super) fn resolve(
             )
         } else {
             None
-        }
+        };
+        certified.or_else(|| {
+            let mid = proposal?;
+            let physical = measure_support(ownership_mask.as_ref()?);
+            let candidates = ownership
+                .core
+                .clone()
+                .map(|x| (x as f64 / scale_x).round() * scale_x);
+            let nearest = |proof: &ProtectedSupport| {
+                candidates
+                    .clone()
+                    .filter(|&x| proof.cut_clear(x))
+                    .min_by(|a, b| (a - mid).abs().total_cmp(&(b - mid).abs()))
+            };
+            let x = nearest(&physical).or_else(|| nearest(&support))?;
+            *split = crate::split::observed_spread_at(full_width, full_height, x / scale_x, 0.95);
+            split.diagnostics.decision_x = x;
+            split.diagnostics.whitespace_x = 0.;
+            let ratio = x / scale_x / full_width as f64;
+            Some(CertifiedLeafBoundaries {
+                left_end_x_normalized: ratio,
+                right_start_x_normalized: ratio,
+                certification: CutterCertification::Kept,
+            })
+        })
     } else {
         None
     };
@@ -406,9 +404,7 @@ fn binding_hints(
     options: &CleanupOptions,
 ) -> Vec<f64> {
     let aspect = width as f64 / height.max(1) as f64;
-    if matches!(options.layout, LayoutMode::Single)
-        || (aspect < 1.0 && split.classification == LayoutClassification::SingleUncutPage)
-    {
+    if aspect < 1.0 && split.classification == LayoutClassification::SingleUncutPage {
         return Vec::new();
     }
     let diag = &split.diagnostics;

@@ -1561,7 +1561,7 @@ fn divider_bar_partial_core_cannot_claim_a_certain_single() {
 }
 
 #[test]
-fn divider_bar_prefers_the_core_to_its_own_shadow() {
+fn divider_bar_keeps_the_independently_repaired_gutter() {
     for (w, mid, drift, spans) in [
         (1258, 634, 5, [10, 11, 11, 11, 12, 13, 13, 15, 18, 19]),
         (1317, 648, 4, [11, 17, 17, 15, 16, 16, 15, 16, 16, 17]),
@@ -1594,15 +1594,19 @@ fn divider_bar_prefers_the_core_to_its_own_shadow() {
             "{w}"
         );
         let cut = result.cutter_x.unwrap();
-        // A certified cut immediately outside the bar (627 beside the
-        // wedge) must not move merely to center it on scanner ink.
-        let half = spans[5] / 2;
-        assert!(
-            (cut - mid as f64).abs() <= (half + 1) as f64,
-            "{w} cut {cut}"
-        );
+        // The existing certificate repairs onto clear paper beside the wedge.
+        assert_eq!(cut, if w == 1258 { 613. } else { 629. });
         let geometry = result.source_cleanup_geometry.unwrap();
         let mask = crate::domain::source_geometry::rasterize_ribbons(&geometry.ribbons(), w, 1078);
+        let mut remaining = [false; 2];
+        for y in 0..1078 {
+            for x in 550..w - 550 {
+                if sheet.get(x, y) == 0 && !mask.get(x, y) {
+                    remaining[usize::from(x >= cut.round() as usize)] = true;
+                }
+            }
+        }
+        assert_ne!(remaining, [true, true], "{w} cut {cut}");
         for y in 80..1000 {
             for x in (0..530).chain(w - 530..w) {
                 assert!(
@@ -1856,6 +1860,9 @@ fn check_serifs(period: usize, manual: bool) {
     );
     if manual {
         assert_eq!(split.cutter_x, Some(606.));
+    } else if period == 33 {
+        // The original gutter repairs onto paper without crossing any serif.
+        assert_eq!(split.cutter_x, Some(589.));
     } else {
         assert!(
             split.cutter_x.is_none_or(|x| (596.0..604.0).contains(&x)),
@@ -1868,7 +1875,13 @@ fn check_serifs(period: usize, manual: bool) {
     };
     let (left, right) = split.diagnostics.fold_band.edges(cut, w);
     let mask = output.ownership_mask.unwrap();
+    let mut remaining = [false; 2];
     for y in 0..h {
+        for x in 596..605 {
+            if sheet.get(x, y) == 0 && !mask.get(x, y) {
+                remaining[usize::from(x >= cut.round() as usize)] = true;
+            }
+        }
         for x in 0..w {
             if sheet.get(x, y) == 0 && !mask.get(x, y) {
                 assert_ne!(
@@ -1882,6 +1895,7 @@ fn check_serifs(period: usize, manual: bool) {
             assert!((605..612).all(|x| !mask.get(x, y)));
         }
     }
+    assert_ne!(remaining, [true, true]);
 }
 
 #[test]
@@ -1909,6 +1923,16 @@ fn trial_cut(
     if let Some((a, b)) = fold {
         split.diagnostics.fold_band = crate::split::FoldBand::measured(a, b);
     }
+    seeded_trial(sheet, split, layout, keep)
+}
+
+fn seeded_trial(
+    sheet: &GrayImage,
+    mut split: crate::split::SplitResult,
+    layout: LayoutMode,
+    keep: Option<&scan_primitives::BinaryImage>,
+) -> (crate::split::SplitResult, super::Output) {
+    let (w, h) = (sheet.width(), sheet.height());
     let mut request = options(None, None);
     request.layout = layout;
     let output = super::resolve(
@@ -1995,7 +2019,12 @@ fn divider_bar_tries_clear_neighbour_inside_the_core() {
     for y in 0..2 {
         sheet.row_mut(y)[603..610].fill(0);
     }
-    let (split, output) = trial_cut(&sheet, 602., LayoutMode::Auto, None, None);
+    let (split, output) = seeded_trial(
+        &sheet,
+        crate::split::single_page(1200, 800),
+        LayoutMode::Auto,
+        None,
+    );
     assert_eq!(split.cutter_x, Some(600.));
     let mask = output.ownership_mask.unwrap();
     for y in 0..2 {
@@ -2034,4 +2063,94 @@ fn divider_bar_tonal_gutter_ignores_a_single_speck() {
 #[test]
 fn divider_bar_manual_protection_over_tonal_gutter() {
     tonal_gutter(true);
+}
+
+#[test]
+fn divider_bar_long_attached_rules() {
+    for slope in [0., 0.005] {
+        for n in [200, 400, 600, 610, 720] {
+            for start in [0, 800 - n] {
+                let mut sheet = inclined_sheet(slope, 8);
+                let edge = |y: usize| (600. + slope * (y as f64 - 400.)).round() as usize + 4;
+                for y in start..start + n {
+                    sheet.set(edge(y), y, 0);
+                }
+                let (split, output) = trial_cut(&sheet, 600., LayoutMode::Auto, None, None);
+                let mask = output.ownership_mask.unwrap();
+                let r = split
+                    .cutter_x
+                    .map_or(0., |cut| split.diagnostics.fold_band.edges(cut, 1200).1);
+                for y in start..start + n {
+                    assert!(
+                        !mask.get(edge(y), y) && edge(y) as f64 >= r,
+                        "{slope} {n} {start} {y}"
+                    );
+                    assert!(mask.get(edge(y) - 4, y));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn divider_bar_failed_single_needs_review() {
+    let mut sheet = inclined_sheet(0.024, 6);
+    for y in (0..800).step_by(9) {
+        let x = (600. + 0.024 * (y as f64 - 400.)).round() as usize;
+        sheet.set(x + 3, y, 0);
+    }
+    for layout in [LayoutMode::Auto, LayoutMode::Single] {
+        let (split, output) =
+            seeded_trial(&sheet, crate::split::single_page(1200, 800), layout, None);
+        assert_eq!(split.cutter_x, None);
+        assert_eq!(
+            split.diagnostics.abstained,
+            matches!(layout, LayoutMode::Auto)
+        );
+        if matches!(layout, LayoutMode::Auto) {
+            assert!(output.ownership_mask.is_some());
+        }
+    }
+}
+
+#[test]
+fn divider_bar_protected_dot_vetoes_inset() {
+    let mut sheet = GrayImage::new(1200, 800, 255);
+    let mut keep = scan_primitives::BinaryImage::new(1200, 800);
+    sheet.set(610, 100, 0);
+    keep.set(610, 100, true);
+    let (split, _) = trial_cut(
+        &sheet,
+        600.,
+        LayoutMode::Auto,
+        Some((580., 620.)),
+        Some(&keep),
+    );
+    assert!(!split.diagnostics.fold_band.has_suppression(600.));
+}
+
+#[test]
+fn divider_bar_small_landscape_offcut() {
+    let mut sheet = inclined_sheet(0., 8);
+    for y in (0..800).step_by(10) {
+        sheet.set(604, y, 0);
+    }
+    let mut split = crate::split::observed_spread_at(1200, 800, 600., 0.9);
+    split.classification = LayoutClassification::PageWithOffcut;
+    let (split, output) = seeded_trial(&sheet, split, LayoutMode::Auto, None);
+    assert_eq!(split.classification, LayoutClassification::TwoPageSpread);
+    assert!(output.geometry.unwrap().leaf_boundaries.is_some());
+}
+
+#[test]
+fn divider_bar_independent_gutter_repairs_first() {
+    let mut sheet = inclined_sheet(0.005, 14);
+    for y in 0..800 {
+        sheet.row_mut(y)[609..640].fill(255);
+    }
+    for y in 0..5 {
+        sheet.row_mut(y)[605..609].fill(0);
+    }
+    let (split, _) = trial_cut(&sheet, 606., LayoutMode::Auto, None, None);
+    assert!(split.cutter_x.unwrap() > 609.);
 }
