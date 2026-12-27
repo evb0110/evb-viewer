@@ -313,6 +313,7 @@ mod tests {
         });
         let error = copy.write_unless(&stop, &candidate, &strings).unwrap_err();
         assert_eq!(error.code, "destination");
+        assert_eq!(error.user_reason, Some(UserReason::PublicationUncertain));
         let kept = fs::read_dir(dir.path())
             .unwrap()
             .flatten()
