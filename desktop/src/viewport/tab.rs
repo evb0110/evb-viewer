@@ -1234,7 +1234,7 @@ impl Viewer {
         if let Some(anchor) = &mut view.anchor {
             anchor.page = place(anchor.page);
         }
-        view.history.follow(&place);
+        view.history.follow(map);
     }
 
     pub(super) fn capture_view(&self, history: bool) -> ViewState {
@@ -1948,10 +1948,7 @@ impl Viewer {
                     match &moved {
                         Ok(Some(map)) => {
                             selection.follow(map);
-                            let place = |page: usize| {
-                                map.locate(page.saturating_sub(1) as u32) as usize + 1
-                            };
-                            viewer.tab.history.follow(&place);
+                            viewer.tab.history.follow(map);
                         }
                         Ok(None) => {}
                         Err(document::Forgotten) => {
@@ -2168,10 +2165,16 @@ impl Viewer {
 
     pub(super) fn history_anchor(&self) -> navigation::Position {
         let sheet = self.live_anchor().page;
+        let point = self.reading_point(sheet, false);
+        let inside = point.map_or([false; 2], |p| {
+            let bounds = self.pages()[sheet - 1].view_box;
+            [0, 1].map(|i| (bounds[i]..=bounds[i + 2]).contains(&p[i]))
+        });
         navigation::Position {
             page: self.page,
             sheet,
-            point: self.reading_point(sheet, false),
+            point,
+            inside,
         }
     }
 
@@ -2263,6 +2266,13 @@ impl Viewer {
         self.wheel.fence();
         let mut anchor = Anchor::page_start(target.sheet);
         if let (Some(point), Some(page)) = (target.point, self.displayed_box(target.sheet)) {
+            let point = [0, 1].map(|i| {
+                if target.inside[i] {
+                    point[i].clamp(page.view_box[i], page.view_box[i + 2])
+                } else {
+                    point[i]
+                }
+            });
             let [x, y] = crate::pilot_edit::geometry::marker_point(page, point);
             anchor.page_x_fraction = x;
             anchor.page_y_fraction = y;

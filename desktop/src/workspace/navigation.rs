@@ -26,6 +26,8 @@ pub struct Position {
     pub page: usize,
     pub sheet: usize,
     pub point: Option<[f64; 2]>,
+    /// Only edges originally inside the page can be cut away by a crop.
+    pub inside: [bool; 2],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,8 +137,8 @@ impl History {
         }
     }
 
-    /// The pages moved (M18): every entry follows its page through `place`, one-based to one-based.
-    pub fn follow(&mut self, place: &dyn Fn(usize) -> usize) {
+    /// A replacement leaf has no connection to the deleted sheet's PDF point.
+    pub fn follow(&mut self, map: &crate::history::pages::PageMap) {
         for anchor in self
             .back
             .iter_mut()
@@ -144,8 +146,13 @@ impl History {
             .map(|(anchor, _)| anchor)
             .chain(self.rest.iter_mut())
         {
-            anchor.page = place(anchor.page);
-            anchor.sheet = place(anchor.sheet);
+            anchor.page = map.locate((anchor.page - 1) as u32) as usize + 1;
+            let sheet = (anchor.sheet - 1) as u32;
+            anchor.sheet = map.map(sheet).unwrap_or_else(|| {
+                anchor.point = None;
+                map.locate(sheet)
+            }) as usize
+                + 1;
         }
     }
 
@@ -308,6 +315,7 @@ mod tests {
             page,
             sheet: page,
             point: Some([80., 250.]),
+            inside: [true; 2],
         }
     }
 

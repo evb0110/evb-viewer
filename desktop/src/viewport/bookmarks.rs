@@ -6961,32 +6961,60 @@ mod tests {
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.viewport = (600., 400.);
             viewer.zoom = crate::viewport::Zoom::Manual(8.);
-            viewer.jump_to_page_fraction(2, 0.72, cx);
-            let before = viewer.reading_point(viewer.page, false).unwrap();
+            viewer.continuous = true;
+            viewer.view_mode = crate::layout::ViewMode::Single;
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages[1].view_box = [0., 0., 612., 5000.];
+            doc.pages[2].view_box = [0., 0., 612., 180.];
+            doc.pages_generation += 1;
+            viewer.jump_to_page_fraction(2, 0.9, cx);
             viewer.explicit_jump(4, cx);
             let map = PageMap::delete(4, &[1]).unwrap();
             let doc = viewer.document.as_mut().unwrap();
             doc.pages.remove(1);
             doc.pages_generation += 1;
-            viewer
-                .tab
-                .history
-                .follow(&|p| map.locate((p - 1) as u32) as usize + 1);
+            viewer.tab.history.follow(&map);
             viewer.jump(3);
             viewer.navigate(Step::Back, cx);
             assert_eq!(viewer.page, 2);
-            let after = viewer.reading_point(viewer.page, false).unwrap();
-            assert!((after[0] - before[0]).abs() < 0.1 && (after[1] - before[1]).abs() < 0.1);
+            let g = viewer.geometry.as_ref().unwrap();
+            let replacement = g.page_rects[1];
+            let top = viewer.scroll.top + g.physical_scroll_origin;
+            assert!(top <= replacement.top && top + viewer.viewport.1 > replacement.top);
             viewer.navigate(Step::Forward, cx);
             assert_eq!(viewer.page, 3);
         });
     }
 
     #[gpui::test]
+    fn back_projects_a_removed_point_onto_the_crop_edge(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::navigation::Step;
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.viewport = (600., 400.);
+            viewer.continuous = true;
+            viewer.view_mode = crate::layout::ViewMode::Single;
+            viewer.zoom = crate::viewport::Zoom::Manual(8.);
+            viewer.jump_to_page_fraction(2, 0.25, cx);
+            let [x, y] = viewer.reading_point(2, false).unwrap();
+            assert!(y > 400.);
+            viewer.explicit_jump(4, cx);
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages[1].view_box = [0., 0., 612., 400.];
+            doc.pages_generation += 1;
+            viewer.jump(4);
+            viewer.navigate(Step::Back, cx);
+            assert_eq!(viewer.page, 2);
+            let [left, top] = viewer.reading_point(2, false).unwrap();
+            assert!((left - x).abs() < 0.1 && (top - 400.).abs() < 0.1);
+        });
+    }
+
+    #[gpui::test]
     fn back_and_forward_keep_the_bookmarked_point_through_turns(cx: &mut gpui::TestAppContext) {
         use crate::engine::{DjvuDocument, DjvuPageSize};
-        use crate::layout::{ViewMode, Zoom};
+        use crate::layout::ViewMode;
         use crate::shell::commands::Action;
+        use crate::viewport::Zoom;
         use crate::viewport::tab::tests::{linked, operated};
         use crate::workspace::navigation::Step;
         for case in ["menu", "assistant", "djvu"] {
