@@ -6090,6 +6090,35 @@ mod tests {
     }
 
     #[test]
+    fn detached_print_outside_the_body_alignment_stays_in_the_crop() {
+        // A short line of type need not span the physical centre of the page.
+        let mut lost = Vec::new();
+        for (label, marks) in [
+            ("single digit", one(750, 1555).to_vec()),
+            ("top corner", one(1190, 39).to_vec()),
+            ("bottom corner", one(38, 1555).to_vec()),
+            ("thin roman", vec![(740, 39, 2, 16), (746, 39, 2, 16)]),
+            ("Hebrew dalet", vec![(760, 1555, 12, 3), (768, 1555, 3, 15)]),
+            (
+                "running title",
+                (0..14).flat_map(|i| one(680 + 14 * i, 39)).collect(),
+            ),
+            ("margin note", one(1166, 751).to_vec()),
+        ] {
+            let bounds = crop_of(&two_column_page(&marks));
+            if marks.iter().any(|&(x, y, w, h)| {
+                bounds.x > x as f64
+                    || bounds.y > y as f64
+                    || bounds.right() < (x + w) as f64
+                    || bounds.bottom() < (y + h) as f64
+            }) {
+                lost.push(label);
+            }
+        }
+        assert!(lost.is_empty(), "clipped {lost:?}");
+    }
+
+    #[test]
     fn dust_of_a_figures_size_is_not_a_page_number() {
         let bare = crop_of(&two_column_page(&[]));
         // A solid dot where the number would stand.
