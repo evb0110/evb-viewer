@@ -1117,12 +1117,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         .unwrap_or(options.detection == Some(true));
     let (matched, matched_size_review) = canvas_acc.finish_with_review(review_settled);
     let matched = matched.or(supplied_canvas);
-    if let Some(matched) = matched {
+    if let Some(scale) = matched.and_then(|m| m.cropped_margin_scale) {
         for page in &mut pages {
-            if let Some(scale) = matched.cropped_margin_scale {
-                page.options.cropped_margin_scale = Some(scale);
-            }
-            crate::source::trim_proved_size_surplus(page, &records[page.index], matched);
+            page.options.cropped_margin_scale = Some(scale);
         }
     }
     let mut canvas = matched.map(|m| m.canvas);

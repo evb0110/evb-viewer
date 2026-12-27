@@ -141,7 +141,7 @@ ocrPolarityOnly?: boolean, layout: LayoutMode,
  * by side, as a spread export lays out facing pages. It holds for the
  * page as authored, before any orthogonal rotation.
  */
-facingPairGeometry?: boolean, manualSplit?: NormalizedSplit | null, automaticSplit?: NormalizedSplit | null, manualSkewDegrees?: number | null, manualContentBoxes: ManualContentBoxes, automaticSkewDegrees?: AutomaticSkewDegrees, automaticContentBoxes?: ManualContentBoxes, manualZones?: ManualZones, cropContent: boolean, matchPageSize: boolean, pageAlignment: PageAlignment, placementOverrides: PlacementOverrides, placementAnchors?: PlacementAnchors, 
+facingPairGeometry?: boolean, manualSplit?: NormalizedSplit | null, automaticSplit?: NormalizedSplit | null, manualSkewDegrees?: number | null, manualContentBoxes: ManualContentBoxes, automaticSkewDegrees?: AutomaticSkewDegrees, automaticContentBoxes?: ManualContentBoxes, sizeVotingContentBoxes?: ManualContentBoxes, manualZones?: ManualZones, cropContent: boolean, matchPageSize: boolean, pageAlignment: PageAlignment, placementOverrides: PlacementOverrides, placementAnchors?: PlacementAnchors, 
 /**
  * The page plan's measured source-space cleanup geometry: owned vertical
  * acquisition marks and the certified cut's leaf boundaries. A direct
@@ -186,8 +186,8 @@ export type ContentDiagnostics = { sideConfidence: ContentSideConfidence, textMa
 shippedBounds?: ContentDiagnosticRect, 
 /**
  * Analysis-space extent that votes for matched page size: `shipped_bounds`
- * minus surplus positively proved to be acquisition edge, removable outer
- * frame, or loose dust. Absent when equal to `shipped_bounds` or unknown
+ * minus likely acquisition-edge, outer-frame, or loose-dust surplus (never
+ * trims exported pixels). Absent when equal to `shipped_bounds` or unknown
  * (treat `shipped_bounds` as size-voting).
  */
 sizeVotingBounds?: ContentDiagnosticRect, acceptedTrims?: Array<ContentAcceptedTrim>, protectedBlocks?: Array<ContentBlockEvidence>, };

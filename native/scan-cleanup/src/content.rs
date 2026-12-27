@@ -3146,11 +3146,22 @@ fn trim_content_bounds(
     (Some(bounds), confidence, accepted_trims, active)
 }
 
+fn component_bounds(c: &Component) -> PixelBounds {
+    PixelBounds {
+        left: c.left,
+        top: c.top,
+        right: c.right,
+        bottom: c.bottom,
+    }
+}
+
 fn clamp_bounds_inside(inner: PixelBounds, outer: PixelBounds) -> Option<PixelBounds> {
-    let left = inner.left.max(outer.left);
-    let top = inner.top.max(outer.top);
-    let right = inner.right.min(outer.right);
-    let bottom = inner.bottom.min(outer.bottom);
+    let (left, top, right, bottom) = (
+        inner.left.max(outer.left),
+        inner.top.max(outer.top),
+        inner.right.min(outer.right),
+        inner.bottom.min(outer.bottom),
+    );
     (left <= right && top <= bottom).then_some(PixelBounds {
         left,
         top,
@@ -3160,10 +3171,7 @@ fn clamp_bounds_inside(inner: PixelBounds, outer: PixelBounds) -> Option<PixelBo
 }
 
 fn pixel_bounds_from_diagnostic(rect: ContentDiagnosticRect) -> Option<PixelBounds> {
-    if rect.width_px == 0 || rect.height_px == 0 {
-        return None;
-    }
-    Some(PixelBounds {
+    (rect.width_px > 0 && rect.height_px > 0).then_some(PixelBounds {
         left: rect.x_px,
         top: rect.y_px,
         right: rect.x_px + rect.width_px - 1,
@@ -3171,119 +3179,112 @@ fn pixel_bounds_from_diagnostic(rect: ContentDiagnosticRect) -> Option<PixelBoun
     })
 }
 
+/// Size-voting classification for marks outside the core print box. Used only
+/// for matched-page-size voting, never to erase pixels: rule 1 uses positively
+/// owned acquisition masks; rules 2-4 are shape-only likely-surplus verdicts.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SizeSurplusProof {
+enum SizeVotingSurplus {
     Keep,
-    ProvedEdgeOrFrame,
-    ProvedDustIfIsolated,
+    LikelyEdgeOrFrame,
+    LikelyDustIfIsolated,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn classify_size_surplus_component(
-    component: &Component,
+fn classify_size_voting_surplus(
+    c: &Component,
     core: PixelBounds,
     acquired_pixels: usize,
     is_leaf_edge: bool,
     is_scattered_loose: bool,
     block_components: usize,
     block_glyphs: usize,
-    (page_width, page_height): (usize, usize),
-    calibration: PageCalibration,
-) -> SizeSurplusProof {
-    let nominal = calibration.small_mark_text_height().max(4.0);
-    let stem_area = letter_stem_area(calibration);
-    let gap_x = axis_gap(component.left, component.right, core.left, core.right);
-    let gap_y = axis_gap(component.top, component.bottom, core.top, core.bottom);
-    let min_gap = (1.5 * nominal).round() as usize;
-    let dust_gap = (3.0 * nominal).round() as usize;
+    (page_w, page_h): (usize, usize),
+    cal: PageCalibration,
+) -> SizeVotingSurplus {
+    let nominal = cal.small_mark_text_height().max(4.0);
+    let stem_area = letter_stem_area(cal);
+    let gap_x = axis_gap(c.left, c.right, core.left, core.right);
+    let gap_y = axis_gap(c.top, c.bottom, core.top, core.bottom);
+    let (min_gap, dust_gap) = (
+        (1.5 * nominal).round() as usize,
+        (3.0 * nominal).round() as usize,
+    );
     if gap_x.max(gap_y) < min_gap {
-        return SizeSurplusProof::Keep;
+        return SizeVotingSurplus::Keep;
     }
 
-    // 1. Positively owned acquisition edge mask: non-glyph strips/borders at
-    // >= 1.5 * nominal from print, or acquisition-owned edge/binding/punch
-    // fragments standing >= 3.0 * nominal away from the print core.
-    let far_acquisition = gap_x.max(gap_y) >= dust_gap;
-    if component.area > 0
-        && (!is_glyph_sized(component, nominal) || far_acquisition)
-        && acquired_pixels.saturating_mul(5) >= component.area.saturating_mul(4)
+    // 1. Positively owned acquisition edge mask.
+    if c.area > 0
+        && (!is_glyph_sized(c, nominal) || gap_x.max(gap_y) >= dust_gap)
+        && acquired_pixels.saturating_mul(5) >= c.area.saturating_mul(4)
     {
-        return SizeSurplusProof::ProvedEdgeOrFrame;
+        return SizeVotingSurplus::LikelyEdgeOrFrame;
     }
 
-    let cw = component.right - component.left + 1;
-    let ch = component.bottom - component.top + 1;
+    let (cw, ch) = (c.right - c.left + 1, c.bottom - c.top + 1);
+    let out_x = c.right < core.left || c.left > core.right;
+    let out_y = c.bottom < core.top || c.top > core.bottom;
+    let near_side = c.left <= page_w / 5 || c.right + page_w / 5 >= page_w;
 
-    // 2. Vertical scanner/gutter edge hairline, broken vertical leaf edge
-    // proved by `LeafEdges`, or isolated thin outer-corner vertical fragment.
-    let strictly_outside_x = component.right < core.left || component.left > core.right;
-    let strictly_outside_y = component.bottom < core.top || component.top > core.bottom;
-    let near_side_margin =
-        component.left <= page_width / 5 || component.right + page_width / 5 >= page_width;
-    let tall_vertical_hairline = strictly_outside_x
-        && near_side_margin
+    // 2. Shape-only likely vertical scan/gutter hairline, broken leaf edge, or corner sliver.
+    let tall_hairline = out_x
+        && near_side
         && gap_x >= min_gap
         && (cw as f64) <= (0.45 * nominal).max(4.0)
         && ch >= cw.saturating_mul(4)
         && (ch as f64) >= 3.0 * nominal;
-    let proved_leaf_edge = is_leaf_edge && strictly_outside_x && gap_x >= min_gap;
-    let corner_vertical_fragment = strictly_outside_x
-        && strictly_outside_y
+    let likely_leaf_edge = is_leaf_edge && out_x && gap_x >= min_gap;
+    let corner_sliver = out_x
+        && out_y
         && gap_x >= dust_gap
         && gap_y >= (2.0 * nominal).round() as usize
         && (cw as f64) <= (0.35 * nominal).max(3.0)
         && ch >= cw.saturating_mul(3);
-    if tall_vertical_hairline || proved_leaf_edge || corner_vertical_fragment {
-        return SizeSurplusProof::ProvedEdgeOrFrame;
+    if tall_hairline || likely_leaf_edge || corner_sliver {
+        return SizeVotingSurplus::LikelyEdgeOrFrame;
     }
 
-    // 3. Outer top/bottom raster-end strip, hollow thin leaf corner, or
-    // isolated dark corner blot at the raster boundary. Centered printed header
-    // rules (> half body width inside the text column), footnote rules, table
-    // borders, and folios stay protected.
+    // 3. Shape-only likely outer top/bottom strip, hollow leaf corner, or isolated dark corner.
     let edge_strip = (1.5 * nominal).round() as usize;
-    let near_tb_edge = component.top <= edge_strip || component.bottom + edge_strip >= page_height;
-    let overhangs_x = component.left < core.left || component.right > core.right;
-    if strictly_outside_y && near_tb_edge && gap_y >= (2.0 * nominal).round() as usize {
-        let outer_horizontal_strip = (ch as f64) <= (0.85 * nominal).max(4.0)
+    let near_tb = c.top <= edge_strip || c.bottom + edge_strip >= page_h;
+    let overhangs_x = c.left < core.left || c.right > core.right;
+    if out_y && near_tb && gap_y >= (2.0 * nominal).round() as usize {
+        let outer_strip = (ch as f64) <= (0.85 * nominal).max(4.0)
             && cw >= ch.saturating_mul(4)
             && (cw.saturating_mul(2) < core.width() || overhangs_x);
-        let hollow_leaf_corner = overhangs_x
+        let hollow_corner = overhangs_x
             && (cw.max(ch) as f64) >= 2.0 * nominal
-            && component.area.saturating_mul(10) <= cw.saturating_mul(ch);
-        let isolated_dark_corner = gap_y >= (4.0 * nominal).round() as usize
+            && c.area.saturating_mul(10) <= cw.saturating_mul(ch);
+        let dark_corner = gap_y >= (4.0 * nominal).round() as usize
             && block_components <= 8
             && block_glyphs <= 1
             && (cw.max(ch) as f64) >= 2.0 * nominal
-            && (component.left <= page_width / 4 || component.right + page_width / 4 >= page_width)
-            && (component.area.saturating_mul(3) >= cw.saturating_mul(ch)
-                || component.area.saturating_mul(10) <= cw.saturating_mul(ch));
-        if outer_horizontal_strip || hollow_leaf_corner || isolated_dark_corner {
-            return SizeSurplusProof::ProvedEdgeOrFrame;
+            && (c.left <= page_w / 4 || c.right + page_w / 4 >= page_w)
+            && (c.area.saturating_mul(3) >= cw.saturating_mul(ch)
+                || c.area.saturating_mul(10) <= cw.saturating_mul(ch));
+        if outer_strip || hollow_corner || dark_corner {
+            return SizeVotingSurplus::LikelyEdgeOrFrame;
         }
     }
 
-    // 4. Loose dust speck separated from print by clear whitespace (verified
-    // isolated from kept marginalia and dense pale-word clusters in pass 2).
-    let speck_area = stem_area.max(16.0);
+    // 4. Shape-only likely loose dust speck (verified isolated in pass 2).
     let tiny_speck = gap_x.max(gap_y) >= dust_gap
         && (cw.max(ch) as f64) < 0.75 * nominal
-        && (component.area as f64) <= speck_area;
+        && (c.area as f64) <= stem_area.max(16.0);
     let far_margin_speck = gap_x.max(gap_y) >= (4.0 * nominal).round() as usize
         && (cw.max(ch) as f64) <= 0.95 * nominal
         && (cw.min(ch) as f64) <= 0.6 * nominal
-        && (component.area as f64) <= (1.5 * stem_area).max(20.0);
-    let scattered_loose =
-        is_scattered_loose && gap_x.max(gap_y) >= (2.0 * nominal).round() as usize;
-    if tiny_speck || far_margin_speck || scattered_loose {
-        return SizeSurplusProof::ProvedDustIfIsolated;
+        && (c.area as f64) <= (1.5 * stem_area).max(20.0);
+    let scattered = is_scattered_loose && gap_x.max(gap_y) >= (2.0 * nominal).round() as usize;
+    if tiny_speck || far_margin_speck || scattered {
+        return SizeVotingSurplus::LikelyDustIfIsolated;
     }
 
-    SizeSurplusProof::Keep
+    SizeVotingSurplus::Keep
 }
 
-/// Retained extent minus surplus positively proved to be acquisition edge,
-/// removable outer frame, or loose dust. Anything uncertain stays in the vote.
+/// Retained extent minus likely acquisition-edge, outer-frame, or loose-dust
+/// surplus for matched-page-size voting. Never alters `shipped_bounds`.
 #[allow(clippy::too_many_arguments)]
 fn compute_size_voting_bounds(
     shipped: PixelBounds,
@@ -3299,54 +3300,43 @@ fn compute_size_voting_bounds(
     effective_acquisition: Option<&BinaryImage>,
     unowned_loose: &LooseMarks,
     dims: (usize, usize),
-    calibration: PageCalibration,
+    cal: PageCalibration,
 ) -> PixelBounds {
-    let text_overlap = map.mask_counts_by_component(text_mask);
-    let picture_overlap = picture_mask.map(|mask| map.mask_counts_by_component(mask));
-    let acquisition_overlap = effective_acquisition.map(|mask| map.mask_counts_by_component(mask));
-
-    let nominal = calibration.small_mark_text_height().max(4.0);
-    let stem_area = letter_stem_area(calibration);
+    let text_ov = map.mask_counts_by_component(text_mask);
+    let pic_ov = picture_mask.map(|m| map.mask_counts_by_component(m));
+    let acq_ov = effective_acquisition.map(|m| map.mask_counts_by_component(m));
+    let nominal = cal.small_mark_text_height().max(4.0);
+    let stem_area = letter_stem_area(cal);
     let speck_area = stem_area.max(16.0);
     let edge_strip = (1.5 * nominal).round() as usize;
-
     let components = map.components();
-    let block_glyph_counts: Vec<usize> = blocks
+    let block_glyphs: Vec<usize> = blocks
         .iter()
-        .map(|block| {
-            block
-                .labels
+        .map(|b| {
+            b.labels
                 .iter()
-                .filter_map(|&label| components.get(label.saturating_sub(1) as usize))
+                .filter_map(|&l| components.get(l.saturating_sub(1) as usize))
                 .filter(|c| is_glyph_sized(c, nominal))
                 .count()
         })
         .collect();
 
-    // Seed `core` from rescued content and individually verified text/picture/
-    // heading components of active blocks rather than `text.summary.bounds` or
-    // dilated block boxes: `build_text_line_mask` spans a block's full row
-    // extent, so margin specks, vertical hairlines, or outer top/bottom strips
-    // bridged by `content_dilation` can overlap `text_mask`.
-    let mut core: Option<PixelBounds> =
-        rescued_content.and_then(|b| clamp_bounds_inside(b, shipped));
-
+    // Seed `core` from rescued content and individually verified text, picture,
+    // and heading components (excluding marks bridged only by line dilation).
+    let mut core = rescued_content.and_then(|b| clamp_bounds_inside(b, shipped));
     for (idx, block) in blocks.iter().enumerate() {
         if !active_blocks.get(idx).copied().unwrap_or(false) || !block.initialized {
             continue;
         }
-        let b_glyphs = block_glyph_counts[idx];
         for &label in &block.labels {
             let Some(c) = components.get(label.saturating_sub(1) as usize) else {
                 continue;
             };
-            let cw = c.right - c.left + 1;
-            let ch = c.bottom - c.top + 1;
-            let near_tb_edge = c.top <= edge_strip || c.bottom + edge_strip >= dims.1;
-            let tall_hairline =
-                (cw as f64) <= (0.35 * nominal).max(2.0) && (ch as f64) > 2.5 * nominal;
-            let tiny_speck = (cw.max(ch) as f64) < 0.75 * nominal && (c.area as f64) <= speck_area;
-            let is_loose = unowned_loose
+            let (cw, ch) = (c.right - c.left + 1, c.bottom - c.top + 1);
+            let near_tb = c.top <= edge_strip || c.bottom + edge_strip >= dims.1;
+            let hairline = (cw as f64) <= (0.35 * nominal).max(2.0) && (ch as f64) > 2.5 * nominal;
+            let speck = (cw.max(ch) as f64) < 0.75 * nominal && (c.area as f64) <= speck_area;
+            let loose = unowned_loose
                 .scattered
                 .get(label as usize)
                 .copied()
@@ -3356,50 +3346,40 @@ fn compute_size_voting_bounds(
                     .get(label as usize)
                     .copied()
                     .unwrap_or(false);
-            let outer_tb_strip = near_tb_edge
-                && (ch as f64) <= (0.85 * nominal).max(4.0)
-                && cw >= ch.saturating_mul(4);
-            let outer_dark_corner = near_tb_edge
+            let tb_strip =
+                near_tb && (ch as f64) <= (0.85 * nominal).max(4.0) && cw >= ch.saturating_mul(4);
+            let dark_corner = near_tb
                 && block.component_count <= 8
-                && b_glyphs <= 1
+                && block_glyphs[idx] <= 1
                 && (cw.max(ch) as f64) >= 2.0 * nominal
                 && (c.area.saturating_mul(3) >= cw.saturating_mul(ch)
                     || c.area.saturating_mul(10) <= cw.saturating_mul(ch));
-            let in_text = text_overlap.get(label as usize).copied().unwrap_or(0) > 0
-                && !tall_hairline
-                && !tiny_speck
-                && !is_loose
-                && !outer_tb_strip
-                && !outer_dark_corner;
-            let in_picture = picture_overlap
+            let in_text = text_ov.get(label as usize).copied().unwrap_or(0) > 0
+                && !hairline
+                && !speck
+                && !loose
+                && !tb_strip
+                && !dark_corner;
+            let in_pic = pic_ov
                 .as_ref()
                 .is_some_and(|ov| ov.get(label as usize).copied().unwrap_or(0) > 0);
-            let in_heading = block.heading_evidence
-                && !tall_hairline
-                && !outer_tb_strip
+            let in_head = block.heading_evidence
+                && !hairline
+                && !tb_strip
                 && is_glyph_sized(c, nominal)
                 && (c.area as f64) >= stem_area;
-            if !(in_text || in_picture || in_heading) {
-                continue;
-            }
-            let rect = PixelBounds {
-                left: c.left,
-                top: c.top,
-                right: c.right,
-                bottom: c.bottom,
-            };
-            if let Some(clamped) = clamp_bounds_inside(rect, shipped) {
-                core = Some(core.map_or(clamped, |acc| acc.union(clamped)));
+            if in_text || in_pic || in_head {
+                if let Some(b) = clamp_bounds_inside(component_bounds(c), shipped) {
+                    core = Some(core.map_or(b, |acc| acc.union(b)));
+                }
             }
         }
     }
-    if core.is_none() {
-        core = text_bounds
+    let Some(mut core) = core.or_else(|| {
+        text_bounds
             .and_then(pixel_bounds_from_diagnostic)
-            .and_then(|b| clamp_bounds_inside(b, shipped));
-    }
-
-    let Some(mut core) = core else {
+            .and_then(|b| clamp_bounds_inside(b, shipped))
+    }) else {
         return shipped;
     };
     if structured_expanded_sides & CROP_ARTIFACT_LEFT != 0 {
@@ -3415,164 +3395,116 @@ fn compute_size_voting_bounds(
         core.bottom = shipped.bottom;
     }
 
-    // Gather active components extending outside `core` alongside their block metadata.
-    let mut outside: Vec<Component> = Vec::new();
-    let mut outside_block_meta: Vec<(usize, usize)> = Vec::new();
+    let inside = |b: PixelBounds, outer: PixelBounds| {
+        b.left >= outer.left
+            && b.top >= outer.top
+            && b.right <= outer.right
+            && b.bottom <= outer.bottom
+    };
+    let mut outside = Vec::new();
+    let mut outside_meta = Vec::new();
     for (idx, block) in blocks.iter().enumerate() {
         if !active_blocks.get(idx).copied().unwrap_or(false) || !block.initialized {
             continue;
         }
-        let meta = (block.component_count, block_glyph_counts[idx]);
         for &label in &block.labels {
             let Some(c) = components.get(label.saturating_sub(1) as usize) else {
                 continue;
             };
-            let rect = PixelBounds {
-                left: c.left,
-                top: c.top,
-                right: c.right,
-                bottom: c.bottom,
-            };
-            let Some(clamped) = clamp_bounds_inside(rect, shipped) else {
-                continue;
-            };
-            if clamped.left >= core.left
-                && clamped.top >= core.top
-                && clamped.right <= core.right
-                && clamped.bottom <= core.bottom
-            {
-                continue;
+            if let Some(b) = clamp_bounds_inside(component_bounds(c), shipped) {
+                if !inside(b, core) {
+                    outside.push(c.clone());
+                    outside_meta.push((block.component_count, block_glyphs[idx]));
+                }
             }
-            outside.push(c.clone());
-            outside_block_meta.push(meta);
         }
     }
 
     let mut voting = core;
+    let dust_gap = (2.0 * nominal).round() as usize;
     if !outside.is_empty() {
-        let mut dust_indices: Vec<usize> = Vec::new();
-        // Pass 1: admit every component not proved to be edge, frame, or dust
-        // so marginalia and uncertain marks expand `voting` before dust checks.
+        let mut dust_indices = Vec::new();
         for (i, c) in outside.iter().enumerate() {
-            let label = c.label as usize;
-            let acquired = acquisition_overlap
+            let l = c.label as usize;
+            let acq = acq_ov
                 .as_ref()
-                .and_then(|ov| ov.get(label).copied())
+                .and_then(|ov| ov.get(l).copied())
                 .unwrap_or(0);
-            let is_leaf_edge = unowned_loose.leaf_edge.get(label).copied().unwrap_or(false);
-            let is_scattered_loose = unowned_loose.scattered.get(label).copied().unwrap_or(false);
-            let (b_comps, b_glyphs) = outside_block_meta[i];
-            match classify_size_surplus_component(
+            let (bc, bg) = outside_meta[i];
+            match classify_size_voting_surplus(
                 c,
                 core,
-                acquired,
-                is_leaf_edge,
-                is_scattered_loose,
-                b_comps,
-                b_glyphs,
+                acq,
+                unowned_loose.leaf_edge.get(l).copied().unwrap_or(false),
+                unowned_loose.scattered.get(l).copied().unwrap_or(false),
+                bc,
+                bg,
                 dims,
-                calibration,
+                cal,
             ) {
-                SizeSurplusProof::Keep => {
-                    let rect = PixelBounds {
-                        left: c.left,
-                        top: c.top,
-                        right: c.right,
-                        bottom: c.bottom,
-                    };
-                    if let Some(clamped) = clamp_bounds_inside(rect, shipped) {
-                        voting = voting.union(clamped);
+                SizeVotingSurplus::Keep => {
+                    if let Some(b) = clamp_bounds_inside(component_bounds(c), shipped) {
+                        voting = voting.union(b);
                     }
                 }
-                SizeSurplusProof::ProvedEdgeOrFrame => {}
-                SizeSurplusProof::ProvedDustIfIsolated => dust_indices.push(i),
+                SizeVotingSurplus::LikelyEdgeOrFrame => {}
+                SizeVotingSurplus::LikelyDustIfIsolated => dust_indices.push(i),
             }
         }
-        // Pass 2: keep any tiny mark that sits close to kept content/marginalia
-        // or belongs to a dense pale-word cluster.
         if !dust_indices.is_empty() {
-            let cluster_r = (1.5 * nominal).round().max(6.0) as usize;
-            let dust_gap = (2.0 * nominal).round() as usize;
-            let grid = ComponentCenterGrid::build(&outside, cluster_r, cluster_r);
+            let r = (1.5 * nominal).round().max(6.0) as usize;
+            let grid = ComponentCenterGrid::build(&outside, r, r);
             for i in dust_indices {
                 let c = &outside[i];
-                let rect = PixelBounds {
-                    left: c.left,
-                    top: c.top,
-                    right: c.right,
-                    bottom: c.bottom,
-                };
-                let Some(clamped) = clamp_bounds_inside(rect, shipped) else {
+                let Some(b) = clamp_bounds_inside(component_bounds(c), shipped) else {
                     continue;
                 };
-                if clamped.left >= voting.left
-                    && clamped.top >= voting.top
-                    && clamped.right <= voting.right
-                    && clamped.bottom <= voting.bottom
-                {
+                if inside(b, voting) {
                     continue;
                 }
                 let gx = axis_gap(c.left, c.right, voting.left, voting.right);
                 let gy = axis_gap(c.top, c.bottom, voting.top, voting.bottom);
                 if gx.max(gy) < dust_gap || grid.neighbor_count(&outside, i) >= 5 {
-                    voting = voting.union(clamped);
+                    voting = voting.union(b);
                 }
             }
         }
     }
 
-    // Preserved faint strokes outside `voting` run through the same surplus proof
-    // so outer raster-end strips, hollow corners, hairlines, and isolated specks
-    // do not re-enlarge the matched size.
     if let Some(strokes) = preserved_strokes {
-        if let Some(sb) = binary_bounds(strokes).and_then(|b| clamp_bounds_inside(b, shipped)) {
-            if sb.left < voting.left
-                || sb.top < voting.top
-                || sb.right > voting.right
-                || sb.bottom > voting.bottom
-            {
-                let dust_gap = (2.0 * nominal).round() as usize;
-                let stroke_map = ComponentMap::from_binary(strokes);
-                for c in stroke_map.components() {
-                    let rect = PixelBounds {
-                        left: c.left,
-                        top: c.top,
-                        right: c.right,
-                        bottom: c.bottom,
-                    };
-                    let Some(clamped) = clamp_bounds_inside(rect, shipped) else {
-                        continue;
-                    };
-                    if clamped.left >= voting.left
-                        && clamped.top >= voting.top
-                        && clamped.right <= voting.right
-                        && clamped.bottom <= voting.bottom
-                    {
-                        continue;
-                    }
-                    let proof = classify_size_surplus_component(
-                        c,
-                        core,
-                        0,
-                        false,
-                        false,
-                        1,
-                        usize::from(is_glyph_sized(c, nominal)),
-                        dims,
-                        calibration,
-                    );
-                    let keep = match proof {
-                        SizeSurplusProof::Keep => true,
-                        SizeSurplusProof::ProvedEdgeOrFrame => false,
-                        SizeSurplusProof::ProvedDustIfIsolated => {
-                            let gx = axis_gap(c.left, c.right, voting.left, voting.right);
-                            let gy = axis_gap(c.top, c.bottom, voting.top, voting.bottom);
-                            gx.max(gy) < dust_gap
-                        }
-                    };
-                    if keep {
-                        voting = voting.union(clamped);
-                    }
+        if binary_bounds(strokes)
+            .and_then(|b| clamp_bounds_inside(b, shipped))
+            .is_some_and(|sb| !inside(sb, voting))
+        {
+            let stroke_map = ComponentMap::from_binary(strokes);
+            for c in stroke_map.components() {
+                let Some(b) = clamp_bounds_inside(component_bounds(c), shipped) else {
+                    continue;
+                };
+                if inside(b, voting) {
+                    continue;
+                }
+                let verdict = classify_size_voting_surplus(
+                    c,
+                    core,
+                    0,
+                    false,
+                    false,
+                    1,
+                    usize::from(is_glyph_sized(c, nominal)),
+                    dims,
+                    cal,
+                );
+                let keep = verdict == SizeVotingSurplus::Keep
+                    || (verdict == SizeVotingSurplus::LikelyDustIfIsolated
+                        && axis_gap(c.left, c.right, voting.left, voting.right).max(axis_gap(
+                            c.top,
+                            c.bottom,
+                            voting.top,
+                            voting.bottom,
+                        )) < dust_gap);
+                if keep {
+                    voting = voting.union(b);
                 }
             }
         }
@@ -6414,7 +6346,7 @@ mod tests {
     }
 
     #[test]
-    fn size_voting_excludes_proved_vertical_edge_line_and_loose_dust() {
+    fn size_voting_excludes_likely_vertical_edge_line_and_loose_dust() {
         let mut image = draw_synthetic_body_page(640, 800);
         // Vertical gutter hairline in the left margin, separated from body text.
         for y in 130..580 {

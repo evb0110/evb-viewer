@@ -632,6 +632,11 @@ pub struct CleanupOptions {
     #[serde(default)]
     #[serde(skip_serializing_if = "ManualContentBoxes::is_empty")]
     pub automatic_content_boxes: ManualContentBoxes,
+    /// Likely non-surplus content boxes used for matched-size voting. Never
+    /// trims pixels from the exported crop.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "ManualContentBoxes::is_empty")]
+    pub size_voting_content_boxes: ManualContentBoxes,
     /// Annotations a reader sees on the page, on the page frame under its
     /// rotation. The automatic content boxes reach over them.
     #[serde(default)]
@@ -742,6 +747,7 @@ impl Default for CleanupOptions {
             manual_content_boxes: ManualContentBoxes::default(),
             automatic_skew_degrees: AutomaticSkewDegrees::default(),
             automatic_content_boxes: ManualContentBoxes::default(),
+            size_voting_content_boxes: ManualContentBoxes::default(),
             annotation_rects: Vec::new(),
             manual_zones: ManualZones::default(),
             crop_content: true,
@@ -796,6 +802,7 @@ impl CleanupOptions {
             && self.automatic_skew_degrees.is_empty()
             && self.manual_content_boxes.is_empty()
             && self.automatic_content_boxes.is_empty()
+            && self.size_voting_content_boxes.is_empty()
             && self.manual_zones.picture.is_empty()
             && self.manual_zones.fill.is_empty()
             && self.page_alignment != PageAlignment::Ink
@@ -956,6 +963,18 @@ impl CleanupOptions {
             (
                 "automatic right content box",
                 self.automatic_content_boxes.right,
+            ),
+            (
+                "size voting full content box",
+                self.size_voting_content_boxes.full,
+            ),
+            (
+                "size voting left content box",
+                self.size_voting_content_boxes.left,
+            ),
+            (
+                "size voting right content box",
+                self.size_voting_content_boxes.right,
             ),
         ]
         .into_iter()
@@ -1261,6 +1280,7 @@ impl CleanupOptions {
         }
         let mut options = self.clone();
         options.automatic_content_boxes = ManualContentBoxes::default();
+        options.size_voting_content_boxes = ManualContentBoxes::default();
         Some(options)
     }
 
@@ -1289,6 +1309,31 @@ impl CleanupOptions {
             PageHalf::Left => self.automatic_skew_degrees.left,
             PageHalf::Right => self.automatic_skew_degrees.right,
         }
+    }
+
+    /// Whether `half` has likely surplus excluded from matched-size voting
+    /// (with no manual box override), so fitting it must not shrink its spread neighbour.
+    pub(crate) fn has_size_voting_surplus(
+        &self,
+        half: PageHalf,
+        diagnostics: Option<&crate::protocol::manifest_v3::ContentDiagnostics>,
+    ) -> bool {
+        let (manual, voting) = match half {
+            PageHalf::Full => (
+                self.manual_content_boxes.full,
+                self.size_voting_content_boxes.full,
+            ),
+            PageHalf::Left => (
+                self.manual_content_boxes.left,
+                self.size_voting_content_boxes.left,
+            ),
+            PageHalf::Right => (
+                self.manual_content_boxes.right,
+                self.size_voting_content_boxes.right,
+            ),
+        };
+        manual.is_none()
+            && (voting.is_some() || diagnostics.is_some_and(|d| d.size_voting_bounds.is_some()))
     }
 
     pub fn resolved_content_for(

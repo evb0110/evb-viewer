@@ -144,7 +144,7 @@ const pageOutputSchema = v.pipe(
         contentBox: v.exactOptional(normalizedRectSchema),
         /** `contentBox` without the annotations it was widened for. */
         printedContentBox: v.exactOptional(normalizedRectSchema),
-        /** Size-voting extent: printed content minus positively proved edge, frame, or dust surplus. */
+        /** Size-voting extent: printed content minus likely edge, frame, or dust surplus. */
         sizeVotingContentBox: v.exactOptional(normalizedRectSchema),
         detectedSkewDegrees: v.exactOptional(
             v.pipe(finite, v.minValue(SCAN_CLEANUP_MANUAL_SKEW_MIN_DEGREES), v.maxValue(SCAN_CLEANUP_MANUAL_SKEW_MAX_DEGREES)),
