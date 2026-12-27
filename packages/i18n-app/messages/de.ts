@@ -2194,6 +2194,8 @@ export default {
         wrappedToFirst: 'Weiter beim ersten Ergebnis',
         wrappedToLast: 'Weiter beim letzten Ergebnis',
         page: 'Seite {page}',
+        collapseAll: 'Alle einklappen',
+        expandAll: 'Alle ausklappen',
         pageWithCount: plural({
             one: 'Seite {page} ({count} Treffer)',
             other: 'Seite {page} ({count} Treffer)',

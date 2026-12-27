@@ -2180,6 +2180,8 @@ export default {
         wrappedToFirst: 'Verder vanaf het eerste resultaat',
         wrappedToLast: 'Verder vanaf het laatste resultaat',
         page: 'Pagina {page}',
+        collapseAll: 'Alles inklappen',
+        expandAll: 'Alles uitklappen',
         pageWithCount: plural({
             one: 'Pagina {page} ({count} overeenkomst)',
             other: 'Pagina {page} ({count} overeenkomsten)',

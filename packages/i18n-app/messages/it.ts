@@ -2180,6 +2180,8 @@ export default {
         wrappedToFirst: 'Si riprende dal primo risultato',
         wrappedToLast: 'Si riprende dall’ultimo risultato',
         page: 'Pagina {page}',
+        collapseAll: 'Comprimi tutto',
+        expandAll: 'Espandi tutto',
         pageWithCount: plural({
             one: 'Pagina {page} ({count} corrispondenza)',
             other: 'Pagina {page} ({count} corrispondenze)',

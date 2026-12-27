@@ -520,6 +520,7 @@ impl Layer {
     }
 
     /// Whether the read in flight was sent with `generation`.
+    #[cfg(test)]
     pub fn awaits(&self, generation: u64) -> bool {
         self.pending.is_some_and(|(sent, _, _)| sent == generation)
     }
