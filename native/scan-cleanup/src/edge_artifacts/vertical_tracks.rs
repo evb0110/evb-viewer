@@ -845,6 +845,7 @@ fn divider_core(
             joined.push(r.y);
         }
     }
+    let inner = trunk_quantile_envelope(&track, pixels(20.0), 1, 4);
     let mut groups = row_groups(&joined, 3);
     while groups.len() > 7 {
         let i = (1..groups.len()).min_by_key(|&i| groups[i].0 - groups[i - 1].1)?;
@@ -862,10 +863,10 @@ fn divider_core(
         .into_iter()
         .map(|y| {
             let i = track.runs.partition_point(|r| r.y < y);
-            let (l, u) = envelope[i];
             let touching = groups.iter().any(|&(a, b)| (a..=b).contains(&y));
+            let (l, u) = if touching { inner[i] } else { envelope[i] };
             let inset = if touching {
-                1.4_f64.min((u - l) * 0.5)
+                1.15_f64.min((u - l) * 0.5)
             } else {
                 -0.7
             };
