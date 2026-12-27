@@ -1093,6 +1093,7 @@ pub(crate) fn drop_acquisition_owned_components(
     mask: &BinaryImage,
     raw: &GrayImage,
     acq_dilated: &BinaryImage,
+    crop_evidence: bool,
 ) -> BinaryImage {
     let components = ComponentMap::from_binary(mask);
     let acq_counts = components.mask_counts_by_component(acq_dilated);
@@ -1135,7 +1136,18 @@ pub(crate) fn drop_acquisition_owned_components(
             dark_in_acq[label].saturating_mul(100) < total.saturating_mul(75)
         }
     });
-    preserved.or(&mask.subtract(acq_dilated))
+    // The tone detector pads a bar with paper. That padding alone cannot
+    // establish crop bounds. Any surviving dark sample keeps its evidence.
+    let remainder = mask.subtract(acq_dilated);
+    if crop_evidence {
+        let supported = components.retain(|c| {
+            let i = c.label as usize;
+            dark_total[i] == 0 || dark_total[i] > dark_in_acq[i]
+        });
+        preserved.or(&remainder.and(&supported))
+    } else {
+        preserved.or(&remainder)
+    }
 }
 
 #[cfg(test)]

@@ -1469,7 +1469,7 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
             }),
         );
         if let Some(acq) = acq_dilated.as_ref() {
-            qualified = drop_acquisition_owned_components(&qualified, rotated, acq);
+            qualified = drop_acquisition_owned_components(&qualified, rotated, acq, false);
         }
         (qualified.count_black() > 0).then(|| Arc::new(qualified))
     });
@@ -1499,7 +1499,7 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
                 }),
             );
             if let Some(acq) = acq_dilated.as_ref() {
-                qualified = drop_acquisition_owned_components(&qualified, rotated, acq);
+                qualified = drop_acquisition_owned_components(&qualified, rotated, acq, true);
             }
             (qualified.count_black() > 0).then(|| Arc::new(qualified))
         });

@@ -1231,3 +1231,68 @@ fn detached_cap_row_index_excludes_textual_rows_and_keeps_clean_edge_caps() {
         "adjacent glyphs on the textual row must stay unowned"
     );
 }
+
+#[test]
+fn binding_bundle_preserves_touching_and_separate_letters() {
+    use crate::engine::render::PageHalf;
+    for scale in [1, 2, 4] {
+        let (w, h) = (800 * scale, 660 * scale);
+        let mut image = GrayImage::new(w, h, 255);
+        let mut print = BinaryImage::new(w, h);
+        let (l, r) = (392 * scale, 407 * scale);
+        for y in 0..h {
+            image.row_mut(y)[l..r].fill(0);
+        }
+        for (i, gap) in [0, 1, 4, 8, 12].into_iter().enumerate() {
+            for side in [PageHalf::Left, PageHalf::Right] {
+                let left = side == PageHalf::Left;
+                let top = (110 + 110 * i + usize::from(!left) * 46) * scale;
+                let start = if left {
+                    l - (gap + 11) * scale
+                } else {
+                    r + gap * scale
+                };
+                for dy in 0..12 * scale {
+                    for dx in 0..11 * scale {
+                        // Only the two horizontal strokes approach the binding.
+                        if dy < 2 * scale
+                            || dy >= 10 * scale
+                            || if left {
+                                dx < 2 * scale
+                            } else {
+                                dx >= 9 * scale
+                            }
+                        {
+                            image.set(start + dx, top + dy, 0);
+                            print.set(start + dx, top + dy, true);
+                        }
+                    }
+                }
+            }
+        }
+        let dpi = 150. * scale as f64;
+        let ink = local_ink(&image, dpi);
+        let owner = detect_vertical_tracks(&TrackSearch {
+            raw: &image,
+            ink: &ink,
+            dpi,
+            binding_hints: &[400. * scale as f64],
+            seam_supported: true,
+            outer_sides: [true, true],
+            manual_protected: None,
+            color: None,
+            x_height_px: Some(12. * scale as f64),
+        });
+        let mask = owner.mask(w, h);
+        assert!(mask.get(400 * scale, 60 * scale));
+        let foreground = scan_primitives::threshold::threshold_global(&image, 128);
+        let (removed, _) =
+            crate::edge_artifacts::remove_acquisition_edge_bars(&foreground, &mask, None, dpi, dpi);
+        assert_eq!(removed.and(&print).count_black(), 0, "{dpi} dpi");
+        assert_eq!(
+            owner.cutter_support_mask(w, h).and(&print).count_black(),
+            0,
+            "cut at {dpi} dpi"
+        );
+    }
+}
