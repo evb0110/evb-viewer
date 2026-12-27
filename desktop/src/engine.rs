@@ -864,9 +864,15 @@ pub(crate) fn layout_result(
     }
     let preview = &report["data"]["preview"];
     if payload["renderPreview"] != true {
-        if !preview.is_null()
-            || (payload.as_str().is_some_and(|s| s.starts_with("single ")) && count != sources)
-        {
+        // Legacy Print receives a selected PDF. Reject a truncated file even if
+        // the writer reports exactly the number of sheets it managed to write.
+        let expected = match payload.as_str().and_then(|s| s.split_once(' ')) {
+            Some(("single", _)) => sources,
+            Some(("facing", _)) => sources.div_ceil(2),
+            Some(("facing-first-single", _)) => 1 + sources / 2,
+            _ => count,
+        };
+        if !preview.is_null() || count != expected {
             return Err(invalid());
         }
         return Ok((count, None));
@@ -1813,6 +1819,33 @@ mod tests {
             NOLDEKE.replace(r#""pageNumber":2,"#, r#""pageNumber":2,"futureFlag":true,"#);
         let sizes_unknown = parse_page_sizes_reply(with_unknown.as_bytes()).unwrap();
         assert_eq!(sizes_unknown, sizes);
+    }
+
+    fn check_legacy_sheets(payload: &str, sources: u32, expected: u32) {
+        let mut sizes = parse_page_sizes_reply(NOLDEKE.as_bytes()).unwrap();
+        for n in [expected, expected - 1] {
+            sizes.pages.truncate(n as usize);
+            sizes.page_count = n;
+            let report = json!({"pageCount":n,"data":{}});
+            assert_eq!(
+                layout_result(&report, &sizes, sources, &json!(payload)).is_ok(),
+                n == expected,
+                "{payload} returned {n} sheets for {sources} pages"
+            );
+            assert!(layout_result(&report, &sizes, sources, &json!({"viewMode":"facing"})).is_ok());
+        }
+    }
+
+    #[test]
+    fn legacy_facing_rejects_a_short_file_even_when_the_report_agrees() {
+        check_legacy_sheets("facing landscape", 5, 3);
+        check_legacy_sheets("facing auto", 4, 2);
+    }
+
+    #[test]
+    fn legacy_cover_rejects_a_short_file_even_when_the_report_agrees() {
+        check_legacy_sheets("facing-first-single portrait", 4, 3);
+        check_legacy_sheets("facing-first-single auto", 5, 3);
     }
 
     #[test]
