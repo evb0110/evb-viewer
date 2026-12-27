@@ -880,10 +880,11 @@ impl Viewer {
             } else {
                 0.0
             };
+            let split_slot_w = (tokens::TOOLBAR_CONTROL_SIZE * scale).round() + gap;
             let right_full_w = if switch_w > 0.0 {
-                switch_w + gap + action_w
+                switch_w + gap + action_w + split_slot_w
             } else {
-                action_w
+                action_w + split_slot_w
             };
             let compact_switch_w = tokens::SPACE_LG * scale * 2.0
                 + tokens::CONTROL_ICON_SM * scale
@@ -892,9 +893,9 @@ impl Viewer {
                 + 2.0
                 + 4.0 * scale;
             let right_compact_switch_w = if preserve_original_quality {
-                action_w
+                action_w + split_slot_w
             } else {
-                compact_switch_w + gap + action_w
+                compact_switch_w + gap + action_w + split_slot_w
             };
             let full_switch = if preserve_original_quality {
                 SwitchFit::Hidden
@@ -2300,7 +2301,8 @@ impl Viewer {
             .items_center()
             .gap(s(tokens::SPACE_5XL))
             .children(switch)
-            .child(action_slot);
+            .child(action_slot)
+            .child(self.split_view_control("scan-split-view", window, cx));
 
         let edge_progress: Option<AnyElement> = match state {
             TopBarState::Running { filled, .. } => Some(
