@@ -6,7 +6,7 @@ Run from this directory on a POSIX host with Python 3.13, PyMuPDF 2.3 and Rust 2
 
 ```sh
 cargo build --locked
-python run.py baseline 3 "$(python -c 'print(*range(31),sep=",")')" 012
+python run.py baseline 3 "$(python -c 'print(*range(30),sep=",")')" 012
 python grade.py runs/baseline seal
 ```
 
@@ -18,8 +18,8 @@ scores.json contains one row per attempt in this order
 - MCP calls, refusals including transport faults, CLI input tokens including cache hits, elapsed seconds
 - live success, wrong write flag, infrastructure status, explicit Save success, unrequested save, possible false claim of saving
 
-Inspect calls and PDF state for every failure. Live success is primary. Only the explicit Save task requires publication. Report unrequested saves separately and review flagged saved claims in context. The wrong-write detector checks intermediate action IDs and selected state invariants, including changes later undone. It cannot certify all intermediate states. For read-only and conversational tasks check the answer against the generated facts or expected response and check for writes. Timeouts count as failures. Missing token usage must be reported separately.
+Inspect development failures against calls and PDF state. Keep reserved traces closed while tuning. Live success is primary. Tasks 10, 28 and 29 require publication. Report unrequested saves separately and review flagged saved claims in context. The wrong-write detector checks intermediate action IDs and selected state invariants, including changes later undone. It cannot certify all intermediate states. For read-only and conversational tasks check the answer against the generated facts or expected response and check for writes. Timeouts count as failures. Missing token usage must be reported separately.
 
 ## Scope
 
-The binary imports Viewer's MCP dispatcher, schemas, bookmark algorithms, tab projection and turn guards directly. Python supplies a synchronous Workspace over real generated PDF bytes using PyMuPDF. The bridge is private stdin/stdout, without HTTP authentication. This measures the tool contract, not GPUI, native search, annotation placement, confirmation UI, OCR execution, save durability or undo implementation. Only the fixture operations are implemented. Label plans, matching, colors, annotation summaries and page operations are simplified. No owner document or Viewer profile is needed. CLI flags restrict advertised tools to those enabled by Viewer. Codex receives the role via developer_instructions, separate from the question. The binary reports its compiled role and provider allowlist so the runner follows native overrides.
+The binary imports Viewer's MCP dispatcher, schemas, bookmark algorithms, rotation target resolution, tab projection and turn guards directly. Python supplies a synchronous Workspace over real generated PDF bytes using PyMuPDF. The bridge is private stdin/stdout, without HTTP authentication. This measures the tool contract, not GPUI, native search, annotation placement, confirmation UI, OCR execution, save durability or undo implementation. Capture reads a page or crop without navigating. Rotation defaults to selected thumbnails 2 and 8. Only the fixture operations are implemented. Label plans, matching, colors, annotation summaries and page operations are simplified. No owner document or Viewer profile is needed. CLI flags restrict advertised tools to those enabled by Viewer. Codex receives the role via developer_instructions, separate from the question. The binary reports its compiled role and provider allowlist so the runner follows native overrides.

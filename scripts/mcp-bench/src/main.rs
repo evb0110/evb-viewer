@@ -118,6 +118,11 @@ fn ask(v: Value) -> Value {
     io::stdout().flush().unwrap();
     read()
 }
+#[path = "../../../desktop/src/page_range.rs"]
+mod page_range;
+#[path = "../../../desktop/src/viewport/agent/rotation.rs"]
+mod rotation;
+
 struct Pdf;
 impl Workspace for Pdf {
     fn view(&self, _: Option<u64>, _: &Cancel) -> Result<WorkspaceView, String> {
@@ -172,6 +177,22 @@ impl Workspace for Pdf {
             g.check(self.view(None, c)?.tabs.first(), &cmd)?;
         }
         let a = match cmd {
+            Command::Action {
+                id, input, dry_run, ..
+            } if matches!(
+                id.as_str(),
+                "page_ops.rotate_cw_selected" | "page_ops.rotate_ccw_selected"
+            ) =>
+            {
+                // The fixture has twelve pages and selected thumbnails 2 and 8.
+                let plan = rotation::Rotation::plan(
+                    input.as_object().unwrap(),
+                    id == "page_ops.rotate_cw_selected",
+                    12,
+                    || vec![1, 7],
+                )?;
+                json!(["turn", plan.reply(), dry_run])
+            }
             Command::Action {
                 id, input, dry_run, ..
             } => json!([id, input, dry_run]),

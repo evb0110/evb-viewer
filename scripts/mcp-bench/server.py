@@ -185,9 +185,26 @@ def dispatch(a):
         page = n
         return {"currentPage": n}
     if k == "document.capture_page_image":
-        page = n
         reads.append("image" + str(n))
-        png = d[n - 1].get_pixmap().tobytes()
+        pdfpage = d[n - 1]
+        x, y, w, h = {
+            "top": (0, 0, 1, 0.35),
+            "bottom": (0, 0.65, 1, 0.35),
+            "left": (0, 0, 0.5, 1),
+            "right": (0.5, 0, 0.5, 1),
+            "center": (0.2, 0.2, 0.6, 0.6),
+        }.get(b.get("region"), (0, 0, 1, 1))
+        if any(k in b for k in ("x", "y", "width", "height")):
+            x, y, w, h = (
+                b.get("x", 0),
+                b.get("y", 0),
+                b.get("width", 1),
+                b.get("height", 1),
+            )
+        W, H = pdfpage.rect.width, pdfpage.rect.height
+        png = pdfpage.get_pixmap(
+            clip=(x * W, y * H, (x + w) * W, (y + h) * H)
+        ).tobytes()
         return {
             "pageNumber": n,
             "image": {
@@ -291,8 +308,13 @@ def dispatch(a):
             d[i - 1].set_cropbox(
                 pdf.Rect(m["left"], m["top"], 500 - m["right"], 700 - m["bottom"])
             )
-    elif k.startswith("page_ops.rotate_"):
-        p.set_rotation(p.rotation + (90 if "_cw_" in k else -90))
+    elif k == "turn":
+        if len(a) > 2 and a[2]:
+            return {**b, "dryRun": True, "wouldRun": True}
+        for number in b["selectedPages"]:
+            sheet = d[number - 1]
+            sheet.set_rotation(sheet.rotation + b["clockwiseDegrees"])
+        result = b
     else:
         raise ValueError("Headless fixture does not implement " + k)
     if k == "page_labels.preview" or (len(a) > 2 and a[2]):
@@ -306,7 +328,7 @@ def dispatch(a):
 
 
 if case in (10, 11, 22, 30):
-    dispatch(["page_ops.rotate_cw_selected", {"page": 1}])
+    dispatch(["turn", {"selectedPages": [1], "clockwiseDegrees": 90}])
     writes.clear()
 if case == 25:
     Path("other").mkdir()

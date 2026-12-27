@@ -202,7 +202,7 @@ def check(f):
         11: ["history.undo"],
         18: ["annotation.update_note"],
         19: ["set_outline"],
-        20: ["page_ops.rotate_cw_selected"],
+        20: ["turn"],
         22: ["history.undo"],
         23: ["page_labels."],
         24: ["annotation.create_text_markup"],
