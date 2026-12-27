@@ -25,7 +25,7 @@ pub struct ContentResult {
     pub output_rect: Rect,
     pub margins: [f64; 4],
     pub diagnostics: Option<ContentDiagnostics>,
-    pub(crate) analysis_ink: Option<Rect>,
+    pub(crate) analysis_ink: Option<BinaryImage>,
 }
 
 /// Semantic text evidence; the crop scan alone owns bounds and side confidence.
@@ -38,12 +38,12 @@ pub(crate) struct ContentAnalysisEvidence {
 }
 
 enum ContentScan {
-    Crop(Option<Rect>, ContentDiagnostics, Option<Rect>),
+    Crop(Option<Rect>, ContentDiagnostics, BinaryImage),
     Semantic(ContentAnalysisEvidence),
 }
 
 impl ContentScan {
-    fn crop(self) -> (Option<Rect>, ContentDiagnostics, Option<Rect>) {
+    fn crop(self) -> (Option<Rect>, ContentDiagnostics, BinaryImage) {
         match self {
             Self::Crop(bounds, diagnostics, ink) => (bounds, diagnostics, ink),
             Self::Semantic(_) => unreachable!("a crop scan reports crop bounds"),
@@ -109,7 +109,7 @@ pub fn detect_content_and_margins_with_calibration_config(
     });
     let mut result = content_with_margins(source, dpi, content, margins_mm, margins_pixels);
     result.diagnostics = Some(diagnostics);
-    result.analysis_ink = analysis_ink;
+    result.analysis_ink = Some(analysis_ink);
     result
 }
 
@@ -161,7 +161,7 @@ pub(crate) fn detect_content_and_margins_calibrated_with_crop_authority(
     .crop();
     let mut result = content_with_margins(source, dpi, content, margins_mm, margins_pixels);
     result.diagnostics = Some(diagnostics);
-    result.analysis_ink = analysis_ink;
+    result.analysis_ink = Some(analysis_ink);
     result
 }
 
@@ -866,18 +866,17 @@ fn detect_content_at_analysis_scale(
         accepted_trims,
         protected_blocks,
     };
-    let rect = |b: PixelBounds| {
-        Rect::new(
-            b.left as f64,
-            b.top as f64,
-            b.width() as f64,
-            b.height() as f64,
-        )
-    };
     ContentScan::Crop(
-        bounds.map(rect),
+        bounds.map(|bounds| {
+            Rect::new(
+                bounds.left as f64,
+                bounds.top as f64,
+                bounds.width() as f64,
+                bounds.height() as f64,
+            )
+        }),
         diagnostics,
-        binary_bounds(&binary).map(rect),
+        binary,
     )
 }
 
@@ -5923,19 +5922,23 @@ mod tests {
             bounds.right() < 920.0,
             "isolated dark margin speck widened content box: {bounds:?}"
         );
-        let analysis = crate::engine::render::analyze_page(
-            &image,
-            &crate::CleanupOptions {
-                dpi: 150.,
-                measure_paper: true,
-                crop_content: true,
-                match_page_size: true,
-                layout: crate::LayoutMode::Single,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert!(!analysis.outputs[0].intact_straight_frame);
+        let options = crate::CleanupOptions {
+            dpi: 150.,
+            measure_paper: true,
+            crop_content: true,
+            match_page_size: true,
+            layout: crate::LayoutMode::Single,
+            ..Default::default()
+        };
+        let intact = |image: &GrayImage| {
+            crate::engine::render::analyze_page(image, &options)
+                .unwrap()
+                .outputs[0]
+                .intact_straight_frame
+        };
+        assert!(!intact(&image));
+        draw_glyph_line(&mut image, 540, 1360, 1, 6, 12, 10);
+        assert!(intact(&image));
     }
 
     #[test]

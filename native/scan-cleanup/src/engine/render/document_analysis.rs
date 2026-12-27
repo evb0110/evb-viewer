@@ -291,18 +291,11 @@ pub(crate) fn analyze_page(
         // the perimeter on the original samples, including marks outside it.
         let w = source.width();
         let h = source.height();
-        let clear_frame = options.measure_paper
-            // Compare against the actual outward-rounded crop, including
-            // source-supported edges that extend the analysis box.
-            && analysis_ink.is_none_or(|ink| {
-                ink.x >= local_crop.x * prepared.scale_x
-                    && ink.y >= local_crop.y * prepared.scale_y
-                    && ink.right() <= local_crop.right() * prepared.scale_x
-                    && ink.bottom() <= local_crop.bottom() * prepared.scale_y
-            })
+        let measure_sheet = options.measure_paper
             && half == PageHalf::Full
             && options.rotation == OrthogonalRotation::None
-            && options.crop_content
+            && options.crop_content;
+        let clear_frame = measure_sheet
             && w > 4
             && h > 4
             && (0..2).all(|i| {
@@ -311,8 +304,28 @@ pub(crate) fn analyze_page(
             })
             && acquisition_edge_mask
                 .as_ref()
-                .is_none_or(|mask| mask.count_black() == 0);
-        let skew = clear_frame.then(|| {
+                .is_none_or(|mask| mask.count_black() == 0)
+            && analysis_ink.is_none_or(|ink| {
+                // Only specks outside the actual rounded crop justify moving
+                // the print. A larger mark could be a detached page number.
+                let outside = |l: usize, t: usize, r: usize, b: usize| {
+                    (l as f64) < local_crop.x * prepared.scale_x
+                        || (t as f64) < local_crop.y * prepared.scale_y
+                        || (r + 1) as f64 > local_crop.right() * prepared.scale_x
+                        || (b + 1) as f64 > local_crop.bottom() * prepared.scale_y
+                };
+                !ink.black_bounds()
+                    .is_some_and(|(l, t, r, b)| outside(l, t, r, b))
+                    || ComponentMap::from_binary(&ink)
+                        .components()
+                        .iter()
+                        .any(|c| {
+                            outside(c.left, c.top, c.right, c.bottom)
+                                && ((c.right - c.left).max(c.bottom - c.top) + 1) as f64 * 25.4
+                                    > prepared.calibration.effective_dpi
+                        })
+            });
+        let skew = measure_sheet.then(|| {
             crate::deskew::detect_skew_excluding(
                 &working,
                 prepared.calibration.effective_dpi,
@@ -320,10 +333,10 @@ pub(crate) fn analyze_page(
             )
         });
         // Abstention permits keeping the paper but must not suppress final deskew.
-        let intact_straight_frame = skew.is_some_and(|s| s.angle_degrees == 0.);
+        let zero = skew.is_some_and(|s| s.angle_degrees == 0.);
         Ok(AnalysisOutputMetadata {
-            intact_straight_frame,
-            straight_confirmed: intact_straight_frame && skew.is_some_and(|s| s.accepted),
+            intact_straight_frame: clear_frame && zero,
+            straight_confirmed: zero && skew.is_some_and(|s| s.accepted),
             half,
             source_region: region,
             content_box: content.content,

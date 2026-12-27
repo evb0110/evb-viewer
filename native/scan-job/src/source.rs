@@ -1192,8 +1192,7 @@ impl MatchedCanvas {
 pub struct CanvasAccumulator {
     w: f64,
     h: f64,
-    intact: PaperTally,
-    intact_count: usize,
+    formats: PaperTally,
     compatible_count: usize,
     votes: PaperTally,
     cropped_votes: PaperTally,
@@ -1210,8 +1209,7 @@ impl CanvasAccumulator {
         Self {
             w: 0.,
             h: 0.,
-            intact: PaperTally::default(),
-            intact_count: 0,
+            formats: PaperTally::default(),
             compatible_count: 0,
             votes: PaperTally::default(),
             cropped_votes: PaperTally::default(),
@@ -1235,18 +1233,17 @@ impl CanvasAccumulator {
         let full = &record["pagePlanEvidence"]["outputs"]["full"];
         if compatible_sheet(p, record, settings) {
             self.compatible_count += 1;
-            let keep = intact(p, record);
-            self.intact_count += usize::from(keep);
             // Only body text establishes a format. Its paper must accommodate
             // the full extent of every compatible sheet on both axes.
-            let vote = keep && full["printLandmarks"]["bodyRows"].as_u64().unwrap_or(0) >= 4;
+            let vote = full["straightConfirmed"] == true
+                && full["printLandmarks"]["bodyRows"].as_u64().unwrap_or(0) >= 4;
             let (w, h) = page.size;
             let extent = self
-                .intact
+                .formats
                 .cohorts
                 .get(&page.key)
                 .map_or(page.size, |&(_, (x, y))| (w.max(x), h.max(y)));
-            self.intact.add(page.key, extent, usize::from(vote));
+            self.formats.add(page.key, extent, usize::from(vote));
         }
         if page.crop_vote_weight > 0 {
             self.cropped_votes
@@ -1330,15 +1327,15 @@ impl CanvasAccumulator {
         // repeated sizes leave the physical scale ambiguous (e.g. mixed DPI).
         let mut papers = [None; 2];
         let repeated: Vec<_> = self
-            .intact
+            .formats
             .cohorts
             .values()
             .filter(|(n, _)| *n >= 2)
             .collect();
         // Use the same three-quarter support as the existing paper vote.
-        // A handful of intact sheets among offcuts and spreads is not a book format.
+        // A handful of single sheets among offcuts and spreads is not a book format.
         if settled
-            && self.intact_count * 4 >= self.votes.total * 3
+            && self.compatible_count * 4 >= self.votes.total * 3
             && repeated.len() <= papers.len()
         {
             for (slot, &(n, size)) in papers.iter_mut().zip(repeated) {
@@ -1850,6 +1847,7 @@ mod tests {
             r["pagePlanEvidence"]["layoutClassification"] = r["classification"].clone();
             let full = &mut r["pagePlanEvidence"]["outputs"]["full"];
             full["intactStraightFrame"] = json!(true);
+            full["straightConfirmed"] = json!(rows >= 4);
             full["printLandmarks"]["bodyRows"] = json!(rows);
             (p, r)
         };
@@ -1858,7 +1856,12 @@ mod tests {
             let mut acc = CanvasAccumulator::new(false);
             for width in [500., 600.] {
                 for i in 0..=count {
-                    let (p, r) = leaf(i, width, if i == count { 1 } else { 20 });
+                    let (p, mut r) = leaf(i, width, if i == count { 1 } else { 20 });
+                    // Excluded ink on one of four body sheets cannot change the book's paper.
+                    if i == 0 {
+                        r["pagePlanEvidence"]["outputs"]["full"]["intactStraightFrame"] =
+                            json!(false);
+                    }
                     acc.add(&p, &r, &settings);
                 }
             }
