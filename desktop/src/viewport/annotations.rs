@@ -940,7 +940,7 @@ impl Viewer {
                 let generation = edits.generation();
                 let can_undo = edits.can_undo();
                 if !self.commit_edits(edits, cx) {
-                    return;
+                    return false;
                 }
                 self.editor.select(None);
                 if can_undo {

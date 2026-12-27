@@ -2964,6 +2964,8 @@ mod tests {
     fn allowed_trash_delete_of_open_note_deletes_and_single_undo_restores(
         cx: &mut gpui::TestAppContext,
     ) {
+        use crate::application::update::{StateSummary, test_support};
+
         let (dir, view, cx) = editable_tab("note-allowed-trash-undo", cx);
         let note_id = cx.update(|window, cx| {
             window.activate_window();
@@ -2989,6 +2991,42 @@ mod tests {
             .debug_bounds("note-header-delete")
             .expect("existing note must show header trash button")
             .center();
+
+        // During an update restart handover seal, clicking trash refuses commit and keeps the note open.
+        cx.update(|_, cx| {
+            test_support::install_mock(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+        });
+        cx.simulate_click(trash, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let draft = viewer
+                .editor
+                .draft
+                .as_ref()
+                .expect("sealed handover must keep the open note draft");
+            assert_eq!(draft.field.read(cx).text(), "Original note unsaved edit");
+            let edits = viewer.edit_snapshot().unwrap().1;
+            assert!(
+                edits.get(&note_id).is_some(),
+                "sealed handover must not delete the note"
+            );
+        });
+
+        // Once handover unseals, clicking trash deletes the note and one Undo brings it back.
+        cx.update(|_, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+        });
         cx.simulate_click(trash, Modifiers::none());
         cx.run_until_parked();
 
