@@ -88,25 +88,47 @@ pub struct Spec {
 /// The finished file keeps its original workspace locked until the caller is done.
 pub struct Output {
     pub path: PathBuf,
-    _holder: Workspace,
+    holder: Option<Workspace>,
 }
 
 enum Workspace {
-    Scratch {
-        _scratch: OwnedScratch,
-    },
-    Checkpoint {
-        store: Arc<dyn CheckpointStore>,
-        slot: Option<Slot>,
-    },
+    Scratch(OwnedScratch),
+    Checkpoint(Arc<dyn CheckpointStore>, Slot),
+    #[cfg(all(test, unix))]
+    Barrier(mpsc::SyncSender<()>),
 }
 
-impl Drop for Workspace {
+// The last report can disappear in a window callback or under the supervisor
+// mutex. Never walk its directory there, even if earlier pruning failed.
+static CLEANUP: std::sync::LazyLock<mpsc::Sender<Workspace>> = std::sync::LazyLock::new(|| {
+    let (send, receive) = mpsc::channel();
+    let _ = crate::worker::builder("evb-result-cleanup").spawn(move || {
+        for workspace in receive {
+            match workspace {
+                Workspace::Scratch(scratch) => drop(scratch),
+                Workspace::Checkpoint(store, slot) => store.settle(slot, false),
+                #[cfg(all(test, unix))]
+                Workspace::Barrier(done) => {
+                    let _ = done.send(());
+                }
+            }
+        }
+    });
+    send
+});
+
+impl Drop for Output {
     fn drop(&mut self) {
-        if let Self::Checkpoint { store, slot } = self
-            && let Some(slot) = slot.take()
+        if let Some(workspace) = self.holder.take()
+            && let Err(mpsc::SendError(workspace)) = CLEANUP.send(workspace)
         {
-            store.settle(slot, false);
+            // With no cleanup thread, leave locked files to the next startup.
+            match workspace {
+                Workspace::Scratch(scratch) => scratch.retain(),
+                Workspace::Checkpoint(_, slot) => slot.hold_until_exit(),
+                #[cfg(all(test, unix))]
+                Workspace::Barrier(_) => unreachable!(),
+            }
         }
     }
 }
@@ -118,7 +140,7 @@ impl Output {
         let path = holder.path().join("output");
         Self {
             path,
-            _holder: Workspace::Scratch { _scratch: holder },
+            holder: Some(Workspace::Scratch(holder)),
         }
     }
 }
@@ -588,7 +610,7 @@ impl Supervisor {
         fs::write(&path, bytes)?;
         Ok(Output {
             path,
-            _holder: Workspace::Scratch { _scratch: holder },
+            holder: Some(Workspace::Scratch(holder)),
         })
     }
 
@@ -1302,16 +1324,18 @@ impl Shared {
                 // The engine has exited. A second allocation or rename could fail
                 // on a full disk after the work has already succeeded.
                 let output = if let Some(name) = result.output {
+                    let path = dir.join(name);
+                    scratch::keep_result(&dir, &path);
                     let holder = match scratch {
-                        Some(scratch) => Workspace::Scratch { _scratch: scratch },
-                        None => Workspace::Checkpoint {
-                            store: self.checkpoints.clone(),
-                            slot,
-                        },
+                        Some(scratch) => Workspace::Scratch(scratch),
+                        None => Workspace::Checkpoint(
+                            self.checkpoints.clone(),
+                            slot.expect("claimed slot"),
+                        ),
                     };
                     Some(Output {
-                        path: dir.join(name),
-                        _holder: holder,
+                        path,
+                        holder: Some(holder),
                     })
                 } else {
                     self.release(slot, scratch, false, true);
