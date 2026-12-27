@@ -1187,6 +1187,7 @@ impl Viewer {
             self.open_error("errors.export.writeFailed", None, cx);
             return;
         };
+        let revision = self.pdf_revision(cx);
         let folder = crate::output::folder(&source.destination);
         let stem = source
             .destination
@@ -1256,6 +1257,10 @@ impl Viewer {
                             .shared()
                             .is_some_and(|s| s.read(cx).key == source.owner) =>
                     {
+                        if layout.is_some() && revision != viewer.pdf_revision(cx) {
+                            viewer.refresh_pdf(false, cx);
+                            return;
+                        }
                         if !viewer.targets_current(generation, cx) {
                             return;
                         }
@@ -1312,6 +1317,7 @@ impl Viewer {
                 source.destination.clone(),
                 cx.background_executor(),
                 move || {
+                    let signature_warning = rewrite && source.signature_warning();
                     let open_conversion = !matches!(&chosen, Ok(output::Chosen::Layout(..)));
                     let result = match chosen {
                         Ok(chosen) => {
@@ -1333,11 +1339,11 @@ impl Viewer {
                         }
                         _ => None,
                     };
-                    (result, opened)
+                    (result, opened, signature_warning)
                 },
             );
             let progress = report_progress(viewer.clone(), cx.clone(), rx);
-            let ((result, opened), ()) = futures::join!(work, progress);
+            let ((result, opened, signature_warning), ()) = futures::join!(work, progress);
             let _ = viewer.update_in(cx, |viewer, window, cx| {
                 viewer.export.running = None;
                 viewer.finish_pdf(
@@ -1382,7 +1388,7 @@ impl Viewer {
                             summary.push_str(" · ");
                             summary.push_str(&name.to_string_lossy());
                         }
-                        if rewrite {
+                        if signature_warning {
                             summary.push_str(" · ");
                             summary.push_str(strings.text("pageOps.rewrittenSignatures"));
                         }

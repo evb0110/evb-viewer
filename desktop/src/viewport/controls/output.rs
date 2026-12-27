@@ -937,7 +937,10 @@ impl Viewer {
         }
     }
 
-    fn pdf_revision(&self, cx: &gpui::App) -> Option<(u64, u64, Option<u64>)> {
+    pub(in crate::viewport) fn pdf_revision(
+        &self,
+        cx: &gpui::App,
+    ) -> Option<(u64, u64, Option<u64>)> {
         let doc = self.shared()?.read(cx);
         Some((
             doc.key,
@@ -1020,6 +1023,18 @@ impl Viewer {
         let stop = Stop::default();
         let cancel = stop.clone();
         let generation = d.generation;
+        let failed = |cx: &App| {
+            cx.global::<Settings>()
+                .active
+                .strings
+                .text("print.planFailed")
+                .to_owned()
+        };
+        let current = move |v: &Viewer, key: &PdfRequest, cx: &App| {
+            generation == v.shown_generation()
+                && key.revision == v.pdf_revision(cx)
+                && key.revision.is_some_and(|(_, n, _)| n == generation)
+        };
         d.picture.load_staged(
             key,
             Some(std::time::Duration::from_millis(260)),
@@ -1027,19 +1042,12 @@ impl Viewer {
             cx,
             |v| v.output_dialog_mut().map(|d| &mut d.picture),
             move |v, key, cx| {
-                if generation == v.shown_generation()
-                    && v.targets_current(generation, cx)
-                    && key.revision == v.pdf_revision(cx)
+                if current(v, key, cx)
                     && let Some(source) = v.output_source(cx)
                 {
                     ui::kept::Stage::Read((source, key.clone()))
                 } else {
-                    ui::kept::Stage::Ready(Err(cx
-                        .global::<Settings>()
-                        .active
-                        .strings
-                        .text("print.planFailed")
-                        .to_owned()))
+                    ui::kept::Stage::Ready(Err(failed(cx)))
                 }
             },
             move |(source, key)| {
@@ -1047,27 +1055,12 @@ impl Viewer {
                     .preview_pdf(&source, key.layout, key.sheet, &stop)
             },
             move |v, key, result, cx| {
-                Some(
-                    if generation == v.shown_generation()
-                        && v.targets_current(generation, cx)
-                        && key.revision == v.pdf_revision(cx)
-                    {
-                        result
-                            .map(|(n, p, size, img)| {
-                                (n, p, size, img.map(super::optimize::image_of))
-                            })
-                            .map_err(|_| ())
-                    } else {
-                        Err(())
+                Some(match result {
+                    Ok((n, p, size, img)) if current(v, key, cx) => {
+                        Ok((n, p, size, img.map(super::optimize::image_of)))
                     }
-                    .map_err(|_| {
-                        cx.global::<Settings>()
-                            .active
-                            .strings
-                            .text("print.planFailed")
-                            .to_owned()
-                    }),
-                )
+                    _ => Err(failed(cx)),
+                })
             },
         );
     }
@@ -2651,6 +2644,32 @@ mod tests {
             v.shared().unwrap().update(cx, |doc, _| doc.generation += 1);
             v.choose_row(Row::PrintLayout, 1, w, cx);
             assert!(v.output_dialog_mut().is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn pdf_export_busy_source_offers_retry_and_close_discards_the_attempt(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("busy-export", cx);
+        view.update_in(cx, |v, w, cx| {
+            v.open_output(Action::ExportPdf, w, cx);
+            v.shared().unwrap().update(cx, |doc, _| doc.saving = true);
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        view.update_in(cx, |v, w, cx| {
+            assert!(v.output_dialog_mut().unwrap().retry_preview());
+            v.shared().unwrap().update(cx, |doc, _| doc.saving = false);
+            v.choose_row(Row::Next, 1, w, cx);
+            assert!(v.output_dialog_mut().unwrap().picture.is_waiting());
+            let attempt = v.suspend_pdf(w, cx);
+            v.close_document(false, cx);
+            v.finish_pdf(attempt, true, w, cx);
+            assert!(v.output_dialog_mut().is_none());
+            assert!(v.controls.parked.pdf.is_none());
         });
     }
 
