@@ -100,6 +100,10 @@ pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind 
         // edges can have bright spikes, but a sustained plateau is evidence
         // even beside dark ink. Require longer runs for weaker contrast.
         let bright = rank(data.len() * 9 / 10).max(paper.saturating_add(5));
+        // Keep thin strokes on the pixel grid and probe beyond wider
+        // pencil marks at the same physical distances on denser scans.
+        let radius = |mm: f64| (mm * dpi / 25.4).round().max(3.) as isize;
+        let distances = [3, radius(0.5), radius(1.2)];
         let stroke = |(i, &v): (usize, &u8)| {
             if v <= bright {
                 return false;
@@ -126,9 +130,11 @@ pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind 
                         // Ink rises above the paper on both sides of the run.
                         lo > bright
                             && hi - lo <= 2
-                            && [-3, 3].into_iter().all(|offset| {
-                                sample(k * dx - offset * dy, k * dy + offset * dx)
-                                    .is_some_and(|side| p.saturating_sub(side) >= contrast)
+                            && distances.into_iter().any(|r| {
+                                [-r, r].into_iter().all(|offset| {
+                                    sample(k * dx - offset * dy, k * dy + offset * dx)
+                                        .is_some_and(|side| p.saturating_sub(side) >= contrast)
+                                })
                             })
                     })
                 })

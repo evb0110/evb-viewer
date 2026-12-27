@@ -3399,42 +3399,83 @@ mod tests {
     #[test]
     fn soft_scanner_light_on_dusty_paper_stays_white() {
         let mut failures = Vec::new();
-        for case in ["corner", "jpeg", "band", "strong band"] {
-            let mut page = GrayImage::new(300, 400, 230);
-            for y in 0..400 {
-                for x in 0..300 {
-                    let distance = if case.ends_with("band") {
-                        x as f64 / 32.
-                    } else {
-                        ((x as f64).hypot(y as f64) - 100.).max(0.) / 32.
-                    };
-                    let gain = if case == "strong band" { 10. } else { 8. };
-                    page.set(x, y, 230 + (gain * (1. - distance)).round() as u8);
+        for dpi in [150., 300., 600.] {
+            for case in ["corner", "jpeg", "band", "strong band"] {
+                let mut page = GrayImage::new(300, 400, 230);
+                for y in 0..400 {
+                    for x in 0..300 {
+                        let distance = if case.ends_with("band") {
+                            let mm = if case == "strong band" { 3. } else { 5.4 };
+                            x as f64 / (mm * dpi / 25.4)
+                        } else {
+                            ((x as f64).hypot(y as f64) - 100.).max(0.) / 32.
+                        };
+                        let gain = if case == "strong band" { 10. } else { 8. };
+                        page.set(x, y, 230 + (gain * (1. - distance)).round() as u8);
+                    }
+                }
+                for (x, y) in [(150, 200), (240, 310)] {
+                    for dy in 0..3 {
+                        page.row_mut(y + dy)[x..x + 3].fill(224);
+                    }
+                }
+                if case == "jpeg" {
+                    page = jpeg_luma_roundtrip(&page, 60);
+                }
+                let out = clean_page_on_own_grid(
+                    &page,
+                    &CleanupOptions {
+                        dpi,
+                        output_mode: OutputMode::Bw,
+                        layout: crate::LayoutMode::Single,
+                        crop_content: false,
+                        match_page_size: false,
+                        ..CleanupOptions::default()
+                    },
+                );
+                let gray = out.image.to_gray();
+                let nonwhite = gray.data().iter().filter(|&&v| v != 255).count();
+                if nonwhite != 0 {
+                    failures.push((dpi, case, nonwhite, gray.get(0, 0), gray.get(150, 200)));
                 }
             }
-            for (x, y) in [(150, 200), (240, 310)] {
-                for dy in 0..3 {
-                    page.row_mut(y + dy)[x..x + 3].fill(224);
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn pale_strokes_keep_physical_width_across_resolutions() {
+        let mut failures = Vec::new();
+        for dpi in [150., 300., 600.] {
+            for mm in [0.3, 0.6, 1.0] {
+                let width = (mm * dpi / 25.4_f64).round() as usize;
+                for tone in [240, 237] {
+                    let mut page = GrayImage::new(600, 800, 230);
+                    for y in 200..280 {
+                        // Soft ends prevent a sharp corner from appearing as a
+                        // short diagonal stroke across a wide vertical mark.
+                        let fade = 200usize.abs_diff(y).min(279 - y).min(10) as u8;
+                        page.row_mut(y)[60..60 + width].fill(230 + (tone - 230) * fade / 10);
+                    }
+                    page.row_mut(450)[200..203].fill(90);
+                    let out = clean_page_on_own_grid(
+                        &page,
+                        &CleanupOptions {
+                            dpi,
+                            output_mode: OutputMode::Bw,
+                            layout: crate::LayoutMode::Single,
+                            crop_content: false,
+                            match_page_size: false,
+                            ..CleanupOptions::default()
+                        },
+                    );
+                    let gray = out.image.to_gray();
+                    if gray.row(240)[60..60 + width].iter().any(|&p| p != tone)
+                        || gray.get(100, 240) != 230
+                    {
+                        failures.push((dpi, mm, tone, gray.get(60, 240), gray.get(100, 240)));
+                    }
                 }
-            }
-            if case == "jpeg" {
-                page = jpeg_luma_roundtrip(&page, 60);
-            }
-            let out = clean_page_on_own_grid(
-                &page,
-                &CleanupOptions {
-                    dpi: 150.,
-                    output_mode: OutputMode::Bw,
-                    layout: crate::LayoutMode::Single,
-                    crop_content: false,
-                    match_page_size: false,
-                    ..CleanupOptions::default()
-                },
-            );
-            let gray = out.image.to_gray();
-            let nonwhite = gray.data().iter().filter(|&&v| v != 255).count();
-            if nonwhite != 0 {
-                failures.push((case, nonwhite, gray.get(0, 0), gray.get(150, 200)));
             }
         }
         assert!(failures.is_empty(), "{failures:?}");
