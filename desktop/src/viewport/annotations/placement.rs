@@ -7,8 +7,8 @@ use crate::shell::{
 };
 use crate::ui::ControlStates as _;
 use gpui::{
-    AvailableSpace, Bounds, ClickEvent, Context, CursorStyle, FontWeight, MouseButton, Pixels,
-    Point, Role, Size, canvas, div, point, prelude::*, px, size,
+    AvailableSpace, Bounds, ClickEvent, Context, FontWeight, MouseButton, Pixels, Point, Role,
+    Size, canvas, div, point, prelude::*, px, size,
 };
 
 // PdfImagePlacementOverlay places the rotation handle 2.4 rem from the frame
@@ -154,7 +154,6 @@ impl Viewer {
             .role(Role::Button)
             .aria_label(strings.text("annotations.rotateImage").to_owned())
             .keyboard_control(theme)
-            .cursor(CursorStyle::OpenHand)
             .size(px(crate::ui::handle::CATCH))
             .rounded_full()
             .flex()

@@ -1157,6 +1157,8 @@ impl Viewer {
     /// it, and the selection's outline.
     pub(super) fn paint_annotations(&self, window: &mut Window, cx: &gpui::App) -> Vec<usize> {
         #[cfg(test)]
+        PLACEMENTS.set(0);
+        #[cfg(test)]
         self.painted_resize_handles.borrow_mut().clear();
         let Some(doc) = &self.document else {
             return Vec::new();
@@ -1341,6 +1343,11 @@ pub(super) fn color(value: Option<&Value>, alpha: f32) -> Option<Hsla> {
     Some(color)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static PLACEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct Placed {
     placement: Placement,
     page: PageBox,
@@ -1353,6 +1360,8 @@ impl Placed {
 
     fn on(doc: &Document, entity: &Entity, held: Option<&[Placement]>) -> Option<Self> {
         let number = entity.page_index as usize + 1;
+        #[cfg(test)]
+        PLACEMENTS.set(PLACEMENTS.get() + 1);
         let placement = match held {
             Some(places) => places
                 .iter()
@@ -1471,14 +1480,18 @@ fn stroke_path(
     closed: bool,
     color: Hsla,
 ) {
-    if points.len() < 2 {
-        return;
-    }
-    let mut path = PathBuilder::stroke(px(width.max(1.0)));
-    path.add_polygon(points, closed);
-    if let Ok(path) = path.build() {
+    if let Some(path) = polygon(points, Some(width), closed) {
         window.paint_path(path, color);
     }
+}
+
+fn polygon(points: &[Point<Pixels>], width: Option<f32>, closed: bool) -> Option<gpui::Path> {
+    if points.len() < 2 {
+        return None;
+    }
+    let mut path = width.map_or_else(PathBuilder::fill, |w| PathBuilder::stroke(px(w.max(1.))));
+    path.add_polygon(points, closed);
+    path.build().ok()
 }
 
 /// Freehand ink, with the round ends and joins its saved PDF appearance has.
@@ -1516,9 +1529,7 @@ fn is_ink(entity: &Entity) -> bool {
 }
 
 fn fill(window: &mut Window, points: &[Point<Pixels>], color: Hsla) {
-    let mut path = PathBuilder::fill();
-    path.add_polygon(points, true);
-    if let Ok(path) = path.build() {
+    if let Some(path) = polygon(points, None, true) {
         window.paint_path(path, color);
     }
 }
@@ -1618,52 +1629,25 @@ fn painted_clips<'a>(
     }
 }
 
-fn entity_window_bounds(placed: &Placed, entity: &Entity) -> Option<Bounds<Pixels>> {
-    fn enclosing(points: impl IntoIterator<Item = Point<Pixels>>) -> Option<Bounds<Pixels>> {
-        let mut iter = points.into_iter();
-        let first = iter.next()?;
-        let (mut min_x, mut min_y) = (first.x, first.y);
-        let (mut max_x, mut max_y) = (first.x, first.y);
-        for p in iter {
-            min_x = min_x.min(p.x);
-            min_y = min_y.min(p.y);
-            max_x = max_x.max(p.x);
-            max_y = max_y.max(p.y);
-        }
-        Some(Bounds::from_corners(
-            point(min_x, min_y),
-            point(max_x, max_y),
-        ))
-    }
-    match entity.kind {
-        Kind::TextMarkup => {
-            let lines: Vec<Rect> =
-                serde_json::from_value(entity.fields["quadPoints"].clone()).ok()?;
-            enclosing(lines.into_iter().flat_map(|r| placed.corners(r)))
-        }
-        Kind::Note => {
-            let position = rect_field(entity, "position")?;
-            let corners = placed.corners(position);
-            let mut cx_sum = 0.0_f32;
-            let mut cy_sum = 0.0_f32;
-            for corner in corners {
-                cx_sum += f32::from(corner.x);
-                cy_sum += f32::from(corner.y);
-            }
-            let center = point(px(cx_sum * 0.25), px(cy_sum * 0.25));
-            let diameter = px(crate::ui::tokens::NOTE_ANCHOR_SIZE);
-            Some(Bounds::centered_at(center, gpui::size(diameter, diameter)))
-        }
-        Kind::TextBox | Kind::PlacedImage => {
-            let frame = Frame::of(entity, placed.page)?;
-            Some(placement::enclosing(frame_corners(placed, frame)))
-        }
-        Kind::Shape => {
-            let pad = px(placed.shape_width(entity).max(1.0));
-            enclosing(placed.shape_paths(entity).into_iter().flatten())
-                .map(|bounds| bounds.dilate(pad))
+/// Full pages already have a single mask. Only split pages replay a built path.
+fn paint_bands(
+    window: &mut Window,
+    bands: Option<&[Bounds<Pixels>]>,
+    extent: Option<Bounds<Pixels>>,
+    mut draw: impl FnMut(&mut Window),
+) -> bool {
+    let Some(bands) = bands else {
+        draw(window);
+        return true;
+    };
+    let mut painted = false;
+    for &bounds in bands {
+        if extent.is_none_or(|rect| bounds.intersects(&rect)) {
+            window.with_content_mask(Some(ContentMask { bounds }), &mut draw);
+            painted = true;
         }
     }
+    painted
 }
 
 /// One pending annotation in the style its writer will give it, clipped to its painted page areas.
@@ -1676,17 +1660,19 @@ fn paint_entity(
     dark: bool,
     cx: &gpui::App,
 ) -> bool {
+    // The page picture already includes these via multiply_highlights.
+    if multiply::is_highlight(entity) {
+        return false;
+    }
     let Some(placed) = Placed::on(doc, entity, held) else {
         return false;
     };
-    let clips = painted_clips(doc, &placed, held);
-    if clips.is_empty() {
-        return false;
-    }
-    let entity_bounds = entity_window_bounds(&placed, entity);
-    if let Some(rect) = entity_bounds
-        && !clips.iter().any(|clip| clip.intersects(&rect))
-    {
+    let bands = if held.is_some() {
+        None
+    } else {
+        doc.text.partial_painted_bounds(placed.placement.number)
+    };
+    if matches!(bands, Some([])) {
         return false;
     }
     let opacity = entity
@@ -1694,21 +1680,27 @@ fn paint_entity(
         .get("opacity")
         .and_then(Value::as_f64)
         .unwrap_or(1.0) as f32;
-    for &bounds in clips {
-        if let Some(rect) = entity_bounds
-            && !bounds.intersects(&rect)
-        {
-            continue;
-        }
-        window.with_content_mask(Some(ContentMask { bounds }), |window| match entity.kind {
-            // `multiply_highlights` put it into the page picture.
-            Kind::TextMarkup if multiply::is_highlight(entity) => {}
+    let draw = |window: &mut Window| {
+        let mut painted = false;
+        let mut paint = |path: Option<gpui::Path>, ink: Hsla, extent| {
+            if let Some(path) = path {
+                if bands.is_none() {
+                    window.paint_path(path, ink);
+                    painted = true;
+                } else {
+                    painted |= paint_bands(window, bands, extent, |window| {
+                        window.paint_path(path.clone(), ink)
+                    });
+                }
+            }
+        };
+        match entity.kind {
             Kind::TextMarkup => {
                 let lines: Vec<Rect> =
                     serde_json::from_value(entity.fields["quadPoints"].clone()).unwrap_or_default();
                 let subtype = entity.fields["subtype"].as_str().unwrap_or("Highlight");
                 let Some(ink) = color(entity.fields.get("color"), opacity * alpha) else {
-                    return;
+                    return false;
                 };
                 let quads = lines.into_iter().map(|r| {
                     let (l, t, right, bottom) = (r.left, r.top, r.left + r.width, r.top + r.height);
@@ -1725,15 +1717,25 @@ fn paint_entity(
                     )
                 };
                 for stroke in strokes::strokes(subtype, quads) {
+                    let line_width = stroke.width as f32 * placed.scale();
                     let mut path = PathBuilder::default().with_style(gpui::PathStyle::Stroke(
                         gpui::StrokeOptions {
-                            line_width: stroke.width as f32 * placed.scale(),
+                            line_width,
                             line_cap: gpui::LineCap::Round,
                             line_join: gpui::LineJoin::Round,
                             ..Default::default()
                         },
                     ));
-                    path.move_to(project(stroke.start));
+                    let start = project(stroke.start);
+                    let mut extent = bands.map(|_| Bounds::new(start, gpui::Size::default()));
+                    let mut project = |p| {
+                        let point = project(p);
+                        if let Some(bounds) = &mut extent {
+                            *bounds = bounds.union(&Bounds::new(point, gpui::Size::default()));
+                        }
+                        point
+                    };
+                    path.move_to(start);
                     for segment in stroke.segments() {
                         match segment {
                             strokes::Segment::Line(end) => path.line_to(project(end)),
@@ -1742,14 +1744,16 @@ fn paint_entity(
                             }
                         }
                     }
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, ink);
-                    }
+                    paint(
+                        path.build().ok(),
+                        ink,
+                        extent.map(|b| b.dilate(px(line_width))),
+                    );
                 }
             }
             Kind::Note => {
                 let Some(position) = rect_field(entity, "position") else {
-                    return;
+                    return false;
                 };
                 let corners = placed.corners(position);
                 let mut cx_sum = 0.0_f32;
@@ -1771,29 +1775,41 @@ fn paint_entity(
                         )
                     })
                     .collect();
-                fill(window, &circle, note_theme.pin_bg.opacity(alpha));
-                stroke_path(
-                    window,
-                    &circle,
-                    1.0,
-                    true,
+                let extent = bands.map(|_| {
+                    Bounds::centered_at(center, gpui::size(px(radius * 2.), px(radius * 2.)))
+                });
+                paint(
+                    polygon(&circle, None, true),
+                    note_theme.pin_bg.opacity(alpha),
+                    extent,
+                );
+                paint(
+                    polygon(&circle, Some(1.), true),
                     note_theme.pin_border.opacity(alpha),
+                    extent,
                 );
-                let _ = window.paint_svg(
-                    Bounds::centered_at(center, gpui::size(px(10.), px(10.))),
-                    "ph:chat-circle-text".into(),
-                    None,
-                    gpui::TransformationMatrix::default(),
-                    note_theme.pin_fg.opacity(alpha),
-                    cx,
-                );
+                painted |= paint_bands(window, bands, extent, |window| {
+                    let _ = window.paint_svg(
+                        Bounds::centered_at(center, gpui::size(px(10.), px(10.))),
+                        "ph:chat-circle-text".into(),
+                        None,
+                        gpui::TransformationMatrix::default(),
+                        note_theme.pin_fg.opacity(alpha),
+                        cx,
+                    );
+                });
             }
             Kind::TextBox | Kind::PlacedImage => {
                 // A FreeText note without its preview yet, or a picture without its pixels.
                 if let Some(frame) = Frame::of(entity, placed.page) {
                     let edge = color(entity.fields.get("color"), alpha)
                         .unwrap_or(hsla(0., 0., 0.3, alpha));
-                    stroke_path(window, &frame_corners(&placed, frame), 1.0, true, edge);
+                    let corners = frame_corners(&placed, frame);
+                    paint(
+                        polygon(&corners, Some(1.), true),
+                        edge,
+                        bands.map(|_| placement::enclosing(corners)),
+                    );
                 }
             }
             Kind::Shape => {
@@ -1807,31 +1823,49 @@ fn paint_entity(
                 let tool = entity.fields["tool"].as_str().unwrap_or("rectangle");
                 let closed = shape_is_closed(entity);
                 for path in placed.shape_paths(entity) {
+                    let extent = bands.and_then(|_| {
+                        path.iter()
+                            .map(|&p| Bounds::new(p, gpui::Size::default()))
+                            .reduce(|a, b| a.union(&b))
+                            .map(|b| b.dilate(px(width.max(1.))))
+                    });
                     if closed
                         && let Some(fill_ink) = color(entity.fields.get("fill"), opacity * alpha)
                     {
-                        fill(window, &path, fill_ink);
+                        paint(polygon(&path, None, true), fill_ink, extent);
                     }
                     if is_ink(entity) {
-                        ink_path(window, &path, width, ink);
+                        paint(ink_outline(&path, width), ink, extent);
                     } else {
-                        stroke_path(window, &path, width, closed, ink);
+                        paint(polygon(&path, Some(width), closed), ink, extent);
                     }
                     if matches!(tool, "line" | "arrow")
                         && let [a, b] = path[..]
                     {
                         for (kind, tri) in line_arrowheads(entity, a, b, width) {
                             match kind {
-                                ArrowKind::Closed => fill(window, &tri, ink),
-                                ArrowKind::Open => stroke_path(window, &tri, width, false, ink),
+                                ArrowKind::Closed => paint(polygon(&tri, None, true), ink, extent),
+                                ArrowKind::Open => {
+                                    paint(polygon(&tri, Some(width), false), ink, extent)
+                                }
                             }
                         }
                     }
                 }
             }
-        });
+        }
+        painted
+    };
+    if bands.is_some() {
+        draw(window)
+    } else {
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: placed.placement.bounds,
+            }),
+            draw,
+        )
     }
-    true
 }
 
 /// A placed picture in its rectangle; false while the view has no pixels of it.
@@ -1922,6 +1956,9 @@ fn painted_resize_handles(
 }
 
 fn grip_at(doc: &Document, entity: &Entity, position: Point<Pixels>, placing: bool) -> Grip {
+    if !handle_in_painted_area(doc, entity, position) {
+        return Grip::Move;
+    }
     let Some(placed) = Placed::of(doc, entity) else {
         return Grip::Move;
     };

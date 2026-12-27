@@ -100,6 +100,48 @@ fn image_placement_changes_nothing_until_apply_and_then_undo_removes_it(
     let _ = fs::remove_dir_all(dir);
 }
 
+#[gpui::test]
+fn partial_sharp_page_clips_rotation_catch_radius(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("partial-rotation", cx);
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(16, 8, image::Rgba([4, 56, 78, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            window.focus(&viewer.focus, cx);
+            viewer.zoom_to(crate::viewport::Zoom::FitHeight, viewer.centre());
+            viewer.jump(1);
+            viewer.place_image(png, cx);
+            viewer.hand = true;
+        });
+    });
+    cx.run_until_parked();
+    let grip = image_control(&view, cx, "image-rotate").center();
+    let clipped = grip + point(px(0.), px(3.));
+    let cursor = view.update(cx, |viewer, _| {
+        assert_eq!(
+            viewer.frame_cursor(clipped),
+            Some(gpui::CursorStyle::OpenHand)
+        );
+        let text = &mut viewer.document.as_mut().unwrap().text;
+        let page = text.placement(1).unwrap();
+        let mut band = page.bounds;
+        band.size.height = grip.y + px(1.) - band.top();
+        text.place_with_clips(std::iter::once((page, Some(vec![band]))));
+        assert_eq!(viewer.frame_cursor(grip), Some(gpui::CursorStyle::OpenHand));
+        viewer.frame_cursor(clipped)
+    });
+    cx.simulate_mouse_down(clipped, Left, Modifiers::none());
+    assert!(
+        cx.read(|cx| view.read(cx).editor.carry.is_none()),
+        "clipped press started rotation"
+    );
+    assert_eq!(cursor, None);
+    cx.simulate_mouse_up(clipped, Left, Modifiers::none());
+    let _ = fs::remove_dir_all(dir);
+}
+
 /// Moving the pages leaves a picture being placed as it is. A press beside it applies it.
 #[gpui::test]
 fn looking_around_leaves_a_picture_being_placed_and_a_press_beside_it_applies_it(

@@ -1376,6 +1376,14 @@ mod tests {
         let scroll_down = tick(&view, 450.0, cx);
         assert!(scroll_down.waiting && !scroll_down.images.is_empty());
         view.update(cx, |viewer, cx| {
+            viewer.release_for_memory(super::super::ReleaseScope::KeepVisiblePage);
+            assert!(!viewer.rested);
+            let retained = next(viewer, cx);
+            assert!(retained.waiting);
+            assert_eq!(
+                retained.counts.painted_rows,
+                scroll_down.counts.painted_rows
+            );
             let planned = viewer.planned.clone();
             let doc = viewer.document.as_ref().unwrap();
             let mut missing_ys: Vec<u32> = planned
@@ -2153,6 +2161,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn partial_sharp_page_full_frame_skips_multiplied_highlights(cx: &mut TestAppContext) {
+        use super::super::annotations::PLACEMENTS;
+
+        let (dir, view, cx) = editable_tab("highlight-clip", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                book(viewer, 1, &mut 1000, cx);
+                let doc = viewer.document.as_mut().unwrap();
+                assert_eq!(doc.text.painted_bounds(1).len(), 1);
+                assert!(doc.text.partial_painted_bounds(1).is_none());
+                let edits = doc.edits.as_mut().unwrap();
+                for i in 0..500 {
+                    let x = 20. + 50. * f64::from(i % 10);
+                    let y = 700. - 12. * f64::from(i / 10);
+                    edits
+                        .highlight(
+                            0,
+                            doc.pages[0],
+                            &[[x, y, x + 20., y, x, y - 5., x + 20., y - 5.]],
+                        )
+                        .unwrap();
+                }
+                assert_eq!(doc.painted_on(0).count(), 500);
+                cx.notify();
+            });
+            // A draw that skips the annotation pass must not pass this check.
+            PLACEMENTS.set(1);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert_eq!(PLACEMENTS.get(), 0);
+            assert!(view.read(cx).painted_annotation_pages.is_empty());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn partial_sharp_page_resize_handles_follow_painted_area_and_keep_running_drag(
         cx: &mut TestAppContext,
     ) {
@@ -2216,7 +2260,7 @@ mod tests {
         });
 
         let box_id = "evb-shape:partial-box";
-        let box_top = (painted_bottom - 220.0) / 2048.0;
+        let box_top = (painted_bottom - 171.0) / 2048.0;
         let box_height = 340.0 / 2048.0;
         let box_left = 0.2_f64;
         let box_width = 0.4_f64;
@@ -2301,6 +2345,28 @@ mod tests {
                 && !drawn_handles.contains(&[1., 1.]),
             "handles inside missing rows must not be drawn: {drawn_handles:?}"
         );
+
+        // The handle centre is one pixel inside the band, but its catch radius crosses it.
+        let clipped = right_handle + point(px(0.), px(3.));
+        assert!(!cx.read(|cx| {
+            view.read(cx)
+                .document
+                .as_ref()
+                .unwrap()
+                .text
+                .painted_contains(1, clipped)
+        }));
+        let cursor = cx.read(|cx| view.read(cx).frame_cursor(clipped));
+        cx.simulate_mouse_down(clipped, gpui::MouseButton::Left, gpui::Modifiers::none());
+        assert!(
+            cx.read(|cx| view.read(cx).editor.carry.is_none()),
+            "press on clipped grip started a resize"
+        );
+        assert_eq!(cursor, None);
+        cx.simulate_mouse_up(clipped, gpui::MouseButton::Left, gpui::Modifiers::none());
+        view.update(cx, |viewer, _| {
+            viewer.editor.select(Some(box_id.to_owned()))
+        });
 
         // Half 1: handle in missing row must not advertise a cursor or start a resize gesture.
         assert_eq!(
