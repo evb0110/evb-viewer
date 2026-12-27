@@ -700,6 +700,31 @@ impl Viewer {
         button.into_any_element()
     }
 
+    pub(crate) fn split_menu_anchor_bounds(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        if self.scan_open() {
+            return self
+                .button_bounds("scan-split-view")
+                .or_else(|| self.button_bounds("menu"));
+        }
+        let toolbar = self.toolbar_state(
+            crate::ui::content_size(window).width,
+            self.focus_state(window, cx),
+            window,
+            cx,
+        );
+        let on_bar = !toolbar.has_document || toolbar.layout.edges;
+        if on_bar {
+            self.button_bounds("split-view")
+        } else {
+            None
+        }
+        .or_else(|| self.button_bounds("menu"))
+    }
+
     fn control(
         &self,
         action: Action,
@@ -2227,8 +2252,10 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
-                .children(note.take())
-                .child(self.split_view_control("split-view", window, cx));
+                .children(note.take());
+            if layout.edges {
+                edges = edges.child(self.split_view_control("split-view", window, cx));
+            }
             if layout.fullscreen {
                 edges = edges.child(self.icon_control(
                     Reader(Fullscreen),

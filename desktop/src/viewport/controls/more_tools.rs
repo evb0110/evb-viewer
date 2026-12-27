@@ -324,10 +324,11 @@ impl MoreToolsDialog {
 }
 
 fn tool_shown_in_toolbar(tool: &Tool, toolbar: &super::view::ToolbarState) -> bool {
-    matches!(
-        tool.item.value,
-        Choice::Command { action, .. } if toolbar.shows(action)
-    )
+    match tool.item.value {
+        Choice::Command { action, .. } => toolbar.shows(action),
+        Choice::SplitView => !toolbar.has_document || toolbar.layout.edges,
+        _ => false,
+    }
 }
 
 fn menu_entries_from_sets(sets: Vec<Vec<Tool>>) -> Vec<ui::MenuEntry<Choice>> {
@@ -502,6 +503,20 @@ impl Viewer {
             ),
             plain(reader(Command::Settings), "toolbar.settings"),
         ]);
+        if self.tab.context.can_split || self.tab.context.is_split {
+            let mut item = ui::MenuItem::new(Choice::SplitView, text(cx, "tabs.splitView"))
+                .icon("ph:square-split-horizontal")
+                .disabled(self.tab.context.moving);
+            if self.tab.context.is_split {
+                item.checked = Some(true);
+            }
+            workspace.push(Tool {
+                item,
+                kind: Kind::Check,
+                terms: String::new(),
+                primary: false,
+            });
+        }
         if focus.assistant_enabled {
             workspace.extend(check(Action::ToggleAssistant, "menu.assistant"));
         }
@@ -887,6 +902,20 @@ impl Viewer {
         ];
 
         let mut primary: Vec<Node> = catalog.sidebar.into_iter().map(Node::Tool).collect();
+        let workspace_tools = catalog.workspace;
+        let workspace_rows = if compact {
+            primary.extend(
+                workspace_tools
+                    .into_iter()
+                    .filter(|tool| matches!(tool.item.value, Choice::SplitView))
+                    .map(Node::Tool),
+            );
+            None
+        } else {
+            let mut rows: Vec<Node> = workspace_tools.into_iter().map(Node::Tool).collect();
+            rows.insert(0, Node::Heading(workspace_label));
+            Some(rows)
+        };
         primary.extend(annotate_section.map(|section| {
             if !compact {
                 return section;
@@ -907,9 +936,7 @@ impl Viewer {
             scan_rows,
             sections.into_iter().flatten().collect(),
         ];
-        if !compact {
-            let mut rows: Vec<Node> = catalog.workspace.into_iter().map(Node::Tool).collect();
-            rows.insert(0, Node::Heading(workspace_label));
+        if let Some(rows) = workspace_rows {
             groups_of_rows.push(rows);
         }
         for rows in groups_of_rows {

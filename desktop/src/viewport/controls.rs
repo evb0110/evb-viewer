@@ -116,6 +116,8 @@ pub(super) enum Choice {
     ToggleKeepToolActive,
     /// Copy or save the annotations the list shows.
     TakeOut(TakeOut),
+    /// Open the workspace Split view menu (used when Split view folds into `More tools`).
+    SplitView,
 }
 
 /// A GPUI action a menu row dispatches from the view.
@@ -559,6 +561,7 @@ impl Choice {
             Self::InvertPageSelection => "invert-page-selection",
             Self::ToggleKeepToolActive => "annotation-keep-active",
             Self::TakeOut(form) => form.name(),
+            Self::SplitView => "split-view",
         }
     }
 }
@@ -1847,6 +1850,12 @@ impl Viewer {
                     window.focus(&previous, cx);
                 }
                 self.take_out_annotations(form, cx);
+            }
+            Choice::SplitView => {
+                let viewer = cx.entity();
+                window.defer(cx, move |_, cx| {
+                    viewer.update(cx, |_, cx| cx.emit(super::TabEvent::OpenSplitMenu));
+                });
             }
             Choice::Row(index) => cx.emit(super::TabEvent::Chosen(index)),
             Choice::Canvas(choice) => {

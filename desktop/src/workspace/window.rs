@@ -3719,16 +3719,7 @@ impl WorkspaceWindow {
         let scale = cx.global::<Settings>().active.scale();
         let anchor = self
             .active_viewer()
-            .and_then(|viewer| {
-                let viewer = viewer.read(cx);
-                viewer
-                    .button_bounds(if viewer.scan_open() {
-                        "scan-split-view"
-                    } else {
-                        "split-view"
-                    })
-                    .or_else(|| viewer.button_bounds("more-tools"))
-            })
+            .and_then(|viewer| viewer.read(cx).split_menu_anchor_bounds(window, cx))
             .map(ui::MenuAnchor::BelowEnd)
             .unwrap_or_else(|| {
                 ui::MenuAnchor::Point(point(

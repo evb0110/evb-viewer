@@ -17680,6 +17680,64 @@ fn design5_split_menu_open_tabs_scrolls_after_six(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
+fn design5_narrow_window_puts_split_view_in_more_tools_menu(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("design5-narrow-overflow");
+    let (handle, _) = three_tabs(&root, cx);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(820.)));
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.activate_window();
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        view.debug_bounds("split-view").is_some(),
+        "wide window must keep Split view on the toolbar"
+    );
+
+    // Narrow window below the 16 em edges breakpoint folds Split view off the toolbar
+    // and into the More tools (`…`) overflow menu.
+    view.simulate_resize(gpui::size(gpui::px(520.), gpui::px(760.)));
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        view.debug_bounds("split-view").is_none(),
+        "narrow window must fold Split view off the toolbar"
+    );
+
+    let more_btn = view.debug_bounds("menu").expect("more-tools menu button");
+    view.simulate_click(more_btn.center(), gpui::Modifiers::none());
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Searching/selecting Split view inside More tools opens the real Split view menu
+    // anchored below `…`, and choosing Side by side splits the window.
+    view.simulate_input("Split view");
+    view.run_until_parked();
+    view.simulate_keystrokes("down enter");
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        handle
+            .update(&mut view, |w, _, cx| w.split_menu_open(cx))
+            .unwrap(),
+        "activating Split view from narrow More tools must open the Split view menu"
+    );
+    view.simulate_keystrokes("down enter");
+    view.run_until_parked();
+    assert_eq!(panes(handle, &mut view).len(), 2);
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn assistant_start_screen_stays_silent_on_check_announces_failure_above_composer_and_opens_settings(
     cx: &mut gpui::TestAppContext,
 ) {
