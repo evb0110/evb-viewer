@@ -1949,7 +1949,7 @@ fn stretch_contrast(source: &GrayImage, tail_fraction: f64) -> GrayImage {
     output
 }
 
-fn percentile_from_histogram(histogram: &[usize; 256], rank: usize) -> u8 {
+pub(crate) fn percentile_from_histogram(histogram: &[usize; 256], rank: usize) -> u8 {
     let mut cumulative = 0usize;
     for (value, &frequency) in histogram.iter().enumerate() {
         cumulative += frequency;

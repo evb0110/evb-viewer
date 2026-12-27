@@ -3,7 +3,7 @@
 //! leaves down a leaf's sides. Content crops, picture qualification and text
 //! tone all exclude these; none of them is page content.
 
-use crate::engine::render::PageHalf;
+use crate::{engine::render::PageHalf, picture::percentile_from_histogram};
 use scan_primitives::{
     morphology::{dilate, open, reconstruct_binary},
     threshold::{otsu_threshold, threshold_global, threshold_local, LocalThreshold},
@@ -366,19 +366,8 @@ pub(crate) fn component_is_photographic_bleed_interior(
         return false;
     }
 
-    let pct = |num: usize, den: usize| -> u8 {
-        let target = interior_count.saturating_mul(num) / den.max(1);
-        let mut acc = 0usize;
-        for (value, &freq) in hist.iter().enumerate() {
-            acc += freq;
-            if acc > target {
-                return value as u8;
-            }
-        }
-        255
-    };
-    let p10 = pct(10, 100);
-    let p90 = pct(90, 100);
+    let p10 = percentile_from_histogram(&hist, interior_count / 10);
+    let p90 = percentile_from_histogram(&hist, interior_count.saturating_mul(9) / 10);
     let range = p90.saturating_sub(p10);
     if range < 32 || p90 < 85 {
         return false;

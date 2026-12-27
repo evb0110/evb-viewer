@@ -309,12 +309,11 @@ pub(crate) fn refine_corroborated_photo_frames(
         }
         for y in c.top..=c.bottom {
             for x in c.left..=c.right {
-                if !frames.iter().any(|w| w.contains(x, y))
-                    && map.label_at(x, y) == c.label
-                    && (scan.contrast(0, x, y) < 2 || text.get(x, y))
-                {
+                if !frames.iter().any(|w| w.contains(x, y)) && map.label_at(x, y) == c.label {
                     owner.set(x, y, false);
-                    if !text.get(x, y) {
+                    // Outside the frame, release ink to the page. Only paper
+                    // may be removed from the other tone masks.
+                    if !text.get(x, y) && scan.contrast(0, x, y) < 2 {
                         trimmed_paper.set(x, y, true);
                     }
                 }

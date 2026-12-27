@@ -86,7 +86,14 @@ fn stacked_photos_leave_the_paper_and_close_caption_outside() {
             }
         }
     }
+    // A printed rule crossing the lower frame edge belongs to the page.
+    for y in 330..360 {
+        source.set(160, y, 22);
+    }
     let result = refine(&source, &seed);
+    for y in 330..360 {
+        assert!(!result.owner.get(160, y) && !result.trimmed_paper.get(160, y));
+    }
     assert_eq!(result.owner.count_black(), 200 * (130 + 138));
     assert!(!result.owner.get(90, 184));
     assert!(result.trimmed_paper.get(90, 184));
@@ -118,10 +125,6 @@ fn oval_ruled_table_and_unframed_drawing_keep_their_masks() {
 }
 #[test]
 fn a_tilted_frame_does_not_restore_triangles_of_paper() {
-    let dpi = 150.;
-
-    // 4. Slight skew (~3.5 degrees) fitted as a quadrilateral instead of a
-    // forced axis-aligned bounding box that restores triangular grey corners.
     let (sw, sh) = (520, 440);
     let mut skewed = GrayImage::new(sw, sh, 244);
     let theta = 3.5_f64.to_radians();
@@ -146,19 +149,11 @@ fn a_tilted_frame_does_not_restore_triangles_of_paper() {
             }
         }
     }
-    let fill_rect_mask = |mask: &mut BinaryImage, l, t, r, b| {
-        for y in t..=b {
-            for x in l..=r {
-                mask.set(x, y, true);
-            }
-        }
-    };
     let mut skew_seed = BinaryImage::new(sw, sh);
-    fill_rect_mask(&mut skew_seed, 90, 80, 430, 360);
-    let empty_s = BinaryImage::new(sw, sh);
-
-    let skew_res =
-        refine_corroborated_photo_frames(&skewed, None, &skew_seed, &empty_s, &empty_s, dpi);
+    for y in 80..=360 {
+        skew_seed.set_row_range(y, 90, 430);
+    }
+    let skew_res = refine(&skewed, &skew_seed);
     let mut skew_missing = 0usize;
     let mut skew_excess = 0usize;
     for y in 0..sh {
