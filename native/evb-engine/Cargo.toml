@@ -56,3 +56,6 @@ evb-pdf-search = { version = "0.1.0", path = "../pdf-search", features = ["job"]
 
 [target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dev-dependencies]
 evb-pdf-search = { version = "0.1.0", path = "../pdf-search", features = ["bindings"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Power"] }

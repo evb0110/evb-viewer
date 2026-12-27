@@ -34,6 +34,7 @@ impl SharedDocument {
         self.ocr.pending = pending.clone();
         let (path, lease) = self.view_source();
         let worker = pending.clone();
+        let models = ocr_session::models(cx);
         let task = cx.background_spawn(async move {
             let _lease = lease;
             let stopped = || {
@@ -46,7 +47,7 @@ impl SharedDocument {
             if stopped() || !current() {
                 return None;
             }
-            let outcome = crate::engine::run_cancellable(
+            let mut outcome = crate::engine::run_cancellable(
                 &[&path],
                 &crate::engine::Scratch::create().ok()?,
                 json!({"kind":"ocr-language"}),
@@ -54,6 +55,20 @@ impl SharedDocument {
                 |_, _| {},
             )
             .ok()?;
+            if outcome.report == "Empty"
+                && !stopped()
+                && current()
+                && models.state("eng") == crate::ocr::models::State::Installed
+            {
+                outcome = crate::engine::run_cancellable(
+                    &[&path, &models.path("eng")],
+                    &crate::engine::Scratch::create().ok()?,
+                    json!({"kind":"ocr-scan-language"}),
+                    &stopped,
+                    |_, _| {},
+                )
+                .ok()?;
+            }
             current().then_some(outcome.report)
         });
         cx.spawn(async move |this, cx| {

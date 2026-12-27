@@ -30,6 +30,7 @@ pub enum Job {
     Fingerprint,
     Ocr(crate::ocr::OcrOptions),
     OcrLanguage,
+    OcrScanLanguage,
     Optimize(evb_pdf_page_ops::optimization::OptimizeOptions),
     PdfOperation(PdfOptions),
     ScanDetect(evb_scan_job::DetectOptions),

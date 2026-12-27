@@ -544,9 +544,10 @@ pub(crate) fn launch_options_for_job_on(
     host: crate::ledger::resources::Resources,
 ) -> crate::windows_job::LaunchOptions {
     crate::windows_job::LaunchOptions {
-        below_normal_priority: crate::jobs::detect_host_tier(host.cpus, host.scheduling_memory())
-            == crate::jobs::HostTier::Low
-            && is_background_job(job),
+        below_normal_priority: job["kind"] == "ocr-scan-language"
+            || crate::jobs::detect_host_tier(host.cpus, host.scheduling_memory())
+                == crate::jobs::HostTier::Low
+                && is_background_job(job),
     }
 }
 
@@ -2097,6 +2098,13 @@ mod tests {
         let weak = Resources::for_test(2, Some(4 * GIB), PerformanceMode::Auto);
         let low_mode = Resources::for_test(16, Some(32 * GIB), PerformanceMode::Low);
         let strong = Resources::for_test(16, Some(32 * GIB), PerformanceMode::Auto);
+
+        for host in [weak, low_mode, strong] {
+            assert!(
+                launch_options_for_job_on(&json!({"kind":"ocr-scan-language"}), host)
+                    .below_normal_priority
+            );
+        }
 
         // Interactive jobs stay at normal priority even on weak hosts.
         for job in [

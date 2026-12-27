@@ -1418,6 +1418,8 @@ export default {
             multiLanguageNote:
                 'O idioma principal orienta o layout e a ordem de leitura. Cada sistema de escrita adicional exige uma etapa extra de reconhecimento.',
             suggested: '{language} · sugestão',
+            scanQuestion: '{language}?',
+            scanDetail: 'O idioma destas 2 páginas digitalizadas é {language}?',
             suggestionDetail: 'Sugestão baseada no texto de 2 páginas',
             uncertain: '{language} · confira',
             inventoryLoading: 'Verificando…',

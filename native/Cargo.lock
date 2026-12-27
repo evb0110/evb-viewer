@@ -466,6 +466,7 @@ dependencies = [
  "sha2",
  "ts-rs",
  "unicode-normalization",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

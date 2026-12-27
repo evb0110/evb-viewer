@@ -177,7 +177,7 @@ pub(in crate::viewport) struct OcrDialog {
     /// Keeps the initial open state visually calm (no focus ring until Tab/Arrows).
     keyboard_nav: bool,
     reveal_language: std::cell::Cell<bool>,
-    _suggestion: Option<session::Request>,
+    suggestion: Option<session::Request>,
     language_scroll: gpui::ScrollHandle,
     selected_scroll: gpui::ScrollHandle,
     _changes: Vec<Subscription>,
@@ -331,7 +331,7 @@ impl Viewer {
                 refusal: None,
                 keyboard_nav: false,
                 reveal_language: Default::default(),
-                _suggestion: suggestion,
+                suggestion,
                 language_scroll: Default::default(),
                 selected_scroll: Default::default(),
                 _changes: changes,
@@ -386,6 +386,12 @@ impl Viewer {
                 document.ocr.unseen = false;
                 cx.notify();
             });
+        }
+    }
+
+    pub(in crate::viewport) fn drop_ocr_probe(&mut self) {
+        if let Some(dialog) = self.ocr_dialog_mut() {
+            dialog.suggestion = None;
         }
     }
 
@@ -2387,6 +2393,62 @@ mod tests {
                 viewer.ocr_activate(Act::EditorCancel, window, cx)
             });
             assert_eq!(shared.read(cx).ocr.settings.languages, ["eng"]);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_hidden_or_closed_dialog_cannot_receive_a_scan_question(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("scan-question", cx);
+        cx.executor().allow_parking();
+        for close in [true, false] {
+            open(&view, cx);
+            cx.update(|window, cx| {
+                let shared = view.read(cx).ocr_document().unwrap();
+                let request = shared.read(cx).ocr.pending.clone();
+                assert!(request.strong_count() > 0);
+                view.update(cx, |v, cx| {
+                    if close {
+                        v.ocr_activate(Act::Close, window, cx);
+                    } else {
+                        v.set_pane_visible(true);
+                        v.set_pane_visible(false);
+                    }
+                });
+                shared.update(cx, |doc, _| {
+                    doc.ocr.accept(&request, &serde_json::json!({"Scan":"deu"}))
+                });
+                assert_eq!(shared.read(cx).ocr.settings.languages, ["eng"]);
+                assert_eq!(request.strong_count(), 0);
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_scan_asks_about_the_language_and_a_manual_change_wins(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("scan-question-manual", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        cx.update(|window, cx| {
+            let shared = view.read(cx).ocr_document().unwrap();
+            shared.update(cx, |doc, _| {
+                doc.ocr
+                    .accept(&doc.ocr.pending.clone(), &serde_json::json!({"Scan":"deu"}))
+            });
+            let strings = crate::shell::catalog::Strings::default();
+            assert_eq!(shared.read(cx).ocr.summary(&strings), "German?");
+            view.update(cx, |v, cx| {
+                for act in [
+                    Act::Languages,
+                    Act::Toggle("fra"),
+                    Act::Toggle("deu"),
+                    Act::EditorDone,
+                ] {
+                    v.ocr_activate(act, window, cx);
+                }
+            });
+            assert_eq!(shared.read(cx).ocr.summary(&strings), "French");
         });
         let _ = std::fs::remove_dir_all(dir);
     }

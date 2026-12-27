@@ -1418,6 +1418,8 @@ export default {
             makePrimaryAria: 'Primair maken: {language}',
             multiLanguageNote: 'De primaire taal bepaalt de indeling en leesvolgorde. Elk extra schrift vraagt een extra herkenningsronde.',
             suggested: '{language} · voorstel',
+            scanQuestion: '{language}?',
+            scanDetail: 'Is de tekst van deze 2 gescande pagina’s in het {language}?',
             suggestionDetail: 'Voorgesteld op basis van de tekst van 2 pagina’s',
             uncertain: '{language} · controleer',
             inventoryLoading: 'Controleren…',
