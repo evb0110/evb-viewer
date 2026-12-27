@@ -1250,6 +1250,7 @@ impl Viewer {
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
             self.rail.cancel_drag();
+            let _ = self.scan_clear_loading_original();
             let _ = self.scan.clear_caches();
         }
         if visible && !self.rested {
@@ -1588,6 +1589,7 @@ impl Viewer {
             self.planned.clear();
             self.rested = false;
         }
+        freed = freed.saturating_add(self.scan_clear_loading_original());
         freed = freed.saturating_add(self.scan.clear_caches());
         self.controls.clear_caches();
         cx.notify();
@@ -2721,6 +2723,7 @@ impl Viewer {
         self.stretched.holds(image)
             || self.rail.stretched.holds(image)
             || self.scan.rail.stretched.holds(image)
+            || self.scan.holds_loading_original(image)
             || self.quiet.shown.holds(image)
     }
 
@@ -4088,7 +4091,8 @@ impl Viewer {
             } else {
                 [next, previous]
             };
-            for target_page in targets.into_iter().flatten() {
+            let limit = self.ledger.policy().read_ahead_views();
+            for target_page in targets.into_iter().flatten().take(limit) {
                 let (first, last) = self.view_mode.row_bounds(target_page, pages.len());
                 let target_scale = self.scale_for_target(target_page, viewport);
                 let target_geom = self.layout_cache.borrow_mut().paged_row_geometry(
@@ -6704,7 +6708,9 @@ impl Viewer {
     fn busy(&self) -> bool {
         !self.closing.is_empty()
             || self.document.as_ref().is_some_and(|document| {
-                document.tiles.draining() > 0 || (self.released && document.tiles.missing() > 0)
+                document.tiles.draining() > 0
+                    || document.tiles.needs_plan()
+                    || (self.released && document.tiles.missing() > 0)
             })
             || (!self.rested
                 && self
@@ -8267,6 +8273,187 @@ mod tests {
                 ahead_pages.contains(&3) && ahead_pages.contains(&4),
                 "facing paged mode must prefetch full previous spread (3, 4), got {ahead_pages:?}"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn paged_307_retina_and_4k_ready_after_turn_direction_change_and_last_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page_box = PageBox {
+                view_box: [0.0, 0.0, 504.0, 715.68],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![page_box; 13];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            }
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.continuous = false;
+            viewer.zoom = Zoom::Manual(3.07);
+
+            let mut gen_id = 1u64;
+            let settle_view = |viewer: &mut Viewer,
+                               bounds: Bounds<Pixels>,
+                               scale: f32,
+                               gen_id: &mut u64,
+                               cx: &mut Context<Viewer>| {
+                for _ in 0..4 {
+                    viewer.prepare(bounds, scale, false, cx);
+                    let wanted = viewer.planned.clone();
+                    let doc = viewer.document.as_mut().unwrap();
+                    while let Some(key) = doc
+                        .tiles
+                        .next_visible_request(*gen_id, &viewer.ledger)
+                        .or_else(|| doc.tiles.next_base_request(*gen_id))
+                        .or_else(|| doc.tiles.next_ahead_request(*gen_id, &viewer.ledger))
+                    {
+                        assert_eq!(
+                            doc.tiles.delivered(*gen_id, true, &mut viewer.ledger),
+                            tiles::Delivery::Ready(key.clone())
+                        );
+                        let img = page_picture(image::RgbaImage::from_pixel(
+                            key.rect[2].clamp(1, 4),
+                            key.rect[3].clamp(1, 4),
+                            image::Rgba([240, 240, 240, 255]),
+                        ))
+                        .unwrap();
+                        doc.tiles.uploaded(&key, img, &mut viewer.ledger);
+                        *gen_id += 1;
+                    }
+                    for key in &wanted {
+                        doc.tiles.painted(key, &mut viewer.ledger);
+                    }
+                    doc.tiles.frame_painted(&mut viewer.ledger);
+                }
+            };
+
+            // 1. 1400x1035 @ 2x Retina, 307% zoom (24 tiles/page + whole-page underlay):
+            // turn forward 1 -> 2 -> 3 -> 4 and rest; page 5 must have ALL 24 tiles ready.
+            let bounds_retina = Bounds::new(point(px(0.), px(0.)), size(px(1400.), px(1035.)));
+            viewer.jump(1);
+            settle_view(viewer, bounds_retina, 2.0, &mut gen_id, cx);
+            let tiles_per_page = viewer.planned.len();
+            assert_eq!(tiles_per_page, 24);
+            for target in 2..=4 {
+                viewer.turn(true);
+                assert_eq!(viewer.page, target);
+                settle_view(viewer, bounds_retina, 2.0, &mut gen_id, cx);
+            }
+            let ahead_p5: Vec<TileKey> = viewer
+                .ahead
+                .iter()
+                .filter(|k| k.page == 5)
+                .cloned()
+                .collect();
+            assert_eq!(ahead_p5.len(), tiles_per_page);
+            assert!(
+                viewer.document.as_ref().unwrap().tiles.all_ready(&ahead_p5),
+                "after turn to page 4 and rest at 307%/2x, page 5 must have all 24 tiles ready"
+            );
+            // Turn forward to page 5: Frame 1 paints sharp with 0 missing tiles.
+            viewer.turn(true);
+            let frame5 = viewer.prepare(bounds_retina, 2.0, false, cx);
+            assert_eq!(frame5.images.len(), tiles_per_page);
+            assert_eq!(viewer.document.as_ref().unwrap().tiles.missing(), 0);
+
+            // 2. Direction change: turn back to page 4 and rest; page 3 is first and all ready.
+            viewer.turn(false);
+            assert_eq!(viewer.page, 4);
+            settle_view(viewer, bounds_retina, 2.0, &mut gen_id, cx);
+            assert_eq!(viewer.ahead.first().map(|k| k.page), Some(3));
+            let ahead_p3: Vec<TileKey> = viewer
+                .ahead
+                .iter()
+                .filter(|k| k.page == 3)
+                .cloned()
+                .collect();
+            assert_eq!(ahead_p3.len(), tiles_per_page);
+            assert!(
+                viewer.document.as_ref().unwrap().tiles.all_ready(&ahead_p3),
+                "after direction change to backward, page 3 must have all 24 tiles ready"
+            );
+
+            // 3. Last page: jump to page 13 (forward direction) and rest; page 12 is ready.
+            viewer.turn(true);
+            viewer.jump(13);
+            settle_view(viewer, bounds_retina, 2.0, &mut gen_id, cx);
+            let ahead_p12: Vec<TileKey> = viewer
+                .ahead
+                .iter()
+                .filter(|k| k.page == 12)
+                .cloned()
+                .collect();
+            assert_eq!(ahead_p12.len(), tiles_per_page);
+            assert!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .all_ready(&ahead_p12),
+                "on the last page, page 12 must have all 24 tiles ready"
+            );
+
+            // 4. 4K window (1920x1080 @ 2x = 3840x2160 device px) at 307% on Small (4 GiB) tier:
+            // next page has all 40 tiles ready, and page behind is not queued beyond 1 next view.
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.tiles.close(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                let wide_page = PageBox {
+                    view_box: [0.0, 0.0, 640.0, 800.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                doc.pages = vec![wide_page; 13];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            }
+            viewer.planned.clear();
+            viewer.ahead.clear();
+            let small_pool = crate::ledger::Pool::new(crate::ledger::Policy::for_memory(Some(
+                4 * 1024 * 1024 * 1024,
+            )));
+            viewer.ledger = small_pool.join();
+            let bounds_4k = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+            viewer.jump(3);
+            settle_view(viewer, bounds_4k, 2.0, &mut gen_id, cx);
+            viewer.turn(true);
+            assert_eq!(viewer.page, 4);
+            settle_view(viewer, bounds_4k, 2.0, &mut gen_id, cx);
+            let tiles_4k = viewer.planned.len();
+            assert!(
+                tiles_4k >= 40,
+                "expected >= 40 tiles for 4K window at 307%, got {tiles_4k}"
+            );
+            let ahead_pages_4k: std::collections::BTreeSet<u32> =
+                viewer.ahead.iter().map(|k| k.page).collect();
+            assert_eq!(
+                ahead_pages_4k,
+                std::collections::BTreeSet::from([5]),
+                "4 GiB tier on 4K window must queue only the one next view (page 5)"
+            );
+            let ahead_p5_4k: Vec<TileKey> = viewer
+                .ahead
+                .iter()
+                .filter(|k| k.page == 5)
+                .cloned()
+                .collect();
+            assert_eq!(ahead_p5_4k.len(), tiles_4k);
+            assert!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .all_ready(&ahead_p5_4k),
+                "4K window on 4 GiB tier must settle all {tiles_4k} tiles of next page 5"
+            );
+            assert!(viewer.ledger.used() <= viewer.ledger.share());
         });
     }
 

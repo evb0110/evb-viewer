@@ -572,6 +572,13 @@ impl Default for Workspace {
 }
 
 impl Workspace {
+    pub(super) fn holds_loading_original(&self, image: &Arc<RenderImage>) -> bool {
+        self.preview_ui
+            .loading_original
+            .as_ref()
+            .is_some_and(|(.., held)| Arc::ptr_eq(held, image))
+    }
+
     pub(super) fn shown_rendered(&self) -> Option<&Arc<Rendered>> {
         self.drag
             .as_ref()
@@ -803,6 +810,8 @@ impl Viewer {
             anchor: Some(page),
             ..Default::default()
         };
+        self.scan_sync_loading_original(cx);
+        self.scan_refresh_preview(cx);
         let pages = self.pages().len() as u32;
         let view = cx.weak_entity();
         shared.update(cx, |document, cx| {
@@ -817,6 +826,7 @@ impl Viewer {
         self.scan_commit_active_numbers(cx);
         self.scan.retire_pending();
         self.scan.retire_detail();
+        let _ = self.scan_clear_loading_original();
         if let Some(shared) = self.shared().cloned() {
             let view = cx.weak_entity();
             shared.update(cx, |document, cx| {
@@ -876,6 +886,8 @@ impl Viewer {
             anchor: Some(page),
             ..Default::default()
         };
+        self.scan_sync_loading_original(cx);
+        self.scan_refresh_preview(cx);
         let pages = self.pages().len() as u32;
         let view = cx.weak_entity();
         shared.update(cx, |document, cx| {
@@ -1142,6 +1154,7 @@ impl Viewer {
         }
         self.scan.retire_pending();
         self.scan.clear_detail();
+        let _ = self.scan_clear_loading_original();
         self.scan_drop_gestures();
         self.record(json!({
             "event": "scan-pages-followed",
@@ -1163,6 +1176,7 @@ impl Viewer {
         }
         if page != self.scan.page {
             self.scan.page = page;
+            let _ = self.scan_clear_loading_original();
             self.scan_drop_gestures();
             self.scan_rest_pan();
             self.record(json!({"event": "scan-page", "page": page}));
@@ -1510,6 +1524,7 @@ impl Viewer {
         }
         self.shared()?;
         self.scan_refresh_preview(cx);
+        self.scan_sync_loading_original(cx);
         self.scan_maybe_auto_switch_to_cleaned(cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
         let (page_list_w, settings_w) = self.scan_effective_panel_widths();
