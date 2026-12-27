@@ -7324,6 +7324,79 @@ mod tests {
     /// A page rendered on its own grid. A B&W base whose leaf was enlarged
     /// already shows its zoom; a detail tile only refines a base that kept
     /// its own grid, as one whose enlargement the pixel budget refused does.
+    #[test]
+    fn unfitted_table_paper_stays_even_and_preserves_print() {
+        for name in ["heading", "plain", "cell", "drawing"] {
+            let mut src = GrayImage::new(500, 420, 230);
+            if name == "drawing" {
+                for x in 70..430 {
+                    src.set(x, 80 + x / 2, 22);
+                    src.set(x, 330 - x / 2, 22);
+                }
+            } else {
+                if name == "heading" {
+                    for y in 80..=120 {
+                        for x in 80..=420 {
+                            src.set(x, y, 172 + ((x + y) % 7) as u8);
+                        }
+                    }
+                }
+                if name == "cell" {
+                    for y in 131..162 {
+                        for x in 201..294 {
+                            src.set(x, y, 45 + ((x * 13 + y * 7 + (x ^ y) * 3) % 115) as u8);
+                        }
+                    }
+                }
+                for y in 80..=320 {
+                    for x in [80, 190, 305, 419] {
+                        src.row_mut(y)[x..x + 2].fill(22);
+                    }
+                }
+                for y in [80, 120, 170, 220, 270, 319] {
+                    for j in y..y + 2 {
+                        src.row_mut(j)[80..421].fill(22);
+                    }
+                }
+            }
+            let output = clean_page_on_own_grid(
+                &src,
+                &CleanupOptions {
+                    dpi: 150.,
+                    output_mode: OutputMode::Auto,
+                    layout: crate::LayoutMode::Single,
+                    normalize_illumination: false,
+                    crop_content: false,
+                    match_page_size: false,
+                    ..CleanupOptions::default()
+                },
+            );
+            let gray = output.image.to_gray();
+            if name == "drawing" {
+                assert!((70..430).all(|x| gray.get(x, 80 + x / 2) < 128));
+                assert_eq!(gray.get(160, 220), 255);
+                continue;
+            }
+            assert!((128..151).all(|y| gray.get(190, y) < 128));
+            assert!(
+                (128..315).all(|y| gray.get(33, y) == gray.get(33, 128)),
+                "{name} uneven margin"
+            );
+            assert!(
+                (275..315).all(|y| gray.row(y)[315..415]
+                    .iter()
+                    .all(|&v| v == gray.get(315, 275))),
+                "{name} broken cell paper"
+            );
+            if name == "heading" {
+                assert_eq!(gray.get(130, 110), src.get(130, 110));
+            }
+            if name == "cell" {
+                assert_eq!(gray.row(145)[210..280], src.row(145)[210..280]);
+            }
+        }
+    }
+
     fn clean_page_on_own_grid(source: &GrayImage, options: &CleanupOptions) -> CleanupResult {
         clean_page_with_color_and_calibration_config(
             source,

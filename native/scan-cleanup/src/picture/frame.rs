@@ -2,7 +2,7 @@
 //! Vote on the first sustained transition from surrounding paper along
 //! independent scan lines. An interior horizon must never move an uncertain
 //! edge into the photo.
-use super::rectangle_addition_contains_text_line;
+use super::{rectangle_addition_contains_text_line, rectangle_addition_matches_tone};
 use crate::io::png::RgbImage;
 use scan_primitives::{BinaryImage, ComponentMap, GrayImage};
 
@@ -291,11 +291,27 @@ pub(crate) fn refine_corroborated_photo_frames(
             lo: [c.left, c.top],
             hi: [c.right, c.bottom],
         };
-        if seed.span(0).min(seed.span(1)) < 16 {
-            continue;
-        }
-        scan.paper = scan.paper_around(seed);
-        let Some(frames) = scan.frames(seed) else {
+        let fitted = if seed.span(0).min(seed.span(1)) >= 16 {
+            scan.paper = scan.paper_around(seed);
+            scan.frames(seed)
+        } else {
+            None
+        };
+        let Some(frames) = fitted else {
+            // No straight frame: retain the original tone-continuity decision.
+            // A raw detector outline can leave holes in otherwise uniform paper.
+            if c.area != seed.span(0) * seed.span(1)
+                && !rectangle_addition_contains_text_line(
+                    automatic, text, vicinity, c.left, c.top, c.right, c.bottom, dpi,
+                )
+                && rectangle_addition_matches_tone(
+                    gray, &map, c.label, c.left, c.top, c.right, c.bottom,
+                )
+            {
+                for y in c.top..=c.bottom {
+                    owner.set_row_range(y, c.left, c.right);
+                }
+            }
             continue;
         };
         if frames.iter().any(|frame| {
