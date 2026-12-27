@@ -1754,6 +1754,18 @@ impl Viewer {
             }
             document.project(edits);
         }
+        if let Some(document) = &self.document
+            && self.page_turn_hold.as_ref().is_some_and(|hold| {
+                hold.zoom
+                    && !hold.pressed
+                    && hold.frame.keys.iter().any(|key| {
+                        key.revision != document.revision
+                            || key.appearance != document.appearance_on(key.page)
+                    })
+            })
+        {
+            self.clear_page_turn_hold();
+        }
         if let Some(super::controls::Choice::Bookmark(target, _)) =
             self.controls.menu_choice_matching(
                 |choice| matches!(choice, super::controls::Choice::Bookmark(..)),

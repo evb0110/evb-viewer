@@ -825,6 +825,9 @@ mod tests {
             let frame = HeldFrame {
                 document_id: viewer.document.as_ref().unwrap().id,
                 zoom: 1.0,
+                scale_factor: 1.0,
+                origin: (0.0, 0.0),
+                keys: Vec::new(),
                 places: Vec::new(),
                 pages: Vec::new(),
                 images: Vec::new(),
@@ -832,6 +835,7 @@ mod tests {
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame: frame.clone(),
+                before: None,
                 marks: Vec::new(),
                 zoom: false,
                 pressed: false,
@@ -853,6 +857,7 @@ mod tests {
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame,
+                before: None,
                 marks: Vec::new(),
                 zoom: false,
                 pressed: false,

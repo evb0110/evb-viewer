@@ -1093,6 +1093,7 @@ export default {
         singleShort: 'Unique',
         facingShort: 'Double',
         facingFirstShort: '1re',
+        memoryLimited: 'Mémoire insuffisante pour ce niveau de zoom. La vue actuelle est conservée.',
     },
     textReview: {
         title: 'Révision du texte',

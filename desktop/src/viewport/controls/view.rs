@@ -1277,6 +1277,13 @@ impl Viewer {
         let held = if open { Held::Open } else { Held::Off };
         // Stable's `PdfZoomDropdown.vue` displays a bare percentage (`113%`, `113 %` in German)
         // with no chevron; clicking it still opens the zoom/view-mode popover.
+        let pending = self.pending_zoom_percents();
+        let format_pct = |pct: i64| {
+            active
+                .strings
+                .text("scanCleanup.preview.zoomValue")
+                .replace("{zoom}", &pct.to_string())
+        };
         let mut display = div()
             .id("zoom-label")
             .role(Role::Button)
@@ -1286,14 +1293,27 @@ impl Viewer {
             .flex()
             .items_center()
             .justify_center()
-            .w(px(f32::from(layout.zoom_field_width) * scale))
+            .when(pending.is_none(), |item| {
+                item.w(px(f32::from(layout.zoom_field_width) * scale))
+            })
+            .when(pending.is_some(), |item| {
+                item.min_w(px(f32::from(layout.zoom_field_width) * scale))
+                    .whitespace_nowrap()
+            })
             .h(px(control_h))
             .px(px(6.0 * scale))
             .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
             .font_family(crate::ui::mono_font(cx))
             .text_size(px(tokens::TEXT_SIZE_BODY * scale))
             .text_color(ink)
-            .child(zoom)
+            .when_some(pending, |item, (shown, wanted)| {
+                item.child(format_pct(shown)).child(
+                    div()
+                        .text_color(theme.muted)
+                        .child(format!(" → {}", format_pct(wanted))),
+                )
+            })
+            .when(pending.is_none(), |item| item.child(zoom))
             .when(!enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
@@ -2899,6 +2919,15 @@ impl Viewer {
                     },
                 ));
         }
+        if notice_key == Some("zoom.memoryLimited") && self.failed_zoom.is_some() {
+            let retry_viewer = weak.clone();
+            item = item.lifetime(ToastLifetime::Persistent).action(
+                ToastAction::new("zoom-retry", text(cx, "common.retry"), move |_, cx| {
+                    let _ = retry_viewer.update(cx, |viewer, cx| viewer.retry_failed_zoom(cx));
+                })
+                .primary(),
+            );
+        }
         if item.tone == ToastTone::Error && self.missed_reopen(cx) {
             let retry_viewer = weak.clone();
             item = item.lifetime(ToastLifetime::Persistent).action(
@@ -2913,12 +2942,14 @@ impl Viewer {
         Some(
             item.on_dismiss(move |_, cx| {
                 let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                    viewer.failed_zoom = None;
                     viewer.editor.feedback_key("");
                     cx.notify();
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_viewer.update(cx, |viewer, cx| {
+                    viewer.failed_zoom = None;
                     viewer.editor.feedback_key("");
                     cx.notify();
                 });

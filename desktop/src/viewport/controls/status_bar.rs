@@ -312,9 +312,19 @@ impl Viewer {
             );
             has_metric = true;
 
-            let zoom_text = strings
-                .text("status.zoomValue")
-                .replace("{zoom}", &self.zoom_percent().to_string());
+            let zoom_text = if let Some((shown, wanted)) = self.pending_zoom_percents() {
+                let shown_str = strings
+                    .text("status.zoomValue")
+                    .replace("{zoom}", &shown.to_string());
+                let wanted_str = strings
+                    .text("scanCleanup.preview.zoomValue")
+                    .replace("{zoom}", &wanted.to_string());
+                format!("{shown_str} → {wanted_str}")
+            } else {
+                strings
+                    .text("status.zoomValue")
+                    .replace("{zoom}", &self.zoom_percent().to_string())
+            };
             metrics = metrics.child(divider(theme, scale)).child(
                 div()
                     .id("status-zoom")
