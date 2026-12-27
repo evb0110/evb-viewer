@@ -1142,6 +1142,9 @@ impl WorkspaceWindow {
     /// visible (`Hot`) cold tabs and releases unprotected background (`Cold`)
     /// tabs beyond the tier's warm-viewer budget.
     fn reconcile_tab_lifecycle(&mut self, cx: &mut Context<Self>) {
+        cx.defer(|cx| {
+            let _ = session::maybe_release_on_low_available(cx);
+        });
         let policy = cx.global::<Settings>().active.tab_memory_policy;
         let tier = pool_tier(cx);
         let visible: std::collections::HashSet<&str> = self

@@ -29,6 +29,145 @@ pub fn worker_count(cores: usize, memory_mb: Option<usize>) -> usize {
         .clamp(1, crate::MAX_WORKER_THREADS)
 }
 
+/// Bounds a job's worker ceiling by live available host RAM: `Some(0)` gives
+/// `1`, while a failed query (`None`) preserves `last_known` clamped to ceiling.
+pub fn live_worker_count_or_keep(
+    max_workers: usize,
+    available_mb: Option<usize>,
+    last_known: usize,
+) -> usize {
+    let ceiling = max_workers.clamp(1, crate::MAX_WORKER_THREADS);
+    match available_mb {
+        Some(avail) => worker_count(ceiling, Some(avail)).min(ceiling),
+        None => last_known.clamp(1, ceiling),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_cgroup_v2_available_bytes(
+    membership: &str,
+    read: impl Fn(&std::path::Path) -> Option<String>,
+) -> Option<u64> {
+    let path = membership
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))?;
+    let rel = std::path::Path::new(path.trim_start_matches('/'));
+    if rel
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let root = std::path::Path::new("/sys/fs/cgroup");
+    rel.ancestors()
+        .filter_map(|ancestor| {
+            let dir = root.join(ancestor);
+            let max = read(&dir.join("memory.max"))?.trim().parse::<u64>().ok()?;
+            let cur = read(&dir.join("memory.current"))
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            Some(max.saturating_sub(cur))
+        })
+        .min()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_meminfo_available_bytes(meminfo: &str, cgroup_avail: Option<u64>) -> Option<u64> {
+    let line = meminfo
+        .lines()
+        .find(|l| l.starts_with("MemAvailable:"))
+        .or_else(|| meminfo.lines().find(|l| l.starts_with("MemFree:")))?;
+    let avail = line
+        .split_whitespace()
+        .nth(1)?
+        .parse::<u64>()
+        .ok()?
+        .saturating_mul(1024);
+    Some(cgroup_avail.map_or(avail, |cg| avail.min(cg)))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_available_memory_bytes(
+    page_size: Option<u64>,
+    free: Option<u64>,
+    external: Option<u64>,
+    purgeable: Option<u64>,
+) -> Option<u64> {
+    let page = page_size.filter(|&p| p > 0)?;
+    Some(
+        free?
+            .saturating_add(external.unwrap_or(0))
+            .saturating_add(purgeable.unwrap_or(0))
+            .saturating_mul(page),
+    )
+}
+
+#[cfg(any(windows, test))]
+fn windows_available_memory_bytes(ok: bool, avail_phys: u64) -> Option<u64> {
+    ok.then_some(avail_phys)
+}
+
+/// Live available physical RAM in MiB (`Some(0)` when 0 free, `None` on query failure).
+pub fn host_available_memory_mb() -> Option<usize> {
+    #[cfg(target_os = "linux")]
+    let bytes = {
+        let cgroup_avail = std::fs::read_to_string("/proc/self/cgroup")
+            .ok()
+            .and_then(|m| linux_cgroup_v2_available_bytes(&m, |p| std::fs::read_to_string(p).ok()));
+        std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|m| parse_linux_meminfo_available_bytes(&m, cgroup_avail))
+    };
+    #[cfg(target_os = "macos")]
+    let bytes = {
+        fn sysctl<T: Default>(name: &std::ffi::CStr) -> Option<T> {
+            let (mut val, mut size) = (T::default(), std::mem::size_of::<T>());
+            // SAFETY: valid NUL-terminated sysctl name and out-buffer of `size` bytes.
+            let ok = unsafe {
+                libc::sysctlbyname(
+                    name.as_ptr(),
+                    (&mut val as *mut T).cast(),
+                    &mut size,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            } == 0;
+            ok.then_some(val)
+        }
+        macos_available_memory_bytes(
+            sysctl::<u64>(c"hw.pagesize"),
+            sysctl::<u32>(c"vm.page_free_count").map(u64::from),
+            sysctl::<u32>(c"vm.page_pageable_external_count").map(u64::from),
+            sysctl::<u32>(c"vm.page_purgeable_count").map(u64::from),
+        )
+    };
+    #[cfg(windows)]
+    let bytes = {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            length: u32,
+            memory_load: u32,
+            total_phys: u64,
+            avail_phys: u64,
+            _rest: [u64; 5],
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+        }
+        // SAFETY: `MemoryStatusEx` matches Win32 `MEMORYSTATUSEX` (64 bytes) with `length` set.
+        let mut status: MemoryStatusEx = unsafe { std::mem::zeroed() };
+        status.length = std::mem::size_of::<MemoryStatusEx>() as u32;
+        windows_available_memory_bytes(
+            unsafe { GlobalMemoryStatusEx(&mut status) } != 0,
+            status.avail_phys,
+        )
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let bytes: Option<u64> = None;
+    bytes.and_then(|b| usize::try_from(b >> 20).ok())
+}
+
 /// Aggregate decoded working-set budget (bytes, `pixels * channels`) allowed
 /// concurrently inside one ordered parallel batch for a host's `memory_mb`.
 ///
@@ -1362,5 +1501,116 @@ mod tests {
         assert_eq!(finished, vec![0]);
         // At most the first batch (4 items) was prepared; items 4..8 were never prepared.
         assert!(prepared.load(Ordering::SeqCst) <= 4);
+    }
+
+    #[test]
+    fn live_worker_count_throttles_during_dip_and_recovers_to_ceiling() {
+        assert_eq!(live_worker_count_or_keep(8, Some(0), 8), 1);
+        assert_eq!(live_worker_count_or_keep(8, Some(512), 8), 1);
+        assert_eq!(live_worker_count_or_keep(8, Some(1024), 8), 2);
+        assert_eq!(live_worker_count_or_keep(8, Some(4096), 1), 8);
+        assert_eq!(live_worker_count_or_keep(2, Some(4096), 1), 2);
+        assert_eq!(live_worker_count_or_keep(4, None, 4), 4);
+    }
+
+    #[test]
+    fn zero_bytes_free_gives_minimum_workers_while_failed_query_keeps_last_known() {
+        assert_eq!(live_worker_count_or_keep(8, Some(0), 6), 1);
+        assert_eq!(live_worker_count_or_keep(8, None, 1), 1);
+        assert_eq!(live_worker_count_or_keep(8, None, 6), 6);
+        assert_eq!(live_worker_count_or_keep(3, None, 6), 3);
+
+        // Platform parsers preserve a valid 0-bytes-free reading as Some(0)
+        // and reserve None for failed/unreadable OS queries.
+        assert_eq!(
+            parse_linux_meminfo_available_bytes("MemAvailable:       0 kB\n", None),
+            Some(0)
+        );
+        let cg_avail = linux_cgroup_v2_available_bytes("0::/user.slice/scope\n", |p| {
+            match p.to_str()?.replace('\\', "/").as_str() {
+                "/sys/fs/cgroup/user.slice/scope/memory.max" => Some("8388608\n".into()),
+                "/sys/fs/cgroup/user.slice/scope/memory.current" => Some("1048576\n".into()),
+                "/sys/fs/cgroup/user.slice/memory.max" => Some("2097152\n".into()),
+                "/sys/fs/cgroup/user.slice/memory.current" => Some("2097152\n".into()),
+                _ => None,
+            }
+        });
+        assert_eq!(cg_avail, Some(0));
+        assert_eq!(
+            parse_linux_meminfo_available_bytes("MemAvailable: 1048576 kB\n", cg_avail),
+            Some(0)
+        );
+        assert_eq!(parse_linux_meminfo_available_bytes("", None), None);
+
+        assert_eq!(
+            macos_available_memory_bytes(Some(16_384), Some(0), Some(0), Some(0)),
+            Some(0)
+        );
+        assert_eq!(
+            macos_available_memory_bytes(Some(16_384), None, Some(0), Some(0)),
+            None
+        );
+
+        assert_eq!(windows_available_memory_bytes(true, 0), Some(0));
+        assert_eq!(windows_available_memory_bytes(false, 0), None);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn ordered_stream_recovers_parallelism_after_transient_one_worker_dip() {
+        use std::sync::{Arc, Barrier};
+
+        let available_mb = AtomicUsize::new(512);
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let pair_barrier = Arc::new(Barrier::new(2));
+        let mut finished = Vec::new();
+
+        run_ordered_stream(
+            0usize..5,
+            || live_worker_count_or_keep(4, Some(available_mb.load(Ordering::SeqCst)), 4),
+            10_000,
+            None,
+            |idx| -> Result<BatchStep<usize, ()>, String> {
+                Ok(BatchStep::Work {
+                    input: idx,
+                    weight: 100,
+                })
+            },
+            |idx, in_parallel| -> Result<usize, String> {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                if idx == 0 {
+                    assert!(
+                        !in_parallel,
+                        "first page during memory dip must run solo (1 worker)"
+                    );
+                    // Simulate free RAM recovering right after page 0 finishes.
+                    available_mb.store(4096, Ordering::SeqCst);
+                } else if idx == 1 || idx == 2 {
+                    // Both pages must execute concurrently once memory recovers;
+                    // a barrier would deadlock if the job stayed stuck at 1 worker.
+                    pair_barrier.wait();
+                }
+                active.fetch_sub(1, Ordering::SeqCst);
+                Ok(idx)
+            },
+            |_| 100,
+            |out| {
+                let BatchOutput::Worked(idx) = out else {
+                    unreachable!()
+                };
+                finished.push(idx);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(finished, vec![0, 1, 2, 3, 4]);
+        assert!(
+            peak.load(Ordering::SeqCst) >= 2,
+            "expected stream to recover parallel workers after transient dip, peak={}",
+            peak.load(Ordering::SeqCst)
+        );
     }
 }
