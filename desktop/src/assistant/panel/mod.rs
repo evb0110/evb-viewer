@@ -136,7 +136,7 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         scroll: ScrollHandle::new(),
         buttons: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
         chooser_focus: Vec::new(),
-        chooser_hint_focused: false,
+        focus_chooser: false,
         _field_watch: field_watch,
         images: Vec::new(),
         error: None,
@@ -218,13 +218,14 @@ pub(super) fn set_open(
     if open {
         runtime::recheck_on_return(cx);
     }
+    let want_chooser_focus = open && header::chooser_candidates(owner, cx).1;
     let Some((field, popover)) = cx
         .global_mut::<Assistant>()
         .panels
         .get_mut(owner)
         .map(|panel| {
             panel.open = open;
-            panel.chooser_hint_focused = false;
+            panel.focus_chooser = want_chooser_focus;
             if !open {
                 panel.expanded_image = None;
                 panel.pending_send = None;
@@ -475,7 +476,7 @@ fn mount_with_state(
         Some(p) if p.open => p.chooser_focus.len(),
         _ => return None,
     };
-    let (candidates, hinted) = header::chooser_candidates(&owner, cx);
+    let (candidates, _) = header::chooser_candidates(&owner, cx);
     let extra: Vec<_> = (existing..candidates.len())
         .map(|_| cx.focus_handle().tab_stop(true))
         .collect();
@@ -485,15 +486,10 @@ fn mount_with_state(
         .get_mut(&owner)
         .and_then(|p| {
             p.chooser_focus.extend(extra);
-            if candidates.is_empty() {
-                p.chooser_hint_focused = false;
-                None
-            } else if hinted && !p.chooser_hint_focused {
-                p.chooser_hint_focused = true;
-                p.chooser_focus.first().cloned()
-            } else {
-                None
-            }
+            let want = std::mem::take(&mut p.focus_chooser);
+            (want && !candidates.is_empty())
+                .then(|| p.chooser_focus.first().cloned())
+                .flatten()
         })
     {
         window.focus(&handle, cx);
