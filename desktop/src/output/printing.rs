@@ -210,8 +210,8 @@ impl Pdf {
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<(Prepared, Option<SheetPreview>), Error> {
         let count = selected_pages.len() as u32;
-        let allow_original = payload == "single auto";
-        let job = json!({"kind":"pdf-operation","options":{"operation":"printLayoutFile","payload":payload}});
+        let job = print::layout_job(&payload, cfg!(target_os = "linux"));
+        let allow_original = job["options"]["payload"] == "single auto";
         let (output, report) = process(
             source.owner,
             vec![self.path().to_owned()],

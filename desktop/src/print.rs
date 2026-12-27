@@ -1,6 +1,5 @@
 //! Printing through the platform paths of D17 (M09). The engine prepares the
-//! print copy with the job Electron runs (`printLayoutFile`, which adds only
-//! missing annotation appearances), and one platform path takes it from there:
+//! print copy with `printLayoutFile`, and one platform path takes it from there:
 //! the Swift helper on macOS, the print portal or CUPS on Linux, and
 //! engine-rasterized pages drawn into a GDI printer context on Windows.
 //!
@@ -111,9 +110,21 @@ fn print(request: &Request) -> Result<serde_json::Value, Error> {
     print_using(request, cfg!(target_os = "linux"), engine::run, handoff)
 }
 
+/// A PDF handed to a print service must contain only the printed sheets.
+/// Keep the original layout request for count checks and platform options.
+pub(crate) fn layout_job(payload: &serde_json::Value, sends_pdf: bool) -> serde_json::Value {
+    let plan = if sends_pdf && payload == "single auto" {
+        json!({"choice":"all", "viewMode":"single", "direction":"ltr",
+            "orientation":"auto", "target":"natural"})
+    } else {
+        payload.clone()
+    };
+    json!({"kind":"pdf-operation", "options":{"operation":"printLayoutFile","payload":plan}})
+}
+
 fn print_using(
     request: &Request,
-    _sends_pdf: bool,
+    sends_pdf: bool,
     prepare: impl FnOnce(&[&Path], &Scratch, serde_json::Value) -> Result<engine::Outcome, Error>,
     deliver: impl FnOnce(&Path, &Request) -> Result<serde_json::Value, Error>,
 ) -> Result<serde_json::Value, Error> {
@@ -123,11 +134,13 @@ fn print_using(
     let input = scratch.path().join("input.pdf");
     crate::store::fsio::copy_new_working(&grant.path, &input)?;
     grant.recheck()?;
-    let job = json!({
-        "kind": "pdf-operation",
-        "options": { "operation": "printLayoutFile", "payload": "single auto" },
-    });
+    let job = layout_job(&json!("single auto"), sends_pdf);
     let prepared = prepare(&[&input], &scratch, job)?;
+    if sends_pdf
+        && (prepared.output.is_none() || prepared.report["data"]["omittedAnnotationCount"] != 0)
+    {
+        return Err(Error::new("print", "Could not prepare all printed content"));
+    }
     // Even when no appearance is needed, print the selected snapshot rather
     // than resolving the original pathname a second time.
     let generated = prepared.output.is_some();
