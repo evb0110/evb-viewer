@@ -135,7 +135,7 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         field,
         scroll: ScrollHandle::new(),
         buttons: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
-        chooser_focus: Vec::new(),
+        chooser_focus: std::collections::HashMap::new(),
         focus_chooser: false,
         _field_watch: field_watch,
         images: Vec::new(),
@@ -472,24 +472,44 @@ fn mount_with_state(
         return None;
     }
     ensure(&owner, cx);
-    let existing = match cx.global::<Assistant>().panels.get(&owner) {
-        Some(p) if p.open => p.chooser_focus.len(),
+    let (candidates, _) = header::chooser_candidates(&owner, cx);
+    let (missing_ids, composer_focus) = match cx.global::<Assistant>().panels.get(&owner) {
+        Some(p) if p.open => (
+            candidates
+                .iter()
+                .filter(|i| !p.chooser_focus.contains_key(&i.id))
+                .map(|i| i.id.clone())
+                .collect::<Vec<_>>(),
+            p.field.read(cx).focus_handle(cx),
+        ),
         _ => return None,
     };
-    let (candidates, _) = header::chooser_candidates(&owner, cx);
-    let extra: Vec<_> = (existing..candidates.len())
-        .map(|_| cx.focus_handle().tab_stop(true))
+    let extra: Vec<(String, gpui::FocusHandle)> = missing_ids
+        .into_iter()
+        .map(|id| (id, cx.focus_handle().tab_stop(true)))
         .collect();
     if let Some(handle) = cx
         .global_mut::<Assistant>()
         .panels
         .get_mut(&owner)
         .and_then(|p| {
+            let live = |id: &str| candidates.iter().any(|i| i.id == id);
+            let focused_gone = p
+                .chooser_focus
+                .iter()
+                .any(|(id, fh)| !live(id) && fh.is_focused(window));
+            p.chooser_focus.retain(|id, _| live(id));
             p.chooser_focus.extend(extra);
             let want = std::mem::take(&mut p.focus_chooser);
-            (want && !candidates.is_empty())
-                .then(|| p.chooser_focus.first().cloned())
-                .flatten()
+            if focused_gone {
+                Some(composer_focus)
+            } else if want {
+                candidates
+                    .first()
+                    .and_then(|i| p.chooser_focus.get(&i.id).cloned())
+            } else {
+                None
+            }
         })
     {
         window.focus(&handle, cx);

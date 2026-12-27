@@ -2982,7 +2982,7 @@ fn inline_chooser_hint_focus_banner_states_and_b1_b3_b6_b9(cx: &mut gpui::TestAp
         let viewer = host.read(cx).viewer.clone();
         set_open(&owner, Some(&viewer), true, w, cx);
         w.draw(cx).clear(cx);
-        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus[0].is_focused(w));
+        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].is_focused(w));
     });
     assert!(visual.debug_bounds("assistant-choose-c1").is_some());
     visual.simulate_keystrokes("enter");
@@ -3235,7 +3235,7 @@ fn inherited_open_panel_keeps_focus_on_page_and_space_chooses_nothing(
             "drawing an inherited open panel must keep keyboard focus on the page"
         );
         assert!(
-            !cx.global::<Assistant>().panels[&owner].chooser_focus[0].is_focused(w),
+            !cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].is_focused(w),
             "chooser button must not steal focus on draw alone"
         );
     });
@@ -3254,7 +3254,7 @@ fn inherited_open_panel_keeps_focus_on_page_and_space_chooses_nothing(
         // Explicitly opening the panel DOES move focus to the hinted button, once.
         set_open(&owner, Some(&viewer), true, w, cx);
         w.draw(cx).clear(cx);
-        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus[0].is_focused(w));
+        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].is_focused(w));
 
         // Returning focus to the page and redrawing must not steal focus back.
         let page_focus = viewer.read(cx).focus_handle(cx);
@@ -3271,7 +3271,7 @@ fn inherited_open_panel_keeps_focus_on_page_and_space_chooses_nothing(
     visual.simulate_keystrokes("enter");
     visual.update(|w, cx| {
         w.draw(cx).clear(cx);
-        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus[0].is_focused(w));
+        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["cl1"].is_focused(w));
     });
 }
 
@@ -3472,5 +3472,278 @@ fn legacy_colliding_id_persists_inline_choice_across_restarts_and_asks_if_unansw
             assert_eq!(header::awaiting_choice(&owner2, cx), choice.is_none());
             runtime::shutdown(cx);
         });
+    }
+}
+
+#[gpui::test]
+fn chooser_focus_follows_provider_id_and_never_sends_to_replacement_candidate(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    use crate::assistant::providers::store_path;
+
+    let (dir, owner, _key, host, visual) = setup_send_harness(cx, "tab-focus-id");
+    std::fs::create_dir_all(dir.path().join("assistant")).unwrap();
+    std::fs::write(
+        store_path(dir.path()),
+        r#"{"version":1,"instances":[{"id":"codex","driver":"codex","displayName":"Codex","enabled":false},{"id":"claude","driver":"claude","displayName":"Claude","enabled":false},{"id":"a","driver":"codex","displayName":"Alpha","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"},{"id":"b","driver":"codex","displayName":"Beta","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"},{"id":"c","driver":"claude","displayName":"Gamma","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"},{"id":"d","driver":"claude","displayName":"Delta","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"}]}"#,
+    )
+    .unwrap();
+    let user_msgs = |cx: &App| -> usize {
+        cx.global::<Assistant>()
+            .chats
+            .as_ref()
+            .map(|c| {
+                c.conversations
+                    .values()
+                    .flat_map(|conv| conv.messages.iter())
+                    .filter(|m| m.role == crate::assistant::chat::Role::User)
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    visual.update(|w, cx| {
+        runtime::load_instances(cx);
+        let viewer = host.read(cx).viewer.clone();
+        let a = cx.global_mut::<Assistant>();
+        a.selected = None;
+        for id in ["a", "b", "c", "d"] {
+            a.catalogs
+                .insert(id.into(), runtime::Catalog::Ready(Vec::new()));
+        }
+        set_open(&owner, Some(&viewer), true, w, cx);
+        cx.global_mut::<Assistant>()
+            .panels
+            .get_mut(&owner)
+            .unwrap()
+            .instance = None;
+        w.draw(cx).clear(cx);
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        field.update(cx, |f, cx| {
+            f.replace_text_in_range(None, "Sensitive question", w, cx)
+        });
+        let target = Target {
+            owner: owner.clone(),
+            viewer,
+        };
+        composer::send(&target, w, cx);
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .pending_send
+                .is_some()
+        );
+        // Focus candidate B (middle button).
+        let fh_b = cx.global::<Assistant>().panels[&owner].chooser_focus["b"].clone();
+        w.focus(&fh_b, cx);
+        assert!(fh_b.is_focused(w));
+
+        // 1. Disable A (preceding button disappears): focus must stay on B, never jump to C.
+        cx.global_mut::<Assistant>()
+            .instances
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|i| i.id == "a")
+            .unwrap()
+            .enabled = false;
+        w.draw(cx).clear(cx);
+        assert!(
+            !cx.global::<Assistant>().panels[&owner]
+                .chooser_focus
+                .contains_key("a")
+        );
+        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["b"].is_focused(w));
+        assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["c"].is_focused(w));
+
+        // 2. Reorder candidates (hint moves C to index 0, B to index 1): focus must still follow B.
+        cx.global_mut::<Assistant>().choices.insert(
+            "c".into(),
+            models::Choice {
+                model: Some("claude-sonnet".into()),
+                ..Default::default()
+            },
+        );
+        w.draw(cx).clear(cx);
+        assert_eq!(header::chooser_candidates(&owner, cx).0[0].id, "c");
+        assert!(cx.global::<Assistant>().panels[&owner].chooser_focus["b"].is_focused(w));
+        assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["c"].is_focused(w));
+
+        // 3. Disable B (focused candidate disabled while C and D remain): focus goes to composer.
+        cx.global_mut::<Assistant>()
+            .instances
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|i| i.id == "b")
+            .unwrap()
+            .enabled = false;
+        w.draw(cx).clear(cx);
+        assert!(
+            !cx.global::<Assistant>().panels[&owner]
+                .chooser_focus
+                .contains_key("b")
+        );
+        assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["c"].is_focused(w));
+        assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["d"].is_focused(w));
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .field
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(w)
+        );
+    });
+    // Pressing Enter and Space after the focused candidate was disabled must send nothing.
+    visual.simulate_keystrokes("enter");
+    visual.simulate_keystrokes("space");
+    visual.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        assert_eq!(runtime::selected_for(&owner, cx), None);
+        assert_eq!(user_msgs(cx), 0);
+
+        // 4. Re-enable A, focus C, then remove C completely: focus goes to composer, never A or D.
+        let instances = cx.global_mut::<Assistant>().instances.as_mut().unwrap();
+        instances.iter_mut().find(|i| i.id == "a").unwrap().enabled = true;
+        w.draw(cx).clear(cx);
+        let viewer = host.read(cx).viewer.clone();
+        let target = Target {
+            owner: owner.clone(),
+            viewer,
+        };
+        composer::send(&target, w, cx);
+        let fh_c = cx.global::<Assistant>().panels[&owner].chooser_focus["c"].clone();
+        w.focus(&fh_c, cx);
+        assert!(fh_c.is_focused(w));
+        cx.global_mut::<Assistant>()
+            .instances
+            .as_mut()
+            .unwrap()
+            .retain(|i| i.id != "c");
+        w.draw(cx).clear(cx);
+        assert!(
+            !cx.global::<Assistant>().panels[&owner]
+                .chooser_focus
+                .contains_key("c")
+        );
+        assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["a"].is_focused(w));
+        assert!(!cx.global::<Assistant>().panels[&owner].chooser_focus["d"].is_focused(w));
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .field
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(w)
+        );
+    });
+    visual.simulate_keystrokes("enter");
+    visual.simulate_keystrokes("space");
+    visual.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        assert_eq!(runtime::selected_for(&owner, cx), None);
+        assert_eq!(user_msgs(cx), 0);
+
+        // 5. Stale activation of a removed candidate is refused by choose_inline.
+        header::choose_inline(&owner, "c".into(), w, cx);
+        assert_eq!(runtime::selected_for(&owner, cx), None);
+        assert_eq!(user_msgs(cx), 0);
+        assert!(
+            cx.global::<Assistant>().panels[&owner]
+                .field
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(w)
+        );
+    });
+}
+
+#[gpui::test]
+fn narrow_chooser_shows_distinguishing_detail_inside_button_for_long_equal_names(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    use crate::assistant::providers::{self, store_path};
+    use crate::shell::settings::{ASSISTANT_WIDTH_MIN, PreferenceEdit};
+
+    let long_a = "codex_very_long_shared_provider_configuration_name_alpha";
+    let long_b = "codex_very_long_shared_provider_configuration_name_beta";
+    let short_a = header::shorten_start(long_a, 24);
+    let short_b = header::shorten_start(long_b, 24);
+    assert!(short_a.starts_with('…') && short_a.ends_with("_alpha"));
+    assert!(short_b.starts_with('…') && short_b.ends_with("_beta"));
+    assert_ne!(short_a, short_b);
+
+    for locale in ["en", "de", "ru"] {
+        let (dir, owner, _key, host, visual) =
+            setup_send_harness(cx, &format!("tab-narrow-{locale}"));
+        std::fs::create_dir_all(dir.path().join("assistant")).unwrap();
+        std::fs::write(
+            store_path(dir.path()),
+            format!(
+                r#"{{"version":1,"instances":[{{"id":"codex","driver":"codex","displayName":"Codex","enabled":false}},{{"id":"claude","driver":"claude","displayName":"Claude","enabled":false}},{{"id":"{long_a}","driver":"codex","displayName":"Very Long Shared Enterprise Provider Configuration Name","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"}},{{"id":"{long_b}","driver":"codex","displayName":"Very Long Shared Enterprise Provider Configuration Name","enabled":true,"binaryPath":"/nonexistent-evb-test-provider"}}]}}"#
+            ),
+        )
+        .unwrap();
+        visual.simulate_resize(gpui::size(gpui::px(780.), gpui::px(700.)));
+        visual.update(|w, cx| {
+            Settings::set_preference(
+                PreferenceEdit::Locale(crate::shell::catalog::language(locale)),
+                cx,
+            );
+            Settings::set_preference(PreferenceEdit::AssistantWidth(ASSISTANT_WIDTH_MIN), cx);
+            runtime::load_instances(cx);
+            let viewer = host.read(cx).viewer.clone();
+            let a = cx.global_mut::<Assistant>();
+            a.selected = None;
+            a.catalogs
+                .insert(long_a.into(), runtime::Catalog::Ready(Vec::new()));
+            a.catalogs
+                .insert(long_b.into(), runtime::Catalog::Ready(Vec::new()));
+            set_open(&owner, Some(&viewer), true, w, cx);
+            cx.global_mut::<Assistant>()
+                .panels
+                .get_mut(&owner)
+                .unwrap()
+                .instance = None;
+            let (cands, _) = header::chooser_candidates(&owner, cx);
+            let statuses = &cx.global::<Assistant>().statuses;
+            let (_, d_a) = providers::clear_label_parts(&cands[0], &cands, statuses, true);
+            let (_, d_b) = providers::clear_label_parts(&cands[1], &cands, statuses, true);
+            assert_eq!(d_a.as_deref(), Some(long_a));
+            assert_eq!(d_b.as_deref(), Some(long_b));
+            w.draw(cx).clear(cx);
+        });
+        let banner = visual
+            .debug_bounds("assistant-provider-banner")
+            .expect("chooser banner");
+        for (btn_sel, detail_sel) in [
+            (
+                "assistant-choose-codex_very_long_shared_provider_configuration_name_alpha",
+                "assistant-choose-detail-codex_very_long_shared_provider_configuration_name_alpha",
+            ),
+            (
+                "assistant-choose-codex_very_long_shared_provider_configuration_name_beta",
+                "assistant-choose-detail-codex_very_long_shared_provider_configuration_name_beta",
+            ),
+        ] {
+            let btn = visual.debug_bounds(btn_sel).expect("chooser button");
+            let detail = visual
+                .debug_bounds(detail_sel)
+                .expect("distinguishing detail line");
+            assert!(
+                detail.size.width > gpui::px(0.) && detail.size.height > gpui::px(0.),
+                "{locale}/{detail_sel}: detail line must have visible size"
+            );
+            assert!(
+                detail.left() >= btn.left()
+                    && detail.right() <= btn.right()
+                    && detail.top() >= btn.top()
+                    && detail.bottom() <= btn.bottom(),
+                "{locale}/{detail_sel}: detail {detail:?} must lie inside button {btn:?}"
+            );
+            assert!(
+                btn.right() <= banner.right(),
+                "{locale}/{btn_sel}: button {btn:?} must stay inside narrow banner {banner:?}"
+            );
+        }
     }
 }

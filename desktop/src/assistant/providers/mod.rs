@@ -274,6 +274,54 @@ pub fn maker_label(instance: &Instance) -> String {
     }
 }
 
+/// Splits a disambiguated provider label across `pool` into `(primary, detail)`, where `detail`
+/// is `Some` when an account email and/or stable non-secret instance id was needed to distinguish
+/// two providers with the same maker and display name.
+pub fn clear_label_parts(
+    instance: &Instance,
+    pool: &[Instance],
+    statuses: &std::collections::HashMap<String, account::Status>,
+    with_maker: bool,
+) -> (String, Option<String>) {
+    let label = instance.label();
+    let dup_label = pool
+        .iter()
+        .any(|o| o.id != instance.id && o.label().eq_ignore_ascii_case(&label));
+    if !with_maker && !dup_label {
+        return (label, None);
+    }
+    let detail_of = |inst: &Instance| -> Option<String> {
+        let base = maker_label(inst);
+        let dup_base = pool
+            .iter()
+            .any(|o| o.id != inst.id && maker_label(o).eq_ignore_ascii_case(&base));
+        if !dup_base {
+            return None;
+        }
+        statuses
+            .get(&inst.id)
+            .and_then(account::Status::account_email)
+            .map(str::to_owned)
+    };
+    let base = maker_label(instance);
+    let email = detail_of(instance);
+    let join = |inst: &Instance, d: Option<String>| match d {
+        Some(d) => format!("{} · {d}", maker_label(inst)),
+        None => maker_label(inst),
+    };
+    let candidate = join(instance, email.clone());
+    let still_dup = pool
+        .iter()
+        .any(|o| o.id != instance.id && join(o, detail_of(o)).eq_ignore_ascii_case(&candidate));
+    let detail = match (email, still_dup) {
+        (Some(email), true) => Some(format!("{email} · {}", instance.id)),
+        (Some(email), false) => Some(email),
+        (None, true) => Some(instance.id.clone()),
+        (None, false) => None,
+    };
+    (base, detail)
+}
+
 /// Disambiguated name across `pool`: adds maker when `with_maker` or another shares the label,
 /// appends known account email when maker + name still collide, and appends the stable non-secret
 /// instance id if two labels would still be identical (including before account checks finish).
@@ -283,34 +331,9 @@ pub fn clear_label(
     statuses: &std::collections::HashMap<String, account::Status>,
     with_maker: bool,
 ) -> String {
-    let label = instance.label();
-    let dup_label = pool
-        .iter()
-        .any(|o| o.id != instance.id && o.label().eq_ignore_ascii_case(&label));
-    if !with_maker && !dup_label {
-        return label;
-    }
-    let maker_email = |inst: &Instance| {
-        let base = maker_label(inst);
-        let dup_base = pool
-            .iter()
-            .any(|o| o.id != inst.id && maker_label(o).eq_ignore_ascii_case(&base));
-        match statuses
-            .get(&inst.id)
-            .and_then(account::Status::account_email)
-        {
-            Some(email) if dup_base => format!("{base} · {email}"),
-            _ => base,
-        }
-    };
-    let candidate = maker_email(instance);
-    let still_dup = pool
-        .iter()
-        .any(|o| o.id != instance.id && maker_email(o).eq_ignore_ascii_case(&candidate));
-    if still_dup {
-        format!("{candidate} · {}", instance.id)
-    } else {
-        candidate
+    match clear_label_parts(instance, pool, statuses, with_maker) {
+        (primary, Some(detail)) => format!("{primary} · {detail}"),
+        (primary, None) => primary,
     }
 }
 
