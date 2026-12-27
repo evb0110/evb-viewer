@@ -341,6 +341,7 @@ export default {
         openPdf: 'Open File',
         save: 'Save',
         saveAs: 'Save As...',
+        saveAsPdf: 'Save as PDF…',
         saveOptions: 'Save options',
         print: 'Print',
         printCurrentPage: 'Print Current Page',

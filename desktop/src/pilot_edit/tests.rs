@@ -5143,3 +5143,58 @@ fn edits_differing_only_in_zero_width_space_or_bom_are_kept_and_imported_ones_st
         "legacy\u{200B}note\u{FEFF}"
     );
 }
+
+#[test]
+fn viewed_picture_first_note_recovers_and_undo_returns_to_the_picture() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let image = root.path().join("scan.png");
+    let pdf = root.path().join("converted.pdf");
+    let bytes = crate::whiteboard::build_blank_pdf(1);
+    std::fs::write(&image, b"original").unwrap();
+    std::fs::write(&pdf, &bytes).unwrap();
+    let mut edits = PilotEdit::viewed_picture(&store, &image, &pdf).unwrap();
+    let id = edits.directory_id().unwrap();
+    let revision = crate::engine::file_revision(&edits.working().unwrap().path).unwrap();
+    edits.import(vec![], &revision).unwrap();
+    assert!(!edits.dirty());
+    let mut note = NoteDraft::sticky(0, page(), [80., 80.], "#f59e0b").unwrap();
+    note.text = "First change".into();
+    let key = note.base.identity.id.clone();
+    edits.accept_sticky(note).unwrap();
+    assert!(edits.dirty() && edits.needs_save_as());
+    assert!(edits.undo());
+    assert!(!edits.dirty());
+    assert!(edits.redo());
+    let permit = Arc::new(());
+    edits
+        .clone()
+        .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+        .unwrap();
+    drop(edits);
+    std::fs::write(&image, b"replacement").unwrap();
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let (mut back, _) = PilotEdit::recover(
+        root.path().join("scan.pdf"),
+        &store,
+        directory,
+        "tab",
+        |_| Some(page()),
+    )
+    .unwrap();
+    back.import(vec![], &revision).unwrap();
+    assert_eq!(back.get(&key).unwrap().fields["contents"], "First change");
+    assert!(back.dirty() && back.needs_save_as());
+    assert_eq!(
+        back.save(None, &revision, &[page()]).err().unwrap().code,
+        "save-as"
+    );
+    assert_eq!(std::fs::read(&image).unwrap(), b"replacement");
+    std::fs::remove_file(&image).unwrap();
+    assert_eq!(
+        std::fs::read(back.working().unwrap().path.clone()).unwrap(),
+        bytes
+    );
+    assert!(back.save(Some(&image), &revision, &[page()]).is_err());
+    assert!(!image.exists());
+}

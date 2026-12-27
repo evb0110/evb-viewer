@@ -983,6 +983,7 @@ export default {
         openPdf: 'Bestand openen',
         save: 'Opslaan',
         saveAs: 'Opslaan als…',
+        saveAsPdf: 'Opslaan als PDF…',
         saveOptions: 'Opslagopties',
         print: 'Afdrukken',
         printCurrentPage: 'Huidige pagina afdrukken',

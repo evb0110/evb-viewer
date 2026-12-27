@@ -1728,8 +1728,27 @@ impl Viewer {
             .and_then(|owner| owner.read(cx).lease_for(&path));
         #[cfg(test)]
         let gate = readers.take_start_gate();
+        let store = cx
+            .global::<crate::workspace::session::Session>()
+            .store
+            .clone();
         let task = files::run(path.clone(), cx.background_executor(), move || {
-            Opened::open(path, edits, readers, lease)
+            use crate::pilot_edit::combine;
+            let grant = Grant::acquire(path.clone())?;
+            // Restored tabs bypass the interactive image-open queue.
+            if lease.is_none() && grant.format.is_some_and(combine::image_format) {
+                let store = store.ok_or_else(|| Error::new("store", "No document store"))?;
+                let sources = std::slice::from_ref(&path);
+                let (_scratch, pdf, _) = combine::one_pdf(sources)?;
+                let picture = crate::pilot_edit::PilotEdit::viewed_picture(&store, &path, &pdf)?;
+                let lease = picture
+                    .working()
+                    .map(Arc::new)
+                    .ok_or_else(|| Error::new("image", "Missing converted picture"))?;
+                let opened = Opened::open(lease.path.clone(), edits, readers, Some(lease))?;
+                return Ok((opened, Some((combine::combined_name(sources), picture))));
+            }
+            Opened::from_grant(grant, edits, readers, lease).map(|opened| (opened, None))
         });
         cx.spawn(async move |this, cx| {
             #[cfg(test)]
@@ -1737,7 +1756,23 @@ impl Viewer {
                 let _ = gate.await;
             }
             let opened = task.await;
-            let _ = this.update(cx, |viewer, cx| viewer.opened(id, opened, cx));
+            let _ = this.update(cx, |viewer, cx| {
+                if id != viewer.next_document {
+                    return;
+                }
+                let opened = opened.map(|(opened, picture)| {
+                    if let Some((name, edits)) = picture {
+                        viewer.set_owner(crate::workspace::document::recovered(
+                            name,
+                            edits,
+                            Default::default(),
+                            cx,
+                        ));
+                    }
+                    opened
+                });
+                viewer.opened(id, opened, cx);
+            });
         })
         .detach();
         cx.notify();

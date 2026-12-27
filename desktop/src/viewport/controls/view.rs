@@ -745,14 +745,28 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let save = Action::Reader(Command::Save);
+        let picture = self
+            .shared()
+            .is_some_and(|doc| doc.read(cx).clean_picture().is_some());
         let save_as = Action::Reader(Command::SaveAs);
+        let save = if picture {
+            save_as
+        } else {
+            Action::Reader(Command::Save)
+        };
         let save_state = save.state(focus);
         let save_as_state = save_as.state(focus);
         let primary_enabled = save_state.enabled && !focus.saving;
         let trigger_enabled = primary_enabled || save_as_state.enabled;
 
-        let save_label = text(cx, "toolbar.save");
+        let save_label = text(
+            cx,
+            if picture {
+                "toolbar.saveAsPdf"
+            } else {
+                "toolbar.save"
+            },
+        );
         let save_shortcut = save.hint();
         let options_label = text(cx, "toolbar.saveOptions");
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();

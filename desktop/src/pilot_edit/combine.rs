@@ -495,12 +495,50 @@ pub fn one_pdf_reporting(
 impl PilotEdit {
     /// A new unsaved document of `bytes` in `store`, which Save offers to write as `name`.
     pub fn generated_in(store: &Store, name: PathBuf, bytes: &Path) -> Result<PilotEdit, Error> {
+        Self::from_conversion(store, name, bytes, None)
+    }
+
+    pub(crate) fn viewed_picture(store: &Store, image: &Path, bytes: &Path) -> Result<Self, Error> {
+        Self::from_conversion(
+            store,
+            combined_name(&[image.to_owned()]),
+            bytes,
+            Some(image),
+        )
+    }
+
+    fn from_conversion(
+        store: &Store,
+        name: PathBuf,
+        bytes: &Path,
+        image: Option<&Path>,
+    ) -> Result<Self, Error> {
+        use crate::store::directory::{Init, Name, Source};
         let file = name
             .file_name()
             .map(|file| file.to_string_lossy().into_owned())
             .ok_or_else(|| Error::new("name", "The document has no file name"))?;
-        let directory =
-            DocumentDirectory::generated(store, &file, None, bytes).map_err(store_error)?;
+        let directory = if let Some(image) = image {
+            // The untouched conversion is the undo baseline, never a publication destination.
+            let mut directory = DocumentDirectory::create(
+                store,
+                Name::File(&file),
+                None,
+                Init::Source {
+                    source: Source::Path(bytes),
+                    imported: true,
+                    open_only: false,
+                    destination: None,
+                },
+            )
+            .map_err(store_error)?;
+            directory
+                .protect_signed_original(image)
+                .map_err(store_error)?;
+            directory
+        } else {
+            DocumentDirectory::generated(store, &file, None, bytes).map_err(store_error)?
+        };
         let mut edits = PilotEdit::on(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();
         *edits.document.hold() = Some(directory);

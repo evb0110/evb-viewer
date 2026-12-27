@@ -350,6 +350,7 @@ export default {
         openPdf: 'Открыть файл',
         save: 'Сохранить',
         saveAs: 'Сохранить как…',
+        saveAsPdf: 'Сохранить как PDF…',
         saveOptions: 'Параметры сохранения',
         print: 'Печать',
         printCurrentPage: 'Печать текущей страницы',

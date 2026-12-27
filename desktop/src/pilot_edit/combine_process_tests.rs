@@ -1019,3 +1019,15 @@ fn a_long_tiff_counts_its_pages_and_cancels_in_the_middle() {
         assert!(last > 0. && last < 1.);
     }
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn viewed_picture_preserves_all_tiff_pages() {
+    let (docs, store) = root("view-tiff");
+    let image = docs.join("scan.tiff");
+    long_tiff(&image, 2);
+    let (_scratch, pdf, _) = combine::one_pdf(std::slice::from_ref(&image)).unwrap();
+    let edits = PilotEdit::viewed_picture(&store, &image, &pdf).unwrap();
+    assert_eq!(widths(&edits.working().unwrap().path).len(), 2);
+    assert!(!edits.dirty() && edits.needs_save_as());
+}

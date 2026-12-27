@@ -728,18 +728,15 @@ fn a_long_image_opened_at_launch_shows_its_pages_and_cancels(cx: &mut gpui::Test
 #[gpui::test]
 fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("picture-window");
+    cx.executor().allow_parking();
+    let source = root.join("scan.tif");
+    std::fs::write(&source, b"original").unwrap();
     let (reporter, events) = combine_progress::reports(cx.executor());
     let stop = Stop::default();
     let options = cx.update(|cx| {
         let options = test_session(cx);
-        follow_image(
-            PathBuf::from("scan.tif"),
-            None,
-            false,
-            stop.clone(),
-            events,
-            cx,
-        );
+        cx.global_mut::<Session>().profile = Some(root.join("profile"));
+        follow_image(source.clone(), None, false, stop.clone(), events, cx);
         options
     });
     cx.run_until_parked();
@@ -777,7 +774,7 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
     std::fs::write(&made, crate::whiteboard::build_blank_pdf(1)).unwrap();
     let store = Store::open(&root).unwrap();
     let name = PathBuf::from("scan.pdf");
-    let edits = PilotEdit::generated_in(&store, name.clone(), &made).unwrap();
+    let edits = PilotEdit::viewed_picture(&store, &source, &made).unwrap();
     // A live reader answers from its own thread, which the test scheduler refuses.
     let _reader = cx.read(|cx| {
         let page = crate::layout::PageBox {
@@ -796,8 +793,22 @@ fn a_picture_opens_in_the_window_that_was_opened_for_it(cx: &mut gpui::TestAppCo
             assert_eq!(tabs.len(), 1, "the empty tab gave way");
             let opened = tabs[0].3.read(cx).shared().is_some();
             assert_eq!(opened, window == picture);
+            if opened {
+                let viewer = tabs[0].3.read(cx);
+                assert_eq!(viewer.title(cx), "scan.tif");
+                assert!(!viewer.unsaved(cx));
+                let state = viewer.checkpoint_tab("tab", "pane", cx);
+                assert_eq!(state.source_ref.as_deref(), source.to_str());
+                assert_ne!(state.requires_save_as_on_first_save, Some(true));
+                assert_eq!(
+                    viewer.shared().unwrap().read(cx).save_as_name().as_deref(),
+                    Some("scan.pdf")
+                );
+            }
         }
     });
+    history::drain_recent_for_test(cx);
+    assert_eq!(cx.read(recent_files)[0].1, source);
     std::fs::remove_dir_all(root).unwrap();
 }
 

@@ -250,6 +250,7 @@ struct Shown {
     /// None: the file the document was opened from.
     destination: Option<PathBuf>,
     published_destination: bool,
+    picture: Option<PathBuf>,
     directory: Option<String>,
     requires_save_as: bool,
     pages_missing: bool,
@@ -262,6 +263,7 @@ struct Shown {
 impl Shown {
     fn again(&self) -> Self {
         Self {
+            picture: self.picture.clone(),
             destination: self.destination.clone(),
             published_destination: self.published_destination,
             directory: self.directory.clone(),
@@ -275,6 +277,7 @@ impl Shown {
 
     fn projection(self, source: &Path) -> DocumentProjection {
         DocumentProjection {
+            picture: self.picture,
             destination: self.destination.unwrap_or_else(|| source.to_owned()),
             published_destination: self.published_destination,
             directory: self.directory,
@@ -403,6 +406,7 @@ impl Slot {
             return Shown {
                 destination: None,
                 published_destination: true,
+                picture: None,
                 directory: None,
                 requires_save_as: unplaced,
                 pages_missing: false,
@@ -414,6 +418,11 @@ impl Slot {
         let state = document.state();
         let published_destination = state.destination.is_some();
         Shown {
+            picture: state
+                .protected_original
+                .as_ref()
+                .filter(|_| !published_destination)
+                .map(|original| PathBuf::from(&original.raw_path)),
             destination: state.destination.map(PathBuf::from),
             published_destination,
             directory: Some(state.id),
@@ -981,6 +990,7 @@ impl Shaped {
 pub(crate) struct DocumentProjection {
     pub destination: PathBuf,
     pub published_destination: bool,
+    pub picture: Option<PathBuf>,
     pub directory: Option<String>,
     pub requires_save_as: bool,
     /// The bytes come from a damaged destination and may lack pages it still holds.
@@ -3444,14 +3454,14 @@ impl PilotEdit {
                 "There are no pending edits to save",
             ));
         }
-        if save_as.is_none() && self.unplaced() {
+        let shown = self.document.shown();
+        if save_as.is_none() && (self.unplaced() || shown.picture.is_some()) {
             return Err(Error::new(
                 "save-as",
                 "Choose a new file name to save a copy.",
             ));
         }
-        let token = self.document.shown().token;
-        let pending = Arc::make_mut(&mut self.history).begin_save(Some(token));
+        let pending = Arc::make_mut(&mut self.history).begin_save(Some(shown.token));
         // The plan holds what the working bytes lack: deletions of saved objects and every live change.
         let (deleted, written): (Vec<Entity>, Vec<Entity>) = pending
             .plan

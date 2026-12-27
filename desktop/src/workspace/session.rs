@@ -1878,8 +1878,7 @@ pub(crate) fn open_prepared_in(
     }
 }
 
-/// An image opened as a document (M18): the engine makes a PDF of it, which opens as a new unsaved
-/// document that Save offers to write as `<stem>.pdf` beside the image, as BASE opens one.
+/// View a single picture through a private PDF. Only edits make it unsaved.
 pub fn open_image(path: PathBuf, cx: &mut App) {
     open_image_in(path, None, false, cx);
 }
@@ -1905,7 +1904,7 @@ pub(crate) fn open_image_in(
                     reporter.progress(progress)
                 })?;
             let name = combine::combined_name(sources);
-            let edits = PilotEdit::generated_in(&store, name.clone(), &pdf).map_err(Some)?;
+            let edits = PilotEdit::viewed_picture(&store, &image, &pdf).map_err(Some)?;
             Ok((edits, name))
         };
         let made = made();
@@ -1999,6 +1998,7 @@ fn follow_image(
                         cx,
                     );
                     let document = super::document::recovered(name, edits, Default::default(), cx);
+                    opened_file(&path, cx);
                     open_shared_in(document, &path, target, cx);
                     if let Some((window, tab)) = blank {
                         let _ = window.update(cx, |workspace, window, cx| {

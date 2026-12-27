@@ -1452,6 +1452,11 @@ impl Viewer {
     /// The view as the window's checkpoint records it.
     pub fn checkpoint_tab(&self, tab: &str, pane: &str, cx: &gpui::App) -> TabState {
         let mut state = self.shown_state(tab, pane, cx);
+        if let Some(path) = self.shared().and_then(|doc| doc.read(cx).clean_picture()) {
+            state.source_ref = Some(path.to_string_lossy().into_owned());
+            state.file_name = Some(self.title(cx));
+            state.requires_save_as_on_first_save = None;
+        }
         state.holders = self.tab.holders;
         state.lost_directory = self
             .tab
