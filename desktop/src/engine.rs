@@ -165,8 +165,15 @@ pub fn read_page_sizes_cancellable(
 ) -> Result<PageSizes, Error> {
     let scratch = Scratch::create()?;
     let job = json!({ "kind": "pdf-operation", "options": { "operation": "readPageSizes" } });
-    let report =
-        run_cancellable_typed::<PageSizesReport>(&[pdf], &scratch, job, stopped, |_| {})?.report;
+    let report = run_cancellable_typed::<PageSizesReport>(
+        &engine_path()?,
+        &[pdf],
+        &scratch,
+        job,
+        stopped,
+        |_| {},
+    )?
+    .report;
     validate_page_sizes(report.data)
 }
 
@@ -292,7 +299,14 @@ pub fn run_reporting(
     stopped: &dyn Fn() -> bool,
     on_progress: impl FnMut(Progress),
 ) -> Result<Outcome, Error> {
-    let outcome = run_cancellable_typed::<Value>(inputs, scratch, job, stopped, on_progress)?;
+    let outcome = run_cancellable_typed::<Value>(
+        &engine_path()?,
+        inputs,
+        scratch,
+        job,
+        stopped,
+        on_progress,
+    )?;
     Ok(Outcome {
         output: outcome.output,
         report: outcome.report,
@@ -300,7 +314,8 @@ pub fn run_reporting(
 }
 
 /// The same cancellable process, with a typed report decoded directly from its pipe.
-fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
+pub(crate) fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
+    engine: &Path,
     inputs: &[&Path],
     scratch: &Scratch,
     job: Value,
@@ -312,7 +327,7 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     }
     let (sender, events) = mpsc::channel();
     let mut process = RunProcess::spawn_typed_with_budget::<R>(
-        &engine_path()?,
+        engine,
         inputs,
         &scratch.0,
         &job,
@@ -344,7 +359,10 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {
-        Ok(_) => gone(process.finish(RUN_EXIT_TIMEOUT))?,
+        Ok(_) => {
+            let exit = process.engine.finish(RUN_EXIT_TIMEOUT, stopped);
+            gone(exit.map_err(Into::into))?;
+        }
         Err(error) => {
             log_failed_job(&job, error);
             process.report_failure(&job_name(&job), error);
@@ -411,9 +429,9 @@ pub(crate) fn job_name(job: &Value) -> String {
     )
 }
 
-struct TypedOutcome<R> {
+pub(crate) struct TypedOutcome<R> {
     output: Option<PathBuf>,
-    report: R,
+    pub(crate) report: R,
 }
 
 /// Runs one durable job through `evb-engine run`, streaming its reply directly
@@ -444,7 +462,7 @@ fn run_typed<R: DeserializeOwned + Send>(
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {
-        Ok(_) => engine.finish(RUN_EXIT_TIMEOUT)?,
+        Ok(_) => engine.finish(RUN_EXIT_TIMEOUT, &|| false)?,
         Err(_) => engine.kill()?,
     }
     let result = result?;
@@ -544,9 +562,10 @@ pub(crate) fn launch_options_for_job_on(
     host: crate::ledger::resources::Resources,
 ) -> crate::windows_job::LaunchOptions {
     crate::windows_job::LaunchOptions {
-        below_normal_priority: crate::jobs::detect_host_tier(host.cpus, host.scheduling_memory())
-            == crate::jobs::HostTier::Low
-            && is_background_job(job),
+        below_normal_priority: job["kind"] == "ocr-scan-language"
+            || crate::jobs::detect_host_tier(host.cpus, host.scheduling_memory())
+                == crate::jobs::HostTier::Low
+                && is_background_job(job),
     }
 }
 
@@ -673,7 +692,7 @@ impl RunProcess {
 
     /// Gives the engine `timeout` to exit after its result, then kills it.
     pub fn finish(mut self, timeout: Duration) -> Result<(), Error> {
-        Ok(self.engine.finish(timeout)?)
+        Ok(self.engine.finish(timeout, &|| false)?)
     }
 }
 
@@ -831,6 +850,85 @@ fn parse_page_sizes_reply(reader: impl BufRead) -> Result<PageSizes, Error> {
     validate_page_sizes(report.data)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PreviewSheet {
+    pub number: u32,
+    pub output_count: u32,
+    pub width: f64,
+    pub height: f64,
+    pub placements: Vec<Placement>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Placement {
+    pub page: u32,
+    matrix: [f64; 6],
+    form_matrix: [f64; 6],
+}
+
+/// The engine owns grouping. Verify the report against the reopened file, including
+/// the distinction between a one-page preview and the whole output.
+pub(crate) fn layout_result(
+    report: &Value,
+    sizes: &PageSizes,
+    sources: u32,
+    payload: &Value,
+) -> Result<(u32, Option<PreviewSheet>), Error> {
+    let invalid = || Error::new("protocol", "Incomplete print layout");
+    let count = sizes.page_count;
+    if count == 0 || count > sources || report["pageCount"] != count {
+        return Err(invalid());
+    }
+    let preview = &report["data"]["preview"];
+    if payload["renderPreview"] != true {
+        // Legacy Print receives a selected PDF. Reject a truncated file even if
+        // the writer reports exactly the number of sheets it managed to write.
+        let expected = match payload.as_str().and_then(|s| s.split_once(' ')) {
+            Some(("single", _)) => sources,
+            Some(("facing", _)) => sources.div_ceil(2),
+            Some(("facing-first-single", _)) => 1 + sources / 2,
+            _ => count,
+        };
+        if !preview.is_null() || count != expected {
+            return Err(invalid());
+        }
+        return Ok((count, None));
+    }
+    let sheet: PreviewSheet = serde_json::from_value(preview.clone()).map_err(|_| invalid())?;
+    let [page] = sizes.pages.as_slice() else {
+        return Err(invalid());
+    };
+    if sheet.number == 0
+        || sheet.number > sheet.output_count
+        || sheet.output_count > sources
+        || payload["previewPage"] != sheet.number
+        || !(1..=2).contains(&sheet.placements.len())
+        || ![
+            (sheet.width, page.width_points),
+            (sheet.height, page.height_points),
+        ]
+        .iter()
+        .all(|(a, b)| *a > 0. && (a - b).abs() < 0.01)
+        || sheet.placements.iter().any(|p| {
+            !(1..=sources).contains(&p.page)
+                || !p.matrix.iter().chain(&p.form_matrix).all(|v| v.is_finite())
+        })
+        || sheet.placements.windows(2).any(|p| {
+            let (left, right) = (p[0].page, p[1].page);
+            if payload["direction"] == "rtl" {
+                left <= right
+            } else {
+                left >= right
+            }
+        })
+    {
+        return Err(invalid());
+    }
+    Ok((count, Some(sheet)))
+}
+
 /// Checks a `readPageSizes` report once, where it is read.
 fn validate_page_sizes(mut sizes: PageSizes) -> Result<PageSizes, Error> {
     let numbered = sizes
@@ -965,9 +1063,9 @@ impl Engine {
     }
 
     /// Gives the process `timeout` to exit on its own, then kills it.
-    fn finish(&mut self, timeout: Duration) -> io::Result<()> {
+    fn finish(&mut self, timeout: Duration, stopped: &dyn Fn() -> bool) -> io::Result<()> {
         let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
+        while Instant::now() < deadline && !stopped() {
             if self.child.try_wait()?.is_some() {
                 return Ok(());
             }
@@ -1421,7 +1519,7 @@ impl ViewProcess {
 
     /// Gives the process `timeout` to exit after `close`, then kills it.
     pub fn finish(mut self, timeout: Duration) -> Result<(), Error> {
-        Ok(self.engine.finish(timeout)?)
+        Ok(self.engine.finish(timeout, &|| false)?)
     }
 }
 
@@ -1481,6 +1579,10 @@ impl Scratch {
 
     pub fn path(&self) -> &Path {
         &self.0
+    }
+
+    pub(crate) fn exit_unconfirmed(&self) -> bool {
+        self.2.load(Ordering::Relaxed)
     }
 
     /// Dropping it leaves the files, locked while this process runs.
@@ -1740,6 +1842,61 @@ mod tests {
             NOLDEKE.replace(r#""pageNumber":2,"#, r#""pageNumber":2,"futureFlag":true,"#);
         let sizes_unknown = parse_page_sizes_reply(with_unknown.as_bytes()).unwrap();
         assert_eq!(sizes_unknown, sizes);
+    }
+
+    fn check_legacy_sheets(payload: &str, sources: u32, expected: u32) {
+        let mut sizes = parse_page_sizes_reply(NOLDEKE.as_bytes()).unwrap();
+        for n in [expected, expected - 1] {
+            sizes.pages.truncate(n as usize);
+            sizes.page_count = n;
+            let report = json!({"pageCount":n,"data":{}});
+            assert_eq!(
+                layout_result(&report, &sizes, sources, &json!(payload)).is_ok(),
+                n == expected,
+                "{payload} returned {n} sheets for {sources} pages"
+            );
+            assert!(layout_result(&report, &sizes, sources, &json!({"viewMode":"facing"})).is_ok());
+        }
+    }
+
+    #[test]
+    fn legacy_facing_rejects_a_short_file_even_when_the_report_agrees() {
+        check_legacy_sheets("facing landscape", 5, 3);
+        check_legacy_sheets("facing auto", 4, 2);
+    }
+
+    #[test]
+    fn legacy_cover_rejects_a_short_file_even_when_the_report_agrees() {
+        check_legacy_sheets("facing-first-single portrait", 4, 3);
+        check_legacy_sheets("facing-first-single auto", 5, 3);
+    }
+
+    #[test]
+    fn layout_preview_transport_distinguishes_file_and_book_counts() {
+        let mut sizes = parse_page_sizes_reply(NOLDEKE.as_bytes()).unwrap();
+        sizes.pages.truncate(1);
+        sizes.page_count = 1;
+        let payload = json!({"renderPreview":true,"previewPage":2});
+        let slot = json!({"page":2,"matrix":[1,0,0,1,0,0],"formMatrix":[1,0,0,1,0,0]});
+        let report = json!({"pageCount":1,"data":{"preview":{"number":2,"outputCount":3,
+            "width":sizes.pages[0].width_points,"height":sizes.pages[0].height_points,"placements":[slot]}}});
+        assert_eq!(
+            layout_result(&report, &sizes, 4, &payload)
+                .unwrap()
+                .1
+                .unwrap()
+                .output_count,
+            3
+        );
+        for (key, value) in [("width", 0), ("number", 1), ("outputCount", 5)] {
+            let mut bad = report.clone();
+            bad["data"]["preview"][key] = value.into();
+            assert!(layout_result(&bad, &sizes, 4, &payload).is_err());
+        }
+        let mut bad = report.clone();
+        bad["data"]["preview"]["placements"][0]["page"] = 5.into();
+        assert!(layout_result(&bad, &sizes, 4, &payload).is_err());
+        assert!(layout_result(&report, &sizes, 4, &json!("single auto")).is_err());
     }
 
     #[test]
@@ -2104,6 +2261,13 @@ mod tests {
         let low_mode = Resources::for_test(16, Some(32 * GIB), PerformanceMode::Low);
         let strong = Resources::for_test(16, Some(32 * GIB), PerformanceMode::Auto);
 
+        for host in [weak, low_mode, strong] {
+            assert!(
+                launch_options_for_job_on(&json!({"kind":"ocr-scan-language"}), host)
+                    .below_normal_priority
+            );
+        }
+
         // Interactive jobs stay at normal priority even on weak hosts.
         for job in [
             json!({"kind": "search", "options": {}}),
@@ -2224,7 +2388,8 @@ mod tests {
         .expect("spawn background sleep helper");
         let child_pid = helper.child.id() as libc::id_t;
         let child_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, child_pid) };
-        let _ = helper.kill();
+        helper.finish(Duration::from_secs(10), &|| true).unwrap();
+        assert!(!helper.child.try_wait().unwrap().unwrap().success());
         let expected_min = (parent_nice + 5).min(19);
         assert!(
             child_nice >= expected_min,

@@ -187,6 +187,7 @@ pub fn view_of(handle: WorkspaceHandle, cx: &App) -> Result<(WorkspaceView, Read
             file_name: state.file_name,
             path: state.path,
             kind,
+            undo: state.undo,
             dirty: state.dirty,
             saving: state.saving,
             opening: state.opening,
@@ -418,7 +419,7 @@ fn run(
         Command::GoToPage { page, .. } => {
             let moved = viewer.update(cx, |v, cx| v.agent_go_to_page(page, cx));
             if !moved {
-                return Err(format!("Page {page} is not in tab {id}.").into());
+                return Err(format!("Cannot show page {page} in tab {id}. Check the page number and close Scan Cleanup.").into());
             }
             Ok((
                 Outcome {

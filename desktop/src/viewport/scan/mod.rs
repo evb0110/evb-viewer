@@ -1312,6 +1312,8 @@ impl Viewer {
             }
         }
         match key {
+            "home" => self.scan_page_to(1, cx),
+            "end" => self.scan_page_to(self.scan_page_count(), cx),
             "pagedown" => self.scan_page_to(self.scan.page + 1, cx),
             "pageup" => self.scan_page_to(self.scan.page.saturating_sub(1), cx),
             "escape" => self.close_scan(window, cx),
@@ -1755,8 +1757,8 @@ mod tests {
             detail_viewports_needed, fit_with_shared_scale, image_of, placed, zoomed_bounds,
         },
         rail::{
-            SCAN_RAIL_GAP, scan_rail_count_badge, scan_rail_displayed_pages,
-            scan_rail_exclude_targets, scan_rail_row_summary,
+            SCAN_RAIL_GAP, scan_rail_displayed_pages, scan_rail_exclude_targets,
+            scan_rail_row_summary,
         },
         *,
     };
@@ -2247,36 +2249,22 @@ mod tests {
     }
 
     #[test]
-    fn scan_rail_displayed_pages_filters_flagged_and_keeps_leader() {
+    fn scan_rail_displayed_pages_shows_only_outstanding_findings() {
         assert_eq!(
-            scan_rail_displayed_pages(5, &[2, 4], false, 3),
+            scan_rail_displayed_pages(5, &[2, 4], false),
             vec![1, 2, 3, 4, 5]
         );
-        // Filtered rail keeps current leader page 3 even after its finding is resolved.
-        assert_eq!(
-            scan_rail_displayed_pages(5, &[2, 4], true, 3),
-            vec![2, 3, 4]
-        );
+        assert_eq!(scan_rail_displayed_pages(5, &[2, 4], true), vec![2, 4]);
         // Out-of-range flagged pages are ignored.
-        assert_eq!(scan_rail_displayed_pages(3, &[0, 2, 9], true, 2), vec![2]);
+        assert_eq!(scan_rail_displayed_pages(3, &[0, 2, 9], true), vec![2]);
     }
 
     #[test]
-    fn scan_rail_exclude_targets_and_honest_counts_match_stable() {
+    fn scan_rail_exclude_targets_selected_pages() {
         let selected = BTreeSet::from([2u32, 4u32]);
         assert_eq!(scan_rail_exclude_targets(2, &selected), vec![2, 4]);
         assert_eq!(scan_rail_exclude_targets(3, &selected), vec![3]);
         assert_eq!(scan_rail_exclude_targets(2, &BTreeSet::from([2])), vec![2]);
-
-        let strings = crate::shell::catalog::Strings::default();
-        assert_eq!(
-            scan_rail_count_badge(200, 200, false, &strings),
-            ("200".into(), "200 source pages".into())
-        );
-        assert_eq!(
-            scan_rail_count_badge(3, 200, true, &strings),
-            ("3/200".into(), "3 / 200 source pages".into())
-        );
     }
 
     #[test]
@@ -2377,10 +2365,12 @@ mod tests {
         // so the summary line ("Einzelseite · S/W", "Page simple · N&B", "Одна · Ч/Б") is never clipped.
         for scale in [0.8_f32, 1.0, 1.25, 1.5] {
             let rail = ScanRail {
-                label_height: ScanRail::label_height_at(scale),
+                label_height: ScanRail::label_height_at(184. * scale, scale),
                 ..Default::default()
             };
             let label_allowance = rail.row_total_height(100.0) - 100.0;
+            // German “Einzelseite · Grau” needs another line on the compact strip.
+            assert!(ScanRail::label_height_at(88. * scale, scale) >= 60. * scale.max(1.));
             assert!(
                 label_allowance >= 42.0 * f64::from(scale.max(1.0)),
                 "scan rail label allowance={label_allowance} clips the second label line at {scale}"
@@ -2398,6 +2388,9 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
                 assert!(viewer.scan_scope(cx).pages > 0);
+                let before = viewer.page;
+                assert!(!viewer.agent_go_to_page(2, cx));
+                assert_eq!(viewer.page, before);
                 let total = viewer.scan_page_count();
                 viewer.scan_edit(
                     |options| {
@@ -3813,9 +3806,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn scan_headers_align_to_56px_and_needs_review_uses_neutral_or_primary_colors(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn scan_toolbar_and_both_page_filters_are_visible(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-header-align", cx);
         cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
         cx.simulate_resize(size(px(1280.), px(800.)));
@@ -3847,14 +3838,8 @@ mod tests {
             "floating scan-stage-controls bounds"
         );
 
-        let light = Theme::new(false);
-        let (bg_off, fg_off) = rail::needs_review_button_colors(&light, false);
-        assert_eq!(bg_off, gpui::transparent_black());
-        assert_eq!(fg_off, light.muted);
-        let (bg_on, fg_on) = rail::needs_review_button_colors(&light, true);
-        assert_eq!(bg_on, light.bar.on);
-        assert_eq!(fg_on, light.primary);
-
+        assert!(cx.debug_bounds("scan-page-filter-0").is_some());
+        assert!(cx.debug_bounds("scan-page-filter-1").is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4764,7 +4749,7 @@ mod tests {
     fn flagged_rail_card_uses_muted_caption_and_no_warning_outline() {
         for dark in [false, true] {
             let theme = Theme::new(dark);
-            assert_eq!(rail::scan_rail_caption_color(&theme), theme.muted);
+            assert_eq!(rail::scan_rail_caption_color(&theme), theme.text);
             assert_eq!(rail::scan_rail_outline_color(&theme, false), None);
             assert_eq!(
                 rail::scan_rail_outline_color(&theme, true),
@@ -4854,8 +4839,8 @@ mod tests {
             );
             // Leader page 1 carries the 2 px primary outline; multi-selected page 2 has
             // theme.bar.on fill without the leader outline.
-            let outline1 = item1.dilate(px(2.0)).scale(scale);
-            let outline2 = item2.dilate(px(2.0)).scale(scale);
+            let outline1 = card_bounds(item1).scale(scale);
+            let outline2 = card_bounds(item2).scale(scale);
             let card2 = card_bounds(item2).scale(scale);
             assert!(
                 quads.iter().any(|q| {
@@ -4904,25 +4889,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn needs_review_parts_preserves_count_and_narrow_header_does_not_overlap(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn narrow_header_keeps_page_filters_below_the_page_number(cx: &mut gpui::TestAppContext) {
         use crate::scan::job;
-        assert_eq!(
-            rail::needs_review_parts("Needs review · 6", 6),
-            ("Needs review · ".to_owned(), "6".to_owned(), String::new())
-        );
-        let light = Theme::new(false);
-        assert_eq!(
-            rail::needs_review_button_colors(&light, true),
-            (light.bar.on, light.primary)
-        );
-        let dark = Theme::new(true);
-        assert_eq!(
-            rail::needs_review_button_colors(&dark, true),
-            (dark.bar.on, dark.primary)
-        );
-
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-narrow-rail-hdr", cx);
         cx.update(|window, cx| {
@@ -4977,6 +4945,10 @@ mod tests {
             .debug_bounds("scan-pages-header")
             .expect("pages header bounds");
         assert!(f32::from(hdr.size.width) <= 130.0);
+        for id in ["scan-page-filter-0", "scan-page-filter-1"] {
+            let choice = cx.debug_bounds(id).unwrap();
+            assert!(choice.top() >= hdr.bottom() && choice.right() <= hdr.right() + px(1.));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -5043,6 +5015,7 @@ mod tests {
                             reference_height_points: Some(600.0),
                             width_driver: None,
                             height_driver: None,
+                            original_papers: Default::default(),
                             cropped_margin_scale: None,
                             total_count: 1,
                             entries: vec![MatchedSizeEntry {
@@ -5711,6 +5684,8 @@ mod tests {
 
                 // Same-turn resize still reuses the retained 0-degree image.
                 viewer.prepare_scan_rail(wide, 1.0, cx);
+                let picture = viewer.scan.rail.items[0].bounds;
+                assert_eq!(picture.center().x, wide.center().x);
                 let scan_key0_wide = viewer.scan.rail.items[0].key.clone().unwrap();
                 assert_eq!(scan_key0_wide.rotation, 0);
                 assert!(

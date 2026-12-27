@@ -276,11 +276,10 @@ impl Viewer {
         window: &Window,
     ) {
         frame.highlights = self.highlights(frame.held, window);
-        let images = frame.images.iter_mut();
-        let fading = frame.fading.iter_mut().flat_map(|(_, images)| images);
-        let pictures = images
-            .map(|(bounds, image, _)| (*bounds, image))
-            .chain(fading.map(|(bounds, image)| (*bounds, image)));
+        let pictures = frame
+            .images
+            .iter_mut()
+            .map(|(bounds, image, _)| (*bounds, image));
         self.retired_stand_ins
             .extend(self.multiplied.apply(&frame.highlights, pictures));
     }

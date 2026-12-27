@@ -14,7 +14,7 @@ mod reading;
 pub(in crate::selection) mod structure;
 
 use link::Target;
-pub(crate) use link::{LinkTarget, address as link_address};
+pub(crate) use link::{Destination, LinkTarget, address as link_address};
 
 use super::{Inventory, Selection, Stop, copy::CopyRequest, geometry::Run};
 use crate::pilot_edit::{Note, NoteEdits};

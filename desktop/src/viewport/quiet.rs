@@ -30,7 +30,6 @@ const PASSING: f64 = 15.0;
 /// How long the strip waits for late pages: those coming next after the fast
 /// motion, and those in view after the view stops.
 const LATE: Duration = Duration::from_millis(400);
-const NUMBER_EVERY: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub(super) struct Quiet {
@@ -50,13 +49,13 @@ pub(super) struct Quiet {
     stepped: Option<Instant>,
     /// Left and right edge of the widest row since the overlay came.
     edges: Option<(Pixels, Pixels)>,
-    number: Option<(Instant, SharedString)>,
 }
 
 /// What a frame paints of the state.
 pub(super) struct Strip {
     opacity: f32,
     edges: (Pixels, Pixels),
+    title: Option<SharedString>,
     number: SharedString,
     widest: SharedString,
 }
@@ -125,7 +124,12 @@ impl Viewer {
     }
 
     /// Updates the independent page-number overlay without touching painted pages.
-    pub(super) fn quieten(&mut self, frame: &mut Frame, now: Instant, cx: &App) {
+    pub(super) fn quieten(
+        &mut self,
+        frame: &mut Frame,
+        now: Instant,
+        cx: &mut gpui::Context<Self>,
+    ) {
         // A real page-turn hold and the fast-scroll overlay are mutually exclusive:
         // never paint the moving page number over a held old page.
         if frame.held {
@@ -154,23 +158,16 @@ impl Viewer {
             }
         } else {
             self.quiet.edges = None;
-            self.quiet.number = None;
         }
         if let Some(edges) = self.quiet.edges {
+            self.prepare_chapter(cx);
             let total = self.pages().len();
-            let due = |(at, _): &(Instant, _)| now.duration_since(*at) >= NUMBER_EVERY;
-            let text = format!("{} / {total}", self.page_text());
-            if self.quiet.number.as_ref().is_none_or(due) {
-                self.quiet.number = Some((now, text.into()));
-            }
-            let Some((_, number)) = self.quiet.number.clone() else {
-                return;
-            };
             let digits = "0".repeat(total.to_string().len());
             frame.strip = Some(Strip {
                 opacity: self.quiet.level,
                 edges,
-                number,
+                title: self.reading_title(),
+                number: format!("{} / {total}", self.page_text()).into(),
                 widest: format!("{digits} / {total}").into(),
             });
         }
@@ -190,6 +187,16 @@ impl Strip {
         // The number stands in the middle of what is seen of a wide page.
         let left = self.edges.0.max(area.left());
         let right = self.edges.1.min(area.right());
+        // Separate text runs keep a right-to-left title from reordering the page fraction.
+        let title = self.title.map(|title| {
+            div()
+                .w((right - left).min(px(520.0 * scale)) * 0.45)
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(div().min_w_0().truncate().child(title))
+                .child(div().flex_none().px(px(6.0 * scale)).child("·"))
+        });
         let mut strip = div()
             .size_full()
             .relative()
@@ -219,16 +226,22 @@ impl Strip {
                             .font_features(tabular)
                             .whitespace_nowrap()
                             // Room for the longest number: the pill never changes its width.
-                            .child(div().opacity(0.0).child(self.widest))
+                            .flex()
+                            .items_center()
+                            .children(title)
                             .child(
                                 div()
-                                    .absolute()
-                                    .inset_0()
-                                    .px(px(14.0 * scale))
-                                    .flex()
-                                    .items_center()
-                                    .justify_end()
-                                    .child(self.number),
+                                    .relative()
+                                    .child(div().opacity(0.0).child(self.widest))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_end()
+                                            .child(self.number),
+                                    ),
                             ),
                     ),
             )
@@ -442,6 +455,91 @@ mod tests {
     }
 
     #[gpui::test]
+    fn first_badge_does_not_wait_for_a_large_outline(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("quiet-large", cx);
+        view.update(cx, |v, cx| {
+            book(v, 600, &mut 1000, cx);
+            v.tab.sidebar = None;
+            v.document
+                .as_mut()
+                .unwrap()
+                .edits
+                .as_mut()
+                .unwrap()
+                .import_metadata(crate::history::metadata::Metadata {
+                    bookmarks: Some(
+                        (0..20_000)
+                            .map(|i| serde_json::json!({"title":format!("Part {i}"),"pageIndex":0}))
+                            .collect(),
+                    ),
+                    ..Default::default()
+                });
+        });
+        let first = tick(&view, 2200., cx).strip.unwrap();
+        assert!(first.title.is_none());
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert_eq!(v.reading_title().as_deref(), Some("Part 19999"))
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn reading_place_crosses_chapters_both_ways_with_the_panel_closed(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("quiet-chapters", cx);
+        let long = "פרק ארוך ".repeat(100);
+        view.update(cx, |viewer, cx| {
+            book(viewer, 600, &mut 1000, cx);
+            viewer.tab.sidebar = None;
+            viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .edits
+                .as_mut()
+                .unwrap()
+                .import_metadata(crate::history::metadata::Metadata {
+                    bookmarks: Some(vec![
+                        serde_json::json!({"title": "Early", "pageIndex": 3}),
+                        serde_json::json!({"title": long.trim(), "pageIndex": 9}),
+                    ]),
+                    ..Default::default()
+                });
+            viewer.prepare_chapter(cx);
+        });
+        cx.run_until_parked();
+        let mut chapters = Vec::new();
+        for dy in [1100.; 12].into_iter().chain([-1100.; 12]).chain([0.; 40]) {
+            let frame = tick(&view, dy, cx);
+            if let Some(strip) = frame.strip {
+                view.update(cx, |viewer, _| {
+                    assert_eq!(
+                        strip.number.to_string(),
+                        format!("{} / 600", viewer.page_text())
+                    );
+                    let expected = match viewer.page {
+                        1..=3 => None,
+                        4..=9 => Some("Early"),
+                        _ => Some(long.trim()),
+                    };
+                    assert_eq!(strip.title.as_deref(), expected);
+                    chapters.push(expected);
+                });
+            }
+        }
+        chapters.dedup();
+        assert_eq!(
+            chapters,
+            [None, Some("Early"), Some(long.trim()), Some("Early"), None]
+        );
+        view.update(cx, |viewer, cx| {
+            assert!(next(viewer, cx).strip.is_none());
+            assert_eq!(viewer.page, 1);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_fling_over_late_pages_turns_quiet_once_and_shows_text_once(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("quiet-fling", cx);
         let mut generation = 1000;
@@ -462,7 +560,8 @@ mod tests {
                         assert!(text.pdf_point(centre).is_none());
                     }
                     let number = frame.strip.as_ref().unwrap().number.clone();
-                    assert!(number.ends_with(" / 600"), "{number}");
+                    assert_eq!(number.to_string(), format!("{} / 600", viewer.page_text()));
+                    assert!(frame.strip.as_ref().unwrap().title.is_none());
                     numbers.push(number);
                 } else {
                     assert!(level == 0.0 || !frame.waiting && !frame.images.is_empty());
@@ -480,12 +579,8 @@ mod tests {
         assert_eq!(changes(|a, b| a == 1.0 && b < 1.0), 1, "{levels:?}");
         assert_eq!(changes(|a, b| (a - b).abs() > 0.26), 0, "{levels:?}");
         assert_eq!(levels.last(), Some(&0.0));
-        let frames = numbers.len();
         numbers.dedup();
-        assert!(
-            numbers.len() > 3 && numbers.len() <= frames / 6,
-            "{numbers:?}"
-        );
+        assert!(numbers.len() > 3, "{numbers:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

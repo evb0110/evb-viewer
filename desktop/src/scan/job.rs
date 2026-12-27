@@ -138,6 +138,8 @@ impl MatchedSizeDriver {
     }
 }
 
+type PaperFormat = ((i32, i32), (f64, f64));
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MatchedSizeReview {
     pub settled: bool,
@@ -149,6 +151,7 @@ pub struct MatchedSizeReview {
     pub reference_height_points: Option<f64>,
     pub width_driver: Option<MatchedSizeDriver>,
     pub height_driver: Option<MatchedSizeDriver>,
+    pub original_papers: [Option<PaperFormat>; 2],
     pub cropped_margin_scale: Option<f64>,
 }
 
@@ -196,6 +199,17 @@ impl MatchedSizeReview {
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite() && *v > 0.0)
         };
+        let original_papers: [Option<PaperFormat>; 2] = match obj.get("originalPapers") {
+            Some(value) => serde_json::from_value(value.clone()).ok()?,
+            None => Default::default(),
+        };
+        if !original_papers
+            .iter()
+            .flatten()
+            .all(|&(_, (w, h))| w.is_finite() && h.is_finite() && w > 0. && h > 0.)
+        {
+            return None;
+        }
         Some(Self {
             settled,
             entries,
@@ -210,6 +224,7 @@ impl MatchedSizeReview {
             height_driver: obj
                 .get("heightDriver")
                 .and_then(MatchedSizeDriver::from_value),
+            original_papers,
             cropped_margin_scale: positive("croppedMarginScale"),
         })
     }
@@ -412,6 +427,7 @@ impl Basis {
 fn matched_size_override_signature(page: &PageOverride) -> Value {
     json!({
         "excluded": page.excluded,
+        "placementOverrides": page.placement_overrides,
         "manualContentBoxes": page.manual_content_boxes,
         "marginsMm": page.margins_mm,
         "outputModeOverride": page.output_mode_override,
@@ -432,6 +448,7 @@ pub fn matched_size_signature(options: &Options) -> String {
     json!({
         "detection": options.detection_signature(),
         "marginsMm": options.margins_mm,
+        "pageAlignment": options.page_alignment,
         "matchPageSize": options.match_page_size,
         "outputMode": options.output_mode,
         "skipBlankPages": options.skip_blank_pages,
@@ -484,12 +501,16 @@ impl Records {
             target_width_points: Some(width),
             target_height_points: Some(height),
             cropped_margin_scale,
+            original_papers,
             ..
         }) = self.matched_size_for(&matched_size_signature(options))
         {
             let mut size = json!({"widthPoints": width, "heightPoints": height});
             if let Some(scale) = cropped_margin_scale {
                 size["croppedMarginScale"] = json!(scale);
+            }
+            if original_papers.iter().any(Option::is_some) {
+                size["originalPapers"] = json!(original_papers);
             }
             review["matchedPageSize"] = size;
         }
@@ -1196,6 +1217,25 @@ pub fn convert(
 mod tests {
     use super::*;
     use crate::store::drill::testing;
+
+    #[test]
+    fn automatic_paper_rejects_invalid_supplied_formats() {
+        use serde_json::json;
+        let accepts = |size: &Value| MatchedSizeReview::from_value(size).is_some();
+        let mut size = json!({"widthPoints":600,"heightPoints":840});
+        assert!(accepts(&size));
+        size["originalPapers"] = json!([[[642, 677], [595.2, 841.92]], null]);
+        assert!(accepts(&size));
+        for bad in [
+            json!([[595.2, 841.92], null]),
+            json!(null),
+            json!([[[642, 677], [0, 842]], null]),
+            json!([null, [[642, 677], [595, -1]]]),
+        ] {
+            size["originalPapers"] = bad;
+            assert!(!accepts(&size), "{size}");
+        }
+    }
 
     fn book(root: &Path) -> Basis {
         let input = root.join("scan.pdf");

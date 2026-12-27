@@ -81,6 +81,8 @@ pub(super) fn line(cap: &Value) -> String {
             "occurrence starts at 1 on this page. Reuse the literal search query, matchCase and wholeWord"
         }
         "document.read_pages" => "Max 50; continue with every returned continuation field",
+        "annotation.update_note" => "Quoted text is literal",
+        "history.undo" => "Undo, revert or take back",
         _ => title,
     };
     format!("{id} {args} {meaning}")
@@ -114,10 +116,10 @@ fn advertise(strict: &Value, caps: &[Value]) -> Value {
     let purpose = if name == "evb_read_action" {
         "Read or preview"
     } else {
-        "Run an action"
+        "Run"
     };
     let mut description = format!(
-        r#"{purpose} with {{"id":"action","input":{{}}}}. Put action fields inside input. Optional windowId, tabId, dryRun outside input. ? optional, + requires one. Bookmark={{title,page,pageYRatio?,items?:[Bookmark]}}. Use revision and paths from the latest bookmarks.read. Details: evb_describe_capability."#
+        r#"{purpose} {{"id":"action","input":{{}}}}. Fields in input, windowId?/tabId?/dryRun? outside. ? optional, + requires one. Bookmark={{title,page,pageYRatio?,items?:[Bookmark]}}. Revision and paths: latest bookmarks.read. evb_describe_capability."#
     );
     for branch in strict["inputSchema"]["oneOf"].as_array().unwrap() {
         let props = &branch["properties"];
