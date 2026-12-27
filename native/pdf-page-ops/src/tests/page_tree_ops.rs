@@ -4933,3 +4933,58 @@ fn form_page_edits_preserve_catalog_key_order_with_shared_widgets_opt_and_co() {
         );
     }
 }
+
+#[test]
+fn subset_answers_drop_removed_action_targets_without_broadening_reset() {
+    let input = include_bytes!("../../../../tests/fixtures/electron/pdf-preservation/forms.pdf");
+    let mut doc = Document::load_mem(input).unwrap();
+    let page = doc.get_pages()[&1];
+    let form = doc.catalog().unwrap().get(b"AcroForm").unwrap().as_reference().unwrap();
+    let mut fields = doc.get_dictionary(form).unwrap().get(b"Fields").unwrap().as_array().unwrap().clone();
+    let mut annots = doc.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap().clone();
+    for targets in [vec![fields[1].clone()], fields.clone()] {
+        let targets = doc.add_object(Object::Array(targets));
+        let button = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Btn", "Ff" => 65536,
+            "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()], "P" => page,
+            "T" => Object::string_literal(format!("reset{}", fields.len())),
+            "A" => dictionary! { "S" => "ResetForm", "Fields" => targets },
+        });
+        annots.push(button.into());
+        fields.push(button.into());
+    }
+    doc.get_dictionary_mut(page).unwrap().set("Annots", annots);
+    doc.get_dictionary_mut(form).unwrap().set("Fields", fields);
+    let bytes = ws09_save(&mut doc);
+    for result in [delete_browser_pdf_pages(&bytes, &[2]), extract_browser_pdf_pages(&bytes, &[1])] {
+        let out = Document::load_mem(&result.unwrap().data).unwrap();
+        assert!(!out.objects.values().any(|o| o.as_dict().ok().and_then(|d| d.get(b"V").ok())
+            .and_then(pdf_string_to_text).as_deref() == Some("REMOVED-SECRET")));
+        let form = out.resolved(out.catalog().unwrap().get(b"AcroForm").unwrap()).unwrap().as_dict().unwrap();
+        let fields = form.get(b"Fields").unwrap().as_array().unwrap();
+        let button = |i: usize| out.resolved(&fields[i]).unwrap().as_dict().unwrap();
+        assert!(!button(1).has(b"A"));
+        let action = out.resolved(button(2).get(b"A").unwrap()).unwrap().as_dict().unwrap();
+        assert_eq!(out.resolved(action.get(b"Fields").unwrap()).unwrap().as_array().unwrap(), &fields[..1]);
+    }
+}
+
+#[test]
+fn subset_answers_refuse_xfa_field_loss_but_allow_a_blank_leaf() {
+    let input = include_bytes!("../../tests/fixtures/ws03/forms-xfa.pdf");
+    for result in [delete_browser_pdf_pages(input, &[2]), extract_browser_pdf_pages(input, &[1])] {
+        assert!(result.err().is_some_and(|e| e.to_string().contains("XFA")), "must refuse to carry omitted XFA answers");
+    }
+    reorder_browser_pdf_pages(input, &[2, 1]).unwrap();
+    let mut doc = Document::load_mem(input).unwrap();
+    let tree = doc.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
+    let blank = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => tree, "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()]
+    });
+    let root = doc.get_dictionary_mut(tree).unwrap();
+    root.get_mut(b"Kids").unwrap().as_array_mut().unwrap().push(blank.into());
+    root.set("Count", 3);
+    let out = delete_browser_pdf_pages(&ws09_save(&mut doc), &[3]).unwrap();
+    let out = Document::load_mem(&out.data).unwrap();
+    assert_eq!(crate::conformance::catalog_xfa_form(&out), Some("hybrid"));
+}

@@ -545,6 +545,9 @@ impl Viewer {
                 .editor
                 .feedback_error("errors.annotation.finishPicture", error),
             "revision" => self.editor.feedback_error("errors.pageOps.changed", error),
+            _ if error.message.contains("Cannot omit form answers") => {
+                self.editor.feedback_key("pageOps.omittedAnswers")
+            }
             _ if error.message.contains("Cannot omit shared PDF data") => {
                 self.editor.feedback_key("pageOps.extractShared")
             }

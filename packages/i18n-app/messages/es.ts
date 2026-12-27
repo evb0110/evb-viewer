@@ -2464,6 +2464,7 @@ export default {
         exportPages: 'Exportar páginas',
         extractUnknown: 'No se pudieron comprobar los adjuntos ni los metadatos. Elige qué omitir.',
         extractPageItems: 'Los elementos propios de cada página se conservan.',
+        omittedAnswers: 'No se pueden eliminar ni extraer estas páginas. El PDF podría conservar respuestas de las páginas excluidas.',
         extractShared: 'Una página u otro elemento aún usa los datos que se iban a omitir. No se creó el PDF.',
         extractIncludesBoth:
             'Los archivos adjuntos de todo el documento y los metadatos del documento se conservan en el nuevo PDF, salvo que decida omitirlos.',

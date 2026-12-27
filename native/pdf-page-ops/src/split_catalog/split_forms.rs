@@ -8,13 +8,15 @@ pub(crate) fn split_form(
     target: &mut Document,
     annotations: &SplitAnnotationMap,
 ) -> Result<Option<Dictionary>> {
-    split_form_with_copy(source, target, annotations, &mut |object| Ok(object))
+    let mut fields = HashMap::new();
+    split_form_with_copy(source, target, annotations, &mut fields, &mut Ok)
 }
 
 pub(crate) fn split_form_with_copy(
     source: &Document,
     target: &mut Document,
     annotations: &SplitAnnotationMap,
+    fields: &mut HashMap<ObjectId, ObjectId>,
     copy: &mut impl FnMut(Object) -> Result<Object>,
 ) -> Result<Option<Dictionary>> {
     let Ok(form) = source.catalog()?.get(b"AcroForm") else {
@@ -32,7 +34,6 @@ pub(crate) fn split_form_with_copy(
     form.remove(b"CO");
     let mut form = copy(Object::Dictionary(form))?.as_dict()?.clone();
     let mut walk = FieldWalk::default();
-    let mut fields = HashMap::new();
     let mut roots = Vec::new();
     let listed = source_form
         .get(b"Fields")
@@ -59,7 +60,7 @@ pub(crate) fn split_form_with_copy(
             field,
             (None, None),
             annotations,
-            &mut fields,
+            fields,
             &mut walk,
             copy,
             0,

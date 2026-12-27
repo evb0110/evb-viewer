@@ -898,6 +898,7 @@ fn page_subset<S: ByteSource>(
             outline_trees.push((source_index, tree));
         }
     }
+    let mut omitted = HashSet::new();
     if sources.len() == 1 {
         let source = sources[0];
         let mut annotations = crate::split_output::SplitAnnotationMap::new();
@@ -917,10 +918,12 @@ fn page_subset<S: ByteSource>(
             }
         }
         let identities = &clone_context.object_map;
+        let mut fields = HashMap::new();
         let form = crate::split_catalog::split_forms::split_form_with_copy(
             source,
             &mut clone_context.target,
             &annotations,
+            &mut fields,
             &mut |object| {
                 map_page_object_references(object, None, &mut |id| {
                     if let Some(copy) = identities.get(&(0, id)) {
@@ -945,6 +948,24 @@ fn page_subset<S: ByteSource>(
         )?;
         if let Some(form) = form {
             catalog.set("AcroForm", form);
+            if page_sequence.len() < source_page_lists[0].len() {
+                omitted.extend(
+                    form_nodes(source, |_, _| true)
+                        .into_iter()
+                        .filter(|id| !fields.contains_key(id))
+                        .filter_map(|id| identities.get(&(0, id)).copied()),
+                );
+                if !omitted.is_empty() {
+                    disabled_actions = form_actions::scope_actions(
+                        &mut clone_context,
+                        &mut catalog,
+                        &mut outline_trees,
+                        &HashMap::new(),
+                        Vec::new(),
+                        Some(&omitted),
+                    )?;
+                }
+            }
         } else {
             catalog.remove(b"AcroForm");
         }
@@ -1049,6 +1070,22 @@ fn page_subset<S: ByteSource>(
             .iter()
             .copied()
             .filter(|page| !retained.contains_key(page));
+        // The XFA dataset belongs to the entire document. Static hybrids
+        // can still shed blank separators without losing any form pages.
+        if sources.len() == 1 && page_sequence.len() < source_page_lists[0].len() {
+            let source = sources[0];
+            if let Some(kind) = crate::conformance::catalog_xfa_form(source) {
+                for id in removed_pages.clone() {
+                    if kind != "hybrid"
+                        || source.get_dictionary(id)?.has(b"Contents")
+                        || !crate::split_navigation::source_annotation_entries(source, id)?
+                            .is_empty()
+                    {
+                        return Err("Cannot omit form answers from XFA".into());
+                    }
+                }
+            }
+        }
         removed.extend(
             objects_reached_by_pages(sources[source_index], removed_pages)
                 .into_iter()
@@ -1070,6 +1107,12 @@ fn page_subset<S: ByteSource>(
         },
     );
     clone_context.target.prune_objects();
+    if omitted
+        .iter()
+        .any(|id| clone_context.target.objects.contains_key(id))
+    {
+        return Err("Cannot omit form answers linked elsewhere".into());
+    }
     if extract_options != ExtractOptions::default() {
         // Removing the catalog edge is insufficient when a retained page,
         // annotation or another catalog entry owns the same stream. Check
@@ -1514,6 +1557,7 @@ fn add_imported_fields(
             outlines,
             &renames_by_source,
             disabled,
+            None,
         );
     }
 
@@ -1804,6 +1848,7 @@ fn add_imported_fields(
         outlines,
         &renames_by_source,
         disabled,
+        None,
     )
 }
 

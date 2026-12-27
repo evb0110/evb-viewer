@@ -10,6 +10,7 @@ struct Scope<'a> {
     input: usize,
     copies: &'a HashMap<(usize, ObjectId), ObjectId>,
     roots: &'a HashSet<ObjectId>,
+    omitted: Option<&'a HashSet<ObjectId>>,
     annotations: HashSet<ObjectId>,
     renames: &'a HashMap<String, String>,
     // Limit the combined expansion of large or repeated select-all actions.
@@ -190,6 +191,36 @@ impl Scope<'_> {
         Some(())
     }
 
+    // No renames or cross-input scripts in a subset. Keep every surviving
+    // selector, but never turn an empty inclusion list into Reset All.
+    fn subset_loss(
+        target: &Document,
+        action: &mut Dictionary,
+        kind: &[u8],
+        omitted: &HashSet<ObjectId>,
+    ) -> Option<FormAction> {
+        let (key, loss) = match kind {
+            b"ResetForm" => (b"Fields".as_slice(), FormAction::Reset),
+            b"SubmitForm" => (b"Fields".as_slice(), FormAction::Submit),
+            b"Hide" => (b"T".as_slice(), FormAction::Visibility),
+            _ => return None,
+        };
+        let value = action.get(key).ok()?;
+        let removed = |v: &Object| v.as_reference().is_ok_and(|id| omitted.contains(&id));
+        if removed(value) {
+            return Some(loss);
+        }
+        let list = deref_local(target, value)?.as_array().ok()?;
+        if list.iter().any(removed) {
+            let kept: Vec<_> = list.iter().filter(|item| !removed(item)).cloned().collect();
+            if kept.is_empty() {
+                return Some(loss);
+            }
+            action.set(key, kept);
+        }
+        None
+    }
+
     /// The shared destination walker has already bounded and expanded /Next.
     /// Dropping one action also drops its successors, never its siblings.
     fn keep(
@@ -205,21 +236,22 @@ impl Scope<'_> {
             .get(b"S")
             .ok()
             .and_then(|s| deref_local(target, s)?.as_name().ok());
-        let disabled = match kind {
-            Some(b"SubmitForm") => self
+        let disabled = match (self.omitted, kind) {
+            (Some(ids), Some(kind)) => Self::subset_loss(target, action, kind, ids),
+            (None, Some(b"SubmitForm")) => self
                 .select(target, action, true)
                 .is_none()
                 .then_some(FormAction::Submit),
-            Some(b"ResetForm") => self
+            (None, Some(b"ResetForm")) => self
                 .select(target, action, false)
                 .is_none()
                 .then_some(FormAction::Reset),
-            Some(b"Hide") => self
+            (None, Some(b"Hide")) => self
                 .visibility(target, action)
                 .is_none()
                 .then_some(FormAction::Visibility),
-            Some(b"ImportData") => Some(FormAction::Import),
-            Some(b"JavaScript") if script_kind.is_some() => {
+            (None, Some(b"ImportData")) => Some(FormAction::Import),
+            (None, Some(b"JavaScript")) if script_kind.is_some() => {
                 let followed = action
                     .get(b"JS")
                     .ok()
@@ -306,6 +338,7 @@ pub(super) fn scope_actions(
     outlines: &mut [(usize, RemappedOutlineTree)],
     names: &HashMap<usize, HashMap<String, String>>,
     mut disabled: Vec<DisabledAction>,
+    omitted: Option<&HashSet<ObjectId>>,
 ) -> Result<Vec<DisabledAction>> {
     let target = &mut context.target;
     let roots = action_dictionary(target, catalog, b"AcroForm")
@@ -336,6 +369,7 @@ pub(super) fn scope_actions(
                 .filter_map(|item| item.as_reference().ok())
                 .collect(),
             roots: &roots,
+            omitted,
             renames: names.get(&input).unwrap_or(&empty),
             remaining: CATALOG_WALK_NODE_LIMIT,
             disabled: Vec::new(),
