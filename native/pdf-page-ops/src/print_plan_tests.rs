@@ -325,3 +325,19 @@ fn local_preview_of_second_sheet_does_not_pair_the_cover_again() {
     assert_eq!(data["preview"]["placements"][0]["page"], 2);
     assert_eq!(data["preview"]["placements"][1]["page"], 1);
 }
+
+#[test]
+fn malformed_lookup_reports_the_missing_sheet_number() {
+    let mut data = Vec::new();
+    mixed().save_to(&mut data).unwrap();
+    let error = print_layout_to_source(
+        data.as_slice(),
+        data.len() as u64,
+        &[],
+        br#"{"resolveCount":5,"viewMode":"facing"}"#,
+        |_| unreachable!(),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("number"), "{error}");
+}

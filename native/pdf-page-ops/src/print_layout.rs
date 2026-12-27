@@ -1004,12 +1004,14 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
             view_mode: PrintViewMode,
             number: u32,
         }
-        if let Ok(lookup) = serde_json::from_str::<Lookup>(options) {
+        let request: serde_json::Value = serde_json::from_str(options)?;
+        if request.get("resolveCount").is_some() {
+            let lookup: Lookup = serde_json::from_value(request)?;
             let groups = Groups::new(lookup.resolve_count as usize, lookup.view_mode, false);
             let group = groups.resolve(lookup.number, &Choice::All)?;
             return Ok((groups.len as u32, false, serde_json::to_vec(&group.pages)?));
         }
-        let plan: ExportPlan = serde_json::from_str(options)?;
+        let plan: ExportPlan = serde_json::from_value(request)?;
         let (count, data) = compose(
             source,
             len,

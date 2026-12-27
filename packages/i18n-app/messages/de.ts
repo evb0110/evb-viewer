@@ -1595,19 +1595,21 @@ export default {
     print: {
         previewFailed: 'Vorschau konnte nicht geladen werden.',
         djvuNote: 'Bei der Konvertierung können Text oder Lesezeichen verloren gehen.',
-        composedNote: 'Markierungen und Feldwerte werden Teil der Seite und können nicht mehr bearbeitet werden.',
         exportPdf: 'PDF exportieren…',
         printLayout: 'Dieses Layout drucken…',
         ownSize: 'Originalgröße',
         size: 'Seitengröße',
         editable: 'Bearbeitbar lassen',
-        printable: 'Druckbare Markierungen und Feldwerte verwenden',
-        layers: 'Für Ebenen gelten die Druckeinstellungen. Verborgene Inhalte können erhalten bleiben.',
         cover: 'Die erste ausgewählte Seite steht allein.',
         missing:
             'Auf Seite {page} kann ein Feld oder eine Markierung nicht angezeigt werden. Lassen Sie die Datei bearbeitbar oder wählen Sie andere Seiten.',
-        allHint: 'Wählen Sie alle Seiten und eine Seite pro Blatt.',
-        sourcePages: 'Quellseiten',
+        marks: 'Markierungen und Felder',
+        printable: 'Wie angezeigt drucken',
+        composedNote:
+            'Markierungen und Feldwerte werden Teil der Seite und können nicht mehr bearbeitet werden. Ausgeblendete Ebenen können in der Datei verbleiben.',
+        sourcePages: 'Seiten {left} und {right}',
+        count: '{input} Seiten auf {output} Blättern',
+        oneSheet: '{input} Seiten auf einem Blatt',
         title: 'Drucken',
         dialogDescription:
             'Wählen Sie aus, welche Seiten und welches Layout gedruckt werden sollen, bevor der Systemdruckdialog geöffnet wird.',

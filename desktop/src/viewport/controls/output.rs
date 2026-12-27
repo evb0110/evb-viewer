@@ -9,7 +9,7 @@ use crate::{
     layout::ViewMode,
     ocr::chooser,
     output::{
-        Conversion, Export, Format, Orientation, Print,
+        Conversion, Export, Format, Orientation, Paper, PdfLayout, Print,
         djvu_convert::{self, DjvuConvertInfo, PageMetric, SizeEstimate, SourceEstimate},
     },
     page_range,
@@ -131,8 +131,127 @@ enum Target {
     Print(Print),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Setting {
+    Layout(ViewMode),
+    Order(bool),
+    Size(Paper),
+    Turn(Orientation),
+    Marks(bool),
+}
+
+struct PdfSelect {
+    row: Row,
+    field: Entity<Select<Setting>>,
+    _sub: gpui::Subscription,
+}
+impl PdfSelect {
+    fn new(row: Row, cx: &mut Context<Viewer>) -> Self {
+        let s = &cx.global::<Settings>().active.strings;
+        let options = match row {
+            Row::Layout => [
+                ViewMode::Single,
+                ViewMode::Facing,
+                ViewMode::FacingFirstSingle,
+            ]
+            .map(|v| SelectOption::new(Setting::Layout(v), s.text(layout_key(v)).to_owned()))
+            .to_vec(),
+            Row::Order => [false, true]
+                .map(|v| {
+                    SelectOption::new(
+                        Setting::Order(v),
+                        s.text(if v {
+                            "scanCleanup.layout.rightToLeft"
+                        } else {
+                            "scanCleanup.layout.leftToRight"
+                        })
+                        .to_owned(),
+                    )
+                })
+                .to_vec(),
+            Row::Paper => Paper::ALL
+                .map(|v| {
+                    SelectOption::new(
+                        Setting::Size(v),
+                        match v {
+                            Paper::Original => s.text("print.ownSize"),
+                            Paper::A4 => "A4",
+                            Paper::A3 => "A3",
+                            Paper::Letter => s.text("equalizeSizes.targetLetter"),
+                            Paper::Tabloid => "Tabloid",
+                        }
+                        .to_owned(),
+                    )
+                })
+                .to_vec(),
+            Row::Orientation => [
+                Orientation::Auto,
+                Orientation::Portrait,
+                Orientation::Landscape,
+            ]
+            .map(|v| SelectOption::new(Setting::Turn(v), s.text(orientation_key(v)).to_owned()))
+            .to_vec(),
+            Row::Marks => [false, true]
+                .map(|v| {
+                    SelectOption::new(
+                        Setting::Marks(v),
+                        s.text(if v {
+                            "print.printable"
+                        } else {
+                            "print.editable"
+                        })
+                        .to_owned(),
+                    )
+                })
+                .to_vec(),
+            _ => unreachable!(),
+        };
+        let field = Select::new(options, None, cx);
+        let sub = cx.subscribe(&field, move |v, _, event: &SelectChanged<Setting>, cx| {
+            let Some(Dialog {
+                panel: Panel::Output(d),
+                selected,
+                ..
+            }) = &mut v.controls.dialog
+            else {
+                return;
+            };
+            match event.0 {
+                Setting::Layout(mode) => d.layout.print.layout = mode,
+                Setting::Order(rtl) => d.layout.rtl = rtl,
+                Setting::Size(paper) => d.layout.paper = paper,
+                Setting::Turn(turn) => d.layout.print.orientation = turn,
+                Setting::Marks(marks) => d.layout.marks = marks,
+            }
+            if let Some(index) = d.rows().iter().position(|r| *r == row) {
+                *selected = index;
+            }
+            v.refresh_pdf(false, cx);
+            cx.notify();
+        });
+        Self {
+            row,
+            field,
+            _sub: sub,
+        }
+    }
+    fn sync(&self, l: PdfLayout, cx: &mut App) {
+        let value = match self.row {
+            Row::Layout => Setting::Layout(l.print.layout),
+            Row::Order => Setting::Order(l.rtl),
+            Row::Paper => Setting::Size(l.paper),
+            Row::Orientation => Setting::Turn(l.print.orientation),
+            Row::Marks => Setting::Marks(l.imposed() || l.marks),
+            _ => unreachable!(),
+        };
+        self.field
+            .update(cx, |f, cx| f.set_selected(Some(value), cx));
+    }
+}
+
 type Preview = Result<(u32, Vec<u32>, [f64; 2], std::sync::Arc<gpui::RenderImage>), String>;
 pub(super) struct OutputDialog {
+    selects: Vec<PdfSelect>,
     extras: (bool, bool),
     djvu: bool,
     layout: crate::output::PdfLayout,
@@ -235,7 +354,7 @@ impl OutputDialog {
                     rows.push(Row::Order)
                 }
                 rows.push(Row::Paper);
-                if self.layout.paper != 0 {
+                if self.layout.paper != Paper::Original {
                     rows.push(Row::Orientation)
                 }
                 if !self.layout.imposed() && !self.djvu {
@@ -311,51 +430,13 @@ impl OutputDialog {
                 _ => "TIFF",
             }
             .to_owned(),
-            Row::Layout | Row::Orientation => {
-                let options = if let Target::Print(options) = self.target {
-                    options
-                } else {
-                    self.layout.print
-                };
-                let (label, choice) = if row == Row::Layout {
-                    ("print.layoutLabel", layout_key(options.layout))
-                } else {
-                    (
-                        "print.orientationLabel",
-                        orientation_key(options.orientation),
-                    )
-                };
-                format!("{} · {}", s.text(label), s.text(choice))
-            }
-            Row::Order => format!(
-                "{} · {}",
-                s.text("scanCleanup.layout.readingOrder"),
-                s.text(if self.layout.rtl {
-                    "scanCleanup.layout.rightToLeft"
-                } else {
-                    "scanCleanup.layout.leftToRight"
-                })
-            ),
-            Row::Paper => format!(
-                "{} · {}",
-                s.text("print.size"),
-                [
-                    s.text("print.ownSize"),
-                    "A4",
-                    "A3",
-                    s.text("equalizeSizes.targetLetter"),
-                    "Tabloid"
-                ][self.layout.paper]
-            ),
+            Row::Layout => s.text("print.layoutLabel").to_owned(),
+            Row::Orientation => s.text("print.orientationLabel").to_owned(),
+            Row::Order => s.text("scanCleanup.layout.readingOrder").to_owned(),
+            Row::Paper => s.text("print.size").to_owned(),
             Row::Attachments => s.text("pageOps.extractOmitAttachments").to_owned(),
             Row::Metadata => s.text("pageOps.extractOmitMetadata").to_owned(),
-            Row::Marks => s
-                .text(if self.layout.marks {
-                    "print.printable"
-                } else {
-                    "print.editable"
-                })
-                .to_owned(),
+            Row::Marks => s.text("print.marks").to_owned(),
             Row::Previous => s.text("pageDropdown.previousPage").to_owned(),
             Row::Next => s.text("pageDropdown.nextPage").to_owned(),
             Row::PrintLayout => s.text("print.printLayout").to_owned(),
@@ -712,6 +793,20 @@ impl Viewer {
         let is_djvu = action == Action::ConvertDjvu
             || (action == Action::ExportPdf && fallback_page_metrics.is_some());
         let dialog = OutputDialog {
+            selects: if target == Target::File(Format::Pdf) {
+                [
+                    Row::Layout,
+                    Row::Order,
+                    Row::Paper,
+                    Row::Orientation,
+                    Row::Marks,
+                ]
+                .map(|row| PdfSelect::new(row, cx))
+                .into_iter()
+                .collect()
+            } else {
+                vec![]
+            },
             extras: self
                 .document
                 .as_ref()
@@ -834,6 +929,12 @@ impl Viewer {
         };
         if d.target != Target::File(Format::Pdf) {
             return;
+        }
+        if d.layout.paper == Paper::Original {
+            d.layout.print.orientation = Orientation::Auto;
+        }
+        for select in &d.selects {
+            select.sync(d.layout, cx);
         }
         let Some(pages) = d.pages(cx) else {
             d.picture.forget();
@@ -1259,10 +1360,7 @@ impl Viewer {
                     return;
                 }
                 Row::Paper => {
-                    d.layout.paper = chooser::step(&[0, 1, 2, 3, 4], d.layout.paper, delta);
-                    if d.layout.paper == 0 {
-                        d.layout.print.orientation = Orientation::Auto;
-                    }
+                    d.layout.paper = chooser::step(&Paper::ALL, d.layout.paper, delta);
                 }
                 Row::Order => d.layout.rtl = !d.layout.rtl,
                 Row::Attachments => {
@@ -1393,6 +1491,9 @@ impl Viewer {
             return false;
         };
         let rows = d.rows();
+        if d.selects.iter().any(|f| f.field.read(cx).is_open()) {
+            return false;
+        }
         let key = event.keystroke.key.as_str();
         let in_field = d.field.focus_handle(cx).is_focused(window);
         // A focused page range is the Range row, however it got the focus.
@@ -1400,6 +1501,13 @@ impl Viewer {
             *selected = range;
         }
         let row = rows[(*selected).min(rows.len().saturating_sub(1))];
+        if matches!(key, "enter" | "space")
+            && !in_field
+            && let Some(f) = d.selects.iter().find(|f| f.row == row)
+        {
+            f.field.update(cx, |field, cx| field.open(window, cx));
+            return true;
+        }
         match key {
             "pageup" | "pagedown" | "home" | "end"
                 if !in_field && matches!(row, Row::Previous | Row::Next) =>
@@ -1447,7 +1555,7 @@ impl Viewer {
         let theme = Theme::new(settings.active.dark);
         let s = settings.active.strings.clone();
         let title = if d.target == Target::File(Format::Pdf) {
-            format!("{} · {} · {}", s.text(d.title()), d.file_name, d.total)
+            s.text(d.title()).trim_end_matches(['…', '.']).to_owned()
         } else {
             s.text(d.title()).to_owned()
         };
@@ -1475,7 +1583,11 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_none()
-            .gap(pad(tokens::SPACE_12XL))
+            .gap(pad(if pdf {
+                tokens::SPACE_MD
+            } else {
+                tokens::SPACE_12XL
+            }))
             .on_action(cx.listener(|viewer, _: &field::CommitSearch, window, cx| {
                 viewer.choose_row(Row::Apply, 1, window, cx)
             }))
@@ -2033,36 +2145,72 @@ impl Viewer {
         let ready = matches!(d.picture.current_entry(), Some(((pages,_,_,_),Ok(_))) if Some(pages)==selected_pages.as_ref());
         let body = if pdf {
             let handle = cx.entity();
-            let control = |row: Row| {
-                let label = if row == Row::Next && matches!(d.picture.current(), Some(Err(_))) {
-                    s.text("common.retry").to_owned()
+            let nav = |row: Row, disabled: bool| {
+                let viewer = handle.clone();
+                let retry = row == Row::Next && matches!(d.picture.current(), Some(Err(_)));
+                let icon = if retry {
+                    "ph:arrow-clockwise"
+                } else if row == Row::Previous {
+                    "ph:caret-left"
                 } else {
-                    d.caption(row, &s)
+                    "ph:caret-right"
                 };
-                div()
-                    .id(("pdf-option", row as usize))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(label.clone()))
-                    .px(pad(tokens::SPACE_MD))
-                    .py(pad(tokens::SPACE_SM))
-                    .rounded(pad(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.chrome)
-                    .text_color(theme.text)
-                    .control_states(theme.raised, active_row == Some(row))
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .on_click(
-                        cx.listener(move |v, _: &ClickEvent, w, cx| v.choose_row(row, 1, w, cx)),
-                    )
-                    .child(label)
+                ui::IconButton::new(
+                    ("pdf-nav", row as usize),
+                    icon,
+                    if retry {
+                        s.text("common.retry").to_owned()
+                    } else {
+                        d.caption(row, &s)
+                    },
+                )
+                .size(pad(tokens::CONTROL_HEIGHT_SM))
+                .icon_size(pad(tokens::CONTROL_ICON_SM))
+                .bg(if active_row == Some(row) {
+                    theme.raised.on
+                } else {
+                    theme.chrome
+                })
+                .border_color(theme.border)
+                .disabled(disabled)
+                .on_click(move |_, w, cx| viewer.update(cx, |v, cx| v.choose_row(row, 1, w, cx)))
             };
-            for row in d.rows() {
-                if matches!(
-                    row,
-                    Row::Layout | Row::Order | Row::Orientation | Row::Paper | Row::Marks
-                ) {
-                    body = body.child(control(row));
+            let mut rows = d.rows();
+            if d.layout.imposed() {
+                rows.push(Row::Marks);
+            }
+            for row in rows {
+                if let Some(select) = d.selects.iter().find(|f| f.row == row) {
+                    let label = d.caption(row, &s);
+                    body = body.child(
+                        div()
+                            .id(("pdf-setting", row as usize))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(pad(tokens::SPACE_MD))
+                            .control_states(theme.raised, active_row == Some(row))
+                            .child(
+                                div()
+                                    .w(pad(112.))
+                                    .flex_none()
+                                    .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                                    .child(label.clone()),
+                            )
+                            .child(
+                                div().min_w_0().flex_1().child(
+                                    ui::select(
+                                        &select.field,
+                                        ("pdf-select", row as usize),
+                                        label,
+                                        cx,
+                                    )
+                                    .compact()
+                                    .whole_label()
+                                    .disabled(row == Row::Marks && d.layout.imposed()),
+                                ),
+                            ),
+                    );
                 }
                 if matches!(row, Row::Metadata | Row::Attachments) {
                     let omit = if row == Row::Metadata {
@@ -2088,15 +2236,17 @@ impl Viewer {
                     body = body.child(s.text("print.cover").to_owned());
                 }
             }
+            let note = |key| {
+                div()
+                    .text_color(theme.muted)
+                    .text_size(pad(tokens::TEXT_SIZE_BODY_SM))
+                    .child(s.text(key).to_owned())
+            };
             if d.layout.imposed() || d.layout.marks {
-                body = body
-                    .child(s.text("print.printable").to_owned())
-                    .child(s.text("print.layers").to_owned());
+                body = body.child(note("print.composedNote"));
             }
             if d.djvu {
-                body = body.child(s.text("print.djvuNote").to_owned())
-            } else if d.layout.imposed() || d.layout.marks {
-                body = body.child(s.text("print.composedNote").to_owned())
+                body = body.child(note("print.djvuNote"));
             }
             let narrow = window.viewport_size().width < pad(760.);
             let mut preview = div()
@@ -2106,18 +2256,34 @@ impl Viewer {
                 .when(narrow, |el| el.flex_none().w_full())
                 .min_w_0()
                 .gap(pad(tokens::SPACE_MD));
+            let height =
+                pad(if narrow { 125. } else { 300. }).min(window.viewport_size().height * 0.39);
             let mut canvas = div()
-                .h(pad(300.).min(window.viewport_size().height * 0.42))
+                .h(height)
                 .w_full()
-                .bg(theme.raised.on)
                 .flex()
                 .items_center()
                 .justify_center();
-            if let Some(Ok((_, _, _, image))) = d.picture.shown() {
+            if let Some(Ok((_, _, size, image))) = d.picture.shown() {
+                let width = if narrow {
+                    window.viewport_size().width - pad(115.)
+                } else {
+                    pad(455.).min(window.viewport_size().width - pad(515.))
+                };
+                let ratio = (size[0] / size[1]) as f32;
+                let h = height.min(width / ratio);
                 canvas = canvas.opacity(if ready { 1. } else { 0.35 }).child(
-                    gpui::img(image.clone())
-                        .size_full()
-                        .object_fit(gpui::ObjectFit::Contain),
+                    div()
+                        .h(h)
+                        .w(h * ratio)
+                        .border_1()
+                        .border_color(theme.border)
+                        .shadow_sm()
+                        .child(
+                            gpui::img(image.clone())
+                                .size_full()
+                                .object_fit(gpui::ObjectFit::Contain),
+                        ),
                 );
             }
             preview = preview.child(canvas);
@@ -2127,43 +2293,42 @@ impl Viewer {
                         .text("scanCleanup.preview.page")
                         .replace("{page}", &d.sheet.to_string())
                         .replace("{total}", &total.to_string());
+                    let source = if let [left, right] = pages.as_slice() {
+                        s.text("print.sourcePages")
+                            .replace("{left}", &left.to_string())
+                            .replace("{right}", &right.to_string())
+                    } else {
+                        s.text("common.pdfPage")
+                            .replace("{page}", &pages[0].to_string())
+                    };
+                    let mm = |pt: f64| s.format_decimal(pt * 25.4 / 72., 1);
+                    let count = selected_pages.as_ref().map_or(0, Vec::len);
                     preview = preview
+                        .items_center()
                         .child(
                             div()
                                 .flex()
-                                .flex_wrap()
                                 .items_center()
-                                .justify_between()
-                                .child(control(Row::Previous))
+                                .gap(pad(tokens::SPACE_MD))
+                                .child(nav(Row::Previous, d.sheet == 1))
                                 .child(page)
-                                .child(control(Row::Next)),
+                                .child(nav(Row::Next, d.sheet == *total)),
                         )
-                        .child(format!(
-                            "{} × {} pt · {} · {}",
-                            s.format_decimal(size[0], 1),
-                            s.format_decimal(size[1], 1),
-                            s.text("print.sourcePages"),
-                            if let [left, right] = pages.as_slice() {
-                                format!(
-                                    "{} {left} · {} {right}",
-                                    s.text("scanCleanup.pages.diagnostics.trimSide.left"),
-                                    s.text("scanCleanup.pages.diagnostics.trimSide.right")
-                                )
-                            } else {
-                                pages[0].to_string()
-                            }
-                        ))
-                        .child(
-                            s.text("scanCleanup.summary")
-                                .replace(
-                                    "{input}",
-                                    &selected_pages.as_ref().map_or(0, Vec::len).to_string(),
-                                )
+                        .child(format!("{source} · {} × {} mm", mm(size[0]), mm(size[1])))
+                        .when(count != *total as usize, |el| {
+                            el.child(
+                                s.text(if *total == 1 {
+                                    "print.oneSheet"
+                                } else {
+                                    "print.count"
+                                })
+                                .replace("{input}", &count.to_string())
                                 .replace("{output}", &total.to_string()),
-                        );
+                            )
+                        });
                 }
                 Some(Err(error)) => {
-                    preview = preview.child(error.clone()).child(control(Row::Next))
+                    preview = preview.child(error.clone()).child(nav(Row::Next, false))
                 }
                 None if d.picture.is_waiting() => {
                     preview = preview.child(s.text("common.loading").to_owned())
@@ -2175,9 +2340,7 @@ impl Viewer {
                 .gap(pad(tokens::SPACE_12XL))
                 .when(narrow, |el| el.flex_col())
                 .child(body.when(!narrow, |el| el.w(pad(370.))))
-                .child(preview.when(cfg!(target_os = "linux"), |el| {
-                    el.child(s.text("print.allHint").to_owned())
-                }))
+                .child(preview)
                 .into_any_element()
         } else {
             body.into_any_element()

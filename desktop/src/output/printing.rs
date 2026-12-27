@@ -203,10 +203,39 @@ impl Export {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Paper {
+    #[default]
+    Original,
+    A4,
+    A3,
+    Letter,
+    Tabloid,
+}
+impl Paper {
+    pub const ALL: [Self; 5] = [
+        Self::Original,
+        Self::A4,
+        Self::A3,
+        Self::Letter,
+        Self::Tabloid,
+    ];
+    fn target(self) -> Value {
+        let (width, height) = match self {
+            Self::Original => return json!("natural"),
+            Self::A4 => (210. * 72. / 25.4, 297. * 72. / 25.4),
+            Self::A3 => (297. * 72. / 25.4, 420. * 72. / 25.4),
+            Self::Letter => (612., 792.),
+            Self::Tabloid => (792., 1224.),
+        };
+        json!({"fixed":{"width":width,"height":height}})
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct PdfLayout {
     pub print: Print,
     pub rtl: bool,
-    pub paper: usize,
+    pub paper: Paper,
     pub marks: bool,
     pub extras: super::ExtractOptions,
     pub expected: Option<u32>,
@@ -214,22 +243,11 @@ pub struct PdfLayout {
 
 impl PdfLayout {
     pub fn imposed(self) -> bool {
-        self.print.layout != ViewMode::Single || self.paper != 0
+        self.print.layout != ViewMode::Single || self.paper != Paper::Original
     }
     fn payload(self) -> Value {
         let (mode, orientation) = self.print.names();
-        let target = match self.paper {
-            0 => json!("natural"),
-            n => {
-                let (w, h) = [
-                    (210. * 72. / 25.4, 297. * 72. / 25.4),
-                    (297. * 72. / 25.4, 420. * 72. / 25.4),
-                    (612., 792.),
-                    (792., 1224.),
-                ][n - 1];
-                json!({"fixed":{"width":w,"height":h}})
-            }
-        };
+        let target = self.paper.target();
         json!({"choice":"all","viewMode":mode,"direction":if self.rtl{"rtl"}else{"ltr"},"orientation":orientation,"target":target})
     }
 }
