@@ -662,17 +662,6 @@ impl Workspace {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn seed_loading_original_for_test(
-        &mut self,
-        generation: u64,
-        image: Arc<RenderImage>,
-    ) {
-        self.open = true;
-        self.page = 1;
-        self.preview_ui.loading_original = Some((1, generation, 0, image));
-    }
-
     /// Empties rebuildable scan preview, raw original, and zoomed detail tile caches while keeping
     /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed.
     pub(super) fn clear_caches(&mut self) -> u64 {

@@ -999,6 +999,49 @@ mod tests {
         );
     }
 
+    fn pressure_before_first_paint(viewer: &mut Viewer, cx: &mut Context<Viewer>) {
+        viewer.rested = false;
+        viewer.pane_visible = true;
+        viewer.health.unrested_since = Some(Instant::now() - STUCK_AFTER);
+        viewer.sync_rest_watch(cx);
+        viewer.upload_planned_tiles_for_test(cx);
+        let tiles = &viewer.document.as_ref().unwrap().tiles;
+        assert!(tiles.viewport_ready() && tiles.undrawn() > 0);
+        viewer.release_for_memory(crate::viewport::ReleaseScope::KeepVisiblePage);
+    }
+
+    #[gpui::test]
+    fn pressure_before_failed_paint_still_recovers(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("pressure-failure", cx);
+        view.update_in(cx, |viewer, window, cx| {
+            pressure_before_first_paint(viewer, cx);
+            viewer.painted(Vec::new(), false, window, cx);
+            viewer.note_paint(vec!["texture upload refused".into()], cx);
+            assert!(viewer.has_rest_watch_for_test());
+            assert!(viewer.check_rest_health());
+            assert!(!viewer.document.as_ref().unwrap().tiles.viewport_ready());
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn pressure_before_successful_paint_reports_rest_once(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("pressure-success", cx);
+        let path = dir.join("trace");
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.log = crate::workspace::session::Trace::open(&path);
+            pressure_before_first_paint(viewer, cx);
+            for _ in 0..2 {
+                viewer.painted(viewer.planned.clone(), false, window, cx);
+                viewer.note_paint(Vec::new(), cx);
+            }
+            viewer.log = None;
+        });
+        let trace = std::fs::read_to_string(path).unwrap();
+        assert_eq!(trace.matches(r#""event":"rest""#).count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[gpui::test]
     fn idle_and_hidden_views_arm_no_rest_watch_and_stalled_views_recover(
         cx: &mut gpui::TestAppContext,

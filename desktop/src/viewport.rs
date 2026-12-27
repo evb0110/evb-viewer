@@ -1335,10 +1335,6 @@ impl Viewer {
                 kept.extend(doc.tiles.base_plan().iter().cloned());
                 doc.session.plan(&kept);
                 self.planned = doc.tiles.viewport_plan().to_vec();
-                self.rested = doc.tiles.viewport_ready();
-                if self.rested {
-                    self.health.clear_rest_watch();
-                }
             } else {
                 retired.extend(doc.tiles.release_hidden(&mut self.ledger));
                 self.multiplied.clear();
@@ -6254,23 +6250,6 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn has_page_turn_hold_for_test(&self) -> bool {
         self.page_turn_hold.is_some()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn open_scan_with_loading_original_for_test(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Arc<RenderImage> {
-        let image = page_picture(image::RgbaImage::from_pixel(
-            1200,
-            1600,
-            image::Rgba([210, 220, 230, 255]),
-        ))
-        .unwrap();
-        let generation = self.shared().map_or(0, |s| s.read(cx).generation);
-        self.scan
-            .seed_loading_original_for_test(generation, image.clone());
-        image
     }
 
     #[cfg(test)]

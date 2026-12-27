@@ -1083,6 +1083,7 @@ fn record_work(
             Err(_) => "error",
             Ok(Reply::Failed { error, .. }) if error.code == "cancelled" => "cancelled",
             Ok(Reply::Failed { .. }) => "failed",
+            Ok(Reply::Released) => "ready",
             Ok(_) if !wanted => "discarded",
             Ok(_) => "ready",
         };
