@@ -18,6 +18,7 @@ pub mod markdown;
 pub mod menu;
 pub mod motion;
 pub mod number_field;
+pub(crate) mod panel;
 pub mod popover;
 pub mod progress_bar;
 pub mod sash;

@@ -31,6 +31,7 @@ use crate::{
         NumberCommitted, NumberField, NumberFieldConfig, Popover, PopoverAlign, PopoverSide,
         SegmentOption, SegmentedControl, Select, SelectChanged, SelectOption, Slider,
         SliderChanged, SliderRange, SliderReleased, TooltipExt as _, menu_layer, number_field,
+        panel::{self, setting_row},
         popover, select, slider, tokens,
     },
 };
@@ -1043,41 +1044,6 @@ enum AutoValueState {
 type ClickCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type AlignmentCallback = Arc<dyn Fn(Alignment, &mut Window, &mut App)>;
 
-/// Shared row layout for short label + control pairs (Rotation, linked Margins):
-/// places label and control side by side when there is room, and stacks the label
-/// above the control when `stacked` is true (Stable `.scan-cleanup-row` / `< 19rem`).
-pub(super) fn setting_row(
-    stacked: bool,
-    label: AnyElement,
-    control: AnyElement,
-    scale: f32,
-) -> AnyElement {
-    let s = |v: f32| px(v * scale);
-    if stacked {
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w_0()
-            .gap(s(tokens::SPACE_MD))
-            .child(label)
-            .child(control)
-            .into_any_element()
-    } else {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .min_w_0()
-            .gap(s(tokens::SPACE_3XL))
-            .child(div().flex_1().min_w_0().child(label))
-            .child(control)
-            .into_any_element()
-    }
-}
-
-/// The margins label with the button that links the four sides at its end.
 fn margins_heading(label: AnyElement, link: impl IntoElement, scale: f32) -> AnyElement {
     div()
         .flex()
@@ -1593,7 +1559,7 @@ fn panel_action_button(
         .flex()
         .items_center()
         .justify_center()
-        .w_full()
+        .max_w_full()
         .min_h(s(tokens::CONTROL_HEIGHT_SM))
         .px(s(tokens::SPACE_6XL))
         .py(s(tokens::SPACE_SM))
@@ -1643,7 +1609,7 @@ fn panel_action_button(
                 .text_color(fg),
         );
     }
-    el.into_any_element()
+    panel::control(el).into_any_element()
 }
 
 fn show_reading_order(options: &Options, pages: &[PageRecord], total: u32) -> bool {
@@ -2725,22 +2691,15 @@ impl Viewer {
         };
 
         let viewer_tab = cx.entity();
-        let compact_pad = self.scan_narrow() || self.scan.settings_width < 220.0 * scale;
-        let panel_pad_x = if compact_pad {
-            tokens::SPACE_5XL
-        } else {
-            tokens::SPACE_12XL
-        };
-        let tab_bar = div()
+        let tab_bar = panel::column(scale)
             .id("scan-settings-tab-bar")
             .debug_selector(|| "scan-settings-tab-bar".into())
             .flex()
             .flex_none()
-            .w_full()
-            .px(s(panel_pad_x))
+            .flex_col()
             .pt(s(tokens::SPACE_10XL))
             .pb(s(tokens::SPACE_SM))
-            .child(
+            .child(panel::control(
                 SegmentedControl::new(
                     "scan-settings-tabs",
                     strings.text("scanCleanup.settings.title").to_owned(),
@@ -2755,7 +2714,7 @@ impl Viewer {
                     ],
                     self.scan.settings_tab,
                 )
-                .equal_widths(true)
+                .equal_widths(self.scan_narrow() || self.scan.settings_width < 304.0 * scale)
                 .on_change(move |next, _, cx| {
                     viewer_tab.update(cx, |viewer, cx| {
                         viewer.scan_consume_auto_switch();
@@ -2767,7 +2726,7 @@ impl Viewer {
                         }
                     });
                 }),
-            );
+            ));
 
         let body_content = match self.scan.settings_tab {
             SettingsTab::Document => {
@@ -2797,9 +2756,8 @@ impl Viewer {
             .overflow_y_scroll()
             .track_scroll(&handles.scroll)
             .child(
-                div()
+                panel::column(scale)
                     .flex_none()
-                    .px(s(panel_pad_x))
                     .pt(s(tokens::SPACE_5XL))
                     .pb(s(tokens::SPACE_10XL))
                     .child(body_content),
@@ -2840,10 +2798,9 @@ impl Viewer {
             .when(self.scan.settings_reset_shown, |el| {
                 let notice = strings.text("scanCleanup.settingsReset").to_owned();
                 el.child(
-                    div()
+                    panel::column(scale)
                         .id("scan-settings-reset")
                         .flex_none()
-                        .px(s(panel_pad_x))
                         .pt(s(tokens::SPACE_3XL))
                         .message(Voice::Status, notice.clone())
                         .text_color(theme.warning)
@@ -2862,11 +2819,10 @@ impl Viewer {
                     .text("scanCleanup.choicesNotStored.title")
                     .to_owned();
                 el.child(
-                    div()
+                    panel::column(scale)
                         .id("scan-choices-not-saved")
                         .debug_selector(|| "scan-choices-not-saved".into())
                         .flex_none()
-                        .px(s(panel_pad_x))
                         .pt(s(tokens::SPACE_3XL))
                         .message(Voice::Status, title.clone())
                         .text_color(theme.muted)
@@ -2987,7 +2943,7 @@ impl Viewer {
                     .text_color(theme.strong)
                     .child(t("scanCleanup.output.label")),
             )
-            .child(
+            .child(panel::control(
                 select(
                     &handles.doc_output,
                     "scan-doc-output",
@@ -2995,7 +2951,7 @@ impl Viewer {
                     cx,
                 )
                 .whole_label(),
-            )
+            ))
             .child(
                 div()
                     .text_size(s(tokens::TEXT_SIZE_KICKER))
@@ -3106,28 +3062,14 @@ impl Viewer {
             scale,
         );
 
-        let layout_section = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w_0()
-            .pt(s(tokens::SPACE_10XL))
-            .border_t_1()
-            .border_color(theme.border)
-            .gap(s(tokens::SPACE_3XL))
+        let layout_section = panel::section(theme, scale)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(s(tokens::SPACE_MD))
-                    .child(
-                        div()
-                            .text_size(s(tokens::TEXT_SIZE_BODY_SM))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.strong)
-                            .child(t("scanCleanup.groups.layout")),
-                    )
-                    .child(
+                    .child(panel::title(theme, scale).child(t("scanCleanup.groups.layout")))
+                    .child(panel::control(
                         select(
                             &handles.doc_layout,
                             "scan-doc-layout",
@@ -3135,7 +3077,7 @@ impl Viewer {
                             cx,
                         )
                         .whole_label(),
-                    ),
+                    )),
             )
             .when(show_reading_order, |el| {
                 el.child(
@@ -3150,7 +3092,7 @@ impl Viewer {
                                 .text_color(theme.text)
                                 .child(t("scanCleanup.layout.readingOrder")),
                         )
-                        .child(
+                        .child(panel::control(
                             SegmentedControl::new(
                                 "scan-doc-reading-order",
                                 t("scanCleanup.layout.readingOrder"),
@@ -3167,13 +3109,12 @@ impl Viewer {
                                 options.reading_order,
                             )
                             // Long names wrap to a row of their own in a narrow panel.
-                            .equal_widths(!stacked_rows)
                             .on_change(move |order, _, cx| {
                                 viewer_ro.update(cx, |viewer, cx| {
                                     viewer.scan_edit(|o| o.reading_order = order, cx);
                                 });
                             }),
-                        ),
+                        )),
                 )
             });
 
@@ -3667,7 +3608,7 @@ impl Viewer {
                                 .text_color(theme.text)
                                 .child(t("scanCleanup.advanced.despeckle.label")),
                         )
-                        .child(
+                        .child(panel::control(
                             select(
                                 &handles.doc_despeckle,
                                 "scan-doc-despeckle",
@@ -3675,7 +3616,7 @@ impl Viewer {
                                 cx,
                             )
                             .whole_label(),
-                        ),
+                        )),
                 );
 
                 // Normalize illumination
@@ -3746,14 +3687,14 @@ impl Viewer {
 
                 let reset_trigger = panel_action_button(
                     "scan-doc-reset-btn",
-                    None,
+                    Some("scan-doc-reset-btn"),
                     t("scanCleanup.settingsBadges.reset"),
                     Some("ph:arrow-u-up-left"),
                     None,
                     theme.chrome,
                     theme.raised.hover,
                     theme.text,
-                    theme.strong_border,
+                    gpui::transparent_black(),
                     wait.is_some(),
                     move |_, window, cx| {
                         pop_reset.update(cx, |p, cx| p.toggle(window, cx));
@@ -4131,7 +4072,7 @@ impl Viewer {
                         theme,
                         scale,
                     ))
-                    .child(
+                    .child(panel::control(
                         select(
                             &handles.page_output,
                             "scan-page-output-select",
@@ -4140,7 +4081,7 @@ impl Viewer {
                         )
                         .whole_label()
                         .placeholder(mixed_label.clone()),
-                    )
+                    ))
                     .when_some(page_output_helper, |el, note| {
                         el.child(
                             div()
@@ -4274,7 +4215,7 @@ impl Viewer {
                         theme,
                         scale,
                     ))
-                    .child(
+                    .child(panel::control(
                         select(
                             &handles.page_layout,
                             "scan-page-layout-select",
@@ -4283,7 +4224,7 @@ impl Viewer {
                         )
                         .whole_label()
                         .placeholder(mixed_label.clone()),
-                    ),
+                    )),
             )
             .child(page_rotation_row);
 
@@ -6322,6 +6263,45 @@ mod tests {
                 .active
                 .set_scale_override_for_test(None);
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn widening_scan_settings_leaves_the_controls_together(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-control-width", cx);
+        cx.simulate_resize(gpui::size(px(2200.), px(960.)));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.toggle_scan(window, cx);
+                v.scan.settings_width = 1200.;
+                v.scan_edit(|o| o.margins_mm = Margins::all(20.), cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("scan-settings").unwrap();
+        assert!(panel.size.width >= px(1000.));
+        cx.read(|cx| {
+            let ui = view.read(cx).scan.controls_ui.as_ref().unwrap();
+            for bounds in [
+                ui.doc_output.read(cx).trigger_bounds(),
+                ui.doc_layout.read(cx).trigger_bounds(),
+            ] {
+                assert!(bounds.size.width > px(0.) && bounds.right() <= panel.left() + px(420.));
+            }
+        });
+        for id in [
+            "scan-settings-tabs-1",
+            "scan-doc-rotation-control",
+            "scan-doc-margin-all-input-area",
+            "scan-doc-reset-btn",
+        ] {
+            let bounds = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+            assert!(
+                bounds.right() <= panel.left() + px(420.),
+                "{id}: {bounds:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
