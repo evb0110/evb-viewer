@@ -5731,6 +5731,22 @@ impl Viewer {
         let Some(document) = &self.document else {
             return;
         };
+        // Let tiles share a DjVu decode, then shed excess RGB at rest even without a trace.
+        if let Source::Djvu(view) = &document.source
+            && view.counters.retained_bytes > 40 << 20
+            && let Err(error) = document.session.release()
+        {
+            self.fault(&error.to_string(), cx);
+            return;
+        }
+        if self.log.is_some() {
+            let line = self.rest_record(document, window, cx);
+            self.record(line);
+        }
+        self.advance_script(cx);
+    }
+
+    fn rest_record(&self, document: &Document, window: &Window, cx: &gpui::App) -> Value {
         let sf = f64::from(self.scale_factor);
         let geometry = self.geometry.clone().expect("laid out");
         let placed = self.place(&geometry, self.scale_factor);
@@ -5844,27 +5860,12 @@ impl Viewer {
         line["railScroll"] = json!(self.rail.scroll_top());
         line["railDropping"] = json!(self.rail.dropping_slot());
         line["railBlankRows"] = json!(self.rail.blank_rows());
-        if let Some(Document {
-            source: Source::Djvu(view),
-            session,
-            ..
-        }) = &mut self.document
-        {
+        if let Source::Djvu(view) = &document.source {
             let counts = view.counters;
             line["djvu"] = json!({"epoch": counts.epoch, "componentReads": counts.component_reads,
                 "decodes": counts.decodes, "retainedBytes": counts.retained_bytes});
-            // The worker's conversion cache is separate from UI tile leases.
-            // Let tiles of a page share their decode, then shed excess RGB
-            // at rest against the section 5.5 decoder allowance.
-            if counts.retained_bytes > 40 << 20
-                && let Err(error) = session.release()
-            {
-                self.fault(&error.to_string(), cx);
-                return;
-            }
         }
-        self.record(line);
-        self.advance_script(cx);
+        line
     }
 
     /// Takes the next script step once the last one rested or drained.
@@ -8804,6 +8805,68 @@ mod tests {
             assert!(asks.pages == 1 && !asks.speculative && asks.thumbnails == 0);
             viewer.rested = false;
             assert_eq!(viewer.engine_asks(cx).idle, None);
+        });
+    }
+
+    #[gpui::test]
+    fn hidden_outline_rest_skips_the_whole_tree_without_a_trace(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, window, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+            viewer.prepare(bounds, 1.0, false, cx);
+            deliver_tiles(viewer, &mut 1000);
+            viewer.retire_painted_tiles(&viewer.planned.clone(), cx);
+            let edits = viewer.document.as_mut().unwrap().edits.as_mut().unwrap();
+            edits.import_metadata(crate::history::metadata::Metadata {
+                bookmarks: Some(
+                    (0..20_000)
+                        .map(|i| json!({"title": format!("Title {i}"), "pageIndex": i % 4}))
+                        .collect(),
+                ),
+                ..Default::default()
+            });
+            assert!(viewer.log.is_none());
+            let mut rest = [Duration::ZERO; 7];
+            let mut walk = rest;
+            for (elapsed, baseline) in rest.iter_mut().zip(&mut walk) {
+                viewer.rested = false;
+                let start = Instant::now();
+                viewer.check_rest(false, window, cx);
+                *elapsed = start.elapsed();
+                assert!(viewer.rested);
+                // Calibrate against one pass over these titles on the same machine.
+                let tree = viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .metadata()
+                    .bookmarks
+                    .as_ref()
+                    .unwrap();
+                let start = Instant::now();
+                for entry in tree {
+                    std::hint::black_box(&entry["title"]);
+                }
+                *baseline = start.elapsed();
+            }
+            rest.sort();
+            walk.sort();
+            eprintln!("rest 20k {rest:?}, one pass {walk:?}");
+            assert!(rest[3] < walk[3]);
+
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("rest.jsonl");
+            viewer.log = Some(crate::workspace::session::Trace::open(&log).unwrap());
+            viewer.rested = false;
+            viewer.check_rest(false, window, cx);
+            let record: Value = serde_json::from_slice(&std::fs::read(log).unwrap()).unwrap();
+            assert_eq!(record["event"], "rest");
+            assert_eq!(
+                record["metadata"]["bookmarks"][19_999],
+                json!(["Title 19999", 3, []])
+            );
         });
     }
 
