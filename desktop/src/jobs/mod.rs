@@ -392,6 +392,7 @@ struct Job {
 
 #[derive(Default)]
 struct State {
+    language_probe: std::sync::Weak<()>,
     next_job: JobId,
     next_attempt: AttemptId,
     jobs: HashMap<JobId, Job>,
@@ -427,6 +428,26 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
+    /// Optional work never queues or makes a reader's job wait.
+    pub(crate) fn language_probe(&self) -> Option<Arc<()>> {
+        let mut state = self.shared.lock();
+        if state.closed
+            || state.running != 0
+            || !state.queue.is_empty()
+            || state.language_probe.strong_count() != 0
+        {
+            return None;
+        }
+        let permit = Arc::new(());
+        state.language_probe = Arc::downgrade(&permit);
+        Some(permit)
+    }
+
+    pub(crate) fn probe_interrupted(&self) -> bool {
+        let state = self.shared.lock();
+        state.closed || state.running != 0 || !state.queue.is_empty()
+    }
+
     /// A supervisor whose checkpoints are directories under `config.root`.
     pub fn new(config: Config) -> Self {
         let checkpoints = Box::new(DirCheckpoints::new(&config.root));

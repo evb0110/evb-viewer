@@ -5650,6 +5650,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         region,
         (normalized.width(), normalized.height()),
     ) || preserve_confirmed_photo_tones
+        || !render_policy.analyze_layout
         || options.ocr_mode
     {
         LeafKind::Ordinary

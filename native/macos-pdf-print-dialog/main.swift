@@ -11,7 +11,8 @@ if arguments.count == 2 && arguments[1] == "--version" {
 let saveURL = arguments.count == 4 && arguments[1] == "--save-to"
     ? URL(fileURLWithPath: arguments[2])
     : nil
-guard arguments.count == 2 || saveURL != nil else {
+let layout = arguments.count == 3 && arguments[1] == "--layout"
+guard arguments.count == 2 || saveURL != nil || layout else {
     FileHandle.standardError.write(Data("usage: pdf-print-dialog [--save-to <output>] <path>\n".utf8))
     exit(64)
 }
@@ -33,6 +34,14 @@ if let saveURL {
 let application = NSApplication.shared
 application.setActivationPolicy(.accessory)
 let printInfo = NSPrintInfo.shared.copy() as! NSPrintInfo
+if layout {
+    let settings = printInfo.dictionary()
+    settings[NSPrintInfo.AttributeKey.allPages] = true
+    settings[NSPrintInfo.AttributeKey.firstPage] = 1
+    settings[NSPrintInfo.AttributeKey.lastPage] = document.pageCount
+    settings[NSPrintInfo.AttributeKey.pagesAcross] = 1
+    settings[NSPrintInfo.AttributeKey.pagesDown] = 1
+}
 if let saveURL {
     printInfo.jobDisposition = .save
     printInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = saveURL
@@ -46,6 +55,10 @@ guard let operation = document.printOperation(
     exit(66)
 }
 
+if layout {
+    operation.printPanel.options.remove([.showsPageRange, .showsPrintSelection])
+    operation.jobTitle = "PDF (\(document.pageCount))"
+}
 operation.showsPrintPanel = saveURL == nil
 operation.showsProgressPanel = saveURL == nil
 if saveURL == nil {

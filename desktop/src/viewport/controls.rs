@@ -970,6 +970,9 @@ impl Viewer {
             return;
         }
         self.controls.error = None;
+        if self.failed_zoom.take().is_some() {
+            self.health.problem = None;
+        }
         if matches!(self.status, Status::Failed(_)) && !self.retained_output() {
             self.status = Status::Empty;
         }

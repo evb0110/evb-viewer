@@ -9,6 +9,8 @@ pub(super) struct ExportPlan {
     pub(super) orientation: PrintOrientation,
     pub(super) target: Target,
     pub(super) preview_page: Option<u32>,
+    #[serde(default)]
+    pub(super) render_preview: bool,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +36,9 @@ pub(super) enum Target {
 
 impl ExportPlan {
     pub(super) fn validate(&self, total: usize) -> Result<()> {
+        if self.render_preview && self.preview_page.is_none() {
+            return Err("Rendered preview requires an output page".into());
+        }
         if total == 0 {
             return Err("Empty document".into());
         }
@@ -77,19 +82,28 @@ impl ExportPlan {
         mut geometry: impl FnMut(u32) -> Result<PlacedPage>,
     ) -> Result<(u32, Vec<u8>)> {
         let groups = self.groups(total);
-        let indices = groups
-            .at(number.checked_sub(1).ok_or("Invalid preview page")? as usize)
-            .ok_or("Preview page outside output")?;
-        let mut pages = Vec::with_capacity(2);
-        let mut slots = [None, None];
-        for (slot, index) in slots.iter_mut().zip(indices) {
-            if let Some(i) = index {
-                *slot = Some(pages.len());
-                pages.push(geometry(self.choice.source(i))?);
-            }
-        }
-        let sheet = spread_sheet(&pages, slots, self.orientation, Some(self.target))?;
-        let placements = sheet
+        let resolved = groups.resolve(number, &self.choice)?;
+        let pages = resolved
+            .pages
+            .into_iter()
+            .map(&mut geometry)
+            .collect::<Result<Vec<_>>>()?;
+        let sheet = spread_sheet(&pages, resolved.slots, self.orientation, Some(self.target))?;
+        Ok((
+            groups.len as u32,
+            serde_json::to_vec(&sheet.preview_data(&pages, number, groups.len))?,
+        ))
+    }
+}
+
+impl Sheet {
+    pub(super) fn preview_data(
+        &self,
+        pages: &[PlacedPage],
+        number: u32,
+        count: usize,
+    ) -> serde_json::Value {
+        let placements = self
             .draws
             .iter()
             .map(|(i, matrix)| {
@@ -101,13 +115,14 @@ impl ExportPlan {
                 })
             })
             .collect::<Vec<_>>();
-        Ok((
-            groups.len as u32,
-            serde_json::to_vec(
-                &serde_json::json!({"width":sheet.width,"height":sheet.height,"placements":placements}),
-            )?,
-        ))
+        serde_json::json!({"number":number,"outputCount":count,"width":self.width,"height":self.height,"placements":placements})
     }
+}
+
+/// Slots refer to just the source pages needed by one output sheet.
+pub(super) struct Resolved {
+    pub(super) pages: Vec<u32>,
+    pub(super) slots: [Option<usize>; 2],
 }
 
 pub(super) struct Groups {
@@ -118,6 +133,20 @@ pub(super) struct Groups {
 }
 
 impl Groups {
+    pub(super) fn resolve(&self, number: u32, choice: &Choice) -> Result<Resolved> {
+        let indices = self
+            .at(number.checked_sub(1).ok_or("Invalid preview page")? as usize)
+            .ok_or("Preview page outside output")?;
+        let mut pages = Vec::with_capacity(2);
+        let slots = indices.map(|index| {
+            index.map(|i| {
+                pages.push(choice.source(i));
+                pages.len() - 1
+            })
+        });
+        Ok(Resolved { pages, slots })
+    }
+
     pub(super) fn new(count: usize, mode: PrintViewMode, rtl: bool) -> Self {
         let len = match mode {
             PrintViewMode::Single => count,

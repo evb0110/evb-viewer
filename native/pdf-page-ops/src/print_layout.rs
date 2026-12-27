@@ -98,6 +98,8 @@ pub(crate) enum PrintLayoutWarning {
 pub(crate) struct PrintLayoutReport {
     pub(crate) omitted_annotation_count: u32,
     pub(crate) warnings: Vec<PrintLayoutWarning>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<serde_json::Value>,
 }
 
 impl PrintLayoutReport {
@@ -936,7 +938,10 @@ fn compose<S: ByteSource, W: Write>(
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
     let source_pdf = SourcePdf::open_plaintext(data.as_slice(), len).ok();
     let source_reals = source_pdf.as_ref().map(SourcePdf::reals);
-    if let Some((plan, number)) = export.and_then(|p| p.preview_page.map(|n| (p, n))) {
+    if let Some((plan, number)) = export
+        .filter(|p| !p.render_preview)
+        .and_then(|p| p.preview_page.map(|n| (p, n)))
+    {
         assert_plaintext_base(&document, "Encrypted PDFs cannot be laid out for printing")?;
         let total = document.page_iter().count();
         plan.validate(total)?;
@@ -1002,7 +1007,11 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
             Some(&plan),
             sink,
         )?;
-        return Ok((count, plan.preview_page.is_none(), data));
+        return Ok((
+            count,
+            plan.render_preview || plan.preview_page.is_none(),
+            data,
+        ));
     }
     let (view_mode, orientation) = options
         .split_once(' ')
@@ -1114,12 +1123,19 @@ fn build_print_layout_with_spellings(
     if groups.len == 0 {
         return Err("PDF print layout produced no pages".into());
     }
-    let mut placed = Vec::with_capacity(choice.count(page_ids.len()));
+    let preview = export
+        .and_then(|p| p.preview_page)
+        .map(|n| groups.resolve(n, choice).map(|group| (n, group)))
+        .transpose()?;
+    let mut placed = Vec::with_capacity(preview.as_ref().map_or_else(
+        || choice.count(page_ids.len()),
+        |(_, group)| group.pages.len(),
+    ));
     let mut fonts = PrintFonts::default();
     let mut report = PrintLayoutReport::default();
     let mut omitted_in_pass1 = HashSet::new();
     let mut no_rotate_anchor_rects = HashMap::new();
-    for page_number in choice.pages(page_ids.len()) {
+    let embed = |page_number| -> Result<()> {
         let page_id = resolve_page_id(&page_ids, page_number)?;
         materialize_print_appearances_for_layout(
             document,
@@ -1139,18 +1155,35 @@ fn build_print_layout_with_spellings(
             page_id,
             page_number,
         )?);
+        Ok(())
+    };
+    if let Some((_, group)) = &preview {
+        group.pages.iter().copied().try_for_each(embed)?;
+    } else {
+        choice.pages(page_ids.len()).try_for_each(embed)?;
     }
     fonts.embed(document)?;
 
     let pages_id = document.new_object_id();
     let mut sheet_ids = Vec::new();
-    for index in 0..groups.len {
-        let spread = groups.at(index).unwrap();
+    let range = if preview.is_some() {
+        0..1
+    } else {
+        0..groups.len
+    };
+    for index in range {
+        let spread = match &preview {
+            Some((_, group)) => group.slots,
+            None => groups.at(index).unwrap(),
+        };
         let sheet = if export.is_none() && view_mode == PrintViewMode::Single {
             single_page_sheet(&placed, spread[0].unwrap(), orientation)
         } else {
             spread_sheet(&placed, spread, orientation, export.map(|plan| plan.target))?
         };
+        if let Some((number, _)) = &preview {
+            report.preview = Some(sheet.preview_data(&placed, *number, groups.len));
+        }
         sheet_ids.push(add_sheet(
             document,
             pages_id,

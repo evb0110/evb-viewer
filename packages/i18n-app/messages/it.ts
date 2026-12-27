@@ -1101,6 +1101,7 @@ export default {
         singleShort: 'Singola',
         facingShort: 'Doppia',
         facingFirstShort: '1ª',
+        memoryLimited: 'Memoria insufficiente per questo livello di zoom. Viene mantenuta la vista attuale.',
     },
     textReview: {
         title: 'Revisione del testo',
@@ -1422,6 +1423,11 @@ export default {
             makePrimaryAria: 'Rendi principale: {language}',
             multiLanguageNote:
                 'La lingua principale guida il layout e l’ordine di lettura. Ogni sistema di scrittura aggiuntivo richiede un ulteriore passaggio di riconoscimento.',
+            suggested: '{language} · suggerito',
+            looksLike: 'Sembra {language}.',
+            useLanguage: 'Usa {language}',
+            suggestionDetail: 'Suggerito dal testo di 2 pagine',
+            uncertain: '{language} · verifica',
             inventoryLoading: 'Verifica…',
             inventoryUnavailable: 'La disponibilità dei dati linguistici non è disponibile. Riprova prima di avviare OCR.',
             downloadAndStart: 'Scarica e avvia OCR',

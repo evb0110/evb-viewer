@@ -146,8 +146,11 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // A zoom keeps its marks and text under the shown picture, so a press works on it.
-        if self.page_turn_hold.as_ref().is_none_or(|hold| hold.zoom)
+        // A zoom or same-page jump keeps marks and text under the shown picture.
+        if self
+            .page_turn_hold
+            .as_ref()
+            .is_none_or(super::PageTurnHold::interactive)
             || self
                 .document
                 .as_ref()
@@ -168,7 +171,7 @@ impl Viewer {
         let mut area = area
             .capture_any_mouse_down(cx.listener(|viewer, _, _, _| {
                 if let Some(hold) = viewer.page_turn_hold.as_mut() {
-                    hold.pressed = hold.zoom;
+                    hold.pressed = hold.interactive();
                 }
             }))
             .capture_any_mouse_up(cx.listener(|viewer, _, _, cx| viewer.release_held_picture(cx)))
@@ -1523,11 +1526,8 @@ mod link_tests {
             let doc = viewer.document.as_mut().unwrap();
             doc.pages.swap(1, 3);
             doc.pages_generation += 1;
-            viewer.tab.history.follow(&|page| match page {
-                2 => 4,
-                4 => 2,
-                _ => page,
-            });
+            let map = crate::history::pages::PageMap::reorder(&[0, 3, 2, 1]).unwrap();
+            viewer.tab.history.follow(&map);
             viewer.jump(2);
             viewer.navigate(Step::Back, cx);
             assert_eq!(viewer.page, 1);

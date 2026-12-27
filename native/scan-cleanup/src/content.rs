@@ -25,6 +25,7 @@ pub struct ContentResult {
     pub output_rect: Rect,
     pub margins: [f64; 4],
     pub diagnostics: Option<ContentDiagnostics>,
+    pub(crate) analysis_ink: Option<BinaryImage>,
 }
 
 /// Semantic text evidence; the crop scan alone owns bounds and side confidence.
@@ -37,14 +38,14 @@ pub(crate) struct ContentAnalysisEvidence {
 }
 
 enum ContentScan {
-    Crop(Option<Rect>, ContentDiagnostics),
+    Crop(Option<Rect>, ContentDiagnostics, BinaryImage),
     Semantic(ContentAnalysisEvidence),
 }
 
 impl ContentScan {
-    fn crop(self) -> (Option<Rect>, ContentDiagnostics) {
+    fn crop(self) -> (Option<Rect>, ContentDiagnostics, BinaryImage) {
         match self {
-            Self::Crop(bounds, diagnostics) => (bounds, diagnostics),
+            Self::Crop(bounds, diagnostics, ink) => (bounds, diagnostics, ink),
             Self::Semantic(_) => unreachable!("a crop scan reports crop bounds"),
         }
     }
@@ -86,7 +87,7 @@ pub fn detect_content_and_margins_with_calibration_config(
     let level = build_analysis_level(source, dpi, 150.0);
     let calibration =
         PageCalibration::estimate(&level.image, level.effective_dpi, calibration_config);
-    let (detected, diagnostics) = detect_content_at_analysis_scale(
+    let (detected, diagnostics, analysis_ink) = detect_content_at_analysis_scale(
         &level.image,
         None,
         ContentAnalysisPurpose::Crop {
@@ -108,6 +109,7 @@ pub fn detect_content_and_margins_with_calibration_config(
     });
     let mut result = content_with_margins(source, dpi, content, margins_mm, margins_pixels);
     result.diagnostics = Some(diagnostics);
+    result.analysis_ink = Some(analysis_ink);
     result
 }
 
@@ -145,7 +147,7 @@ pub(crate) fn detect_content_and_margins_calibrated_with_crop_authority(
     margins_pixels: Option<[f64; 4]>,
     calibration: PageCalibration,
 ) -> ContentResult {
-    let (content, diagnostics) = detect_content_at_analysis_scale(
+    let (content, diagnostics, analysis_ink) = detect_content_at_analysis_scale(
         source,
         picture_mask,
         ContentAnalysisPurpose::Crop {
@@ -159,6 +161,7 @@ pub(crate) fn detect_content_and_margins_calibrated_with_crop_authority(
     .crop();
     let mut result = content_with_margins(source, dpi, content, margins_mm, margins_pixels);
     result.diagnostics = Some(diagnostics);
+    result.analysis_ink = Some(analysis_ink);
     result
 }
 
@@ -422,7 +425,6 @@ fn detect_content_at_analysis_scale(
             rail_source.height(),
             &rail_map,
         );
-    drop(rail_map);
     let rail_reach = [
         side_rail_reach[0],
         horizontal_rail_reach[0],
@@ -498,6 +500,35 @@ fn detect_content_at_analysis_scale(
     let crop_artifacts = early_picture_qualification
         .as_ref()
         .map(|qualification| borders.or(&qualification.excluded));
+    // Take the census before despeckling. The rail map still has the
+    // original components, including thin type that never forms a block.
+    let mut detached = Vec::new();
+    if matches!(purpose, ContentAnalysisPurpose::Crop { .. }) {
+        let owned = rail_map.mask_counts_by_component(crop_artifacts.as_ref().unwrap_or(&borders));
+        let minimum = (calibration.effective_dpi / 25.4).round() as usize;
+        let (w, h) = (working.width(), working.height());
+        for component in rail_map.components() {
+            let rect = component_bounds(component);
+            let long = rect.width().max(rect.height());
+            let short = rect.width().min(rect.height());
+            if long < minimum
+                || touches_raster_edge(component, w, h)
+                || owned[component.label as usize] * 2 >= component.area
+            {
+                continue;
+            }
+            // A filled spot or hole has no stroke. Keep even a solid stem.
+            let spot = short * 2 >= long && component.area * 4 >= 3 * long * short;
+            // The scanner bed may sit inside an outer paper margin.
+            let frame = (rect.width() * 2 >= w
+                && (rect.top < h.div_ceil(40) || rect.bottom + h.div_ceil(40) >= h))
+                || (rect.height() * 2 >= h
+                    && (rect.left < w.div_ceil(40) || rect.right + w.div_ceil(40) >= w));
+            if !spot && !frame {
+                detached.push((rect, component.label, component.area));
+            }
+        }
+    }
     let mut artifact_free_binary = binary.subtract(crop_artifacts.as_ref().unwrap_or(&borders));
     if let Some(qualification) = early_picture_qualification.as_ref() {
         artifact_free_binary = artifact_free_binary.or(&qualification.structured_text);
@@ -650,6 +681,17 @@ fn detect_content_at_analysis_scale(
         matches!(purpose, ContentAnalysisPurpose::Crop { .. })
             && calibration.tells_print_from_dust(),
     );
+    // An edge block can surround an unrelated glyph. Only its actual
+    // foreground pixels can claim a source component.
+    if !clustered.crop_artifact_footprints.is_empty() {
+        let edge_ink = map.retain(|c| {
+            clustered.fragmented_edge_continuations[clustered.component_blocks[c.label as usize]]
+                != 0
+        });
+        let counts = rail_map.mask_counts_by_component(&edge_ink);
+        detached.retain(|&(_, label, area)| counts[label as usize] < area);
+    }
+    drop(rail_map);
     let mut retained = clustered.retained;
     let all_candidates_retained = clustered.all_candidates_retained;
     let (mut blocks, mut component_blocks, reused_image, reused_text) = if all_candidates_retained {
@@ -831,6 +873,8 @@ fn detect_content_at_analysis_scale(
     if bounds.is_some_and(|bounds| is_edge_sliver(bounds, working.width(), working.height())) {
         bounds = None;
     }
+    // The body votes at its measured size. Conserving an uncertain mark
+    // may enlarge this automatic crop but must not resize other leaves.
     let size_voting_bounds = bounds.and_then(|shipped| {
         let voting = compute_size_voting_bounds(
             shipped,
@@ -848,7 +892,13 @@ fn detect_content_at_analysis_scale(
             (working.width(), working.height()),
             calibration,
         );
-        (voting != shipped).then_some(voting)
+        let conserved = detached
+            .into_iter()
+            .map(|(mark, _, _)| mark)
+            .filter(|&mark| clamp_bounds_inside(mark, shipped) != Some(mark))
+            .fold(shipped, PixelBounds::union);
+        bounds = Some(conserved);
+        (voting != conserved).then_some(voting)
     });
     let diagnostics = ContentDiagnostics {
         side_confidence: ContentSideConfidence {
@@ -873,6 +923,7 @@ fn detect_content_at_analysis_scale(
             )
         }),
         diagnostics,
+        binary,
     )
 }
 
@@ -1445,6 +1496,7 @@ fn cluster_content_blocks(
     ClusteredContent {
         retained,
         crop_artifact_footprints,
+        fragmented_edge_continuations,
         all_candidates_retained,
         blocks,
         component_blocks,
@@ -1847,6 +1899,7 @@ fn loose_marks(map: &ComponentMap, print: &PagePrint, calibration: PageCalibrati
 struct ClusteredContent {
     retained: Vec<bool>,
     crop_artifact_footprints: Vec<(PixelBounds, u8)>,
+    fragmented_edge_continuations: Vec<u8>,
     all_candidates_retained: bool,
     blocks: Vec<BlockStats>,
     component_blocks: Vec<usize>,
@@ -3986,6 +4039,7 @@ pub(crate) fn content_with_margins_for_dimensions(
         output_rect,
         margins,
         diagnostics: None,
+        analysis_ink: None,
     }
 }
 
@@ -4047,6 +4101,7 @@ pub(crate) fn checked_content_with_margins_for_dimensions(
         output_rect,
         margins,
         diagnostics: None,
+        analysis_ink: None,
     })
 }
 
@@ -5916,6 +5971,23 @@ mod tests {
             bounds.right() < 920.0,
             "isolated dark margin speck widened content box: {bounds:?}"
         );
+        let options = crate::CleanupOptions {
+            dpi: 150.,
+            measure_paper: true,
+            crop_content: true,
+            match_page_size: true,
+            layout: crate::LayoutMode::Single,
+            ..Default::default()
+        };
+        let intact = |image: &GrayImage| {
+            crate::engine::render::analyze_page(image, &options)
+                .unwrap()
+                .outputs[0]
+                .intact_straight_frame
+        };
+        assert!(!intact(&image));
+        draw_glyph_line(&mut image, 540, 1360, 1, 6, 12, 10);
+        assert!(intact(&image));
     }
 
     #[test]
@@ -6090,6 +6162,43 @@ mod tests {
     }
 
     #[test]
+    fn marginal_numeral_overlapping_one_row_of_the_body_is_kept_whole() {
+        let top = crop_of(&two_column_page(&[])).y as usize;
+        // A narrow "1" in the column gap. Only its last row is inside the box.
+        let page = two_column_page(&[(618, top - 11, 3, 1), (620, top - 11, 1, 12)]);
+        assert!(crop_of(&page).y <= (top - 11) as f64);
+    }
+
+    #[test]
+    fn detached_print_outside_the_body_alignment_stays_in_the_crop() {
+        // A short line of type need not span the physical centre of the page.
+        let mut lost = Vec::new();
+        for (label, marks) in [
+            ("single digit", one(750, 1555).to_vec()),
+            ("top corner", one(1190, 39).to_vec()),
+            ("bottom corner", one(38, 1555).to_vec()),
+            ("thin roman", vec![(740, 39, 2, 16), (746, 39, 2, 16)]),
+            ("Hebrew dalet", vec![(760, 1555, 12, 3), (768, 1555, 3, 15)]),
+            (
+                "running title",
+                (0..14).flat_map(|i| one(680 + 14 * i, 39)).collect(),
+            ),
+            ("margin note", one(1166, 751).to_vec()),
+        ] {
+            let bounds = crop_of(&two_column_page(&marks));
+            if marks.iter().any(|&(x, y, w, h)| {
+                bounds.x > x as f64
+                    || bounds.y > y as f64
+                    || bounds.right() < (x + w) as f64
+                    || bounds.bottom() < (y + h) as f64
+            }) {
+                lost.push(label);
+            }
+        }
+        assert!(lost.is_empty(), "clipped {lost:?}");
+    }
+
+    #[test]
     fn dust_of_a_figures_size_is_not_a_page_number() {
         let bare = crop_of(&two_column_page(&[]));
         // A solid dot where the number would stand.
@@ -6097,7 +6206,22 @@ mod tests {
         // A thin fibre of a figure's height, off the axis and off both edges.
         let stray = [(60, 1555, 3, 15), (63, 1555, 4, 3)];
         assert_eq!(crop_of(&two_column_page(&dot)), bare, "dot");
-        assert_eq!(crop_of(&two_column_page(&stray)), bare, "stray");
+        // No acquisition evidence distinguishes this fibre from a printed
+        // stroke. Keep it on this leaf without letting it resize the book.
+        let page = two_column_page(&stray);
+        let result = detect_content_and_margins(&page, 150.0, None, Some([0.0; 4]));
+        let bounds = result.content.unwrap();
+        assert!(bounds.x <= 60.0 && bounds.bottom() >= 1570.0);
+        let vote = result.diagnostics.unwrap().size_voting_bounds.unwrap();
+        assert_eq!(
+            (vote.x_px, vote.y_px, vote.width_px, vote.height_px),
+            (
+                bare.x as usize,
+                bare.y as usize,
+                bare.width as usize,
+                bare.height as usize
+            )
+        );
     }
 
     /// The page with `marks` on it has the box of the page without them.
@@ -6122,8 +6246,8 @@ mod tests {
             calibration,
             None,
         ) {
-            ContentScan::Crop(Some(bounds), _) => bounds,
-            ContentScan::Crop(None, _) => panic!("a page of text establishes a crop"),
+            ContentScan::Crop(Some(bounds), ..) => bounds,
+            ContentScan::Crop(None, ..) => panic!("a page of text establishes a crop"),
             ContentScan::Semantic(_) => unreachable!(),
         }
     }

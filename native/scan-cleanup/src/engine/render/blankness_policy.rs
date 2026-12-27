@@ -95,6 +95,28 @@ pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind 
     let low = histogram[..usize::from(paper.saturating_sub(10))]
         .iter()
         .sum::<usize>();
+    if uniform && low <= data.len() / 200 {
+        // Light ink would saturate along with the lifted paper. Look for
+        // bright strokes away from the bright ringing of dark JPEG edges.
+        let high = histogram[(usize::from(paper) + 10).min(256)..]
+            .iter()
+            .sum::<usize>();
+        if high > 0
+            && high <= data.len() / 200
+            && (0..raw.height()).any(|y| {
+                raw.row(y).iter().enumerate().any(|(x, &v)| {
+                    v.saturating_sub(paper) >= 10
+                        && (y.saturating_sub(7)..(y + 8).min(raw.height())).all(|row| {
+                            raw.row(row)[x.saturating_sub(7)..(x + 8).min(raw.width())]
+                                .iter()
+                                .all(|&p| paper.saturating_sub(p) <= 10)
+                        })
+                })
+            })
+        {
+            return LeafKind::Sparse(None);
+        }
+    }
     if uniform && low > 0 && low <= data.len() / 200 {
         // The median may be the interior of a pale plate. Let the existing
         // photo fallback preserve its tones before treating it as paper.
