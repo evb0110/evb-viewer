@@ -2641,12 +2641,7 @@ impl Viewer {
             scroll.top = self.scroll.top;
             scroll.slack.y = self.scroll.slack.y;
         }
-        let leaf = if self.continuous || self.navigation_rows().same(page, target.page) {
-            target.page
-        } else {
-            page
-        };
-        self.commit_landing(leaf, geometry, scroll);
+        self.commit_landing(target.page, geometry, scroll);
     }
 
     fn commit_landing(&mut self, page: usize, geometry: Arc<Geometry>, scroll: Scroll) {

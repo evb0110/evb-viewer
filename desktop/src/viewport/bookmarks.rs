@@ -1966,12 +1966,18 @@ impl Viewer {
         ratio: Option<f64>,
     ) -> Option<super::NavigationTarget> {
         let page = *self.pages().get(number.checked_sub(1)?)?;
-        let axes = dest.fractions(page, self.rotation);
+        let axes = dest
+            .fractions(page, self.rotation)
+            .map(|v| v.map(|x| x.clamp(0., 1.)));
         let keep = axes.map(|v| dest.xyz && v.is_none());
         let same = number == self.page;
         let [mut x, mut y] = if !same && keep.contains(&true) {
-            dest.retaining(|| self.reading_point(false))
-                .fractions(page, self.rotation)
+            // A retained edge can lie on the neighbouring leaf. Only the viewport
+            // bounds constrain it, even when it falls outside the destination page.
+            let inherited = dest
+                .retaining(|| self.reading_point(false))
+                .fractions(page, self.rotation);
+            [axes[0].or(inherited[0]), axes[1].or(inherited[1])]
         } else {
             axes
         };

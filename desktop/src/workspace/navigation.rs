@@ -79,11 +79,23 @@ impl Rows {
         self.index(a) == self.index(b)
     }
 
+    fn leaf(self, target: Target) -> usize {
+        self.clamp(if self.same(target.page, target.anchor.page) {
+            target.page
+        } else {
+            target.anchor.page
+        })
+    }
+
     fn records(self, from: Target, to: Target, distance: Distance) -> bool {
         match distance {
-            Distance::Far => self.index(from.page).abs_diff(self.index(to.page)) >= FAR_ROWS,
+            Distance::Far => {
+                self.index(from.anchor.page)
+                    .abs_diff(self.index(to.anchor.page))
+                    >= FAR_ROWS
+            }
             Distance::Any => {
-                self.clamp(from.page) != self.clamp(to.page)
+                self.leaf(from) != self.leaf(to)
                     || from.anchor.page != to.anchor.page
                     || (from.anchor.page_x_fraction - to.anchor.page_x_fraction).abs() > 1e-9
                     || (from.anchor.page_y_fraction - to.anchor.page_y_fraction).abs() > 1e-9
@@ -97,7 +109,7 @@ impl Rows {
 fn push(stack: &mut Vec<(Target, Distance)>, anchor: Target, distance: Distance, rows: Rows) {
     if distance == Distance::Far
         && let Some((last, Distance::Far)) = stack.last_mut()
-        && rows.same(last.page, anchor.page)
+        && rows.same(last.anchor.page, anchor.anchor.page)
     {
         *last = anchor;
         return;
@@ -110,7 +122,7 @@ fn push(stack: &mut Vec<(Target, Distance)>, anchor: Target, distance: Distance,
 
 fn prior(stack: &[(Target, Distance)], here: Target, rows: Rows) -> Option<usize> {
     stack.iter().rposition(|&(entry, distance)| match distance {
-        Distance::Far => !rows.same(entry.page, here.page),
+        Distance::Far => !rows.same(entry.anchor.page, here.anchor.page),
         Distance::Any => rows.records(entry, here, distance),
     })
 }
@@ -224,7 +236,7 @@ impl History {
             Step::Back => &self.back[index].0,
             Step::Forward => &self.forward[index].0,
         };
-        Some(rows.clamp(anchor.page))
+        Some(rows.leaf(*anchor))
     }
 
     /// Moves one entry back or forward from `live`; returns where to go, clamped into the document.
@@ -253,7 +265,7 @@ impl History {
         self.min_distance = Distance::Far;
         let mut target = target;
         target.anchor.page = rows.clamp(target.anchor.page);
-        target.page = rows.clamp(target.page);
+        target.page = rows.leaf(target);
         Some(target)
     }
 }

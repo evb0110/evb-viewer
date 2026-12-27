@@ -1515,6 +1515,7 @@ mod link_tests {
             // The left leaf owns the top edge, but the right leaf is selected.
             let doc = viewer.document.as_mut().unwrap();
             doc.pages[1].view_box = [0., 0., 390., 480.];
+            doc.pages[3] = doc.pages[1];
             doc.pages_generation += 1;
             viewer.continuous = true;
             viewer.zoom = Zoom::Manual(1.);
@@ -1527,6 +1528,26 @@ mod link_tests {
             assert_eq!(viewer.page, 2);
             assert!((viewer.scroll.top - before.top).abs() < 0.01);
             assert!((viewer.scroll.left - before.left).abs() < 0.01);
+            go(viewer, 4, json!([null, 220, null]), cx);
+            assert_eq!(viewer.page, 4);
+            assert!((viewer.scroll.left - before.left).abs() < 0.01);
+
+            // Exchange the right leaves. Back must follow the reading edge on
+            // page one, even though the indicated leaf now belongs to row two.
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages.swap(1, 3);
+            doc.pages_generation += 1;
+            viewer.tab.history.follow(&|page| match page {
+                2 => 4,
+                4 => 2,
+                _ => page,
+            });
+            viewer.jump(2);
+            viewer.navigate(Step::Back, cx);
+            assert_eq!(viewer.page, 1);
+            assert!((viewer.scroll.top - before.top).abs() < 0.01);
+            assert!((viewer.scroll.left - before.left).abs() < 0.01);
+            viewer.jump(2);
             viewer.zoom_to(Zoom::FitHeight, viewer.centre());
             viewer.scroll_by(0., 75.);
             let top = viewer.scroll.top;

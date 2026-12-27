@@ -145,7 +145,7 @@ impl Destination {
             } else {
                 (self.top?, self.far.map(|p| p[1]), v)
             };
-            let project = |value: f64| ((scale * value + offset) / size).clamp(0., 1.);
+            let project = |value: f64| (scale * value + offset) / size;
             let start = project(first);
             Some(match far.map(project) {
                 Some(end) if horizontal => (start + end) / 2.,
