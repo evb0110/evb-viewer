@@ -331,17 +331,21 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
     external(&replace::journal_path(destination))?;
     replace::inspect_journal(destination)?;
     if let Some(temp) = record.temp.as_deref().map(Path::new) {
-        if temp.parent() != destination.parent()
-            || !temp
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(replace::is_sibling_temp_name)
-        {
+        if !publication::owns_temp(record, temp) {
             return Err(fsio::invalid(
                 "staging file does not belong to this publication",
             ));
         }
         external(temp)?;
+    }
+    if let Some((from, _)) = record.kept_from() {
+        let from = Path::new(from);
+        if !publication::owns_temp(record, from) {
+            return Err(fsio::invalid(
+                "kept version source does not belong to this publication",
+            ));
+        }
+        external(from)?;
     }
     Ok(())
 }

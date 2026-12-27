@@ -635,6 +635,17 @@ fn holds_only_staged(temp: &Path, is_staged: impl FnOnce(&str) -> bool) -> bool 
     }
 }
 
+/// Whether `path` belongs to `record`: in the destination's folder, and either a staging name or a
+/// file named by an already-installed record.
+pub(super) fn owns_temp(record: &PendingPublish, path: &Path) -> bool {
+    let destination = Path::new(&record.destination);
+    destination.parent().is_some()
+        && path.parent() == destination.parent()
+        && path.file_name().is_some_and(|name| {
+            record.is_installed() || name.to_str().is_some_and(replace::is_sibling_temp_name)
+        })
+}
+
 /// Result of settling an interrupted publish (`settleInterruptedPublish`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settled {
@@ -673,10 +684,7 @@ pub fn settle(
     let mut kept_originals = Vec::new();
     let mut staging_removed = Ok(());
     if let Some(temp) = record.temp.as_deref().map(Path::new) {
-        let ours = temp.parent() == destination.parent()
-            && (record.is_installed()
-                || (temp.file_name())
-                    .is_some_and(|name| replace::is_sibling_temp_name(&name.to_string_lossy())));
+        let ours = owns_temp(record, temp);
         if ours && record.is_installed() {
             // A link that took the destination's place can lead to the staging name: nothing moves then.
             fsio::assert_no_symlink(destination)?;
@@ -709,7 +717,7 @@ pub fn settle(
                     if let Some((from_path, from_witness)) = record.kept_from() {
                         let from = Path::new(from_path);
                         let cause = record.kept_cause();
-                        if from.parent() == destination.parent()
+                        if owns_temp(record, from)
                             && witness::same(
                                 witness::path_fact(from)?.as_deref(),
                                 Some(from_witness),
