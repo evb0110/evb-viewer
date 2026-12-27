@@ -51,6 +51,10 @@ if options.get("output"):
     with open(os.path.join(scratch, "job", "output"), "w") as f:
         f.write("pages %d" % steps)
     output = "job/output"
+    if options.get("seal"):
+        os.chmod(os.path.join(scratch, "job"), 0o500)
+        with open(options["seal"], "w") as receipt:
+            receipt.write(os.path.join(scratch, output))
 emit({"type": "result", "result": {"output": output, "kind": "fake", "report": {"resumedFrom": done, "cores": request.get("cores"), "memoryMb": request.get("memoryMb")}}})
 "#;
 
@@ -230,6 +234,46 @@ fn cleanup_badges_follow_conversion_receipts_not_analysis_or_heartbeats() {
             vec![1, 3, 4],
         ]
     );
+}
+
+#[test]
+fn finished_output_survives_an_unwritable_handoff_and_another_job() {
+    use std::os::unix::fs::PermissionsExt;
+    for resumable in [false, true] {
+        let fixture = Fixture::new(&format!("handoff-{resumable}"));
+        let supervisor = fixture.supervisor(1);
+        let receipt = fixture.pid_file("written");
+        let options = json!({"output":true, "seal":receipt});
+        let run = || {
+            let (sender, updates) = mpsc::channel();
+            supervisor
+                .submit(spec(1, options.clone(), resumable), sender)
+                .unwrap();
+            let result = ending(&updates).report;
+            let path = PathBuf::from(fs::read_to_string(&receipt).unwrap());
+            if path.exists() {
+                fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o700))
+                    .unwrap();
+            }
+            let Report::Completed {
+                output: Some(output),
+                ..
+            } = result
+            else {
+                panic!("the finished file must not need another rename");
+            };
+            assert_eq!(output.path, path);
+            output
+        };
+        let first = run();
+        supervisor.sweep();
+        let second = run();
+        assert_ne!(first.path, second.path);
+        drop(second);
+        assert_eq!(fs::read_to_string(&first.path).unwrap(), "pages 1");
+        drop(first);
+        assert!(fixture.leftovers().is_empty());
+    }
 }
 
 #[test]
