@@ -79,6 +79,7 @@ pub(super) fn line(cap: &Value) -> String {
             "occurrence starts at 1 on this page. Reuse the literal search query, matchCase and wholeWord"
         }
         "document.read_pages" => "Max 50; continue with every returned continuation field",
+        "history.undo" => "Undo, revert or take back",
         _ => title,
     };
     format!("{id} {args} {meaning}")
