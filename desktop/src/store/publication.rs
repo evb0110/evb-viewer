@@ -301,19 +301,27 @@ pub fn witness(destination: &Path, content: bool) -> io::Result<Option<String>> 
     witness::file_witness(destination, content)
 }
 
-/// Where a save moves the file it replaces until it knows whose bytes those were. The volume decides
-/// whether the usual name is too long, as limits differ: such a file gets a short name of its own.
-pub fn displaced_path(destination: &Path) -> PathBuf {
+fn displaced_name(destination: &Path, short: bool) -> String {
     let name = destination
         .file_name()
         .unwrap_or_default()
         .to_string_lossy();
-    let displaced = destination.with_file_name(format!(".{name}.evb-replaced"));
+    if short {
+        let digest = witness::hex(&Sha256::digest(name.as_bytes())[..8]);
+        format!(".{digest}.evb-replaced")
+    } else {
+        format!(".{name}.evb-replaced")
+    }
+}
+
+/// Where a save moves the file it replaces until it knows whose bytes those were. The volume decides
+/// whether the usual name is too long, as limits differ: such a file gets a short name of its own.
+pub fn displaced_path(destination: &Path) -> PathBuf {
+    let displaced = destination.with_file_name(displaced_name(destination, false));
     if !fsio::entry(&displaced).is_err_and(|error| fsio::is_name_refused(&error)) {
         return displaced;
     }
-    let digest = witness::hex(&Sha256::digest(name.as_bytes())[..8]);
-    destination.with_file_name(format!(".{digest}.evb-replaced"))
+    destination.with_file_name(displaced_name(destination, true))
 }
 
 /// Whether a publish to a place that cannot be told may have left a version of the file under a name that only
@@ -365,11 +373,15 @@ pub(crate) fn name_with_suffix(file_name: &str, suffix: &str) -> io::Result<Stri
     name_within(MAX_PATH_COMPONENT_BYTES, file_name, suffix)
 }
 
-fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String> {
-    let extension = match file_name.rfind('.') {
+fn file_extension(file_name: &str) -> &str {
+    match file_name.rfind('.') {
         Some(dot) if dot > 0 && file_name != ".." => &file_name[dot..],
         _ => "",
-    };
+    }
+}
+
+fn name_within(limit: usize, file_name: &str, suffix: &str) -> io::Result<String> {
+    let extension = file_extension(file_name);
     let stem = &file_name[..file_name.len() - extension.len()];
     let tail = format!("{suffix}{extension}");
     if tail.len() > limit {
@@ -635,15 +647,63 @@ fn holds_only_staged(temp: &Path, is_staged: impl FnOnce(&str) -> bool) -> bool 
     }
 }
 
-/// Whether `path` belongs to `record`: in the destination's folder, and either a staging name or a
-/// file named by an already-installed record.
+fn sibling_name<'a>(destination: &Path, path: &'a Path) -> Option<&'a str> {
+    (destination.parent().is_some()
+        && destination.file_name().is_some()
+        && path.parent() == destination.parent()
+        && path != destination)
+        .then(|| path.file_name().and_then(|name| name.to_str()))
+        .flatten()
+}
+
+fn is_kept_name(destination: &Path, name: &str) -> bool {
+    let dest = destination
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let Some(stem) = name.strip_suffix(file_extension(&dest)) else {
+        return false;
+    };
+    let suffix = if stem.ends_with(" (original)") {
+        " (original)"
+    } else if let Some(idx) = stem.rfind(" (original ")
+        && let Some(num) = stem[idx..]
+            .strip_prefix(" (original ")
+            .and_then(|rest| rest.strip_suffix(')'))
+        && !num.starts_with('0')
+        && num.bytes().all(|b| b.is_ascii_digit())
+        && num.parse::<u32>().is_ok_and(|n| n >= 2)
+    {
+        &stem[idx..]
+    } else {
+        return false;
+    };
+    [MAX_PATH_COMPONENT_BYTES, dest.len()]
+        .into_iter()
+        .any(|limit| name_within(limit, &dest, suffix).is_ok_and(|kept| kept == name))
+}
+
+/// Whether `path` is a hidden source belonging to `record`: a sibling staging name or, for an
+/// installed record, either displaced-original name of its destination, never the destination itself.
+pub(super) fn owns_source(record: &PendingPublish, path: &Path) -> bool {
+    let destination = Path::new(&record.destination);
+    sibling_name(destination, path).is_some_and(|name| {
+        replace::is_sibling_temp_name(name)
+            || (record.is_installed()
+                && (name == displaced_name(destination, false)
+                    || name == displaced_name(destination, true)))
+    })
+}
+
+/// Whether `record.temp` at `path` belongs to `record`: a hidden source (`owns_source`), or a visible
+/// kept name of `record.destination` on an owed receipt carrying `kept_from`.
 pub(super) fn owns_temp(record: &PendingPublish, path: &Path) -> bool {
     let destination = Path::new(&record.destination);
-    destination.parent().is_some()
-        && path.parent() == destination.parent()
-        && path.file_name().is_some_and(|name| {
-            record.is_installed() || name.to_str().is_some_and(replace::is_sibling_temp_name)
-        })
+    owns_source(record, path)
+        || (record.is_installed()
+            && record.is_owed()
+            && record.kept_from().is_some()
+            && sibling_name(destination, path).is_some_and(|name| is_kept_name(destination, name)))
 }
 
 /// Result of settling an interrupted publish (`settleInterruptedPublish`).
@@ -665,6 +725,20 @@ pub fn settle(
     record: &PendingPublish,
     mut expected: Option<&mut dyn FnMut() -> io::Result<String>>,
 ) -> io::Result<Settled> {
+    if let Some(temp) = record.temp.as_deref().map(Path::new)
+        && !owns_temp(record, temp)
+    {
+        return Err(fsio::invalid(
+            "staging file does not belong to this publication",
+        ));
+    }
+    if let Some((from, _)) = record.kept_from()
+        && !owns_source(record, Path::new(from))
+    {
+        return Err(fsio::invalid(
+            "kept version source does not belong to this publication",
+        ));
+    }
     let destination = Path::new(&record.destination);
     let _lock = lease::lock_destination(destination)?;
     replace::recover(destination)?;
@@ -684,14 +758,11 @@ pub fn settle(
     let mut kept_originals = Vec::new();
     let mut staging_removed = Ok(());
     if let Some(temp) = record.temp.as_deref().map(Path::new) {
-        let ours = owns_temp(record, temp);
-        if ours && record.is_installed() {
+        if record.is_installed() {
             // A link that took the destination's place can lead to the staging name: nothing moves then.
             fsio::assert_no_symlink(destination)?;
             // One that has its name for good is only owed to the list.
-            let is_named = !replace::is_sibling_temp_name(
-                &temp.file_name().unwrap_or_default().to_string_lossy(),
-            ) && temp != displaced_path(destination);
+            let is_named = !owns_source(record, temp);
             // The only name of these bytes, if another file took the destination's place since.
             let is_same = !is_named
                 && match fsio::is_proved_same_file(temp, destination) {
@@ -717,30 +788,33 @@ pub fn settle(
                     if let Some((from_path, from_witness)) = record.kept_from() {
                         let from = Path::new(from_path);
                         let cause = record.kept_cause();
-                        if owns_temp(record, from)
-                            && witness::same(
-                                witness::path_fact(from)?.as_deref(),
-                                Some(from_witness),
-                            )
-                        {
+                        let holds_content = |path: &Path| -> io::Result<bool> {
+                            let Some(expected_content) = witness::content_fact(from_witness) else {
+                                return Ok(true);
+                            };
+                            Ok(witness::read_once(path, witness::content_of_file)?
+                                .is_some_and(|(content, _)| content == expected_content))
+                        };
+                        if witness::same(witness::path_fact(from)?.as_deref(), Some(from_witness)) {
+                            if !regular_file(from)? || !holds_content(from)? {
+                                return Err(replace::changed());
+                            }
                             if fsio::is_proved_same_file(temp, from).unwrap_or(false) {
                                 kept_notices::expect(destination, temp, temp, cause)?;
                                 fsio::remove_on_drive(from)?;
                                 kept_originals.push((temp.to_owned(), cause));
                             } else {
-                                regular_file(from)?;
                                 regular_file(destination)?;
                                 let kept = keep_beside(from, destination, Some(cause), None)?;
                                 kept_originals.push((kept, cause));
                             }
-                        } else if let Some(expected_content) = witness::content_fact(from_witness)
+                        } else if witness::content_fact(from_witness).is_some()
                             && regular_file(temp)?
                             && witness::same_length(
                                 witness::path_fact(temp)?.as_deref(),
                                 Some(from_witness),
                             )
-                            && witness::read_once(temp, witness::content_of_file)?
-                                .is_some_and(|(content, _)| content == expected_content)
+                            && holds_content(temp)?
                         {
                             kept_notices::expect(destination, temp, temp, cause)?;
                             kept_originals.push((temp.to_owned(), cause));
@@ -754,7 +828,7 @@ pub fn settle(
                     kept_originals.push((kept, cause));
                 }
             }
-        } else if ours {
+        } else {
             // Its content decides where that is known: it can have changed with its size and time as they were.
             let is_staged = |found: &str| match &mut expected {
                 _ if published.is_none() => true,

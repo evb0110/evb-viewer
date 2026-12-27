@@ -3120,3 +3120,213 @@ fn inspection_refuses_foreign_or_non_regular_owed_record_paths() {
     ));
     assert!(copy.start().unwrap().0.is_empty());
 }
+
+/// An unrelated ordinary file in the same folder (or the destination itself, or another document's
+/// displaced/kept file) is refused as `kept_from` or `temp` and left untouched, while both long
+/// and short displaced names are accepted. A surviving source whose content does not match the
+/// recorded content witness is also refused, leaving both record and file alone.
+#[test]
+fn unrelated_same_folder_file_and_mismatched_source_content_are_refused() {
+    use crate::store::kept_notices::{self, KeptCause};
+    use crate::store::{publication, witness};
+    use sha2::{Digest, Sha256};
+
+    let copy = Copy::new();
+    let dir = copy.document("book");
+    let files = fs::canonicalize(&copy.base).unwrap().join("files");
+    fs::create_dir(&files).unwrap();
+    let book = files.join("Book.pdf");
+    let kept = files.join("Book (original).pdf");
+    let unrelated = files.join("Other.pdf");
+    let other_kept = files.join("Other (original).pdf");
+    let other_displaced = files.join(".Other.pdf.evb-replaced");
+    let displaced = publication::displaced_path(&book);
+    let short_digest = witness::hex(&Sha256::digest(b"Book.pdf")[..8]);
+    let short_displaced = files.join(format!(".{short_digest}.evb-replaced"));
+
+    let book_bytes = b"%PDF-1.4\nbook\n";
+    let unrelated_bytes = b"%PDF-1.4\nunrelated document\n";
+    fs::write(&book, book_bytes).unwrap();
+    fs::write(&unrelated, unrelated_bytes).unwrap();
+    fs::write(&other_kept, b"%PDF-1.4\nother kept\n").unwrap();
+    fs::write(&other_displaced, b"%PDF-1.4\nother displaced\n").unwrap();
+
+    let unrelated_witness = witness::file_witness(&unrelated, true).unwrap().unwrap();
+    let book_witness = witness::file_witness(&book, true).unwrap().unwrap();
+    let dest_text = book.to_string_lossy().into_owned();
+
+    let manifest_path = dir.join("manifest.json");
+    let base_manifest = fs::read(&manifest_path).unwrap();
+    let write_record = |record: manifest::PendingPublish| {
+        let mut manifest = manifest::decode_bytes(&base_manifest).unwrap();
+        manifest.destination = Some(dest_text.clone());
+        manifest.unsettled = Some(vec![record]);
+        fs::write(&manifest_path, manifest::encode_bytes(&manifest)).unwrap();
+    };
+
+    // Unrelated ordinary file in the same folder as `kept_from` (even with its exact real witness).
+    let bad_from = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &kept,
+        KeptCause::OtherProgram,
+        Some((&unrelated, &unrelated_witness)),
+    );
+    write_record(bad_from.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&bad_from, None).is_err());
+    assert_eq!(fs::read(&unrelated).unwrap(), unrelated_bytes);
+    assert!(!kept.exists());
+
+    // Unrelated ordinary file in the same folder as `temp` (with valid `kept_from`, without
+    // `kept_from`, and on a non-owed installed record).
+    let bad_temp_with_from = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &unrelated,
+        KeptCause::OtherProgram,
+        Some((&displaced, "file-v2:1:1:1:1")),
+    );
+    write_record(bad_temp_with_from.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&bad_temp_with_from, None).is_err());
+    assert_eq!(fs::read(&unrelated).unwrap(), unrelated_bytes);
+
+    let bad_temp_no_from = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &unrelated,
+        KeptCause::OtherProgram,
+        None,
+    );
+    write_record(bad_temp_no_from.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&bad_temp_no_from, None).is_err());
+    assert_eq!(fs::read(&unrelated).unwrap(), unrelated_bytes);
+
+    let bad_installed_temp = manifest::PendingPublish {
+        destination: dest_text.clone(),
+        temp: Some(unrelated.to_string_lossy().into_owned()),
+        ..Default::default()
+    }
+    .installed();
+    write_record(bad_installed_temp.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&bad_installed_temp, None).is_err());
+    assert_eq!(fs::read(&unrelated).unwrap(), unrelated_bytes);
+
+    // Destination itself is refused as `kept_from` and as `temp`.
+    let dest_as_from = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &kept,
+        KeptCause::OtherProgram,
+        Some((&book, &book_witness)),
+    );
+    write_record(dest_as_from.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&dest_as_from, None).is_err());
+    assert_eq!(fs::read(&book).unwrap(), book_bytes);
+
+    let dest_as_temp =
+        manifest::PendingPublish::owed(dest_text.clone(), &book, KeptCause::OtherProgram, None);
+    write_record(dest_as_temp.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&dest_as_temp, None).is_err());
+    assert_eq!(fs::read(&book).unwrap(), book_bytes);
+
+    // Another document's kept or displaced file in the same folder is refused.
+    let other_kept_temp = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &other_kept,
+        KeptCause::OtherProgram,
+        Some((&displaced, "file-v2:1:1:1:1")),
+    );
+    write_record(other_kept_temp.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&other_kept_temp, None).is_err());
+
+    let other_displaced_from = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &kept,
+        KeptCause::OtherProgram,
+        Some((&other_displaced, "file-v2:1:1:1:1")),
+    );
+    write_record(other_displaced_from.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&other_displaced_from, None).is_err());
+
+    let other_displaced_temp = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &other_displaced,
+        KeptCause::OtherProgram,
+        None,
+    );
+    write_record(other_displaced_temp.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&other_displaced_temp, None).is_err());
+
+    // A visible kept name without `kept_from` is refused.
+    let visible_without_from =
+        manifest::PendingPublish::owed(dest_text.clone(), &kept, KeptCause::OtherProgram, None);
+    write_record(visible_without_from.clone());
+    copy.refuses_only("book");
+    assert!(publication::settle(&visible_without_from, None).is_err());
+
+    // Both long and short displaced names are accepted (as hidden `temp` and as `kept_from`).
+    for candidate in [&displaced, &short_displaced] {
+        write_record(manifest::PendingPublish::owed(
+            dest_text.clone(),
+            candidate,
+            KeptCause::OtherProgram,
+            None,
+        ));
+        assert!(copy.start().unwrap().0.is_empty(), "hidden {candidate:?}");
+
+        write_record(manifest::PendingPublish::owed(
+            dest_text.clone(),
+            &kept,
+            KeptCause::OtherProgram,
+            Some((candidate, "file-v2:1:1:1:1")),
+        ));
+        assert!(copy.start().unwrap().0.is_empty(), "from {candidate:?}");
+    }
+
+    // Surviving valid source whose content does not match the recorded content witness:
+    // settle refuses, leaving both the unsettled record and the source file untouched.
+    let actual_bytes = b"%PDF-1.4\nAAAA\n";
+    let expected_other_bytes = b"%PDF-1.4\nBBBB\n";
+    fs::write(&displaced, actual_bytes).unwrap();
+    let path_fact = witness::path_fact(&displaced).unwrap().unwrap();
+    let other_probe = files.join(".probe-other-bytes");
+    fs::write(&other_probe, expected_other_bytes).unwrap();
+    let other_content =
+        witness::content_of_path(&other_probe, expected_other_bytes.len() as u64).unwrap();
+    fs::remove_file(&other_probe).unwrap();
+
+    let mismatched = manifest::PendingPublish::owed(
+        dest_text.clone(),
+        &kept,
+        KeptCause::FailedSave,
+        Some((&displaced, &format!("{path_fact} {other_content}"))),
+    );
+    write_record(mismatched.clone());
+    kept_notices::begin(&copy.profile);
+    let (refused, _) = copy.start().unwrap();
+    assert!(
+        refused.is_empty(),
+        "valid paths pass inspection: {refused:?}"
+    );
+
+    let store = Store {
+        root: copy.root.clone(),
+        refused: refused.into(),
+        owner: None,
+    };
+    let mut opened = DocumentDirectory::open(&store, "book").unwrap();
+    assert_eq!(fs::read(&displaced).unwrap(), actual_bytes);
+    assert!(!kept.exists());
+    assert!(opened.take_kept_originals().is_empty());
+    assert!(kept_notices::find(&copy.profile, &book).is_empty());
+    assert_eq!(
+        opened.snapshot().unsettled.as_deref(),
+        Some(std::slice::from_ref(&mismatched)),
+        "refused settle must leave the owed record in manifest.unsettled"
+    );
+}

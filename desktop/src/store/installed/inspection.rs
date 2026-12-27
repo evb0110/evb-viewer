@@ -340,7 +340,7 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
     }
     if let Some((from, _)) = record.kept_from() {
         let from = Path::new(from);
-        if !publication::owns_temp(record, from) {
+        if !publication::owns_source(record, from) {
             return Err(fsio::invalid(
                 "kept version source does not belong to this publication",
             ));
