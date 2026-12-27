@@ -14,8 +14,6 @@ use crate::domain::source_geometry::{
     CertifiedLeafBoundaries, CutterCertification, SourceCleanupGeometry,
     SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
 };
-#[cfg(test)]
-use crate::edge_artifacts::vertical_tracks::detect_vertical_tracks;
 use crate::edge_artifacts::vertical_tracks::{
     local_ink, measure_tracks, PaperColorModel, TrackSearch, VerticalOwnership,
 };
@@ -167,17 +165,14 @@ pub(super) fn resolve(
         .as_ref()
         .or(manual_protected)
         .or(fold_print.as_deref());
-    let (mut ownership, mut trial) = match options
+    let mut ownership = match options
         .source_cleanup_geometry
         .as_ref()
         .filter(|geometry| geometry.rotation_degrees == options.rotation)
     {
         // The page plan already measured this page: every render removes
         // exactly what it owned.
-        Some(geometry) => (
-            VerticalOwnership::from_ribbons(geometry.ribbons()),
-            Default::default(),
-        ),
+        Some(geometry) => VerticalOwnership::from_ribbons(geometry.ribbons()),
         None => {
             let hints = binding_hints(split, scale_x, width, height, options);
             measure_tracks(&TrackSearch {
@@ -203,6 +198,7 @@ pub(super) fn resolve(
             })
         }
     };
+    let trial = std::mem::take(&mut ownership.divider);
     if trial.divider_detected
         && matches!(options.layout, LayoutMode::Auto)
         && !options.has_split_evidence()
@@ -357,9 +353,10 @@ pub(super) fn resolve(
         let result = certified.or_else(|| {
             let mid = proposal
                 .filter(|_| split.classification != LayoutClassification::PageWithOffcut)?;
-            let mut trial_mask = trial.mask(width, height);
-            trial.add_cut_support(&mut trial_mask);
-            let proof = measure_support(&trial_mask.or(&cutter_owned));
+            for &(x, y) in &trial.clear {
+                cutter_owned.set(x, y, true);
+            }
+            let proof = measure_support(&cutter_owned);
             let x = trial
                 .core
                 .clone()
@@ -394,8 +391,8 @@ pub(super) fn resolve(
         }) {
             let cut = cut_columns(x * scale_x).min(width - 1);
             let marks = binary.or(&ink.ink);
-            trial.beside_cut(cut, &marks, effective_dpi, manual_protected);
-            ownership.adopt_divider(trial, width, height);
+            let pieces = trial.beside_cut(cut, &marks, effective_dpi, manual_protected);
+            ownership.adopt_divider(pieces, width, height);
         }
         result
     } else {

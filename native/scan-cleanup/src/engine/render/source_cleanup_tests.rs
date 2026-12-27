@@ -1726,7 +1726,7 @@ fn divider_bar_grain_is_cut_support_only() {
                 }
             }
             let ink = super::local_ink(&sheet, 150.0);
-            let owner = super::detect_vertical_tracks(&super::TrackSearch {
+            let owner = super::measure_tracks(&super::TrackSearch {
                 raw: &sheet,
                 ink: &ink,
                 dpi: 150.,
@@ -1743,9 +1743,12 @@ fn divider_bar_grain_is_cut_support_only() {
                 x_height_px: Some(11.),
             });
             if persistence > 1 && w == 1317 {
-                assert!(owner.divider_x.is_some());
+                assert!(owner.divider.divider_x.is_some());
             }
-            let support = owner.cutter_support_mask(w, h);
+            let mut support = scan_primitives::BinaryImage::new(w, h);
+            for &(x, y) in &owner.divider.clear {
+                support.set(x, y, true);
+            }
             for y in (70..h - 70).filter(|y| y % 27 < 11) {
                 let left = axis(y) - offset - 9;
                 let right = axis(y) - offset + profile.len() + 3;
@@ -1821,7 +1824,7 @@ fn divider_bar_narrow_grain_beside_print() {
             }
         }
         let ink = super::local_ink(&sheet, 150.);
-        let owner = super::detect_vertical_tracks(&super::TrackSearch {
+        let owner = super::measure_tracks(&super::TrackSearch {
             raw: &sheet,
             ink: &ink,
             dpi: 150.,
@@ -1833,7 +1836,10 @@ fn divider_bar_narrow_grain_beside_print() {
             manual_protected: None,
             x_height_px: Some(11.),
         });
-        let support = owner.cutter_support_mask(w, h);
+        let mut support = scan_primitives::BinaryImage::new(w, h);
+        for &(x, y) in &owner.divider.clear {
+            support.set(x, y, true);
+        }
         let mut blocked = 0;
         for y in 0..h {
             let x = axis(y);
@@ -1849,8 +1855,8 @@ fn divider_bar_narrow_grain_beside_print() {
             1222 => 720,
             _ => 742,
         };
-        if blocked.abs_diff(limit) > 3 || owner.divider_x.is_none() {
-            missed.push((w, blocked, owner.divider_x));
+        if blocked.abs_diff(limit) > 3 || owner.divider.divider_x.is_none() {
+            missed.push((w, blocked, owner.divider.divider_x));
         }
     }
     assert!(missed.is_empty(), "{missed:?}");
@@ -2133,13 +2139,13 @@ fn divider_bar_long_attached_rules() {
                     }
                     continue;
                 }
-                let mask = output.ownership_mask.unwrap();
+                let mask = output.ownership_mask;
                 let r = split
                     .cutter_x
                     .map_or(0., |cut| split.diagnostics.fold_band.edges(cut, 1200).1);
                 for y in start..start + n {
                     assert!(
-                        !mask.get(edge(y), y) && edge(y) as f64 >= r,
+                        mask.as_ref().is_none_or(|m| !m.get(edge(y), y)) && edge(y) as f64 >= r,
                         "{slope} {n} {start} {y}"
                     );
                 }
@@ -2425,7 +2431,7 @@ fn divider_review_only_an_independent_book_corridor_can_promote_a_single() {
     let c = drift.cutter_corridor.as_mut().unwrap();
     (c.low_ratio, c.high_ratio, c.expected_ratio) = (0.53, 0.55, 0.54);
     for prior in [weak, drift, spread_book(1400, 900), book] {
-        let (split, _) = prior_trial(
+        let (split, output) = prior_trial(
             &sheet,
             crate::split::single_page(1200, 800),
             LayoutMode::Auto,
@@ -2433,6 +2439,14 @@ fn divider_review_only_an_independent_book_corridor_can_promote_a_single() {
             Some(prior),
         );
         assert_eq!(split.cutter_x.is_some(), prior == book, "{prior:?}");
+        for y in 0..800 {
+            for x in 596..604 + usize::from(y % 7 == 0) {
+                assert!(
+                    output.ownership_mask.as_ref().is_none_or(|m| !m.get(x, y)),
+                    "rule {x} {y} {prior:?}"
+                );
+            }
+        }
         if prior == book {
             assert_eq!(
                 split.decision_basis,
@@ -2628,7 +2642,7 @@ fn divider_beside_a_certified_cut_stops_at_intervening_print() {
 fn divider_twenty_pieces_bridge_only_empty_paper() {
     let sheet = fragmented_bar();
     let ink = super::local_ink(&sheet, 150.);
-    let (_, trial) = super::measure_tracks(&super::TrackSearch {
+    let mut owner = super::measure_tracks(&super::TrackSearch {
         raw: &sheet,
         ink: &ink,
         dpi: 150.,
@@ -2640,9 +2654,61 @@ fn divider_twenty_pieces_bridge_only_empty_paper() {
         manual_protected: None,
         x_height_px: Some(11.),
     });
-    let mask = trial.mask(sheet.width(), sheet.height());
+    let pieces = owner.divider.clone().beside_cut(659, &ink.ink, 150., None);
+    owner.adopt_divider(pieces, sheet.width(), sheet.height());
+    let mask = owner.mask(sheet.width(), sheet.height());
     for i in 0..20 {
         assert!(mask.get(659, i * 55 + 25), "piece {i}");
+    }
+}
+
+#[test]
+fn divider_protected_gaps_survive_wire_replay() {
+    let sheet = divider_sheet(14, 0., false, false);
+    let mut keep = scan_primitives::BinaryImage::new(sheet.width(), sheet.height());
+    for i in 1..20 {
+        keep.set(659, i * 55, true);
+    }
+    let ink = super::local_ink(&sheet, 150.);
+    let mut owner = super::measure_tracks(&super::TrackSearch {
+        raw: &sheet,
+        ink: &ink,
+        dpi: 150.,
+        binding_hints: &[659.],
+        allow_divider: true,
+        seam_supported: true,
+        color: None,
+        outer_sides: [true, true],
+        manual_protected: Some(&keep),
+        x_height_px: Some(11.),
+    });
+    let pieces = owner
+        .divider
+        .clone()
+        .beside_cut(659, &ink.ink, 150., Some(&keep));
+    owner.adopt_divider(pieces, sheet.width(), sheet.height());
+    let record = SourceCleanupGeometry {
+        schema_version: SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
+        rotation_degrees: OrthogonalRotation::None,
+        grid_width_px: sheet.width() as u32,
+        grid_height_px: sheet.height() as u32,
+        leaf_boundaries: None,
+        vertical_ownership: owner.encoded(),
+    };
+    record.validate(OrthogonalRotation::None, None).unwrap();
+    assert_eq!(record.vertical_ownership.len(), 20);
+    let replay: SourceCleanupGeometry =
+        serde_json::from_slice(&serde_json::to_vec(&record).unwrap()).unwrap();
+    let mask = crate::domain::source_geometry::rasterize_ribbons(
+        &replay.ribbons(),
+        sheet.width() * 2,
+        sheet.height() * 2,
+    );
+    for i in 1..20 {
+        assert!(!mask.get(1318, i * 110));
+    }
+    for i in 0..20 {
+        assert!(mask.get(1318, i * 110 + 50), "piece {i}");
     }
 }
 
@@ -2663,16 +2729,15 @@ fn divider_letter(start: usize, end: usize) {
         None,
         Some(spread_book(1200, 800)),
     );
-    if start < 593 {
+    // A joined stroke has no proven boundary, even when it touches only one side.
+    if start <= 607 {
         assert!(split.cutter_x.is_none());
         assert!(out
             .ownership_mask
-            .is_none_or(|m| (396..408).all(|y| (start..end).all(|x| !m.get(x, y)))));
+            .is_none_or(|m| (396..408).all(|y| (start.min(593)..end).all(|x| !m.get(x, y)))));
         return;
     }
-    let cut = split
-        .cutter_x
-        .expect("one-sided letter leaves the core available");
+    let cut = split.cutter_x.expect("a paper gap separates the letter");
     assert!((593.0..607.0).contains(&cut));
     let mask = out.ownership_mask.unwrap();
     for y in 396..408 {
@@ -2692,4 +2757,39 @@ fn divider_letter_one_pixel_away() {
 #[test]
 fn divider_letter_crossing() {
     divider_letter(585, 615)
+}
+
+#[test]
+fn divider_auto_rule_identity() {
+    let sheet = uneven_newsprint();
+    let mut opts = options(None, None);
+    opts.layout = LayoutMode::Auto;
+    opts.manual_skew_degrees = Some(0.);
+    opts.crop_content = false;
+    let page = clean_page(&sheet, &opts, 0).unwrap();
+    assert_eq!(page.cutter_x, Some(602.));
+    let mut lost = 0;
+    let mut owned = 0;
+    let geometry = page.source_cleanup_geometry.as_ref().unwrap();
+    let mask = crate::domain::source_geometry::rasterize_ribbons(&geometry.ribbons(), 1200, 800);
+    for y in 0..800 {
+        for x in 596..604 + usize::from(y % 7 == 0) {
+            let leaf = &page.outputs[usize::from(x >= 602)];
+            let p = leaf
+                .metadata
+                .forward_transform
+                .as_ref()
+                .unwrap()
+                .apply(scan_primitives::Point::new(x as f64 + 0.5, y as f64 + 0.5));
+            owned += usize::from(mask.get(x, y));
+            lost += usize::from(
+                p.x < 0.
+                    || p.y < 0.
+                    || p.x >= leaf.image.width() as f64
+                    || p.y >= leaf.image.height() as f64
+                    || leaf.image.get(p.x as usize, p.y as usize) >= 128,
+            );
+        }
+    }
+    assert_eq!((owned, lost), (0, 0));
 }

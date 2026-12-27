@@ -66,7 +66,15 @@ impl Sheet {
 
     fn ownership(&self, hints: &[f64]) -> (VerticalOwnership, BinaryImage) {
         let ink = local_ink(&self.image, DPI);
-        let ownership = detect_vertical_tracks(&self.search(&ink, hints));
+        let mut ownership = measure_tracks(&self.search(&ink, hints));
+        if let Some(cut) = ownership.divider.divider_x {
+            let pieces =
+                ownership
+                    .divider
+                    .clone()
+                    .beside_cut(cut.round() as usize, &ink.ink, DPI, None);
+            ownership.adopt_divider(pieces, WIDTH, HEIGHT);
+        }
         let mask = ownership.mask(WIDTH, HEIGHT);
         (ownership, mask)
     }
@@ -99,13 +107,13 @@ fn chromatic_rules_near_the_binding_and_outer_edge_are_protected() {
     }
     let ink = local_ink(&sheet.image, DPI);
     let mut search = sheet.search(&ink, &[600.0]);
-    let without_color = detect_vertical_tracks(&search).mask(WIDTH, HEIGHT);
+    let without_color = measure_tracks(&search).mask(WIDTH, HEIGHT);
     for x in [12, 580] {
         assert!(without_color.get(x, HEIGHT / 2));
     }
 
     search.color = Some(&color);
-    let ownership = detect_vertical_tracks(&search);
+    let ownership = measure_tracks(&search);
     for mask in [
         ownership.mask(WIDTH, HEIGHT),
         ownership.cutter_support_mask(WIDTH, HEIGHT),
@@ -361,7 +369,7 @@ fn manual_protection_withholds_ownership() {
     }
     let mut search = sheet.search(&ink, &[600.0]);
     search.manual_protected = Some(&manual);
-    let mask = detect_vertical_tracks(&search).mask(WIDTH, HEIGHT);
+    let mask = measure_tracks(&search).mask(WIDTH, HEIGHT);
     assert!(!covers_any(&mask, 590, 300, 30, 100));
     assert!(owns_rail_row(&mask, 600.0, 600.0, 100));
 }
@@ -825,7 +833,7 @@ fn warm_aged_paper_gutter_rail_is_owned_while_red_and_blue_rules_stay_protected(
         manual_protected: None,
         x_height_px: Some(11.0),
     };
-    let ownership = detect_vertical_tracks(&search);
+    let ownership = measure_tracks(&search);
     let mask = ownership.mask(WIDTH, HEIGHT);
     assert!(
         mask.get(WIDTH - 18, HEIGHT / 2),
@@ -892,7 +900,7 @@ fn pale_paper_shading_beside_outer_rail_neither_vetoes_junction_nor_splits_ribbo
         manual_protected: None,
         x_height_px: Some(11.0),
     };
-    let ownership = detect_vertical_tracks(&search);
+    let ownership = measure_tracks(&search);
     let mask = ownership.mask(WIDTH, HEIGHT);
     assert_eq!(
         ownership.ribbons.len(),
@@ -1247,7 +1255,7 @@ fn divider_bar_preserves_joined_line_ends() {
     }
     let (ownership, mask) = sheet.ownership(&[600.0]);
     assert!(!covers_any(&mask, 608, 220, 2, 71));
-    assert!(ownership.divider_x.is_some());
+    assert!(ownership.divider.divider_x.is_some());
     for x in [586, 608] {
         assert!(!covers_any(&mask, x, 340, 6, 11));
     }
@@ -1256,7 +1264,9 @@ fn divider_bar_preserves_joined_line_ends() {
 
 #[test]
 fn divider_bar_requires_more_than_a_column_rule_or_picture_edge() {
-    for case in "column newspaper table frame photo grey thin inset speckled".split_whitespace() {
+    for case in
+        "column newspaper table frame photo grey thin inset one_row speckled".split_whitespace()
+    {
         let mut sheet = Sheet::new().text_blocks();
         match case {
             "column" => sheet.fill(594, 70, 12, 660, 0),
@@ -1275,6 +1285,7 @@ fn divider_bar_requires_more_than_a_column_rule_or_picture_edge() {
             "photo" => sheet.fill(440, 50, 320, 700, 32),
             "grey" => sheet.fill(594, 0, 12, HEIGHT, 147),
             "inset" => sheet.fill(598, 8, 4, HEIGHT - 16, 0),
+            "one_row" => sheet.fill(594, 1, 12, HEIGHT - 1, 0),
             "thin" => sheet.fill(600, 0, 2, HEIGHT, 0),
             _ => {
                 for y in (0..HEIGHT).step_by(4) {
@@ -1282,7 +1293,11 @@ fn divider_bar_requires_more_than_a_column_rule_or_picture_edge() {
                 }
             }
         }
-        assert_eq!(sheet.ownership(&[600.0]).0.divider_x, None, "{case}");
+        assert_eq!(
+            sheet.ownership(&[600.0]).0.divider.divider_x,
+            None,
+            "{case}"
+        );
     }
 }
 
@@ -1315,7 +1330,7 @@ fn divider_bar_follows_its_core_through_close_print() {
                 }
             }
             let (owner, mask) = sheet.ownership(&[600.0]);
-            assert!(owner.divider_x.is_some(), "{width} {slope}");
+            assert!(owner.divider.divider_x.is_some(), "{width} {slope}");
             let mut cleaned = 0;
             for y in 0..HEIGHT {
                 let (l, r) = bounds(y);
@@ -1347,7 +1362,7 @@ fn divider_bar_rejects_form_junctions_and_displaced_rules() {
         }
         let hints = if form { [648.0, 600.0] } else { [552.0, 600.0] };
         let (owner, mask) = sheet.ownership(&hints);
-        assert_eq!(owner.divider_x, None, "form={form}");
+        assert_eq!(owner.divider.divider_x, None, "form={form}");
         assert!(!mask.get(648, 345), "form={form}");
     }
 }
@@ -1361,7 +1376,7 @@ fn divider_bar_keeps_form_ticks_and_footnotes() {
             sheet.fill(606, y, 14, h, 0);
         }
         let (owner, mask) = sheet.ownership(&[600.0]);
-        assert!(owner.divider_x.is_none());
+        assert!(owner.divider.divider_x.is_none());
         assert!(!covers_any(&mask, 606, 644, 14, 65));
     }
 }
@@ -1398,8 +1413,8 @@ fn divider_bar_printed_stripe_is_not_acquisition_evidence() {
     let ink = local_ink(&sheet.image, DPI);
     let mut search = sheet.search(&ink, &[600.0]);
     search.seam_supported = false;
-    let owner = detect_vertical_tracks(&search);
-    assert_eq!(owner.divider_x, None);
+    let owner = measure_tracks(&search);
+    assert_eq!(owner.divider.divider_x, None);
     assert!(!owner.mask(WIDTH, HEIGHT).get(600, 400));
 }
 
@@ -1456,7 +1471,7 @@ fn binding_bundle_preserves_touching_and_separate_letters() {
         }
         let dpi = 150. * scale as f64;
         let ink = local_ink(&image, dpi);
-        let owner = detect_vertical_tracks(&TrackSearch {
+        let owner = measure_tracks(&TrackSearch {
             raw: &image,
             ink: &ink,
             dpi,
@@ -1512,7 +1527,7 @@ fn outer_rail_does_not_own_a_bridged_zero() {
                 }
             }
             let ink = local_ink(&image, dpi);
-            let mask = detect_vertical_tracks(&TrackSearch {
+            let mask = measure_tracks(&TrackSearch {
                 raw: &image,
                 ink: &ink,
                 dpi,
@@ -1552,7 +1567,10 @@ fn a_closed_gap_between_line_ends_cannot_certify_a_cut() {
         sheet.fill(x, 398, 2, 6, 0);
     }
     let (owner, mask) = sheet.ownership(&[600.]);
-    let support = owner.cutter_support_mask(WIDTH, HEIGHT);
+    let mut support = BinaryImage::new(WIDTH, HEIGHT);
+    for (x, y) in owner.divider.clear {
+        support.set(x, y, true);
+    }
     assert!(support.get(600, 200));
     for y in [398, 399, 402, 403] {
         for x in 593..608 {
@@ -1578,7 +1596,7 @@ fn a_tilted_parallel_rail_survives_divider_adoption() {
     };
     let mut plain = VerticalOwnership::from_ribbons(vec![line(594)]);
     let trial = VerticalOwnership::from_ribbons(vec![line(604)]);
-    plain.adopt_divider(trial, WIDTH, HEIGHT);
+    plain.adopt_divider((trial.ribbons, false), WIDTH, HEIGHT);
     let mask = plain.mask(WIDTH, HEIGHT);
     for y in 0..HEIGHT {
         let x = 596 + y / 40;
