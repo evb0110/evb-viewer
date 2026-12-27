@@ -762,7 +762,7 @@ impl Viewer {
         self.read_marked_words(cx);
         let taken_count = self.annotations_to_take_out(cx).len();
         let filtered = self.annotations_filter_active(cx);
-        let filter_reading = filtered && self.marked_words_reading();
+        let filter_reading = self.filter_gaps(filtered).is_none();
         let nothing_to_take = self.exporting()
             || self.reopening()
             || self
@@ -1045,12 +1045,8 @@ impl Viewer {
             .and_then(|sidebar| sidebar.notes.as_ref())
             .map_or(count, |list| list.total);
         let filtered = !normalized_query.is_empty();
-        let filter_reading = filtered && self.marked_words_reading();
-        let filter_gaps = if filtered && !filter_reading {
-            self.marked_words_filter_gaps()
-        } else {
-            super::marked_words::FilterGaps::default()
-        };
+        let filter_gaps = self.filter_gaps(filtered);
+        let filter_reading = filter_gaps.is_none();
         let count_text = if filter_reading {
             strings.text("common.loading").to_owned()
         } else if filtered {
@@ -1238,36 +1234,16 @@ impl Viewer {
                     }),
             );
         }
-        let filter_gap_notes = filter_gaps.notes(&strings);
-        if !filter_gap_notes.is_empty() {
-            let detail = filter_gap_notes.join(" ");
+        let detail = filter_gaps.unwrap_or_default().notes(&strings).join(" ");
+        if !detail.is_empty() {
             panel = panel.child(
                 div()
                     .id("notes-filter-incomplete")
-                    .flex()
-                    .gap_1p5()
+                    .message(Voice::Status, detail.clone())
                     .p_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.elevated)
                     .text_xs()
-                    .child(
-                        gpui::svg()
-                            .path("ph:warning-circle")
-                            .flex_none()
-                            .size(px(16.))
-                            .text_color(theme.warning),
-                    )
-                    .child(
-                        div()
-                            .id("notes-filter-incomplete-text")
-                            .message(Voice::Status, detail.clone())
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(theme.muted)
-                            .child(detail),
-                    ),
+                    .text_color(theme.warning)
+                    .child(detail),
             );
         }
         let Some((rows, focuses, state)) = rows else {
@@ -1276,22 +1252,8 @@ impl Viewer {
         };
         if rows.is_empty() {
             self.clear_note_bounds();
-            if loading || inventory.is_some() {
+            if loading || inventory.is_some() || filter_reading {
                 return panel.into_any_element();
-            }
-            if filter_reading {
-                return panel
-                    .child(
-                        div()
-                            .id("notes-filter-loading")
-                            .message(Voice::Status, strings.text("common.loading").to_owned())
-                            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-                            .pt(px(tokens::SPACE_SM * scale))
-                            .text_sm()
-                            .text_color(theme.muted)
-                            .child(strings.text("common.loading").to_owned()),
-                    )
-                    .into_any_element();
             }
             let title = if filtered {
                 "annotations.noMatchingAnnotations"

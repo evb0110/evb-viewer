@@ -353,7 +353,7 @@ fn marks_on_a_partly_readable_page_say_that_words_may_be_missing(cx: &mut gpui::
     }
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
-            assert!(viewer.marked_words_filter_gaps().partial);
+            assert!(viewer.filter_gaps(true).unwrap().partial);
             let copied = viewer.annotation_copy_text(&mark("bare", "", 0.18));
             assert_eq!(copied, ("😀".to_owned(), true));
             viewer.controls.say_marked_words_copied(copied.1);
@@ -486,15 +486,19 @@ fn page_worker_superseded_highlights_never_match_the_filter(cx: &mut gpui::TestA
             show_two_highlights(viewer, window, cx);
             let filter = viewer.tab.sidebar.as_mut().unwrap().notes_filter(cx);
             filter.update(cx, |filter, cx| filter.set_text("A😀", window, cx));
-            assert!(viewer.marked_words_reading());
+            assert!(viewer.filter_gaps(true).is_none());
             viewer.take_out_annotations(TakeOut::Copy, cx);
             assert!(viewer.export._task.is_none());
+            viewer.open_annotations_more_menu(Default::default(), window, cx);
         });
     });
     cx.run_until_parked();
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
             assert_eq!(viewer.annotations_to_take_out(cx).len(), 1);
+            use crate::viewport::controls::Choice;
+            let copy = |c: &Choice| matches!(c, Choice::TakeOut(TakeOut::Copy));
+            assert!(viewer.controls.menu_choice_matching(copy, cx).is_some());
             for left in [0.6, 0.18] {
                 let (_, mut edits) = viewer.edit_snapshot().unwrap();
                 let quad = mark("noted", "Check", left).fields["quadPoints"].clone();
@@ -513,7 +517,7 @@ fn page_worker_superseded_highlights_never_match_the_filter(cx: &mut gpui::TestA
     cx.run_until_parked();
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
-            assert!(!viewer.marked_words_reading());
+            assert!(viewer.filter_gaps(true).is_some());
             assert!(viewer.annotations_to_take_out(cx).is_empty());
             let filter = viewer.tab.sidebar.as_mut().unwrap().notes_filter(cx);
             filter.update(cx, |filter, cx| filter.set_text("😀", window, cx));
@@ -521,11 +525,57 @@ fn page_worker_superseded_highlights_never_match_the_filter(cx: &mut gpui::TestA
             viewer.document.as_mut().unwrap().id += 1;
             assert!(viewer.annotations_to_take_out(cx).is_empty());
             viewer.read_marked_words(cx);
-            assert!(viewer.marked_words_reading());
+            assert!(viewer.filter_gaps(true).is_none());
         });
         window.remove_window();
     });
     drop(view);
     cx.run_until_parked();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn page_worker_copy_never_waits_for_a_held_folder(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    let (dir, view, cx) = editable_tab("held-copy", cx);
+    let mut lane = files::testing::Guard::new(2, std::time::Duration::from_secs(3600));
+    lane.hold(dir.join("held.pdf"));
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            show_two_highlights(viewer, window, cx);
+            viewer.take_out_annotations(TakeOut::Copy, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(lane.waiting_count(), 0);
+    let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(copied.contains("A😀"));
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.tab.sidebar.as_mut().unwrap().marked_words.forget();
+            viewer.document.as_mut().unwrap().text = Default::default();
+            viewer.take_out_annotations(TakeOut::Copy, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(lane.waiting_count(), 1);
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.cancel_export(cx)));
+    cx.run_until_parked();
+    assert_eq!(lane.waiting_count(), 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn page_worker_changed_copy_warns(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("changed-copy", cx);
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            show_two_highlights(viewer, window, cx);
+            viewer.take_out_annotations(TakeOut::Copy, cx);
+            viewer.document.as_mut().unwrap().id += 1;
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.read(|cx| view.read(cx).export.outcome.as_ref().unwrap().warn));
     let _ = std::fs::remove_dir_all(dir);
 }
