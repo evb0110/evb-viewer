@@ -1150,10 +1150,12 @@ mod tests {
             })
         });
         cx.run_until_parked();
+        // Lay out the measured excerpts before comparing selection geometry.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 
     #[gpui::test]
-    fn wide_search_keeps_options_action_and_scope_together(cx: &mut gpui::TestAppContext) {
+    fn wide_search_keeps_scope_with_options_when_it_fits(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-width", cx);
         cx.simulate_resize(gpui::size(px(1960.), px(900.)));
         cx.update(|window, cx| {
@@ -1167,8 +1169,18 @@ mod tests {
         assert!(query.size.width <= px(400.));
         let help = cx.debug_bounds("search-explanation").unwrap();
         assert_eq!((help.left(), help.right()), (query.left(), query.right()));
-        assert!((scope.center().y - option.center().y).abs() <= px(2.));
-        assert!(scope.right() <= query.right());
+        let action = cx.read(|cx| view.read(cx).sidebar_bounds["search-run"]);
+        let last = cx.debug_bounds("search-scope-1").unwrap();
+        assert_eq!(option.center().y, action.center().y);
+        // The test font has wider glyphs than the desktop font.
+        let available = query.right() - option.left() - action.right();
+        if last.right() - scope.left() + px(crate::ui::tokens::SPACE_3XL) <= available {
+            assert!((scope.center().y - option.center().y).abs() <= px(2.));
+        } else {
+            assert_eq!(scope.left(), option.left());
+            assert!(scope.top() >= action.bottom());
+        }
+        assert!(last.right() <= query.right());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1274,6 +1286,11 @@ mod tests {
                 sidebar.focuses.scroll.offset().y
             })
         };
+        // Measure both neighborhoods before comparing display scales.
+        select(3000, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        select(0, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         let own = select(3000, cx);
         assert!(own < px(-1000.));
         select(0, cx);

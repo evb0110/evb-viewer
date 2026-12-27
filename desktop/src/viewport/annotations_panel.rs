@@ -212,15 +212,8 @@ impl Viewer {
         let sidebar_width = column.inner;
         let tools = self.annotations_tools_section(sidebar_width, scale, theme, &labels, cx);
         let list = self.notes_element(column, cx);
-        let inspector = self.annotations_inspector_section(
-            sidebar_width,
-            scale,
-            theme,
-            palette,
-            &labels,
-            window,
-            cx,
-        );
+        let inspector =
+            self.annotations_inspector_section(column, scale, theme, palette, &labels, window, cx);
 
         crate::ui::focus_ring_scroll_y("annotations-panel", scale)
             .debug_selector(|| "annotations-panel".into())
@@ -245,7 +238,7 @@ impl Viewer {
                     .overflow_hidden()
                     .child(list),
             )
-            .child(column.element().flex_none().child(inspector))
+            .child(inspector)
             .into_any_element()
     }
 
@@ -483,7 +476,7 @@ impl Viewer {
     #[expect(clippy::too_many_arguments)]
     fn annotations_inspector_section(
         &mut self,
-        sidebar_width: f32,
+        column: ui::panel::Column,
         scale: f32,
         theme: Theme,
         palette: tokens::Palette,
@@ -513,7 +506,7 @@ impl Viewer {
         let body = if let Some(controls) = controls {
             self.annotations_inspector_controls(
                 controls,
-                sidebar_width,
+                column.inner,
                 scale,
                 theme,
                 palette,
@@ -559,7 +552,8 @@ impl Viewer {
                 .into_any_element()
         };
 
-        div()
+        column
+            .element()
             .id("annotation-inspector-region")
             .debug_selector(|| "annotation-inspector".into())
             .role(Role::Region)
