@@ -190,9 +190,9 @@ pub(crate) fn notify_low_memory(cx: &mut App) -> u64 {
     release_all_windows(cx)
 }
 
-fn live_available_memory(cx: &App) -> Option<u64> {
+fn live_available_memory(_cx: &App) -> Option<u64> {
     #[cfg(test)]
-    if let Some(probe) = cx
+    if let Some(probe) = _cx
         .try_global::<Session>()
         .and_then(|session| session.memory.available_memory_probe.as_ref())
     {
@@ -232,7 +232,8 @@ fn finish_speculative_recovery(cx: &mut App) {
             .agent_tabs()
             .1
             .into_iter()
-            .filter_map(|(_, _, shown, viewer)| shown.then(|| viewer.clone()))
+            .filter(|(_, _, shown, _)| *shown)
+            .map(|(_, _, _, viewer)| viewer)
             .collect();
         for viewer in viewers {
             viewer.update(cx, |v, cx| v.resume_speculative_read_ahead(cx));
