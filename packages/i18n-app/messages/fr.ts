@@ -376,6 +376,7 @@ export default {
             comparisonHint: 'Comparer la page originale et la page nettoyée (maintenez C enfoncée)',
             original: 'Original',
             cleaned: 'Nettoyé',
+            cropLegend: 'La zone grise sera retirée',
             zoomControls: 'Zoom de l’aperçu',
             zoomIn: 'Zoom avant',
             zoomOut: 'Zoom arrière',

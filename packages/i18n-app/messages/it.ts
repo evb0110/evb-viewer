@@ -378,6 +378,7 @@ export default {
             comparisonHint: 'Confronta la pagina originale e quella pulita (tieni premuto C)',
             original: 'Originale',
             cleaned: 'Pulito',
+            cropLegend: 'La parte grigia viene tagliata',
             zoomControls: 'Zoom anteprima',
             zoomIn: 'Aumenta zoom',
             zoomOut: 'Riduci zoom',

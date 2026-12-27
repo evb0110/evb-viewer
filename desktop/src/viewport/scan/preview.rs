@@ -2578,6 +2578,7 @@ impl Viewer {
         let size_banner =
             size_banner_jump.map(|jump| self.scan_size_review_banner(theme, jump, running, cx));
 
+        let mut shaded_crop = false;
         let stage_body: AnyElement = if let Some(shown) = shown {
             let is_blank_skipped = !own.excluded
                 && options.skip_blank_pages
@@ -2733,6 +2734,8 @@ impl Viewer {
                 let show_original_boxes = rotation_matches
                     && !awaits_detection
                     && self.scan_original_boxes_shown(&options);
+                shaded_crop =
+                    show_original_boxes && boxes.iter().any(|item| item.area != item.region);
                 let (original_image, (orig_w, orig_h)) = (shown.original.clone(), shown.turned);
                 let zoom = self.scan.zoom;
                 let pan = self.scan.pan;
@@ -3696,6 +3699,22 @@ impl Viewer {
                         .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                         .text_color(theme.muted)
                         .child(text),
+                )
+            })
+            .when(shaded_crop, |el| {
+                el.child(
+                    div()
+                        .id("scan-crop-legend")
+                        .debug_selector(|| "scan-crop-legend".into())
+                        .absolute()
+                        .top(px(stage_top_pad + tokens::SPACE_SM * scale))
+                        .left(px(tokens::SPACE_9XL * scale))
+                        .px(px(tokens::SPACE_SM * scale))
+                        .rounded(px(tokens::RADIUS_XS))
+                        .bg(theme.chrome)
+                        .text_size(px(tokens::TEXT_SIZE_CAPTION * scale))
+                        .text_color(theme.muted)
+                        .child(strings.text("scanCleanup.preview.cropLegend").to_owned()),
                 )
             })
             .child(stage_controls);

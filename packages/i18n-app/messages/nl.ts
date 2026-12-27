@@ -378,6 +378,7 @@ export default {
             comparisonHint: 'Origineel en opgeschoonde pagina vergelijken (houd C ingedrukt)',
             original: 'Origineel',
             cleaned: 'Opgeschoond',
+            cropLegend: 'Grijs wordt weggesneden',
             zoomControls: 'Voorbeeldzoom',
             zoomIn: 'Inzoomen',
             zoomOut: 'Uitzoomen',

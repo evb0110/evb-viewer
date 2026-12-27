@@ -1251,6 +1251,7 @@ export default {
             comparisonHint: 'Compare original and cleaned (hold C)',
             original: 'Original',
             cleaned: 'Cleaned',
+            cropLegend: 'Grey is cut off',
             zoomControls: 'Preview zoom',
             zoomIn: 'Zoom in',
             zoomOut: 'Zoom out',

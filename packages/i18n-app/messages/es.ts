@@ -377,6 +377,7 @@ export default {
             comparisonHint: 'Comparar el original y la página limpiada (mantén pulsada C)',
             original: 'Original',
             cleaned: 'Limpia',
+            cropLegend: 'Se recorta la zona gris',
             zoomControls: 'Zoom de la vista previa',
             zoomIn: 'Acercar',
             zoomOut: 'Alejar',

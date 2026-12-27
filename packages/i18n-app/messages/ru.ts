@@ -1278,6 +1278,7 @@ export default {
             comparisonHint: 'Сравнить оригинал и очищенную страницу (удерживайте C)',
             original: 'Оригинал',
             cleaned: 'Результат',
+            cropLegend: 'Серое будет обрезано',
             zoomControls: 'Масштаб предпросмотра',
             zoomIn: 'Увеличить',
             zoomOut: 'Уменьшить',

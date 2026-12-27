@@ -1072,6 +1072,7 @@ fn stage_controls_float_below_fitted_page_without_covering_print(cx: &mut TestAp
         .debug_bounds("scan-stage-controls")
         .expect("floating stage controls");
     let cleaned = cx.debug_bounds("scan-cleaned").expect("cleaned page");
+    assert!(!shown(cx, "scan-crop-legend"));
     let stage = cx.debug_bounds("scan-preview-stage").expect("stage");
     assert!(
         controls.left() >= stage.left()
@@ -1086,6 +1087,7 @@ fn stage_controls_float_below_fitted_page_without_covering_print(cx: &mut TestAp
 
     click(cx, "scan-preview-view-mode-0");
     let original = cx.debug_bounds("scan-original").expect("original page");
+    assert!(shown(cx, "scan-crop-legend"));
     let controls = cx.debug_bounds("scan-stage-controls").unwrap();
     assert!(
         original.bottom() <= controls.top() + px(1.),

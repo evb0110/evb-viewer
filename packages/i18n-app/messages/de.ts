@@ -379,6 +379,7 @@ export default {
             comparisonHint: 'Original und bereinigte Seite vergleichen (C gedrückt halten)',
             original: 'Original',
             cleaned: 'Bereinigt',
+            cropLegend: 'Grau wird abgeschnitten',
             zoomControls: 'Vorschaumaßstab',
             zoomIn: 'Vergrößern',
             zoomOut: 'Verkleinern',
