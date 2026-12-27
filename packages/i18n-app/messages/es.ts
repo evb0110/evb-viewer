@@ -2794,7 +2794,7 @@ export default {
         retryStatus: 'Reintentar actualización',
         restartHeldTitle: 'Reinicio pospuesto',
         restartHeldDescription:
-            'EVB Viewer sigue abierto porque no se pudo guardar parte de tu trabajo. Guarda tus documentos y reinicia para actualizar.',
+            'No se pudo guardar todo el trabajo. Antes de reiniciar, guarda tus documentos, termina de combinar los archivos y revisa los borradores de EVB Assistant.',
         appliedTitle: 'Actualizado a {version}',
         appliedDescription: 'La actualización se instaló.',
     },

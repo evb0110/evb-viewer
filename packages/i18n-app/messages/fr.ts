@@ -2816,7 +2816,7 @@ export default {
         retryStatus: 'Réessayer la mise à jour',
         restartHeldTitle: 'Redémarrage reporté',
         restartHeldDescription:
-            'EVB Viewer est resté ouvert, car une partie de votre travail n’a pas pu être enregistrée. Enregistrez vos documents, puis redémarrez pour mettre à jour.',
+            'Une partie du travail n’a pas pu être enregistrée. Avant de redémarrer, enregistrez vos documents, terminez la combinaison des fichiers et vérifiez les brouillons dans EVB Assistant.',
         appliedTitle: 'Mis à jour vers {version}',
         appliedDescription: 'La mise à jour a été installée.',
     },

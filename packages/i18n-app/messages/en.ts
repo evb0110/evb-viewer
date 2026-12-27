@@ -2760,7 +2760,7 @@ export default {
         retryStatus: 'Retry update',
         restartHeldTitle: 'Restart postponed',
         restartHeldDescription:
-            'EVB Viewer stayed open because some open work could not be saved. Save your documents, then restart to update.',
+            'Some work could not be saved. Before restarting, save your documents, finish combining files and check drafts in EVB Assistant.',
         appliedTitle: 'Updated to {version}',
         appliedDescription: 'The update was installed.',
     },

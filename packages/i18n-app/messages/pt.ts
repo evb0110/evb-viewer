@@ -2799,7 +2799,7 @@ export default {
         retryStatus: 'Tentar atualizar novamente',
         restartHeldTitle: 'Reinício adiado',
         restartHeldDescription:
-            'O EVB Viewer continua aberto porque não foi possível guardar parte do seu trabalho. Guarde os documentos e reinicie para atualizar.',
+            'Não foi possível guardar todo o trabalho. Antes de reiniciar, guarde os documentos, termine de combinar os ficheiros e verifique os rascunhos no EVB Assistant.',
         appliedTitle: 'Atualizado para {version}',
         appliedDescription: 'A atualização foi instalada.',
     },

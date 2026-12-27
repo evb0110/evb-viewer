@@ -2799,7 +2799,7 @@ export default {
         retryStatus: 'Riprova aggiornamento',
         restartHeldTitle: 'Riavvio rimandato',
         restartHeldDescription:
-            'EVB Viewer è rimasto aperto perché non è stato possibile salvare parte del tuo lavoro. Salva i documenti, poi riavvia per aggiornare.',
+            'Non è stato possibile salvare tutto. Prima di riavviare, salva i documenti, completa l’unione dei file e controlla le bozze in EVB Assistant.',
         appliedTitle: 'Aggiornato a {version}',
         appliedDescription: 'L’aggiornamento è stato installato.',
     },

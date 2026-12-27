@@ -2793,7 +2793,7 @@ export default {
         retryStatus: 'Tentar atualizar novamente',
         restartHeldTitle: 'Reinício adiado',
         restartHeldDescription:
-            'O EVB Viewer continua aberto porque não foi possível salvar parte do seu trabalho. Salve os documentos e reinicie para atualizar.',
+            'Não foi possível salvar todo o trabalho. Antes de reiniciar, salve seus documentos, termine de combinar os arquivos e confira os rascunhos no EVB Assistant.',
         appliedTitle: 'Atualizado para {version}',
         appliedDescription: 'A atualização foi instalada.',
     },

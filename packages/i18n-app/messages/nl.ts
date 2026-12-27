@@ -2802,7 +2802,7 @@ export default {
         retryStatus: 'Update opnieuw proberen',
         restartHeldTitle: 'Herstart uitgesteld',
         restartHeldDescription:
-            'EVB Viewer is open gebleven omdat een deel van uw werk niet kon worden opgeslagen. Sla uw documenten op en herstart dan om bij te werken.',
+            'Niet al uw werk kon worden opgeslagen. Sla voor het herstarten uw documenten op, rond het samenvoegen van bestanden af en controleer conceptberichten in EVB Assistant.',
         appliedTitle: 'Bijgewerkt naar {version}',
         appliedDescription: 'De update is geïnstalleerd.',
     },

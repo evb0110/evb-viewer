@@ -16536,6 +16536,8 @@ fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {
     let (root, handle, mut view) = window_of("move-combine", &["one.pdf", "two.pdf"], cx);
     view.dispatch_action(crate::shell::commands::CombineFiles);
     view.run_until_parked();
+    cx.update(|cx| cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 2 }));
+    assert!(cx.read(can_restart));
     handle
         .update(cx, |w, _, cx| {
             let viewer = w.active_viewer().unwrap().clone();
@@ -16545,6 +16547,10 @@ fn a_moved_combine_tab_keeps_its_files(cx: &mut gpui::TestAppContext) {
         })
         .unwrap();
     move_shown_tab(handle, cx);
+    assert!(
+        !cx.read(can_restart),
+        "the idle list in another window would be lost"
+    );
     cx.read(|cx| {
         let windows = workspaces(cx);
         assert_eq!(windows.len(), 2);

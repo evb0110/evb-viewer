@@ -602,7 +602,13 @@ impl Viewer {
             || self.is_changing()
             || self.exporting()
             || self.converting()
-            || self.combine_running()
+            || self.combine_busy()
+            || self
+                .controls
+                .combine_page
+                .as_ref()
+                .is_some_and(combine::CombinePage::has_files)
+            || crate::assistant::panel::has_unsent(&self.tab.id, self, cx)
             || self.optimize_job().is_some()
             || matches!(self.capture, super::capture::Capture::Copying)
             || self.review_applying(cx)

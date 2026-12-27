@@ -198,6 +198,30 @@ fn ask_restart(cx: &mut gpui::TestAppContext) -> Rc<Cell<Option<bool>>> {
     ready
 }
 
+#[gpui::test]
+fn unsent_assistant_work_holds_restart(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::runtime::Assistant;
+    let (_root, mut view, owner, field) = assistant_with_attachment(cx);
+    cx.update(|cx| cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 1 }));
+    let image = cx.read(can_restart);
+    view.simulate_input("Keep this");
+    cx.update(|cx| {
+        let panel = cx.global_mut::<Assistant>().panels.get_mut(&owner).unwrap();
+        assert_eq!(panel.images.len(), 1);
+        panel.images.clear();
+        panel.open = false;
+    });
+    let hidden_text = cx.read(can_restart);
+    cx.update(|cx| {
+        assert_eq!(field.read(cx).text(), "Keep this");
+        field.update(cx, |field, cx| field.clear_text(cx));
+    });
+    assert_eq!(
+        [image, hidden_text, cx.read(can_restart)],
+        [false, false, true]
+    );
+}
+
 fn dialogs(cx: &mut gpui::TestAppContext) -> usize {
     cx.read(|cx| {
         workspaces(cx)

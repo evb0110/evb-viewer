@@ -2820,7 +2820,7 @@ export default {
         retryStatus: 'Update wiederholen',
         restartHeldTitle: 'Neustart verschoben',
         restartHeldDescription:
-            'EVB Viewer bleibt geöffnet, weil ein Teil Ihrer Arbeit nicht gespeichert werden konnte. Speichern Sie Ihre Dokumente und starten Sie dann zum Aktualisieren neu.',
+            'Nicht alles konnte gespeichert werden. Speichern Sie vor dem Neustart Ihre Dokumente, schließen Sie das Zusammenführen von Dateien ab und prüfen Sie Entwürfe in EVB Assistant.',
         appliedTitle: 'Auf {version} aktualisiert',
         appliedDescription: 'Das Update wurde installiert.',
     },
