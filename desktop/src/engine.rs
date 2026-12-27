@@ -344,7 +344,10 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {
-        Ok(_) => gone(process.finish(RUN_EXIT_TIMEOUT))?,
+        Ok(_) => {
+            let exit = process.engine.finish(RUN_EXIT_TIMEOUT, stopped);
+            gone(exit.map_err(Into::into))?;
+        }
         Err(error) => {
             log_failed_job(&job, error);
             process.report_failure(&job_name(&job), error);
@@ -444,7 +447,7 @@ fn run_typed<R: DeserializeOwned + Send>(
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {
-        Ok(_) => engine.finish(RUN_EXIT_TIMEOUT)?,
+        Ok(_) => engine.finish(RUN_EXIT_TIMEOUT, &|| false)?,
         Err(_) => engine.kill()?,
     }
     let result = result?;
@@ -674,7 +677,7 @@ impl RunProcess {
 
     /// Gives the engine `timeout` to exit after its result, then kills it.
     pub fn finish(mut self, timeout: Duration) -> Result<(), Error> {
-        Ok(self.engine.finish(timeout)?)
+        Ok(self.engine.finish(timeout, &|| false)?)
     }
 }
 
@@ -966,9 +969,9 @@ impl Engine {
     }
 
     /// Gives the process `timeout` to exit on its own, then kills it.
-    fn finish(&mut self, timeout: Duration) -> io::Result<()> {
+    fn finish(&mut self, timeout: Duration, stopped: &dyn Fn() -> bool) -> io::Result<()> {
         let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
+        while Instant::now() < deadline && !stopped() {
             if self.child.try_wait()?.is_some() {
                 return Ok(());
             }
@@ -1416,7 +1419,7 @@ impl ViewProcess {
 
     /// Gives the process `timeout` to exit after `close`, then kills it.
     pub fn finish(mut self, timeout: Duration) -> Result<(), Error> {
-        Ok(self.engine.finish(timeout)?)
+        Ok(self.engine.finish(timeout, &|| false)?)
     }
 }
 
@@ -1476,6 +1479,10 @@ impl Scratch {
 
     pub fn path(&self) -> &Path {
         &self.0
+    }
+
+    pub(crate) fn exit_unconfirmed(&self) -> bool {
+        self.2.load(Ordering::Relaxed)
     }
 
     /// Dropping it leaves the files, locked while this process runs.
@@ -2226,7 +2233,8 @@ mod tests {
         .expect("spawn background sleep helper");
         let child_pid = helper.child.id() as libc::id_t;
         let child_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, child_pid) };
-        let _ = helper.kill();
+        helper.finish(Duration::from_secs(10), &|| true).unwrap();
+        assert!(!helper.child.try_wait().unwrap().unwrap().success());
         let expected_min = (parent_nice + 5).min(19);
         assert!(
             child_nice >= expected_min,
