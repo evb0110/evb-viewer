@@ -281,6 +281,11 @@ pub(super) fn complete_pending_send(owner: DocumentTab, mut pending: PendingSend
 
 /// The composer's draft and images. While a turn runs this steers it.
 pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
+    let first_candidate = header::chooser_candidates(&target.owner, cx)
+        .0
+        .into_iter()
+        .next()
+        .map(|i| i.id);
     let Some((action_focus, images, draft, chooser_focus)) = cx
         .global::<Assistant>()
         .panels
@@ -294,7 +299,9 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
                     .map(|i| i.attachment.clone())
                     .collect::<Vec<_>>(),
                 current_draft(p, cx),
-                p.chooser_focus.first().cloned(),
+                first_candidate
+                    .as_deref()
+                    .and_then(|id| p.chooser_focus.get(id).cloned()),
             )
         })
     else {
@@ -320,6 +327,8 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
             }
             if let Some(handle) = chooser_focus {
                 window.focus(&handle, cx);
+            } else if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
+                panel.focus_chooser = true;
             }
             (None, Default::default())
         }

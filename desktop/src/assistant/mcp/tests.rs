@@ -1067,7 +1067,7 @@ fn text_markup_uses_the_tab_it_read_even_if_the_active_tab_changes() {
         if close {
             assert_eq!(
                 result["structuredContent"]["message"],
-                "Tab tab-a is not open."
+                "The active assistant document tab is no longer open."
             );
             assert!(applied.is_empty());
         } else {
@@ -1526,6 +1526,21 @@ fn external_invalid_bookmark_selectors_leave_the_outline_untouched() {
         ),
         (
             "bookmarks.set_style",
+            json!({"path":[0],"bold":true}),
+            "revision",
+        ),
+        (
+            "bookmarks.set_style",
+            json!({"path":[0],"bold":true,"revision":bookmarks::revision(&items[1..])}),
+            "revision",
+        ),
+        (
+            "bookmarks.set_style",
+            json!({"range":{"from":[0],"to":[1]},"bold":true}),
+            "revision",
+        ),
+        (
+            "bookmarks.set_style",
             json!({"path":[0],"bold":true,"revision":revision.to_string()}),
             "revision",
         ),
@@ -1664,4 +1679,32 @@ fn action_constraints_reject_incomplete_or_ambiguous_writes() {
             "{id} {input}"
         );
     }
+}
+
+#[test]
+fn external_markup_refuses_positions_from_before_a_page_removal() {
+    let fake = Fake::new(vec![tab("a", "sample.pdf", "before")]);
+    let corpus: Value = serde_json::from_str(include_str!("../../selection/engine.json")).unwrap();
+    *fake.page_data.lock().unwrap() = Some(corpus["plain"].clone());
+    fake.page_texts.lock().unwrap().insert(1, "office".into());
+    let mut after = fake.view.lock().unwrap().clone();
+    after.tabs[0].content = Some("after page removal".into());
+    after.tabs[0].total_pages = Some(3);
+    let changed = after.clone();
+    *fake.after_page_read.lock().unwrap() = Some(Box::new(move |view| *view = changed));
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &fake,
+        cancel: &Cancel::default(),
+    };
+    let result = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id":"annotation.mark_text","input":{"text":"ffi","page":1}}),
+    );
+    assert!(fake.applied.lock().unwrap().is_empty(), "{result}");
+    assert_eq!(*fake.view.lock().unwrap(), after);
+    let message = result["structuredContent"]["message"].as_str().unwrap();
+    assert!(message.contains("document changed"), "{message}");
 }
