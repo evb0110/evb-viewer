@@ -61,8 +61,8 @@ pub struct Panel {
     pub field: Entity<Field>,
     pub scroll: ScrollHandle,
     pub buttons: Vec<FocusHandle>,
-    /// Focus handles for inline provider chooser buttons.
-    pub chooser_focus: Vec<FocusHandle>,
+    /// Focus handles for inline provider chooser buttons, keyed by stable provider id.
+    pub chooser_focus: HashMap<String, FocusHandle>,
     /// Focus the first chooser button on the next draw (only set when the user opens the panel
     /// with a hinted provider or presses Send while awaiting a choice; never on draw alone).
     pub focus_chooser: bool,
