@@ -5,6 +5,9 @@
   Prefer deleting redundant paths over adding wrappers or guards.
 - Verify user-visible changes in a hidden real-app session with real input.
   Test observable behavior over private call sequences.
+- When investigating a native Viewer incident or reviewing interaction history for recurring problems,
+  follow [native interaction triage](docs/native-interaction-triage.md). Check existing logs on the
+  affected account before reproducing when the task allows it. Keep raw history local.
 - Hosted `CI` (`gates_ok`) is the default merge gate; keep local verification fast and targeted:
   - Always run the fast local preflight `pnpm verify` before pushing: it scopes linting, formatting, typechecking, unit tests, and `--cargo-profile test-fast` Rust checks to changed areas, caches `fixture-codec` across worktrees, and leaves heavy WASM/browser/Electron/Windows/Android lanes to hosted `CI`. Pass `--full` for exhaustive local verification or `--no-tests` for lint/typecheck-only runs.
   - Push ready-for-review PRs and let hosted `CI` (`gates_ok`) gate merges with auto-merge enabled (draft PRs intentionally skip `CI`).

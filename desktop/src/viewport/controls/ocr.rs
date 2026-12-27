@@ -214,6 +214,7 @@ impl Viewer {
             if let Status::Finished(
                 outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. }),
             ) = &doc.ocr.status
+                && outcome.empty_pages().is_empty()
                 && !session::outcome(outcome, &cx.global::<Settings>().active.strings).1
             {
                 doc.ocr.status = Status::Idle;
@@ -1275,6 +1276,7 @@ impl Viewer {
                                     caption.child(
                                         div()
                                             .id("ocr-time-left")
+                                            .child(crate::ui::motion::Countdown)
                                             .debug_selector(|| "ocr-time-left".into())
                                             .child(format!("\u{a0}· {time}")),
                                     )
@@ -1347,7 +1349,8 @@ impl Viewer {
                 _,
             ) => {
                 show_document_subtitle = true;
-                let (headline, warn, lines) = session::outcome(outcome, &strings);
+                let (headline, warn, mut lines) = session::outcome(outcome, &strings);
+                lines.extend(outcome.empty_detail(&strings));
                 let voice = match (ocr.announce_result, warn) {
                     (false, _) => Voice::Quiet,
                     (true, false) => Voice::Status,
@@ -2178,6 +2181,9 @@ impl Viewer {
                     .lifetime(ToastLifetime::Persistent)
                     .dismissible(false)
                     .action(details);
+                toast.countdown =
+                    matches!(session.status, Status::Running(Phase::Processing { .. }))
+                        && session.estimate.left().is_some();
                 toast.spinning = true;
                 if matches!(session.status, Status::Running(_)) && !session.stopping {
                     let document = document.downgrade();
@@ -2193,6 +2199,7 @@ impl Viewer {
             }
             Status::Finished(outcome) if session.unseen && *outcome != Outcome::Cancelled => {
                 let (title, warn, lines) = session::outcome(outcome, strings);
+                let has_empty = !outcome.empty_pages().is_empty();
                 let first_line = lines
                     .iter()
                     .flat_map(|line| line.lines())
@@ -2219,7 +2226,7 @@ impl Viewer {
                         item
                     }
                 };
-                if warn {
+                if warn || has_empty {
                     toast = toast.action(details);
                 }
                 let generation = session.generation;

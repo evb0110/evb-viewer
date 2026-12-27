@@ -1664,6 +1664,7 @@ impl Viewer {
                             .min_w_0()
                             .max_w_full()
                             .gap(s(tokens::SPACE_SM))
+                            .children(left.map(|_| crate::ui::motion::Countdown))
                             .child(quiet("scan-step", Voice::Status, theme.text, step_text))
                             .when_some(counts, |el, counts| {
                                 el.child(div().flex_none().text_color(theme.dimmed).child("·"))

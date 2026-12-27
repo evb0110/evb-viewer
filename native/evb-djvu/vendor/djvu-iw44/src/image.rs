@@ -130,6 +130,10 @@ impl Iw44Image {
     /// - First chunk (`serial == 0`): 9-byte header then ZP-coded payload.
     /// - Subsequent chunks: 2-byte header (`serial`, `slices`) then ZP payload.
     pub fn decode_chunk(&mut self, data: &[u8]) -> Result<(), Iw44Error> {
+        let cancel = CancelHandle::current();
+        if cancel.is_cancelled() {
+            return Err(Iw44Error::Cancelled);
+        }
         if data.len() < 2 {
             return Err(Iw44Error::ChunkTooShort);
         }
@@ -236,11 +240,17 @@ impl Iw44Image {
         let mut zp = ZpDecoder::new(zp_data).map_err(|_| Iw44Error::ZpTooShort)?;
 
         for _ in 0..slices {
+            if cancel.is_cancelled() {
+                return Err(Iw44Error::Cancelled);
+            }
             self.cslice += 1;
             if let Some(ref mut y) = self.y {
                 y.decode_slice(&mut zp);
             }
             if self.is_color && self.cslice > self.delay as usize {
+                if cancel.is_cancelled() {
+                    return Err(Iw44Error::Cancelled);
+                }
                 if let Some(ref mut cb) = self.cb {
                     cb.decode_slice(&mut zp);
                 }
@@ -281,6 +291,10 @@ impl Iw44Image {
     /// `subsample` must be ≥ 1.  A value of 1 gives full resolution; 2 gives
     /// half resolution in each dimension, etc.
     pub fn to_rgb_subsample(&self, subsample: u32) -> Result<Pixmap, Iw44Error> {
+        let cancel = CancelHandle::current();
+        if cancel.is_cancelled() {
+            return Err(Iw44Error::Cancelled);
+        }
         if subsample == 0 {
             return Err(Iw44Error::InvalidSubsample);
         }
@@ -311,12 +325,15 @@ impl Iw44Image {
                 // than the 4-byte output they feed — and are dropped the moment
                 // the RGB is written. See `band_keep_blocks`.
                 if let Some(keep) = band_keep_blocks(y_dec, self.chroma_half, 0) {
-                    self.rgb_sub1_banded(y_dec, cb_dec, cr_dec, keep, pw, ph, &mut pm);
+                    self.rgb_sub1_banded_cancellable(
+                        y_dec, cb_dec, cr_dec, keep, pw, ph, &mut pm, &cancel,
+                    )?;
                     return Ok(pm);
                 }
-                let (y_plane, cb_plane, cr_plane) =
-                    reconstruct_planes(y_dec, cb_dec, cr_dec, sub, chroma_sub);
-                convert_rgb_rows(
+                let (y_plane, cb_plane, cr_plane) = reconstruct_planes_cancellable(
+                    y_dec, cb_dec, cr_dec, sub, chroma_sub, &cancel,
+                )?;
+                convert_rgb_rows_cancellable(
                     self.chroma_half,
                     &y_plane,
                     0,
@@ -329,12 +346,13 @@ impl Iw44Image {
                     pw,
                     ph,
                     &mut pm.data,
-                );
+                    &cancel,
+                )?;
                 return Ok(pm);
             }
 
             let (y_plane, cb_plane, cr_plane) =
-                reconstruct_planes(y_dec, cb_dec, cr_dec, sub, chroma_sub);
+                reconstruct_planes_cancellable(y_dec, cb_dec, cr_dec, sub, chroma_sub, &cancel)?;
             let mut pm = Pixmap::try_new(w, h, 0, 0, 0, 255)?;
 
             // Compact path: sub ≥ 2 with power-of-two subsample.
@@ -346,6 +364,9 @@ impl Iw44Image {
             // Uses SIMD via `ycbcr_row_to_rgba` (same as the sub=1 fast path).
             if (2..=8).contains(&sub) && sub.is_power_of_two() {
                 for row in 0..ph {
+                    if (row & 63) == 0 && cancel.is_cancelled() {
+                        return Err(Iw44Error::Cancelled);
+                    }
                     let out_row = ph - 1 - row; // DjVu rows are bottom-to-top
                     let y_off = row * y_plane.stride;
                     let c_off = row * cb_plane.stride;
@@ -362,6 +383,9 @@ impl Iw44Image {
 
             // Fallback scalar path for non-power-of-two or large sub values.
             for row in 0..h {
+                if (row & 63) == 0 && cancel.is_cancelled() {
+                    return Err(Iw44Error::Cancelled);
+                }
                 let out_row = h - 1 - row;
                 for col in 0..w {
                     let src_row = row as usize * sub;
@@ -388,6 +412,9 @@ impl Iw44Image {
             // For sub=1 and compact power-of-two sub∈{2,4,8}, the reconstructed
             // plane is already contiguous at output resolution.
             let y_plane = y_dec.reconstruct(sub);
+            if cancel.is_cancelled() {
+                return Err(Iw44Error::Cancelled);
+            }
             let is_contiguous = sub == 1 || ((2..=8).contains(&sub) && sub.is_power_of_two());
             let pw = w as usize;
             let ph = h as usize;
@@ -400,6 +427,9 @@ impl Iw44Image {
 
             if is_contiguous {
                 for row in 0..ph {
+                    if (row & 63) == 0 && cancel.is_cancelled() {
+                        return Err(Iw44Error::Cancelled);
+                    }
                     let out_row = ph - 1 - row;
                     let y_off = row * y_plane.stride;
                     let row_start = out_row * pw * 4;
@@ -411,6 +441,9 @@ impl Iw44Image {
                 }
             } else {
                 for row in 0..ph {
+                    if (row & 63) == 0 && cancel.is_cancelled() {
+                        return Err(Iw44Error::Cancelled);
+                    }
                     let out_row = ph - 1 - row;
                     let y_off = row * sub * y_plane.stride;
                     let dst = &mut pm.data[out_row * pw * 4..out_row * pw * 4 + pw * 4];
@@ -427,13 +460,54 @@ impl Iw44Image {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn rgb_sub1_banded_cancellable(
+        &self,
+        y_dec: &PlaneDecoder,
+        cb_dec: &PlaneDecoder,
+        cr_dec: &PlaneDecoder,
+        keep: usize,
+        pw: usize,
+        ph: usize,
+        pm: &mut Pixmap,
+        cancel: &CancelHandle,
+    ) -> Result<(), Iw44Error> {
+        let block_rows = (self.height as usize).div_ceil(32);
+        let mut first = 0usize;
+        while first < block_rows {
+            if cancel.is_cancelled() {
+                return Err(Iw44Error::Cancelled);
+            }
+            let last = (first + keep).min(block_rows);
+            let (r0, r1) = (first * 32, (last * 32).min(ph));
+            if r0 >= r1 {
+                break;
+            }
+            let out = &mut pm.data[(ph - r1) * pw * 4..(ph - r0) * pw * 4];
+            self.rgb_sub1_band_cancellable(
+                y_dec,
+                cb_dec,
+                cr_dec,
+                r0,
+                r1,
+                0..pw,
+                pw,
+                ph,
+                out,
+                cancel,
+            )?;
+            first = last;
+        }
+        Ok(())
+    }
+
     /// Convert a full-resolution colour page into `pm`, one band of block rows
     /// at a time, so the `i16` planes never exist whole.
     ///
     /// `keep` is how many block rows each band contributes to the output; each
     /// band reconstructs [`BAND_HALO_BLOCKS`] more on each side and throws them
     /// away, because only the interior of a band is exact.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, dead_code)]
     pub(super) fn rgb_sub1_banded(
         &self,
         y_dec: &PlaneDecoder,
@@ -444,18 +518,16 @@ impl Iw44Image {
         ph: usize,
         pm: &mut Pixmap,
     ) {
-        let block_rows = (self.height as usize).div_ceil(32);
-        let mut first = 0usize;
-        while first < block_rows {
-            let last = (first + keep).min(block_rows);
-            let (r0, r1) = (first * 32, (last * 32).min(ph));
-            if r0 >= r1 {
-                break;
-            }
-            let out = &mut pm.data[(ph - r1) * pw * 4..(ph - r0) * pw * 4];
-            self.rgb_sub1_band(y_dec, cb_dec, cr_dec, r0, r1, 0..pw, pw, ph, out);
-            first = last;
-        }
+        let _ = self.rgb_sub1_banded_cancellable(
+            y_dec,
+            cb_dec,
+            cr_dec,
+            keep,
+            pw,
+            ph,
+            pm,
+            &CancelHandle::none(),
+        );
     }
 
     /// Write image rows `r0..r1` of the full-resolution colour picture into
@@ -469,7 +541,7 @@ impl Iw44Image {
     /// reconstructed, and only those columns of `out` are written: every
     /// column of a block that `cols` touches, so at least `cols`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn rgb_sub1_band(
+    pub(super) fn rgb_sub1_band_cancellable(
         &self,
         y_dec: &PlaneDecoder,
         cb_dec: &PlaneDecoder,
@@ -480,7 +552,11 @@ impl Iw44Image {
         pw: usize,
         ph: usize,
         out: &mut [u8],
-    ) {
+        cancel: &CancelHandle,
+    ) -> Result<(), Iw44Error> {
+        if cancel.is_cancelled() {
+            return Err(Iw44Error::Cancelled);
+        }
         let block_rows = (self.height as usize).div_ceil(32);
         let (first, last) = (r0 / 32, r1.div_ceil(32));
         let lo = first.saturating_sub(BAND_HALO_BLOCKS);
@@ -520,16 +596,29 @@ impl Iw44Image {
                     )
                 },
             );
+            if cancel.is_cancelled() {
+                return Err(Iw44Error::Cancelled);
+            }
             (y, cb, cr)
         };
         #[cfg(not(feature = "parallel"))]
-        let (y_band, cb_band, cr_band) = (
-            y_dec.reconstruct_window((lo, hi), y_cols, 1),
-            cb_dec.reconstruct_window((c_lo, c_hi), c_cols, c_sub),
-            cr_dec.reconstruct_window((c_lo, c_hi), c_cols, c_sub),
-        );
+        let (y_band, cb_band, cr_band) = {
+            let y = y_dec.reconstruct_window((lo, hi), y_cols, 1);
+            if cancel.is_cancelled() {
+                return Err(Iw44Error::Cancelled);
+            }
+            let cb = cb_dec.reconstruct_window((c_lo, c_hi), c_cols, c_sub);
+            if cancel.is_cancelled() {
+                return Err(Iw44Error::Cancelled);
+            }
+            let cr = cr_dec.reconstruct_window((c_lo, c_hi), c_cols, c_sub);
+            if cancel.is_cancelled() {
+                return Err(Iw44Error::Cancelled);
+            }
+            (y, cb, cr)
+        };
 
-        convert_rgb_rows(
+        convert_rgb_rows_cancellable(
             self.chroma_half,
             &y_band,
             lo * 32,
@@ -542,7 +631,8 @@ impl Iw44Image {
             pw,
             ph,
             out,
-        );
+            cancel,
+        )
     }
 
     /// How many rows a caller that composites straight from bands of
@@ -616,9 +706,10 @@ impl Iw44Image {
         if o0 == o1 || x0 == x1 {
             return Ok(pm);
         }
+        let cancel = CancelHandle::current();
         // Output row `o` is image row `ph - 1 - o`, so output rows `o0..o1`
         // are image rows `ph - o1..ph - o0`.
-        self.rgb_sub1_band(
+        self.rgb_sub1_band_cancellable(
             y_dec,
             cb_dec,
             cr_dec,
@@ -628,7 +719,8 @@ impl Iw44Image {
             pw,
             ph,
             &mut pm.data,
-        );
+            &cancel,
+        )?;
         Ok(pm)
     }
 
@@ -659,6 +751,10 @@ impl Iw44Image {
     ///   in the chroma-derived R/G/B. The two differ by a few levels at most;
     ///   the Y channel is the more faithful luminance.
     pub fn to_gray8_subsample(&self, subsample: u32) -> Result<GrayPixmap, Iw44Error> {
+        let cancel = CancelHandle::current();
+        if cancel.is_cancelled() {
+            return Err(Iw44Error::Cancelled);
+        }
         if subsample == 0 {
             return Err(Iw44Error::InvalidSubsample);
         }
@@ -670,6 +766,9 @@ impl Iw44Image {
         // Reconstruct Y only — never touch cb/cr (their reconstruct() + the
         // YCbCr math are what this path exists to skip).
         let y_plane = y_dec.reconstruct(sub);
+        if cancel.is_cancelled() {
+            return Err(Iw44Error::Cancelled);
+        }
         let is_contiguous = sub == 1 || ((2..=8).contains(&sub) && sub.is_power_of_two());
         let is_color = self.is_color;
 
@@ -683,6 +782,9 @@ impl Iw44Image {
         let mut data = vec![0u8; pw * ph];
         if is_contiguous {
             for row in 0..ph {
+                if (row & 63) == 0 && cancel.is_cancelled() {
+                    return Err(Iw44Error::Cancelled);
+                }
                 let out_row = ph - 1 - row; // DjVu rows are bottom-to-top
                 let y_off = row * y_plane.stride;
                 let dst = &mut data[out_row * pw..out_row * pw + pw];
@@ -690,6 +792,9 @@ impl Iw44Image {
             }
         } else if is_color {
             for row in 0..ph {
+                if (row & 63) == 0 && cancel.is_cancelled() {
+                    return Err(Iw44Error::Cancelled);
+                }
                 let out_row = ph - 1 - row;
                 let y_off = row * sub * y_plane.stride;
                 let dst = &mut data[out_row * pw..out_row * pw + pw];
@@ -700,6 +805,9 @@ impl Iw44Image {
             }
         } else {
             for row in 0..ph {
+                if (row & 63) == 0 && cancel.is_cancelled() {
+                    return Err(Iw44Error::Cancelled);
+                }
                 let out_row = ph - 1 - row;
                 let y_off = row * sub * y_plane.stride;
                 let dst = &mut data[out_row * pw..out_row * pw + pw];

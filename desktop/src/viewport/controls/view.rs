@@ -3202,9 +3202,10 @@ impl Viewer {
                                 .text_color(theme.muted),
                         )
                         .when(!icon_only_actions, |b| b.child(remove_gone))
-                        .on_click(|_: &ClickEvent, _, cx| {
+                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                            viewer.view_event("remove-unavailable-recent");
                             session::remove_gone_recent(cx);
-                        }),
+                        })),
                 )
             })
             .when(!entries.is_empty(), |row| {
@@ -3238,6 +3239,11 @@ impl Viewer {
                         .on_click(cx.listener(|viewer, click: &ClickEvent, window, cx| {
                             // Ignore a rapid double click that could otherwise land on Clear.
                             if click.click_count() > 1 {
+                                viewer.command_event(
+                                    Action::ClearRecent,
+                                    Origin::Toolbar,
+                                    "ignored-double-click",
+                                );
                                 return;
                             }
                             viewer.dispatch(Action::ClearRecent, Origin::Toolbar, None, window, cx);
@@ -4831,6 +4837,37 @@ mod tests {
             assert_eq!(annotate_widths[1] - annotate_widths[0], px(21.));
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn first_and_last_page_show_the_whole_page(cx: &mut gpui::TestAppContext) {
+        use crate::{layout::ViewMode, viewport::Zoom};
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.continuous = true;
+            viewer.view_mode = ViewMode::Single;
+            let bounds =
+                gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(1200.), px(800.)));
+            let last = viewer.page_count();
+            for zoom in [Zoom::FitHeight, Zoom::FitWidth] {
+                viewer.zoom = zoom;
+                viewer.prepare(bounds, 2.0, false, cx);
+                for (action, from, page) in
+                    [(Action::LastPage, 1, last), (Action::FirstPage, last, 1)]
+                {
+                    viewer.jump(page);
+                    let typed = viewer.scroll;
+                    viewer.jump(from);
+                    viewer.prepare(bounds, 2.0, false, cx);
+                    viewer.run_action(action, Origin::Toolbar, window, cx);
+                    let frame = viewer.prepare(bounds, 2.0, false, cx);
+                    assert_eq!(viewer.scroll, typed, "{action:?} lands like its number");
+                    assert_eq!(viewer.page, page);
+                    let whole = (frame.pages.iter())
+                        .any(|sheet| sheet.top() >= px(0.) && sheet.bottom() <= px(800.));
+                    assert_eq!(whole, zoom == Zoom::FitHeight, "{action:?}");
+                }
+            }
+        });
     }
 
     #[gpui::test]

@@ -2537,7 +2537,7 @@ impl Viewer {
         self.controls.page_editor = None;
         let target = if last { count } else { 1 };
         if target != self.page {
-            self.reveal_at(target, 0.0, cx);
+            self.explicit_jump(target, cx);
         }
         cx.notify();
     }
@@ -2713,6 +2713,7 @@ impl Viewer {
             None
         };
         if !update::accepting(cx) && !matches!(action, Reader(Settings)) {
+            self.command_event(action, source, "restarting");
             return;
         }
         self.commit_inline_editors_except(
@@ -2752,6 +2753,15 @@ impl Viewer {
         }
         let state = action.state(focus);
         if !state.enabled || state.target != target {
+            self.command_event(
+                action,
+                source,
+                if state.enabled {
+                    "stale-target"
+                } else {
+                    "disabled"
+                },
+            );
             return;
         }
         if action == DeleteAnnotation
@@ -2764,6 +2774,7 @@ impl Viewer {
                 .filter(|id| edits.get(id).is_some())
                 .find_map(|id| edits.check_delete(id).err())
         {
+            self.command_event(action, source, "refused");
             self.editor
                 .feedback_error("errors.annotation.delete", &error);
             cx.notify();
@@ -2774,12 +2785,14 @@ impl Viewer {
         {
             // The action keeps its original target. Recheck availability on
             // completion, before recording or running it.
+            self.command_event(action, source, "deferred");
             self.after_note(window, cx, move |viewer, window, cx| {
                 viewer.editor.pending_agent_save = receipt;
                 viewer.dispatch_on(action, source, target, pages, window, cx);
             });
             return;
         }
+        self.command_event(action, source, "dispatched");
         let detail = json!({"id": action.descriptor().0, "source": format!("{source:?}")});
         let workspace_only = matches!(
             action,
