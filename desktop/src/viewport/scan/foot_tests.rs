@@ -426,6 +426,7 @@ fn scan_findings_revisits_active_filter(cx: &mut TestAppContext) {
 #[gpui::test]
 fn scan_row_removal_reanchors_shift_range(cx: &mut TestAppContext) {
     let (dir, view, cx) = open("scan-row-removal", PAGES, cx);
+    cx.simulate_resize(size(px(1280.), px(2400.)));
     checked(&view, &dir, cx, &[2, 4]);
     let row = |cx: &mut VisualTestContext, id: &str, modifiers| {
         let label = cx.debug_bounds(id).unwrap();
