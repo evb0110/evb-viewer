@@ -29,6 +29,7 @@ pub(crate) use figures::read_saved as read_saved_picture;
 mod find;
 mod health;
 mod input;
+mod interactions;
 mod link_tip;
 mod marked_words;
 mod page_entry;
@@ -838,6 +839,7 @@ pub struct Viewer {
     page_hitbox: Option<Hitbox>,
     entry: page_entry::PageEntry,
     log: Option<Rc<crate::workspace::session::Trace>>,
+    observations: interactions::Observations,
     last_input: Instant,
     rested: bool,
     rested_unavailable: bool,
@@ -1058,6 +1060,7 @@ impl Viewer {
             page_hitbox: None,
             entry: Default::default(),
             log,
+            observations: Default::default(),
             last_input: Instant::now(),
             rested: false,
             rested_unavailable: false,
@@ -1351,7 +1354,8 @@ impl Viewer {
         }
     }
 
-    fn input(&mut self, kind: &str, detail: Value) {
+    fn input(&mut self, kind: &'static str, detail: Value) {
+        self.observe_input(kind, &detail);
         self.last_input = Instant::now();
         self.rested = false;
         if let Some(doc) = self.document.as_mut() {
@@ -1369,6 +1373,8 @@ impl Viewer {
     fn start_open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.options.file = Some(path.clone());
         self.status = Status::Opening;
+        self.observations = Default::default();
+        self.view_event("opening");
         self.tab.record_recent = false;
         self.opening_delay.active(true, cx);
         self.next_document += 1;
@@ -1442,6 +1448,7 @@ impl Viewer {
                     self.report_open_failure(key, path, cx);
                 }
                 self.controls.recent_click = None;
+                self.view_event("open-failed");
                 self.open_failed(cx);
                 cx.notify();
                 return;
@@ -1604,6 +1611,7 @@ impl Viewer {
         self.rested = false;
         self.last_input = Instant::now();
         self.attach(cx);
+        self.observe_attachment();
         crate::assistant::runtime::schedule_retire_documents(cx);
         self.commit_open_if_ready(cx);
         self.sync_rest_watch(cx);
@@ -5051,6 +5059,7 @@ impl Viewer {
             return;
         }
         self.status = Status::Open;
+        self.view_event("open");
         self.controls.dismiss_start_after_open();
         cx.notify();
         let Some(path) = self.saved_path(cx).map(std::path::Path::to_path_buf) else {
@@ -5335,6 +5344,7 @@ impl Render for Viewer {
                 .then(|| settings.strings.text("zoom.zoomToAreaHint").to_owned())
         });
         let opening = self.opening_indicator(cx);
+        let showing_opening = opening.is_some();
         // Note windows and style groups contribute only the current frame's controls.
         self.edit_buttons.clear();
         self.style_buttons.clear();
@@ -5540,6 +5550,8 @@ impl Render for Viewer {
                         for highlight in &frame.highlights {
                             highlight.paint_on_paper(window);
                         }
+                        let picture = crate::app_log::interactions_enabled()
+                            .then(|| frame.picture_kind(strip.is_some()));
                         let mut keys = Vec::with_capacity(frame.images.len());
                         // G08: a tile that cannot be painted is reported, not left white.
                         let mut failures = Vec::new();
@@ -5686,6 +5698,20 @@ impl Render for Viewer {
                                 .iter()
                                 .any(|(page, _)| *page as usize == viewer.page);
                             let dropped = viewer.painted(keys, refused, window, cx);
+                            if let Some(picture) = picture {
+                                viewer.observe_painted_page(
+                                    if failures.is_empty() {
+                                        picture
+                                    } else {
+                                        "paint-error"
+                                    },
+                                    showing_opening,
+                                    frame.missing,
+                                    frame.zoom,
+                                    window.is_window_active(),
+                                    cx,
+                                );
+                            }
                             viewer.note_paint(failures, cx);
                             dropped
                         });

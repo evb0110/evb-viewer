@@ -62,6 +62,7 @@ impl SharedDocument {
         crate::shell::settings::Settings::remember_ocr_languages(&self.ocr.settings.languages, cx);
         let run = Run::new(self.ocr.settings.clone(), pages, handle.clone());
         self.ocr.begin(run.clone());
+        crate::app_log::job(cx.entity_id(), "ocr", "started");
         let admitted = run.clone();
         session::log(
             json!({"event": "ocr-started", "languages": self.ocr.settings.languages}),
@@ -359,21 +360,25 @@ impl SharedDocument {
     }
 
     fn finish_ocr(&mut self, run: &Arc<Run>, outcome: Outcome, cx: &mut Context<Self>) {
-        let event = match &outcome {
-            Outcome::Cancelled => "cancelled".to_owned(),
-            Outcome::Applied { .. } => "applied".to_owned(),
-            Outcome::NothingToDo { .. } => "nothing-to-do".to_owned(),
-            Outcome::Changed => "changed".to_owned(),
-            Outcome::FileChanged => "file-changed".to_owned(),
-            Outcome::Failed { code, outline } => {
-                let detail = if outline.errors.is_empty() {
-                    code.clone()
-                } else {
-                    format!("{code}: {}", outline.errors.join("; "))
-                };
-                crate::app_log::error(&format!("OCR failed: {detail}"));
-                format!("failed:{code}")
-            }
+        let status = match &outcome {
+            Outcome::Cancelled => "cancelled",
+            Outcome::Applied { .. } => "applied",
+            Outcome::NothingToDo { .. } => "nothing-to-do",
+            Outcome::Changed => "changed",
+            Outcome::FileChanged => "file-changed",
+            Outcome::Failed { .. } => "failed",
+        };
+        crate::app_log::job(cx.entity_id(), "ocr", status);
+        let event = if let Outcome::Failed { code, outline } = &outcome {
+            let detail = if outline.errors.is_empty() {
+                code.clone()
+            } else {
+                format!("{code}: {}", outline.errors.join("; "))
+            };
+            crate::app_log::error(&format!("OCR failed: {detail}"));
+            format!("failed:{code}")
+        } else {
+            status.to_owned()
         };
         session::log(json!({"event": "ocr-finished", "outcome": event}), cx);
         self.ocr.end(run, outcome);
