@@ -97,6 +97,21 @@ fn sync_dir_for(dir: &Path, owner: &Path) -> io::Result<()> {
     sync_file(&File::open(dir)?)
 }
 
+/// The result of `sync_dir`. Some file systems never flush a folder: a name there is as safe as any file.
+pub fn where_able(flushed: io::Result<()>) -> io::Result<()> {
+    match flushed {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        flushed => flushed,
+    }
+}
+
 pub fn sync_parent(path: &Path) {
     if let Some(parent) = path.parent() {
         let _ = sync_dir_for(parent, path);

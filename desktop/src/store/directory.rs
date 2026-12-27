@@ -17,7 +17,7 @@
 //! does not name, and settles a publish whose outcome is unknown.
 
 use super::installed::{inspection, next};
-use super::kept_notices::{KeptCause, KeptOriginal};
+use super::kept_notices::KeptOriginal;
 use super::lease::{self, Leases, ReadLease};
 use super::manifest::{
     self, DOCUMENTS_DIR, Foreign, HistoryRevision, MANIFEST_NAME, Manifest, PendingPublish,
@@ -137,7 +137,7 @@ pub enum SaveResult {
         /// written the destination since.
         sha256: Option<String>,
         /// Bytes another program wrote around the publication, kept beside the destination.
-        kept_original: Option<PathBuf>,
+        kept_original: Option<KeptOriginal>,
         /// The destination's volume refused the access rights the replaced file had of its own.
         lost_rights: bool,
         /// The destination was written but the acknowledgement failed; the record stays for recovery.
@@ -149,7 +149,7 @@ pub enum SaveResult {
     },
     /// The destination changed since it was last read or written: offer Save As.
     Conflict {
-        kept_original: Option<PathBuf>,
+        kept_original: Option<KeptOriginal>,
         acknowledgment_error: Option<String>,
         pending_publish: Option<PendingPublish>,
     },
@@ -1636,7 +1636,7 @@ impl DocumentDirectory {
 
     /// `clean_up` for a directory no view holds, without settling or checking it first.
     /// A refused directory stays, however little its manifest says it holds, and so does one with work
-    /// whose manifest is not there.
+    /// whose manifest is not there, or whose manifest cannot be read or is not settled.
     pub fn remove_leftover(store: &Store, id: &str) -> Result<(), StoreError> {
         if store.leaves_alone(id) {
             return Ok(());
@@ -1650,7 +1650,13 @@ impl DocumentDirectory {
         if inspection::is_unproved(&dir) {
             return Ok(());
         }
-        if dir.join(MANIFEST_NAME).is_file() {
+        if manifest::is_in(&dir).unwrap_or(true) {
+            let manifest = dir.join(MANIFEST_NAME);
+            if !manifest.symlink_metadata().is_ok_and(|meta| meta.is_file())
+                || !meanwhile::read_manifest(&dir).is_ok_and(|manifest| manifest.is_settled())
+            {
+                return Ok(());
+            }
             next::clean_up(store.root(), id);
         }
         fsio::remove(&dir)?;
@@ -2002,15 +2008,58 @@ impl DocumentDirectory {
                         progress.borrow_mut().staged = true;
                         Ok(())
                     },
+                    owe: &mut |kept, from, cause, is_owed| {
+                        let mut this = this.borrow_mut();
+                        let owed =
+                            PendingPublish::owed(destination_text.clone(), kept, cause, from);
+                        let mut next = this.manifest.clone();
+                        if is_owed {
+                            next.owe(vec![owed]);
+                        } else {
+                            next.pay(&owed);
+                        }
+                        this.commit(next).map_err(io::Error::other)
+                    },
                 },
                 &mut kept_originals,
             )
         };
-        self.kept_originals.extend(
-            kept_originals
-                .into_iter()
-                .map(|kept| KeptOriginal::new(&destination, kept, KeptCause::FailedSave)),
-        );
+        self.kept_originals.extend(kept_originals);
+        let mut owed = Vec::new();
+        for kept in &self.kept_originals {
+            if kept.is_owed() {
+                owed.push(PendingPublish::owed(
+                    destination_text.clone(),
+                    &kept.kept,
+                    kept.cause,
+                    None,
+                ));
+            }
+        }
+        if let Ok(
+            publication::Outcome::Published { kept_original, .. }
+            | publication::Outcome::Conflict { kept_original },
+        ) = &published
+        {
+            // The file is saved, so these wait for the record that says so.
+            if let Some(kept) = kept_original.as_ref().filter(|it| it.is_owed()) {
+                owed.push(PendingPublish::owed(
+                    destination_text.clone(),
+                    &kept.kept,
+                    kept.cause,
+                    None,
+                ));
+            }
+        } else if !owed.is_empty() {
+            let mut next = self.manifest.clone();
+            next.owe(std::mem::take(&mut owed));
+            if next != self.manifest {
+                // The reader hears of the Save itself, not of this.
+                if let Err(error) = self.commit(next) {
+                    log::warn!("a kept version is written down nowhere: {error}");
+                }
+            }
+        }
         let Progress {
             own,
             attempted,
@@ -2068,11 +2117,12 @@ impl DocumentDirectory {
             None => {
                 // The staged witness named a file the destination did not end up holding.
                 if staged {
-                    let next = Manifest {
+                    let mut next = Manifest {
                         current: Some(current),
                         pending_publish: left_staged.clone(),
                         ..self.manifest.clone()
                     };
+                    next.owe(owed);
                     if let Err(error) = self.commit(next) {
                         return Ok(SaveResult::Conflict {
                             kept_original,
@@ -2106,6 +2156,7 @@ impl DocumentDirectory {
                     let unsettled = next.unsettled.get_or_insert_default();
                     unsettled.push(left.installed());
                 }
+                next.owe(owed);
                 // The file is saved and the version before it may be gone, so a failure from here on only
                 // leaves the record for the next start: the Save still counts as done.
                 let acknowledged = acknowledged
@@ -2489,7 +2540,12 @@ impl DocumentDirectory {
         // `None`: the destination could not be read, so the record stays.
         let mut kept_originals = Vec::new();
         let mut settle = |record: &PendingPublish, is_pending: bool| {
-            if reach::is_known_silent(Path::new(&record.destination)) {
+            if reach::is_known_silent(Path::new(&record.destination))
+                || publication::owed_files(record)
+                    .into_iter()
+                    .flatten()
+                    .any(reach::is_known_silent)
+            {
                 return None;
             }
             let mut expected = expected_content;
@@ -2498,14 +2554,16 @@ impl DocumentDirectory {
                     (Some(_), true) => Some(&mut expected),
                     _ => None,
                 };
-            let settled = publication::settle(record, expected).ok()?;
-            let destination = Path::new(&record.destination);
-            kept_originals.extend(
-                settled
-                    .kept_originals
-                    .into_iter()
-                    .map(|kept| KeptOriginal::new(destination, kept, KeptCause::FailedSave)),
-            );
+            let settled = match publication::settle(record, expected) {
+                Ok(settled) => settled,
+                Err(error) => {
+                    if record.is_owed() {
+                        log::warn!("recovery of an earlier version is deferred: {error}");
+                    }
+                    return None;
+                }
+            };
+            kept_originals.extend(settled.kept_originals);
             Some(settled.witness)
         };
         let mut left = Vec::new();
