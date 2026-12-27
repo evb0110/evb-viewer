@@ -645,13 +645,15 @@ mod tests {
         std::fs::write(&path, b"%PDF-1.4\n%deferred\n").unwrap();
 
         let pressure = std::rc::Rc::new(std::cell::Cell::new(true));
+        let (wake_tx, _wake_rx) = std::sync::mpsc::sync_channel(64);
         cx.update(|cx| {
             let options = test_session(cx);
             cx.global_mut::<Session>().memory.pressure_probe = Some(pressure.clone());
-            let opened = cx
-                .global::<Session>()
-                .readers
-                .inert_pdf_pages(path.clone(), vec![page; 10]);
+            let opened = cx.global::<Session>().readers.unanswered_pdf_pages(
+                path.clone(),
+                vec![page; 10],
+                wake_tx,
+            );
             window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
         });
         cx.run_until_parked();
