@@ -271,4 +271,106 @@ mod tests {
         fs::remove_file(preferences::path(profile)).unwrap();
         miss(&basis, &options, 1);
     }
+
+    #[test]
+    fn restart_reuses_detection_even_with_fifty_saved_document_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let engine = profile.join("detector");
+        fs::write(&engine, b"one").unwrap();
+        let supervisor = || {
+            Supervisor::new(jobs::Config {
+                engine: engine.clone(),
+                root: profile.join("scratch"),
+                max_running: 1,
+                inactivity_timeout: jobs::DEFAULT_INACTIVITY_TIMEOUT,
+            })
+        };
+
+        // Pre-fill all 50 documentOverrides slots with real choices for other documents.
+        let overrides: serde_json::Map<String, Value> = (1..=50u32)
+            .map(|i| {
+                (
+                    format!("{i:064x}"),
+                    json!({"lastUsedAtMs": f64::from(i), "layoutMode": "force-single"}),
+                )
+            })
+            .collect();
+        fs::write(
+            preferences::path(profile),
+            serde_json::to_vec_pretty(&json!({
+                "schemaVersion": 2,
+                "settings": {},
+                "documentOverrides": overrides,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let input = profile.join("input.pdf");
+        fs::write(&input, b"fifty-plus-one").unwrap();
+        let mut basis = Basis {
+            file_revision: Some(engine::file_revision(&input).unwrap()),
+            input,
+            generation: 1,
+            copy_of: None,
+        };
+        let source = |basis: &Basis| job::DetectionSource {
+            profile: profile.to_owned(),
+            count: 1,
+            file: FileId::of(&basis.input).unwrap(),
+            sha256: None,
+        };
+        let options = Options::default();
+        let record = br#"{"pageNumber":1,"classification":"two-page-spread","confidence":0.9}"#;
+        let mut bytes = 16_u64.to_le_bytes().to_vec();
+        bytes.extend((16 + record.len() as u64).to_le_bytes());
+        bytes.extend(record);
+        {
+            let first = supervisor();
+            let file = source(&basis);
+            let cache = Cache::open(&file, &basis, &first).unwrap();
+            let mut records = Records::for_test(
+                &profile.join("scratch"),
+                basis.clone(),
+                options.detection_signature(),
+                Vec::new(),
+            );
+            fs::write(records.path(), &bytes).unwrap();
+            records.pages = read_records(records.path(), 1).unwrap();
+            records.calibration = options.calibration_signature();
+            let report = json!({"pageCount": 1, "placementAnchorSummary": {"ok": true}});
+            cache
+                .keep(&records, report, job::matched_size_signature(&options))
+                .expect("detection must store even when 50 document choices exist");
+        }
+
+        // Restart with a fresh supervisor and no executable engine: only the cache can supply records.
+        basis.generation += 1;
+        let next = supervisor();
+        let restored = job::detect(
+            &next,
+            1,
+            basis.clone(),
+            &options,
+            &jobs::Stop::default(),
+            Some(source(&basis)),
+            &mut |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(restored.pages[0].layout, job::Layout::Spread);
+        assert_eq!(fs::read(restored.path()).unwrap(), bytes);
+
+        // Every one of the 50 saved choices must remain intact.
+        let saved = preferences::load(profile, preferences::now_ms()).unwrap();
+        for i in 1..=50u32 {
+            assert_eq!(
+                saved
+                    .document_options(&format!("{i:064x}"))
+                    .unwrap()
+                    .layout_mode,
+                crate::scan::settings::LayoutMode::ForceSingle
+            );
+        }
+    }
 }

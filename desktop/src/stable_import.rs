@@ -1471,13 +1471,22 @@ fn import_scan_documents(from: &Path, profile: &Path) -> StepResult {
     let Some(ours) = target[DOCUMENTS].as_object_mut() else {
         return StepResult::Refused;
     };
-    let mut new: Vec<_> = theirs
+    let strip_legacy = |fields: &mut Map<String, Value>| {
+        !(fields.remove(scan::preferences::LEGACY_DETECTION).is_some()
+            && !fields.keys().any(|key| key != "lastUsedAtMs"))
+    };
+    ours.retain(|_, entry| entry.as_object_mut().is_none_or(&strip_legacy));
+    let mut new: Vec<(String, Value)> = theirs
         .iter()
-        .filter(|(hash, entry)| {
-            hash.len() == 64
-                && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                && entry.is_object()
-                && !ours.keys().any(|here| here.eq_ignore_ascii_case(hash))
+        .filter_map(|(hash, entry)| {
+            if hash.len() != 64
+                || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || ours.keys().any(|here| here.eq_ignore_ascii_case(hash))
+            {
+                return None;
+            }
+            let mut fields = entry.as_object()?.clone();
+            strip_legacy(&mut fields).then(|| (hash.to_ascii_lowercase(), Value::Object(fields)))
         })
         .collect();
     let used = |entry: &Value| entry["lastUsedAtMs"].as_f64().unwrap_or_default();
@@ -1487,7 +1496,7 @@ fn import_scan_documents(from: &Path, profile: &Path) -> StepResult {
         return StepResult::Done { copied: false };
     }
     for (hash, entry) in new {
-        ours.insert(hash.to_ascii_lowercase(), entry.clone());
+        ours.insert(hash, entry);
     }
     let Ok(mut bytes) = serde_json::to_vec_pretty(&target) else {
         return StepResult::Refused;
@@ -3245,6 +3254,69 @@ mod tests {
         assert_eq!(
             read_json(&existing.join("settings.json"))["recentAnnotationColors"],
             json!(["#ef4444"])
+        );
+    }
+
+    #[test]
+    fn merge_profile_ignores_nightly_and_separate_detections_in_scan_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        let target = dir.path().join("target");
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let hash = |n: u32| format!("{n:064x}");
+
+        // Source has a Nightly detection-only entry, a mixed choice+detection entry, a real choice
+        // for hash(1), and a top-level pageDetections cache.
+        write_json(
+            &scan::preferences::path(&from),
+            &json!({
+                "schemaVersion": 2,
+                "settings": {},
+                "documentOverrides": {
+                    hash(1): {"lastUsedAtMs": 50.0, "layoutMode": "force-two-page"},
+                    hash(2): {"lastUsedAtMs": 60.0, "pageDetection": "from-cache-only"},
+                    hash(3): {
+                        "lastUsedAtMs": 70.0,
+                        "outputMode": "grayscale",
+                        "pageDetection": "from-mixed",
+                        "futureField": 7
+                    }
+                },
+                "pageDetections": {
+                    hash(4): {"data": "from-det", "lastUsedAtMs": 80.0}
+                }
+            }),
+        );
+        // Target already has a Nightly detection-only entry for hash(1) and a separate detection.
+        write_json(
+            &scan::preferences::path(&target),
+            &json!({
+                "schemaVersion": 2,
+                "settings": {},
+                "documentOverrides": {
+                    hash(1): {"lastUsedAtMs": 90.0, "pageDetection": "target-cache-only"}
+                },
+                "pageDetections": {
+                    hash(5): {"data": "target-det", "lastUsedAtMs": 95.0}
+                }
+            }),
+        );
+
+        let merged = merge_profile(&from, &target).unwrap();
+        assert!(merged.any && merged.refused.is_empty());
+
+        let result = read_json(&scan::preferences::path(&target));
+        let overrides = result["documentOverrides"].as_object().unwrap();
+        assert_eq!(overrides[&hash(1)]["layoutMode"], "force-two-page");
+        assert!(overrides[&hash(1)].get("pageDetection").is_none());
+        assert!(!overrides.contains_key(&hash(2)));
+        assert_eq!(overrides[&hash(3)]["outputMode"], "grayscale");
+        assert_eq!(overrides[&hash(3)]["futureField"], 7);
+        assert!(overrides[&hash(3)].get("pageDetection").is_none());
+        assert_eq!(
+            result["pageDetections"],
+            json!({hash(5): {"data": "target-det", "lastUsedAtMs": 95.0}})
         );
     }
 }
