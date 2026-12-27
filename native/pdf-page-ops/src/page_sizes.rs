@@ -1318,36 +1318,27 @@ impl<S: ByteSource> AlignedBlockCache<S> {
         }
     }
 
-    fn read_block(&self, block_start: u64, buf: &mut Vec<u8>) -> Result<()> {
+    fn read_block(&self, block_start: u64, buf: &mut Vec<u8>) -> std::io::Result<()> {
         let want = (self.len - block_start).min(OPENING_CACHE_BLOCK_BYTES as u64) as usize;
         buf.resize(want, 0);
-        let mut filled = 0usize;
-        while filled < want {
-            let n = self
-                .inner
-                .read_at(block_start + filled as u64, &mut buf[filled..])?;
-            if n == 0 {
-                break;
-            }
-            filled += n;
-        }
-        buf.truncate(filled);
-        Ok(())
+        self.inner.read_at(block_start, buf)
     }
 }
 
 impl<S: ByteSource> ByteSource for AlignedBlockCache<S> {
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
         if buf.is_empty() {
-            return Ok(0);
+            return Ok(());
         }
-        if offset >= self.len {
+        if offset
+            .checked_add(buf.len() as u64)
+            .is_none_or(|end| end > self.len)
+        {
             return self.inner.read_at(offset, buf);
         }
-        let max_copy = (self.len - offset).min(buf.len() as u64) as usize;
         let mut copied = 0usize;
         let mut state = self.state.borrow_mut();
-        while copied < max_copy {
+        while copied < buf.len() {
             let pos = offset + copied as u64;
             let block_index = pos / OPENING_CACHE_BLOCK_BYTES as u64;
             let in_block = (pos % OPENING_CACHE_BLOCK_BYTES as u64) as usize;
@@ -1388,17 +1379,20 @@ impl<S: ByteSource> ByteSource for AlignedBlockCache<S> {
                 idx
             };
             let data = &state.slots[slot_idx].data;
-            if in_block >= data.len() {
-                break;
-            }
-            let take = (max_copy - copied).min(data.len() - in_block);
+            let take = (buf.len() - copied).min(data.len() - in_block);
             buf[copied..copied + take].copy_from_slice(&data[in_block..in_block + take]);
             copied += take;
-            if in_block + take == data.len() && data.len() < OPENING_CACHE_BLOCK_BYTES {
-                break;
-            }
         }
-        Ok(copied)
+        Ok(())
+    }
+
+    fn copy_range(
+        &self,
+        offset: u64,
+        len: u64,
+        output: &mut impl std::io::Write,
+    ) -> std::io::Result<()> {
+        self.inner.copy_range(offset, len, output)
     }
 }
 
