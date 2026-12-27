@@ -4082,6 +4082,14 @@ fn scan_neighbours_follow_filtered_strip_and_withdraw_on_choice(cx: &mut TestApp
             v.ledger = original;
             v.plan_scan_thumbnails(cx);
             assert_eq!(plan(v), [3, 6]);
+            let records = v.scan_preview_records(cx).unwrap();
+            let raw =
+                preview::raw_cache_key(&records.basis, &v.scan_options(cx), Some(&records), 3);
+            let image = preview::image_of(image::RgbaImage::new(200, 300), 0);
+            v.scan
+                .cache_original(raw, Some(image.clone()), &image, 0, 1 << 20);
+            v.plan_scan_thumbnails(cx);
+            assert_eq!(plan(v), [6], "already sharp in the scan cache");
             v.scan_page_to(6, cx);
             v.plan_scan_thumbnails(cx);
             assert!(plan(v).is_empty(), "no speculation before page 6 is ready");

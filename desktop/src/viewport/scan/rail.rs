@@ -609,11 +609,35 @@ impl Viewer {
             .into_iter()
             .filter_map(|offset| {
                 let &page = pages.get(index.checked_add_signed(offset)?)?;
-                if records.as_ref()?.page(page)?.alternate_view {
+                let records = records.as_ref()?;
+                let record = records.page(page)?;
+                let turn = doc.scan.options.page_ref(page).rotation_degrees;
+                // Returning to a cached scan already has a sharp original, without
+                // decoding a second copy or disturbing the original cache's LRU.
+                if record.alternate_view
+                    || self
+                        .scan
+                        .raw_cache
+                        .entries
+                        .iter()
+                        .rev()
+                        .any(|((key, angle), image, _)| {
+                            key.page == page
+                                && *angle == turn
+                                && !key.alternate_view
+                                && key.basis.same_bytes(&records.basis)
+                                && key.high_dpi
+                                    == super::preview::raw_uses_high_dpi(
+                                        &doc.scan.options,
+                                        page,
+                                        Some(record),
+                                    )
+                                && self.scan_fits_sharp(image)
+                        })
+                {
                     return None;
                 }
                 let sheet = self.pages().get(page as usize - 1)?;
-                let turn = doc.scan.options.page_ref(page).rotation_degrees;
                 let (w, h) = sheet.turned_size(turn);
                 let scale = (f64::from(f32::from(stage.size.width)) / w)
                     .min(f64::from(f32::from(stage.size.height)) / h)
