@@ -6550,7 +6550,7 @@ pub(super) mod tests {
                 assert!(viewer.stroke_from(at));
                 viewer.stroke_to(at + gpui::point(px(25.), px(30.)));
                 assert!(viewer.editor.stroke.is_some());
-                assert!(viewer.is_changing(cx));
+                assert!(viewer.is_changing());
                 assert_eq!(
                     viewer.restart_state(cx),
                     crate::viewport::RestartState::Busy

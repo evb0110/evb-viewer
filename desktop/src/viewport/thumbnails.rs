@@ -596,8 +596,10 @@ impl Rail {
     fn finish_reorder(&mut self) -> Option<(usize, u32)> {
         self.drag_pointer_y = None;
         self.auto_scroll_task = None;
-        let (page, _) = self.press.take()?;
-        let slot = self.dropping.take()?;
+        let press = self.press.take();
+        let dropping = self.dropping.take();
+        let (page, _) = press?;
+        let slot = dropping?;
         self.dragged = true;
         Some((page, slot))
     }

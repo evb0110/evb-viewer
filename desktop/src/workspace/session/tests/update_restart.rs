@@ -1225,7 +1225,6 @@ fn update_restart_cover_blocks_all_window_input_restores_focus_and_clears_on_eve
 #[gpui::test]
 fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestAppContext) {
     use crate::application::update::{StateSummary, sealed, test_support};
-    use crate::viewport::RestartState;
     use gpui::{EntityInputHandler as _, Focusable as _};
 
     let profile = Profile::new("w45-seal-japanese-ime");
@@ -1270,10 +1269,8 @@ fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestApp
     view.read(|cx| {
         assert!(field.read(cx).is_composing());
         assert_eq!(field.read(cx).text(), "にほんご");
-        assert!(viewer.read(cx).is_changing(cx));
-        assert!(is_changing(cx));
-        assert_eq!(viewer.read(cx).restart_state(cx), RestartState::Busy);
     });
+    assert!(gpui::TestAppContext::update(&view, is_changing));
 
     // Start a restart while Japanese preedit is active: preservation must hold, seal must not
     // close, and rendering must never discard the composition.
@@ -1324,7 +1321,7 @@ fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestApp
     view.update(|window, cx| {
         field.update(cx, |f, cx| f.unmark_text(window, cx));
     });
-    assert!(!view.read(is_changing));
+    assert!(!gpui::TestAppContext::update(&view, is_changing));
 
     std::fs::remove_dir_all(&profile.root).unwrap();
 }
@@ -1628,7 +1625,6 @@ fn preservation_completing_during_held_stroke_holds_restart_and_keeps_stroke(
 #[gpui::test]
 fn preservation_during_scan_number_field_composition_holds_restart(cx: &mut gpui::TestAppContext) {
     use crate::application::update::{StateSummary, sealed, test_support};
-    use crate::viewport::RestartState;
     use gpui::{EntityInputHandler as _, Focusable as _};
 
     let profile = Profile::new("w45-seal-scan-number-ime");
@@ -1661,10 +1657,9 @@ fn preservation_during_scan_number_field_composition_holds_restart(cx: &mut gpui
     });
 
     assert!(view.read(|cx| field.read(cx).is_composing()));
-    assert_eq!(
-        view.read(|cx| viewer.read(cx).restart_state(cx)),
-        RestartState::Busy,
-        "IME composition in a Scan Cleanup number field must hold restart_state"
+    assert!(
+        gpui::TestAppContext::update(&view, is_changing),
+        "IME composition in a focused Scan Cleanup number field must hold is_changing"
     );
 
     let ready = gpui::TestAppContext::update(&view, |cx| {
@@ -1764,10 +1759,8 @@ fn abandoned_composition_in_hidden_search_field_settles_and_allows_restart(
         });
     });
     assert!(view.read(|cx| search_field.read(cx).is_composing()));
-    assert!(view.read(is_changing));
-    assert_eq!(
-        view.read(|cx| viewer.read(cx).restart_state(cx)),
-        RestartState::Busy,
+    assert!(
+        gpui::TestAppContext::update(&view, is_changing),
         "active composition in the focused search field must hold restart"
     );
 
@@ -1787,18 +1780,14 @@ fn abandoned_composition_in_hidden_search_field_settles_and_allows_restart(
     });
     view.run_until_parked();
 
-    assert!(
-        !view.read(|cx| search_field.read(cx).is_composing()),
-        "blurring and hiding the search field must settle its abandoned composition"
-    );
     assert_eq!(
         view.read(|cx| search_field.read(cx).text().to_owned()),
         "検索",
-        "settling an abandoned composition must keep the typed text"
+        "hiding the unfocused search field must keep its typed text"
     );
     assert!(
-        !view.read(is_changing),
-        "settled hidden field must no longer hold is_changing"
+        !gpui::TestAppContext::update(&view, is_changing),
+        "unfocused hidden field must no longer hold is_changing"
     );
     assert_eq!(
         view.read(|cx| viewer.read(cx).restart_state(cx)),
@@ -1906,7 +1895,7 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
         viewer.update(cx, |v, _| v.set_rail_thumb_drag_for_test(Some(4.0)));
     });
     assert!(
-        !view.read(is_changing),
+        !gpui::TestAppContext::update(&view, is_changing),
         "scrollbar thumb drag must not count as a document-changing gesture"
     );
     assert_eq!(
@@ -1967,7 +1956,7 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
         view.read(|cx| viewer.read(cx).rail_dropping_slot_for_test().is_some()),
         "dragging page 1 past page 2 must start a rail reorder drag"
     );
-    assert!(view.read(is_changing));
+    assert!(gpui::TestAppContext::update(&view, is_changing));
     assert_eq!(
         view.read(|cx| viewer.read(cx).restart_state(cx)),
         RestartState::Busy,
@@ -2025,6 +2014,331 @@ fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
         ready2.get(),
         Some(true),
         "a new restart must succeed once the thumbnail page reorder settles"
+    );
+
+    std::fs::remove_dir_all(&profile.root).unwrap();
+}
+
+/// Deactivating and reactivating a window mid-IME-composition must NOT prematurely commit the
+/// preedit: while inactive the logically focused composing field still holds update restart,
+/// committing after reactivation produces exactly one string and one undo step, and cancelling
+/// after reactivation cleanly restores the text before composition.
+#[gpui::test]
+fn composition_survives_window_deactivation_holds_restart_and_commits_or_cancels_once(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::update::{StateSummary, sealed, test_support};
+    use gpui::{EntityInputHandler as _, Focusable as _};
+
+    let profile = Profile::new("w45-seal-ime-deactivate");
+    let writes = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        test_support::install_mock(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        let (_, seed) = profile.changed("one.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        writes
+    });
+    settle(&writes, &profile.checkpoints, cx);
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let search_field = view.update(|window, cx| {
+        let field = viewer.update(cx, |v, cx| v.open_search_field_for_test(window, cx));
+        field.update(cx, |f, cx| f.sync_text("pre ", false, Some(window), cx));
+        window.focus(&field.focus_handle(cx), cx);
+        window.draw(cx).clear(cx);
+        field
+    });
+    view.run_until_parked();
+
+    // Start composition, then deactivate the window (Alt-Tab mid-conversion).
+    view.update(|window, cx| {
+        search_field.update(cx, |f, cx| {
+            f.replace_and_mark_text_in_range(None, "にほんご", Some(0..4), window, cx);
+        });
+    });
+    assert_eq!(
+        view.read(|cx| search_field.read(cx).text().to_owned()),
+        "pre にほんご"
+    );
+    assert!(view.read(|cx| search_field.read(cx).is_composing()));
+
+    view.deactivate_window();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.run_until_parked();
+
+    view.update(|window, cx| {
+        assert!(!window.is_window_active());
+        assert!(
+            search_field.focus_handle(cx).is_focused(window),
+            "deactivating the window must keep logical focus on the composing field"
+        );
+        assert!(
+            search_field
+                .update(cx, |f, cx| f.marked_text_range(window, cx))
+                .is_some(),
+            "deactivating the window must leave the marked IME range intact"
+        );
+    });
+    assert!(
+        gpui::TestAppContext::update(&view, is_changing),
+        "a focused composing field in an inactive window must still hold is_changing"
+    );
+
+    // An update restart started while the window is inactive must still be held.
+    let held = gpui::TestAppContext::update(&view, |cx| {
+        let ready = Rc::new(Cell::new(None));
+        let done = ready.clone();
+        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        ready
+    });
+    for _ in 0..10 {
+        view.run_until_parked();
+        write_queued(&writes, &profile.checkpoints);
+    }
+    assert_eq!(
+        held.get(),
+        Some(false),
+        "a focused composing field in an inactive window must hold update restart"
+    );
+    assert!(!view.read(sealed));
+
+    // Reactivate the window and deliver the final IME string: exactly one text and one undo step.
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        search_field.update(cx, |f, cx| {
+            f.replace_text_in_range(None, "日本語", window, cx);
+        });
+    });
+    assert_eq!(
+        view.read(|cx| search_field.read(cx).text().to_owned()),
+        "pre 日本語",
+        "committing after window deactivation must insert the final string once, not duplicate it"
+    );
+    assert!(!view.read(|cx| search_field.read(cx).is_composing()));
+    assert!(!gpui::TestAppContext::update(&view, is_changing));
+
+    view.dispatch_action(crate::field::Undo);
+    assert_eq!(
+        view.read(|cx| search_field.read(cx).text().to_owned()),
+        "pre ",
+        "one Undo after commit must revert the entire composition in a single step"
+    );
+
+    // Repeat deactivation + reactivation with a cancel (empty preedit): restores prior text cleanly.
+    view.update(|window, cx| {
+        search_field.update(cx, |f, cx| {
+            f.replace_and_mark_text_in_range(None, "かな", Some(0..2), window, cx);
+        });
+    });
+    assert_eq!(
+        view.read(|cx| search_field.read(cx).text().to_owned()),
+        "pre かな"
+    );
+    view.deactivate_window();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.run_until_parked();
+    assert!(gpui::TestAppContext::update(&view, is_changing));
+
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        search_field.update(cx, |f, cx| {
+            f.replace_and_mark_text_in_range(None, "", None, window, cx);
+        });
+    });
+    assert_eq!(
+        view.read(|cx| search_field.read(cx).text().to_owned()),
+        "pre ",
+        "cancelling composition after window deactivation must restore pre-composition text"
+    );
+    assert!(!view.read(|cx| search_field.read(cx).is_composing()));
+    assert!(!gpui::TestAppContext::update(&view, is_changing));
+
+    let ready = gpui::TestAppContext::update(&view, |cx| {
+        let ready = Rc::new(Cell::new(None));
+        let done = ready.clone();
+        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        ready
+    });
+    for _ in 0..10 {
+        view.run_until_parked();
+        write_queued(&writes, &profile.checkpoints);
+    }
+    assert_eq!(
+        ready.get(),
+        Some(true),
+        "restart must succeed once composition has ended"
+    );
+
+    std::fs::remove_dir_all(&profile.root).unwrap();
+}
+
+/// Switching tabs via the keyboard mid-thumbnail page reorder drag and releasing over the other
+/// tab must cancel the hidden tab's rail drag, leave page order unchanged, and allow an update
+/// restart to succeed without ever returning to the first tab.
+#[gpui::test]
+fn switching_tabs_during_thumbnail_page_reorder_cancels_drag_and_allows_restart(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::update::{StateSummary, test_support};
+    use crate::viewport::RestartState;
+    use gpui::{Modifiers, MouseButton, point, px};
+
+    let profile = Profile::new("w45-seal-thumb-tab-switch");
+    let writes = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        test_support::install_mock(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        let first_pdf = profile.root.join("three.pdf");
+        {
+            let mut pdf = b"%PDF-1.7\n".to_vec();
+            let mut offsets = Vec::new();
+            for (index, object) in [
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>",
+            ]
+            .iter()
+            .enumerate()
+            {
+                offsets.push(pdf.len());
+                pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+            }
+            let xref = pdf.len();
+            pdf.extend(b"xref\n0 6\n0000000000 65535 f \n");
+            for offset in offsets {
+                pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+            }
+            pdf.extend(
+                format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes(),
+            );
+            std::fs::write(&first_pdf, pdf).unwrap();
+        }
+        let revision = crate::engine::file_revision(&first_pdf).unwrap();
+        let mut edits = PilotEdit::new(first_pdf.clone(), Some(profile.store.clone()));
+        read(&mut edits, &revision);
+        open_at(&mut edits, 1);
+        let shared = cx.new(|cx| SharedDocument::new(first_pdf.clone(), revision, Some(edits), cx));
+        register(&shared, cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(first_pdf, vec![PAGE; 3]);
+        let mut seed1 = Seed::opened(Ok(opened));
+        seed1.tab.shared = Some(shared);
+        let (_, seed2) = profile.changed("two.pdf", cx);
+        window::open(options, vec![seed1, seed2], None, cx);
+        writes
+    });
+    settle(&writes, &profile.checkpoints, cx);
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let (tab1_id, viewer1, tab2_id) = cx.read(|cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        (tabs[0].0.clone(), tabs[0].3.clone(), tabs[1].0.clone())
+    });
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let log_path = profile.root.join("session.jsonl");
+    gpui::TestAppContext::update(&view, |cx| {
+        cx.global_mut::<Session>().log = Trace::open(&log_path);
+        handle
+            .update(cx, |workspace, window, cx| {
+                workspace.activate(&tab1_id, window, cx);
+            })
+            .unwrap();
+    });
+    view.update(|window, cx| {
+        window.activate_window();
+        viewer1.update(cx, |v, cx| v.toggle_sidebar(window, cx));
+        window.draw(cx).clear(cx);
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Begin a real thumbnail page reorder drag on tab 1.
+    let first = view
+        .debug_bounds("thumb-label-1")
+        .expect("thumb-label-1")
+        .center();
+    let second = view
+        .debug_bounds("thumb-label-2")
+        .expect("thumb-label-2")
+        .center()
+        + point(px(0.), px(20.));
+    view.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
+    view.simulate_mouse_move(second, MouseButton::Left, Modifiers::none());
+    assert!(
+        view.read(|cx| viewer1.read(cx).rail_dropping_slot_for_test().is_some()),
+        "dragging page 1 past page 2 must start a rail reorder drag"
+    );
+    assert!(gpui::TestAppContext::update(&view, is_changing));
+
+    // Switch to tab 2 with the keyboard while the mouse button is held, then release over tab 2.
+    view.dispatch_action(crate::shell::commands::NextTab);
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.run_until_parked();
+    assert_eq!(
+        view.read(|cx| handle.read(cx).unwrap().agent_tabs().0.cloned()),
+        Some(tab2_id),
+        "NextTab must switch to tab 2"
+    );
+    view.simulate_mouse_up(second, MouseButton::Left, Modifiers::none());
+    view.run_until_parked();
+
+    // Without going back to tab 1, verify its drag is cleared, page order is unchanged,
+    // and an update restart proceeds cleanly.
+    assert_eq!(
+        view.read(|cx| viewer1.read(cx).rail_dropping_slot_for_test()),
+        None,
+        "hiding tab 1 during a thumbnail drag must clear its dropping state"
+    );
+    assert!(
+        !gpui::TestAppContext::update(&view, is_changing),
+        "hidden tab must not keep is_changing set after tab switch"
+    );
+    assert_eq!(
+        view.read(|cx| viewer1.read(cx).restart_state(cx)),
+        RestartState::Ready
+    );
+    let logged = std::fs::read_to_string(&log_path).unwrap_or_default();
+    assert!(
+        !logged.contains("\"page-operation-started\""),
+        "cancelling drag on tab switch must leave page order unchanged, log={logged:?}"
+    );
+
+    let ready = gpui::TestAppContext::update(&view, |cx| {
+        let ready = Rc::new(Cell::new(None));
+        let done = ready.clone();
+        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        ready
+    });
+    for _ in 0..10 {
+        view.run_until_parked();
+        write_queued(&writes, &profile.checkpoints);
+    }
+    assert_eq!(
+        ready.get(),
+        Some(true),
+        "update restart must succeed without returning to the first tab"
     );
 
     std::fs::remove_dir_all(&profile.root).unwrap();

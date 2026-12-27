@@ -593,7 +593,7 @@ impl Viewer {
             || self.controls.closing.is_some()
             || self.editor.busy()
             || self.has_unsaved_note(cx)
-            || self.is_changing(cx)
+            || self.is_changing()
             || self.exporting()
             || self.converting()
             || self.combine_running()
@@ -644,9 +644,9 @@ impl Viewer {
         }
     }
 
-    /// Whether a document-changing gesture or an IME composition is currently
-    /// under way that update preservation must wait for.
-    pub(crate) fn is_changing(&self, cx: &App) -> bool {
+    /// Whether a document-changing gesture is currently under way in this view
+    /// that update preservation must wait for.
+    pub(crate) fn is_changing(&self) -> bool {
         self.editor.annotation_button().is_some()
             || self.scan_dragging()
             || self.rail.dropping_slot().is_some()
@@ -655,7 +655,6 @@ impl Viewer {
                 .sidebar
                 .as_ref()
                 .is_some_and(|sidebar| sidebar.outline.is_dragging())
-            || crate::field::any_composing(cx)
     }
 
     pub(crate) fn cancel_rail_drag(&mut self) {

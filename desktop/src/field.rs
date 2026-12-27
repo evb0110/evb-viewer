@@ -8,9 +8,9 @@ use gpui::{
     Animation, AnimationExt as _, App, Bounds, ClipboardItem, Context, CursorStyle, Element,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable,
     GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Role, ShapedLine, SharedString, Style, Subscription, TextAlign,
-    TextRun, UTF16Selection, UnderlineStyle, Window, WindowId, WindowTextSystem, actions, div,
-    fill, font, point, prelude::*, px, rgba, size,
+    MouseUpEvent, Pixels, Point, Role, ShapedLine, SharedString, Style, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, WindowTextSystem, actions, div, fill, font, point,
+    prelude::*, px, rgba, size,
 };
 use std::{borrow::Cow, collections::HashSet, ops::Range, rc::Rc, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
@@ -187,34 +187,39 @@ struct Snapshot {
 struct Composition {
     before: Snapshot,
     marked: Range<usize>,
-    _guard: ComposingGuard,
 }
 
 #[derive(Default)]
-struct ActiveCompositions(Rc<std::cell::Cell<usize>>);
+struct ActiveCompositions(Vec<gpui::WeakEntity<Field>>);
 
 impl gpui::Global for ActiveCompositions {}
 
-struct ComposingGuard(Rc<std::cell::Cell<usize>>);
-
-impl ComposingGuard {
-    fn new(cx: &mut App) -> Self {
-        let count = cx.default_global::<ActiveCompositions>().0.clone();
-        count.set(count.get() + 1);
-        Self(count)
-    }
-}
-
-impl Drop for ComposingGuard {
-    fn drop(&mut self) {
-        self.0.set(self.0.get().saturating_sub(1));
-    }
-}
-
-/// Whether any [`Field`] in this app currently has an active IME composition.
-pub(crate) fn any_composing(cx: &App) -> bool {
-    cx.try_global::<ActiveCompositions>()
-        .is_some_and(|active| active.0.get() > 0)
+/// Whether any composing [`Field`] still holds its window's logical focus.
+pub(crate) fn any_composing(cx: &mut App) -> bool {
+    let fields: Vec<_> = cx
+        .try_global::<ActiveCompositions>()
+        .map(|active| {
+            active
+                .0
+                .iter()
+                .filter_map(gpui::WeakEntity::upgrade)
+                .filter(|field| {
+                    let field = field.read(cx);
+                    field.composition.is_some() && !field.disabled
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    !fields.is_empty()
+        && cx.windows().into_iter().any(|window| {
+            window
+                .update(cx, |_, window, cx| {
+                    fields
+                        .iter()
+                        .any(|field| field.read(cx).focus_handle.is_focused(window))
+                })
+                .unwrap_or(false)
+        })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -322,8 +327,6 @@ pub struct Field {
     pdf_password: bool,
     /// The most UTF-8 bytes the reader can make the text; what does not fit is left out.
     max_bytes: Option<usize>,
-    /// Window-bound blur listener settling any abandoned IME composition on focus loss.
-    blur: Option<(WindowId, Subscription)>,
 }
 
 impl Drop for Field {
@@ -793,7 +796,6 @@ impl Field {
         self.disabled = disabled;
         if disabled {
             self.drag = DragMode::None;
-            self.commit_composition();
         }
         self.focus_handle = self.focus_handle.clone().tab_stop(!disabled);
         if disabled
@@ -978,7 +980,6 @@ impl Field {
             password_too_long: false,
             pdf_password: false,
             max_bytes: None,
-            blur: None,
         }
     }
 
@@ -2196,15 +2197,17 @@ impl EntityInputHandler for Field {
             return;
         }
         let marked = range.start..range.start + new_text.len();
-        self.ensure_blur_subscription(window, cx);
         if let Some(composition) = &mut self.composition {
             composition.marked = marked;
         } else {
             self.composition = Some(Composition {
                 before: self.snapshot(),
                 marked,
-                _guard: ComposingGuard::new(cx),
             });
+            let weak = cx.entity().downgrade();
+            let list = &mut cx.default_global::<ActiveCompositions>().0;
+            list.retain(|f| f.is_upgradable() && f.entity_id() != weak.entity_id());
+            list.push(weak);
         }
         self.typing = false;
         self.drag = DragMode::None;
@@ -2315,27 +2318,6 @@ impl Field {
             self.redo.clear();
         }
     }
-
-    fn ensure_blur_subscription(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = window.window_handle().window_id();
-        if self.blur.as_ref().is_some_and(|(w, _)| *w == id) {
-            return;
-        }
-        let sub = cx.on_blur(&self.focus_handle, window, |field, window, cx| {
-            field.settle_abandoned_composition(window, cx);
-        });
-        self.blur = Some((id, sub));
-    }
-
-    fn settle_abandoned_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composition.is_none() {
-            return;
-        }
-        self.commit_composition();
-        window.notify_text_input_changed(&self.focus_handle);
-        window.invalidate_character_coordinates();
-        cx.notify();
-    }
 }
 
 impl Focusable for Field {
@@ -2386,7 +2368,6 @@ impl Render for Field {
         if !self.inline_label() {
             self.ink = colors.text;
         }
-        self.ensure_blur_subscription(window, cx);
         let focused = !self.disabled && self.focus_handle.is_focused(window);
         if focused {
             cx.set_global(ActiveField(Some(cx.entity().downgrade())));

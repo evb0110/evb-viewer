@@ -2849,7 +2849,7 @@ pub fn cancel_quit(cx: &mut App) {
 /// Unsaved work that is on disk comes back with them. Only a document whose
 /// drafts could not be written asks, through the existing `prepare_close` flow.
 pub fn begin_update_restart(on_ready: impl FnOnce(bool, &mut App) + 'static, cx: &mut App) {
-    if !can_restart(cx) {
+    if !can_restart(cx) || is_changing(cx) {
         on_ready(false, cx);
         return;
     }
@@ -2904,7 +2904,7 @@ pub(crate) fn update_restart_reopen_finished(ok: bool, cx: &mut App) {
         };
         wait.snapshot.clone()
     };
-    if WorkSnapshot::capture(cx) != snapshot {
+    if WorkSnapshot::capture(cx) != snapshot || is_changing(cx) {
         if let Some(restarting) = cx.global_mut::<Session>().restarting.take() {
             fail_restarting(restarting, cx);
         }
@@ -2945,6 +2945,10 @@ fn continue_update_restart(cx: &mut App) {
     let Some(mut restarting) = cx.global_mut::<Session>().restarting.take() else {
         return;
     };
+    if is_changing(cx) {
+        fail_restarting(restarting, cx);
+        return;
+    }
     match restart_state(cx) {
         crate::viewport::RestartState::Busy => {
             fail_restarting(restarting, cx);
@@ -3067,9 +3071,9 @@ pub fn cancel_update_restart(cx: &mut App) {
     crate::application::update::cancel_restart(cx);
 }
 
-/// Whether any window currently has a document-changing gesture or IME
+/// Whether any window currently has a document-changing gesture or focused IME
 /// composition under way that update preservation must wait for.
-pub(crate) fn is_changing(cx: &App) -> bool {
+pub(crate) fn is_changing(cx: &mut App) -> bool {
     crate::field::any_composing(cx)
         || (cx.has_global::<Session>()
             && workspaces(cx).into_iter().any(|handle| {

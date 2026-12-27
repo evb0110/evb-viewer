@@ -4260,11 +4260,9 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn is_changing(&self, cx: &App) -> bool {
-        crate::field::any_composing(cx)
-            || self
-                .tabs
-                .values()
-                .any(|viewer| viewer.read(cx).is_changing(cx))
+        self.tabs
+            .values()
+            .any(|viewer| viewer.read(cx).is_changing())
     }
 
     pub(super) fn seal_for_update_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {

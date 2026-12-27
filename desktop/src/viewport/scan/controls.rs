@@ -5083,7 +5083,7 @@ impl Viewer {
             .controls_ui
             .as_ref()
             .expect("scan controls ui")
-            .doc_margin_top
+            .doc_margin_linked
             .read(cx)
             .field()
             .clone()
