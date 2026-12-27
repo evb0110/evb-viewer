@@ -699,6 +699,8 @@ fn a_save_after_a_failed_save_as_writes_the_documents_own_file(cx: &mut gpui::Te
                 cx.run_until_parked();
                 assert_eq!(fs::read(&source).unwrap(), original);
                 assert!(cx.did_prompt_for_new_path());
+                // One failed probe must not label a file as signed forever.
+                assert!(!cx.read(|cx| view.read(cx).shared().unwrap().read(cx).requires_save_as));
                 cx.simulate_new_path_selection(|_| (!cancel).then(|| copy.clone()));
                 cx.run_until_parked();
                 assert_eq!(fs::read(&source).unwrap(), original);

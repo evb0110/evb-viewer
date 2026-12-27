@@ -356,13 +356,16 @@ fn signature_field(path: &Path, filled: bool) {
         ),
     ];
     if filled {
-        objects.push("<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 30] /Contents <00112233> >>".into());
+        objects.push(
+            "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
+             /ByteRange [0 10 20 30] /Contents <00112233> >>"
+                .into(),
+        );
     }
     super::page_process_tests::write_pdf(path, objects);
 }
 
-fn check_signed_save(source: &Path, mut edits: PilotEdit, delete: bool) {
-    let original = fs::read(source).unwrap();
+fn marked(source: &Path, edits: &mut PilotEdit, delete: bool) -> (String, Arc<[PageBox]>) {
     let input = edits
         .working()
         .map_or_else(|| source.to_owned(), |lease| lease.path.clone());
@@ -375,7 +378,7 @@ fn check_signed_save(source: &Path, mut edits: PilotEdit, delete: bool) {
         let op = super::PageOp::Delete { pages: vec![0] };
         let ticket = edits.begin_pages(op, &revision, pages).unwrap();
         edits.finish_pages(ticket.run()).unwrap();
-        let current = working(&edits);
+        let current = working(edits);
         pages = boxes(&current);
         assert_eq!(pages.len(), 1);
         edits
@@ -389,6 +392,21 @@ fn check_signed_save(source: &Path, mut edits: PilotEdit, delete: bool) {
             &[[30., 130., 200., 130., 30., 100., 200., 100.]],
         )
         .unwrap();
+    (revision, pages)
+}
+
+fn assert_marked(path: &Path) {
+    assert!(
+        PilotEdit::read_annotations(path)
+            .unwrap()
+            .iter()
+            .any(|note| note.kind == crate::history::annotations::Kind::TextMarkup)
+    );
+}
+
+fn check_signed_save(source: &Path, mut edits: PilotEdit, delete: bool) {
+    let original = fs::read(source).unwrap();
+    let (revision, pages) = marked(source, &mut edits, delete);
     // Leave the first chooser unanswered, then retry, including a choice of the original.
     for (target, code) in [
         (None, "save-as"),
@@ -404,12 +422,7 @@ fn check_signed_save(source: &Path, mut edits: PilotEdit, delete: bool) {
     edits.save(Some(&copy), &revision, &pages).unwrap();
     assert!(!edits.dirty());
     assert_eq!(boxes(&copy).len(), pages.len());
-    assert!(
-        PilotEdit::read_annotations(&copy)
-            .unwrap()
-            .iter()
-            .any(|note| note.kind == crate::history::annotations::Kind::TextMarkup)
-    );
+    assert_marked(&copy);
     assert_eq!(fs::read(source).unwrap(), original);
     edits.retire(false).unwrap();
 }
@@ -436,26 +449,10 @@ fn ordinary_save_accepts_an_empty_signature_field() {
     let source = docs.join("empty.pdf");
     signature_field(&source, false);
     let mut edits = PilotEdit::new(source.clone(), Some(store));
-    let revision = engine::file_revision(&source).unwrap();
-    edits
-        .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
-        .unwrap();
-    let pages = boxes(&source);
-    edits
-        .highlight(
-            1,
-            pages[1],
-            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
-        )
-        .unwrap();
+    let (revision, pages) = marked(&source, &mut edits, false);
     edits.save(None, &revision, &pages).unwrap();
     assert!(!edits.dirty());
-    assert!(
-        PilotEdit::read_annotations(&source)
-            .unwrap()
-            .iter()
-            .any(|note| note.kind == crate::history::annotations::Kind::TextMarkup)
-    );
+    assert_marked(&source);
 }
 
 #[test]
@@ -476,19 +473,8 @@ fn ordinary_save_checks_a_large_signed_original() {
     write!(file, "xref\n{table}startxref\n{offset}\n%%EOF\n").unwrap();
     drop(file);
     let original = crate::preview_cache::hash_file(&source).unwrap();
-    let pages = boxes(&source);
-    let revision = engine::file_revision(&source).unwrap();
     let mut edits = PilotEdit::new(source.clone(), Some(store));
-    edits
-        .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
-        .unwrap();
-    edits
-        .highlight(
-            1,
-            pages[1],
-            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
-        )
-        .unwrap();
+    let (revision, pages) = marked(&source, &mut edits, false);
     let result = edits.save(None, &revision, &pages);
     assert_eq!(crate::preview_cache::hash_file(&source).unwrap(), original);
     assert_eq!(result.unwrap_err().code, "save-as");

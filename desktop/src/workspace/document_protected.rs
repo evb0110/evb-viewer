@@ -195,6 +195,13 @@ mod tests {
                 document.pages_missing = pages_missing;
                 assert_eq!(document.save_as_name().as_deref(), Some(name));
             }
+            document.protected = false;
+            document.pages_missing = false;
+            document.requires_save_as = true;
+            assert_eq!(
+                document.save_as_name().as_deref(),
+                Some("Report (copy).pdf")
+            );
         });
     }
 
