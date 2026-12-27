@@ -25,6 +25,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     thread,
 };
@@ -74,6 +75,10 @@ pub struct Outline {
     pub errors: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
     pub omitted: u32,
+    /// Pages where OCR found no text, counted by the engine apart from the capped notice list.
+    pub no_text_count: u32,
+    /// Pages that kept existing text, counted by the engine apart from the capped notice list.
+    pub kept_count: u32,
 }
 
 impl Outline {
@@ -101,12 +106,14 @@ impl Outline {
                 })
                 .collect(),
             omitted: report["omittedCount"].as_u64().unwrap_or(0) as u32,
+            no_text_count: report["noTextPages"].as_u64().unwrap_or(0) as u32,
+            kept_count: report["keptPages"].as_u64().unwrap_or(0) as u32,
         }
     }
 
-    /// `countKeptExistingTextPages`.
+    /// `countKeptExistingTextPages`, using the engine's uncapped count when present.
     pub fn kept_pages(&self) -> usize {
-        self.kept().count()
+        self.kept().count().max(self.kept_count as usize)
     }
 
     /// The pages that were read and seen to have text of their own.
@@ -120,11 +127,44 @@ impl Outline {
             .filter(|d| d.info && d.code == "OCR_EXISTING_TEXT_SKIPPED")
     }
 
-    /// Warnings worth showing after a run that wrote text: a page read without words is not one.
-    pub fn warnings(&self, wrote: bool) -> impl Iterator<Item = &Diagnostic> {
+    /// Non-info diagnostics reported by the engine, including pages where OCR found no text.
+    pub fn warnings(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.diagnostics.iter().filter(|d| !d.info)
+    }
+
+    /// Sorted, deduplicated 1-based page numbers where OCR found no text.
+    pub fn no_text_pages(&self) -> Vec<u32> {
+        self.no_text_page_set().into_iter().collect()
+    }
+
+    /// 1-based page numbers where OCR found no text.
+    pub fn no_text_page_set(&self) -> BTreeSet<u32> {
         self.diagnostics
             .iter()
-            .filter(move |d| !d.info && !(wrote && d.code == "OCR_NO_TEXT_RECOGNIZED"))
+            .filter(|d| d.code == "OCR_NO_TEXT_RECOGNIZED")
+            .filter_map(|d| d.page.filter(|&page| page > 0))
+            .collect()
+    }
+
+    /// Whether an `OCR_NO_TEXT_RECOGNIZED` diagnostic lacked a valid page number.
+    pub fn has_unpaged_no_text(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.code == "OCR_NO_TEXT_RECOGNIZED" && !d.page.is_some_and(|p| p > 0))
+    }
+
+    /// Total pages where OCR found no text, using the engine's uncapped count when present.
+    pub fn no_text_total(&self) -> usize {
+        self.no_text_page_set()
+            .len()
+            .max(self.no_text_count as usize)
+            .max(usize::from(self.has_unpaged_no_text()))
+    }
+
+    /// Whether any page without recognized text is missing its page number (either unpaged or
+    /// omitted from the capped `diagnostics` list).
+    pub fn has_unlisted_no_text(&self) -> bool {
+        self.has_unpaged_no_text() || self.no_text_count as usize > self.no_text_page_set().len()
     }
 }
 
@@ -553,19 +593,19 @@ mod tests {
     fn outlines_read_the_engine_report() {
         let outline = Outline::from_report(&json!({
             "errors": ["page 2 failed"], "omittedCount": 3,
+            "noTextPages": 4, "keptPages": 10002,
             "diagnostics": [
                 {"code": "OCR_EXISTING_TEXT_SKIPPED", "severity": "info", "message": "", "pageNumber": 1},
                 {"code": "OCR_NO_TEXT_RECOGNIZED", "severity": "warning", "message": "", "pageNumber": 4},
             ],
         }));
-        assert_eq!(outline.kept_pages(), 1);
+        assert_eq!(outline.kept_pages(), 10002);
         assert_eq!(outline.omitted, 3);
-        assert_eq!(
-            outline.warnings(true).count(),
-            0,
-            "a blank page after a written run is no warning"
-        );
-        assert_eq!(outline.warnings(false).count(), 1);
+        assert_eq!(outline.warnings().count(), 1);
+        assert_eq!(outline.no_text_pages(), vec![4]);
+        assert_eq!(outline.no_text_total(), 4);
+        assert!(!outline.has_unpaged_no_text());
+        assert!(outline.has_unlisted_no_text());
     }
 
     #[cfg(unix)]
