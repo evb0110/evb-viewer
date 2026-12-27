@@ -210,6 +210,7 @@ impl Waiting {
         let file = tempfile::NamedTempFile::new().unwrap();
         let stop = Stop::default();
         let request = Request {
+            layout: false,
             file: "book.pdf".into(),
             printer: None,
             save_to: None,
@@ -318,6 +319,36 @@ fn fake_lp(script: &str) -> Command {
     let mut lp = Command::new("/bin/sh");
     lp.args(["-c", script, "lp"]);
     lp
+}
+
+#[test]
+fn prepared_layout_keeps_one_up_without_changing_ordinary_print() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("sheet.pdf");
+    fs::write(&file, b"prepared").unwrap();
+    for layout in [false, true] {
+        let request = Request {
+            file: file.clone(),
+            printer: Some("office".into()),
+            layout,
+            save_to: None,
+            dialog_parent: Some(String::new()),
+            stop: Stop::default(),
+        };
+        let args = root.path().join("arguments");
+        let mut lp = fake_lp(r#"printf '%s ' "$@" > "$ARGS""#);
+        lp.env("ARGS", &args);
+        deliver_through(&file, "sheet.pdf", &request, Connection::session(), lp).unwrap();
+        let options = if layout {
+            "-o number-up=1 -o page-set=all "
+        } else {
+            ""
+        };
+        assert_eq!(
+            fs::read_to_string(args).unwrap(),
+            format!("{options}-d office -t sheet.pdf -- {} ", file.display())
+        );
+    }
 }
 
 #[test]

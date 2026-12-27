@@ -1,0 +1,224 @@
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { describe, expect, it } from 'vitest';
+import {
+    EARLY_START_TESTS,
+    LAYOUT_LANE,
+    LAYOUT_TESTS,
+    MAIN_BIN_ID,
+    NORMAL_SHARDS,
+    ROUNDTRIP_LANE,
+    TEST_LANES,
+    parseTestList,
+    planShards,
+    sha256File,
+    verifyReceipts,
+} from '../../../scripts/ci/desktop-test-shards.mjs';
+
+const MAIN_SHA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+function sampleTests(): Record<string, string[]> {
+    const main: string[] = [
+        ...LAYOUT_TESTS,
+        ...EARLY_START_TESTS,
+        ...Array.from({ length: 20 }, (_, i) => `workspace::session::tests::case_${i}`),
+        ...Array.from({ length: 10 }, (_, i) => `workspace::session::tests::recovery::rec_${i}`),
+        ...Array.from({ length: 10 }, (_, i) => `store::installed::tests::inst_${i}`),
+        ...Array.from({ length: 10 }, (_, i) => `viewport::input::gesture_tests::gest_${i}`),
+        ...Array.from({ length: 8 }, (_, i) => `viewport::controls::view::view_${i}`),
+        ...Array.from({ length: 8 }, (_, i) => `viewport::editor::note::note_${i}`),
+    ];
+    return {
+        [MAIN_BIN_ID]: main,
+        'evb-desktop:lib:evb-desktop': ['lib_a', 'lib_b'],
+        'evb-updater:test:selector': ['sel_a'],
+    };
+}
+
+function makeReceipts(plan: ReturnType<typeof planShards>) {
+    return [
+        ...TEST_LANES.map((lane) => ({
+            lane,
+            mainSha256: MAIN_SHA,
+            passed: plan.lanes[lane] ?? [],
+            failed: [],
+        })),
+        {
+            lane: ROUNDTRIP_LANE,
+            mainSha256: MAIN_SHA,
+            scenarios: 141,
+            failedCount: 0,
+        },
+    ];
+}
+
+describe('desktop-test-shards', () => {
+    it('parses libtest --list terse output', () => {
+        expect(parseTestList('a::one: test\nb::two: test\nc::bench: benchmark\na::one: test\n')).toEqual(['a::one', 'b::two']);
+    });
+
+    it('partitions every test exactly once, isolates layout matrix, and spreads heavy early-start tests', () => {
+        const plan = planShards(sampleTests());
+        expect(plan.lanes[LAYOUT_LANE]).toEqual(LAYOUT_TESTS.map((n) => `${MAIN_BIN_ID}::${n}`).sort());
+
+        const allAssigned = TEST_LANES.flatMap((lane) => plan.lanes[lane] ?? []).sort();
+        expect(allAssigned).toEqual(plan.allTests);
+        expect(new Set(allAssigned).size).toBe(plan.allTests.length);
+
+        const earlyLanes = EARLY_START_TESTS.map((t) => NORMAL_SHARDS.find((s) => (plan.lanes[s] ?? []).includes(`${MAIN_BIN_ID}::${t}`)));
+        expect(earlyLanes[0]).toBeTruthy();
+        expect(earlyLanes[1]).toBeTruthy();
+        expect(earlyLanes[0]).not.toBe(earlyLanes[1]);
+
+        expect(plan.lanes['shard-1']).toContain('evb-desktop:lib:evb-desktop::lib_a');
+        expect(plan.lanes['shard-1']).toContain('evb-updater:test:selector::sel_a');
+    });
+
+    it('fails closed on missing, doubled, empty, unexpected, cancelled, or SHA-mismatched receipts', () => {
+        const plan = planShards(sampleTests());
+        const base = makeReceipts(plan);
+        const ok = verifyReceipts({
+            allTests: plan.allTests,
+            mainSha256: MAIN_SHA,
+            receipts: base,
+            expectedMainSha256: MAIN_SHA,
+        });
+        expect(ok.uniquePassed).toBe(plan.allTests.length);
+        expect(ok.roundtripScenarios).toBe(141);
+
+        expect(() =>
+            verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: base.filter((r) => r.lane !== 'shard-3') }),
+        ).toThrow('Missing receipt for lane: shard-3');
+
+        expect(() =>
+            verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: base.filter((r) => r.lane !== LAYOUT_LANE) }),
+        ).toThrow('Missing receipt for lane: layout');
+
+        expect(() =>
+            verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: base.filter((r) => r.lane !== ROUNDTRIP_LANE) }),
+        ).toThrow('Missing receipt for lane: roundtrip');
+
+        const emptyLane = base.map((r) => (r.lane === 'shard-2' ? { ...r, passed: [] } : r));
+        expect(() => verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: emptyLane })).toThrow(
+            'Lane shard-2 failed or ran zero tests',
+        );
+
+        const missingOne = base.map((r) => (r.lane === 'shard-4' && 'passed' in r ? { ...r, passed: r.passed.slice(1) } : r));
+        expect(() => verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: missingOne })).toThrow('Missing 1 test(s)');
+
+        const dupTest = plan.lanes['shard-1']?.[0] ?? '';
+        const doubled = base.map((r) => (r.lane === 'shard-2' && 'passed' in r ? { ...r, passed: [...r.passed, dupTest] } : r));
+        expect(() => verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: doubled })).toThrow('Doubled test');
+
+        const badRtSha = base.map((r) => (r.lane === ROUNDTRIP_LANE ? { ...r, mainSha256: 'deadbeef' } : r));
+        expect(() => verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: badRtSha })).toThrow(
+            'Invalid roundtrip receipt or SHA',
+        );
+
+        const badShardSha = base.map((r) => (r.lane === 'shard-1' ? { ...r, mainSha256: 'deadbeef' } : r));
+        expect(() => verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: badShardSha })).toThrow(
+            'Lane shard-1 SHA mismatch',
+        );
+
+        expect(() => verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: [...base, base[0]!] })).toThrow(
+            'Duplicate receipt for lane',
+        );
+    });
+
+    it('runs end-to-end plan -> run -> verify with a real fake libtest executable', () => {
+        const tmp = mkdtempSync(path.join(os.tmpdir(), 'desktop-shards-e2e-'));
+        try {
+            const desktopDir = path.join(tmp, 'desktop');
+            const mainExe = path.join(desktopDir, 'target/x86_64-unknown-linux-gnu/debug/deps/evb_viewer_next-abc');
+            const fpExe = path.join(desktopDir, 'target/x86_64-unknown-linux-gnu/debug/examples/fake-provider');
+            mkdirSync(path.dirname(mainExe), { recursive: true });
+            mkdirSync(path.dirname(fpExe), { recursive: true });
+            const allNames = [...LAYOUT_TESTS, ...EARLY_START_TESTS, 'alpha::t1', 'beta::t2', 'gamma::t3', 'delta::t4', 'ignored::skip_me'];
+            writeFileSync(
+                mainExe,
+                `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const all = ${JSON.stringify(allNames)};
+const ignored = ['ignored::skip_me'];
+if (args.includes('--list')) {
+  const list = args.includes('--ignored') ? ignored : all;
+  for (const n of list) console.log(n + ': test');
+  process.exit(0);
+}
+const names = args.filter((a) => !a.startsWith('-'));
+console.log('running ' + names.length + ' tests');
+if (names.length > 1) {
+  console.log('test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out');
+}
+for (const n of names) console.log('test ' + n + ' ... ok');
+console.log('test result: ok. ' + names.length + ' passed; 0 failed; 0 ignored; 0 measured; 0 filtered out');
+`,
+            );
+            chmodSync(mainExe, 0o755);
+            writeFileSync(fpExe, '#!/bin/sh\nexit 0\n');
+            chmodSync(fpExe, 0o755);
+
+            const jsonFile = path.join(tmp, 'build.jsonl');
+            writeFileSync(
+                jsonFile,
+                [
+                    JSON.stringify({
+                        reason: 'compiler-artifact',
+                        package_id: 'path+file:///repo/desktop#evb-desktop@0.1.0',
+                        target: { name: 'evb-viewer-next', kind: ['bin'] },
+                        profile: { test: true },
+                        executable: mainExe,
+                    }),
+                    JSON.stringify({
+                        reason: 'compiler-artifact',
+                        package_id: 'path+file:///repo/desktop#evb-desktop@0.1.0',
+                        target: { name: 'fake-provider', kind: ['example'] },
+                        profile: { test: false },
+                        executable: fpExe,
+                    }),
+                ].join('\n'),
+            );
+
+            const script = path.resolve('scripts/ci/desktop-test-shards.mjs');
+            const stageDir = path.join(tmp, 'stage');
+            const ghOut = path.join(tmp, 'gh.out');
+            execFileSync(process.execPath, [script, 'plan', desktopDir, stageDir, ghOut, jsonFile]);
+
+            const mainSha = sha256File(mainExe);
+            expect(readFileSync(ghOut, 'utf8')).toContain(`test_binary_sha256=${mainSha}`);
+
+            const receiptsDir = path.join(tmp, 'receipts');
+            const stagedFp = path.join(stageDir, 'plan', 'helpers', 'target/x86_64-unknown-linux-gnu/debug/examples/fake-provider');
+            chmodSync(stagedFp, 0o644);
+            for (const lane of TEST_LANES) {
+                const runDesktop = path.join(tmp, `run-${lane}`, 'desktop');
+                mkdirSync(runDesktop, { recursive: true });
+                execFileSync(process.execPath, [
+                    script,
+                    'run',
+                    lane,
+                    path.join(stageDir, 'plan'),
+                    runDesktop,
+                    path.join(stageDir, 'program', 'desktop-tests'),
+                    path.join(receiptsDir, `${lane}.json`),
+                    mainSha,
+                ]);
+                const copiedFp = path.join(runDesktop, 'target/x86_64-unknown-linux-gnu/debug/examples/fake-provider');
+                expect(statSync(copiedFp).mode & 0o111).not.toBe(0);
+            }
+            writeFileSync(
+                path.join(receiptsDir, 'roundtrip.json'),
+                JSON.stringify({ lane: ROUNDTRIP_LANE, mainSha256: mainSha, scenarios: 141, failedCount: 0 }),
+            );
+
+            const out = execFileSync(process.execPath, [script, 'verify', path.join(stageDir, 'plan'), receiptsDir, mainSha], {
+                encoding: 'utf8',
+            });
+            expect(out).toContain('8/8 tests exact-once, 1 ignored, 141 roundtrip');
+        } finally {
+            rmSync(tmp, { recursive: true, force: true });
+        }
+    });
+});

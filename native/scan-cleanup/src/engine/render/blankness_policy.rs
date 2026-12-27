@@ -2,6 +2,177 @@
 
 use super::*;
 
+pub(super) fn unexplained_mark_on_leaf(source: &GrayImage, dpi: f64) -> bool {
+    crate::coherent_edges::has_unexplained_source_mark(source)
+        || crate::coherent_edges::has_coherent_edge_structure(
+            &build_analysis_level(source, dpi, ANALYSIS_DPI_CEILING).image,
+        )
+}
+
+// Let the normal blankness policy handle explained residue. A small area
+// alone cannot identify dirt: even a solitary pencil dot may be intentional.
+fn explained_residue(raw: &GrayImage, dpi: f64, paper: u8, grain: u8, depth: u8) -> bool {
+    use scan_primitives::{threshold::threshold_global, ComponentMap};
+
+    if depth > paper / 3 {
+        return false;
+    }
+    let map = ComponentMap::from_binary(&threshold_global(raw, paper - 10));
+    let marks = map.components();
+    if let [band] = marks {
+        // A fold spans much of the sheet and fades on both sides of its core.
+        let width = band.right - band.left + 1;
+        let height = band.bottom - band.top + 1;
+        if width < 3 || height < raw.height() / 2 || height < 100 * width {
+            return false;
+        }
+        let faded = (band.top..=band.bottom)
+            .filter(|&y| {
+                let row = &raw.row(y)[band.left..=band.right];
+                let core = *row.iter().min().unwrap();
+                row[0] > core + 8 && row[width - 1] > core + 8
+            })
+            .count();
+        return faded * 10 >= height * 9;
+    }
+    // On grainy stock, require several weak grains scattered across both
+    // axes. Protect rows, columns, strokes and stronger ink on the same leaf.
+    if grain < 10 || depth > paper / 5 || marks.len() < 2 {
+        return false;
+    }
+    let mm = dpi / 25.4;
+    marks.iter().enumerate().all(|(i, m)| {
+        (m.right - m.left + 1).max(m.bottom - m.top + 1) as f64 <= 0.6 * mm
+            && marks[..i].iter().all(|other| {
+                m.left.abs_diff(other.left) as f64 > 5.0 * mm
+                    && m.top.abs_diff(other.top) as f64 > 5.0 * mm
+            })
+    })
+}
+
+/// A sparse leaf is never a reason to discard pixels. The paper estimate
+/// controls only the lift to white, never which marks will be printed.
+#[derive(Clone, Copy)]
+pub(super) enum LeafKind {
+    Ordinary,
+    Blank,
+    Sparse(Option<u8>),
+}
+
+pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind {
+    // Reject ordinary print cheaply. No sampled decision can discard a leaf.
+    let data = raw.data();
+    let mut sample: Vec<_> = data
+        .iter()
+        .step_by((data.len() / 512).max(1))
+        .copied()
+        .collect();
+    sample.sort_unstable();
+    let mid = sample[sample.len() / 2];
+    if !candidate && (mid < 160 || sample[sample.len() / 50].abs_diff(mid) > 12) {
+        return LeafKind::Ordinary;
+    }
+    let mut histogram = [0usize; 256];
+    for &v in data {
+        histogram[v as usize] += 1;
+    }
+    let rank = |n: usize| {
+        let mut count = 0;
+        histogram
+            .iter()
+            .position(|&freq| {
+                count += freq;
+                count > n
+            })
+            .unwrap_or(255) as u8
+    };
+    // Dark outliers cannot set the surrounding paper level. Reject uneven
+    // illumination instead of flattening faint strokes into an uncertain field.
+    let paper = rank(data.len() / 2);
+    let uniform = paper >= 160
+        && rank(data.len() / 200).abs_diff(paper) <= 10
+        && rank(data.len() * 99 / 100).abs_diff(paper) <= 10;
+    let low = histogram[..usize::from(paper.saturating_sub(10))]
+        .iter()
+        .sum::<usize>();
+    if uniform && low <= data.len() / 200 {
+        // A paper lift clips light strokes regardless of their area. JPEG
+        // edges can have bright spikes, but a sustained plateau is evidence
+        // even beside dark ink. Require longer runs for weaker contrast.
+        let bright = rank(data.len() * 9 / 10).max(paper.saturating_add(5));
+        // Keep thin strokes on the pixel grid and probe beyond wider
+        // pencil marks at the same physical distances on denser scans.
+        let radius = |mm: f64| (mm * dpi / 25.4).round().max(3.) as isize;
+        let distances = [3, radius(0.5), radius(1.2)];
+        let stroke = |(i, &v): (usize, &u8)| {
+            if v <= bright {
+                return false;
+            }
+            let (x, y) = (i % raw.width(), i / raw.width());
+            let sample = |dx, dy| {
+                let xx = x.wrapping_add_signed(dx);
+                let yy = y.wrapping_add_signed(dy);
+                (xx < raw.width() && yy < raw.height()).then(|| raw.get(xx, yy))
+            };
+            let (length, contrast) = if v - paper >= 10 { (3, 10) } else { (7, 6) };
+            [(1, 0), (0, 1), (1, 1), (-1, 1)]
+                .into_iter()
+                .any(|(dx, dy)| {
+                    let mut lo = v;
+                    let mut hi = v;
+                    (0..length).all(|k| {
+                        let Some(p) = sample(k * dx, k * dy) else {
+                            return false;
+                        };
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                        // A soft scanner gradient can run along an entire edge.
+                        // Ink rises above the paper on both sides of the run.
+                        lo > bright
+                            && hi - lo <= 2
+                            && distances.into_iter().any(|r| {
+                                [-r, r].into_iter().all(|offset| {
+                                    sample(k * dx - offset * dy, k * dy + offset * dx)
+                                        .is_some_and(|side| p.saturating_sub(side) >= contrast)
+                                })
+                            })
+                    })
+                })
+        };
+        if rank(data.len() - 1) > bright && data.iter().enumerate().any(stroke) {
+            return LeafKind::Sparse(None);
+        }
+    }
+    if uniform && low > 0 && low <= data.len() / 200 {
+        // The median may be the interior of a pale plate. Let the existing
+        // photo fallback preserve its tones before treating it as paper.
+        if has_pale_tonal_structure(raw) {
+            return LeafKind::Ordinary;
+        }
+        let grain = rank(data.len() * 9 / 10) - rank(data.len() / 10);
+        if explained_residue(raw, dpi, paper, grain, paper - rank(0)) {
+            return if candidate && !unexplained_mark_on_leaf(raw, dpi) {
+                LeafKind::Blank
+            } else {
+                LeafKind::Ordinary
+            };
+        }
+        if !candidate && crate::print_landmarks::has_print_line(raw, paper, dpi) {
+            return LeafKind::Ordinary;
+        }
+        return LeafKind::Sparse(Some(paper));
+    }
+    if candidate {
+        if unexplained_mark_on_leaf(raw, dpi) {
+            LeafKind::Sparse(None)
+        } else {
+            LeafKind::Blank
+        }
+    } else {
+        LeafKind::Ordinary
+    }
+}
+
 pub(super) struct BlanknessPolicyInput<'a> {
     pub canonical_leaf_source: &'a GrayImage,
     pub canonical_routing_dpi: f64,
@@ -71,16 +242,8 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
             || (!content_present
                 && unowned_ink
                 && leaf_interior_is_blank(canonical_leaf_source, canonical_routing_dpi)));
-    let unexplained_mark = blank_candidate
-        && (crate::coherent_edges::has_unexplained_source_mark(canonical_leaf_source)
-            || crate::coherent_edges::has_coherent_edge_structure(
-                &build_analysis_level(
-                    canonical_leaf_source,
-                    canonical_routing_dpi,
-                    ANALYSIS_DPI_CEILING,
-                )
-                .image,
-            ));
+    let unexplained_mark =
+        blank_candidate && unexplained_mark_on_leaf(canonical_leaf_source, canonical_routing_dpi);
     let force_clean_blank = force_clean_blank && !manual_content_declared && !unexplained_mark;
     let pale_tonal_structure = !force_clean_blank && raw_pale_tonal_structure;
     let effectively_blank = force_clean_blank

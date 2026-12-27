@@ -414,7 +414,7 @@ mod posix {
     // argc before the arguments and a binary structured clone after them.
     // Only file arguments enter the normal open queue. Never decode the
     // private structured clone or execute switches from another process.
-    fn urls(bytes: &[u8]) -> Option<Vec<String>> {
+    fn paths(bytes: &[u8]) -> Option<Vec<PathBuf>> {
         let mut parts = bytes.strip_prefix(b"T\0")?.split(|b| *b == 0);
         let cwd = Path::new(OsStr::from_bytes(parts.next()?));
         let count: usize = std::str::from_utf8(parts.next()?).ok()?.parse().ok()?;
@@ -434,7 +434,7 @@ mod posix {
             if !path.is_absolute() || files.len() == MAX_FILES {
                 return None;
             }
-            files.push(url::Url::from_file_path(path).ok()?.into());
+            files.push(path);
         }
         Some(files)
     }
@@ -448,9 +448,9 @@ mod posix {
             .take(super::super::LIMIT as u64 + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() <= super::super::LIMIT
-            && let Some(files) = urls(&bytes)
+            && let Some(files) = paths(&bytes)
         {
-            let _ = sender.unbounded_send(Activation::Urls(files));
+            let _ = sender.unbounded_send(Activation::Open(files));
         }
         // ACK always means that the profile is occupied. An unsupported payload
         // cannot authorize a second writer.
@@ -603,15 +603,11 @@ mod posix {
             let mut reply = Vec::new();
             client.read_to_end(&mut reply).unwrap();
             assert_eq!(reply, b"ACK");
-            let Activation::Urls(files) = rx.try_recv().unwrap() else {
+            let Activation::Open(files) = rx.try_recv().unwrap() else {
                 panic!("no files")
             };
-            let paths: Vec<_> = files
-                .iter()
-                .map(|s| crate::application::file_url(s).unwrap())
-                .collect();
             assert_eq!(
-                paths,
+                files,
                 [
                     PathBuf::from("/book shelf/a #1.pdf"),
                     PathBuf::from("/book shelf/ܫܠܡܐ.djvu")
@@ -813,7 +809,7 @@ mod posix {
                 b"T\0/tmp\x003\0app\0file",
                 b"T\0/tmp\x002\0app\0file://other/file.pdf",
             ] {
-                assert!(urls(payload).is_none());
+                assert!(paths(payload).is_none());
             }
         }
     }

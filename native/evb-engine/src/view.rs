@@ -360,9 +360,12 @@ impl View {
                 Ok((Reply::Opened { djvu: opened }, Vec::new()))
             }
             Request::DjvuRender(request) => {
-                let (document, session) = self.djvu()?;
-                let (tile, pixels) = session.render(document, &request)?;
                 let generation = request.generation;
+                let cancelled = self.cancelled_before.clone();
+                let (document, session) = self.djvu()?;
+                let (tile, pixels) = session.render(document, &request, move || {
+                    generation < cancelled.load(Ordering::Acquire)
+                })?;
                 Ok((Reply::DjvuTile { generation, tile }, pixels))
             }
             Request::DjvuRead { generation, task } => {
@@ -881,4 +884,65 @@ fn view_read_reuses_persistent_pdf_reader_session() {
     let (rel, _) = view.respond(Request::Release).unwrap();
     assert!(matches!(rel, Reply::Released));
     assert!(view.pdf_reader.is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn djvu_render_cancels_cooperatively_on_live_view_session() {
+    use std::path::Path;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let djvu_path = root.join("tests/fixtures/djvu/sources/photo-art.djvu");
+    let mut view = View::default();
+
+    let (reply, _) = view
+        .respond(Request::Open {
+            path: djvu_path.to_string_lossy().into_owned(),
+            revision: "rev-1".into(),
+            memory_mb: Some(1024),
+            components: Vec::new(),
+        })
+        .unwrap();
+    assert!(matches!(reply, Reply::Opened { djvu: Some(_) }));
+
+    let make_render = |generation: u64| -> Request {
+        serde_json::from_value(serde_json::json!({
+            "djvuRender": {
+                "generation": generation,
+                "page": 1,
+                "width": 64,
+                "height": 48,
+                "rotation": 0,
+                "rect": [0, 0, 32, 24],
+                "maxBytes": 32 * 24 * 4
+            }
+        }))
+        .unwrap()
+    };
+
+    // Cancel generation 1: render must stop with Cancelled and leave the
+    // session alive with nothing cached.
+    view.cancelled_before.store(2, Ordering::Release);
+    let cancelled = view.respond(make_render(1));
+    assert!(
+        cancelled
+            .err()
+            .and_then(|err| err.downcast::<evb_djvu::Error>().ok())
+            .is_some_and(|err| matches!(*err, evb_djvu::Error::Cancelled)),
+        "cancelled DjVu render must return evb_djvu::Error::Cancelled"
+    );
+
+    // Generation 2 succeeds cleanly on the same live session, with a single
+    // decode (generation 1 neither cached nor decoded past cancellation).
+    let (reply, pixels) = view.respond(make_render(2)).unwrap();
+    let Reply::DjvuTile {
+        generation: 2,
+        tile,
+    } = reply
+    else {
+        panic!("expected DjvuTile for generation 2");
+    };
+    assert!(tile.present);
+    assert_eq!(serde_json::to_value(&tile.counters).unwrap()["decodes"], 1);
+    assert_eq!(pixels.len(), 32 * 24 * 4);
 }

@@ -344,7 +344,10 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {
-        Ok(_) => gone(process.finish(RUN_EXIT_TIMEOUT))?,
+        Ok(_) => {
+            let exit = process.engine.finish(RUN_EXIT_TIMEOUT, stopped);
+            gone(exit.map_err(Into::into))?;
+        }
         Err(error) => {
             log_failed_job(&job, error);
             process.report_failure(&job_name(&job), error);
@@ -423,10 +426,12 @@ fn run_typed<R: DeserializeOwned + Send>(
     scratch: &Scratch,
     job: Value,
 ) -> Result<TypedOutcome<R>, Error> {
-    let request = build_run_request(inputs, &scratch.0, &job, run_budget(1))?;
+    let budget = run_budget(1);
+    let request = build_run_request(inputs, &scratch.0, &job, budget)?;
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
-    let mut engine = Engine::spawn(&engine_path()?, "run")?;
+    let mut engine =
+        Engine::spawn_with_options(&engine_path()?, "run", launch_options_for_job(&job))?;
     #[cfg(test)]
     watch::tell(|| watch::Seen::Started(job_name(&job)));
     let mut stdin = engine.child.stdin.take().expect("piped stdin");
@@ -442,7 +447,7 @@ fn run_typed<R: DeserializeOwned + Send>(
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {
-        Ok(_) => engine.finish(RUN_EXIT_TIMEOUT)?,
+        Ok(_) => engine.finish(RUN_EXIT_TIMEOUT, &|| false)?,
         Err(_) => engine.kill()?,
     }
     let result = result?;
@@ -526,6 +531,33 @@ pub fn job_budget_for(
     }
 }
 
+pub(crate) fn is_background_job(job: &Value) -> bool {
+    match job["kind"].as_str() {
+        Some("ocr") => !job["options"]["selectOnly"].as_bool().unwrap_or(false),
+        Some("scan-convert") => {
+            job["options"]["preview"].is_null() && job["options"]["calibrate"].is_null()
+        }
+        Some("scan-detect" | "optimize" | "djvu-to-pdf" | "images-to-pdf") => true,
+        _ => false,
+    }
+}
+
+pub(crate) fn launch_options_for_job_on(
+    job: &Value,
+    host: crate::ledger::resources::Resources,
+) -> crate::windows_job::LaunchOptions {
+    crate::windows_job::LaunchOptions {
+        below_normal_priority: job["kind"] == "ocr-scan-language"
+            || crate::jobs::detect_host_tier(host.cpus, host.scheduling_memory())
+                == crate::jobs::HostTier::Low
+                && is_background_job(job),
+    }
+}
+
+pub(crate) fn launch_options_for_job(job: &Value) -> crate::windows_job::LaunchOptions {
+    launch_options_for_job_on(job, crate::ledger::resources::Resources::current())
+}
+
 /// Memory for a persistent viewing session, not a background conversion.
 pub fn job_budget(active_jobs: usize) -> JobBudget {
     budget(active_jobs, false)
@@ -537,14 +569,14 @@ pub(crate) fn run_budget(active_jobs: usize) -> JobBudget {
 
 fn budget(active_jobs: usize, background: bool) -> JobBudget {
     let host = crate::ledger::resources::Resources::current();
-    let available =
-        crate::ledger::host_available_memory().or_else(crate::ledger::resources::memory_override);
-    let (cpus, free) = if background {
+    let available = crate::ledger::host_available_memory_or_last()
+        .or_else(crate::ledger::resources::memory_override);
+    let (cpus, available) = if background {
         host.worker(available)
     } else {
         (host.cpus, available)
     };
-    job_budget_for(cpus, free, host.total, active_jobs)
+    job_budget_for(cpus, available, host.total, active_jobs)
 }
 
 /// Builds the JSON payload sent to `evb-engine run` (always carrying `cores` and `memoryMb`).
@@ -606,7 +638,7 @@ impl RunProcess {
         let mut line =
             serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
         line.push(b'\n');
-        let mut engine = Engine::spawn(engine, "run")?;
+        let mut engine = Engine::spawn_with_options(engine, "run", launch_options_for_job(job))?;
         let mut stdin = engine.child.stdin.take().expect("piped stdin");
         let stdout = engine.child.stdout.take().expect("piped stdout");
         let catalog = catalog_job(job);
@@ -645,7 +677,7 @@ impl RunProcess {
 
     /// Gives the engine `timeout` to exit after its result, then kills it.
     pub fn finish(mut self, timeout: Duration) -> Result<(), Error> {
-        Ok(self.engine.finish(timeout)?)
+        Ok(self.engine.finish(timeout, &|| false)?)
     }
 }
 
@@ -803,6 +835,85 @@ fn parse_page_sizes_reply(reader: impl BufRead) -> Result<PageSizes, Error> {
     validate_page_sizes(report.data)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PreviewSheet {
+    pub number: u32,
+    pub output_count: u32,
+    pub width: f64,
+    pub height: f64,
+    pub placements: Vec<Placement>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Placement {
+    pub page: u32,
+    matrix: [f64; 6],
+    form_matrix: [f64; 6],
+}
+
+/// The engine owns grouping. Verify the report against the reopened file, including
+/// the distinction between a one-page preview and the whole output.
+pub(crate) fn layout_result(
+    report: &Value,
+    sizes: &PageSizes,
+    sources: u32,
+    payload: &Value,
+) -> Result<(u32, Option<PreviewSheet>), Error> {
+    let invalid = || Error::new("protocol", "Incomplete print layout");
+    let count = sizes.page_count;
+    if count == 0 || count > sources || report["pageCount"] != count {
+        return Err(invalid());
+    }
+    let preview = &report["data"]["preview"];
+    if payload["renderPreview"] != true {
+        // Legacy Print receives a selected PDF. Reject a truncated file even if
+        // the writer reports exactly the number of sheets it managed to write.
+        let expected = match payload.as_str().and_then(|s| s.split_once(' ')) {
+            Some(("single", _)) => sources,
+            Some(("facing", _)) => sources.div_ceil(2),
+            Some(("facing-first-single", _)) => 1 + sources / 2,
+            _ => count,
+        };
+        if !preview.is_null() || count != expected {
+            return Err(invalid());
+        }
+        return Ok((count, None));
+    }
+    let sheet: PreviewSheet = serde_json::from_value(preview.clone()).map_err(|_| invalid())?;
+    let [page] = sizes.pages.as_slice() else {
+        return Err(invalid());
+    };
+    if sheet.number == 0
+        || sheet.number > sheet.output_count
+        || sheet.output_count > sources
+        || payload["previewPage"] != sheet.number
+        || !(1..=2).contains(&sheet.placements.len())
+        || ![
+            (sheet.width, page.width_points),
+            (sheet.height, page.height_points),
+        ]
+        .iter()
+        .all(|(a, b)| *a > 0. && (a - b).abs() < 0.01)
+        || sheet.placements.iter().any(|p| {
+            !(1..=sources).contains(&p.page)
+                || !p.matrix.iter().chain(&p.form_matrix).all(|v| v.is_finite())
+        })
+        || sheet.placements.windows(2).any(|p| {
+            let (left, right) = (p[0].page, p[1].page);
+            if payload["direction"] == "rtl" {
+                left <= right
+            } else {
+                left >= right
+            }
+        })
+    {
+        return Err(invalid());
+    }
+    Ok((count, Some(sheet)))
+}
+
 /// Checks a `readPageSizes` report once, where it is read.
 fn validate_page_sizes(mut sizes: PageSizes) -> Result<PageSizes, Error> {
     let numbered = sizes
@@ -849,21 +960,45 @@ struct Engine {
 
 impl Engine {
     #[cfg(not(windows))]
-    fn spawn(engine: &Path, mode: &str) -> io::Result<Self> {
+    fn spawn_with_options(
+        engine: &Path,
+        mode: &str,
+        options: crate::windows_job::LaunchOptions,
+    ) -> io::Result<Self> {
         let mut command = Command::new(engine);
         command.arg(mode);
+        #[cfg(unix)]
+        if options.below_normal_priority {
+            use std::os::unix::process::CommandExt as _;
+            // SAFETY: `getpriority`/`setpriority` are async-signal-safe syscalls.
+            unsafe {
+                command.pre_exec(|| {
+                    let current = libc::getpriority(libc::PRIO_PROCESS, 0);
+                    let target = current.clamp(-20, 19).saturating_add(10).min(19);
+                    let _ = libc::setpriority(libc::PRIO_PROCESS, 0, target);
+                    Ok(())
+                });
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = options;
         Ok(Self {
             child: piped(command).spawn()?,
         })
     }
 
     #[cfg(windows)]
-    fn spawn(engine: &Path, mode: &str) -> io::Result<Self> {
-        let (command, control) = crate::windows_job::command(
+    fn spawn_with_options(
+        engine: &Path,
+        mode: &str,
+        options: crate::windows_job::LaunchOptions,
+    ) -> io::Result<Self> {
+        let (command, control) = crate::windows_job::command_with_options(
             &engine.with_file_name("evb-windows-job-launcher.exe"),
             engine,
             [mode],
             "",
+            options,
         )?;
         Ok(Self {
             child: piped(command).spawn()?,
@@ -913,9 +1048,9 @@ impl Engine {
     }
 
     /// Gives the process `timeout` to exit on its own, then kills it.
-    fn finish(&mut self, timeout: Duration) -> io::Result<()> {
+    fn finish(&mut self, timeout: Duration, stopped: &dyn Fn() -> bool) -> io::Result<()> {
         let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
+        while Instant::now() < deadline && !stopped() {
             if self.child.try_wait()?.is_some() {
                 return Ok(());
             }
@@ -1269,8 +1404,14 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
     })
 }
 
+/// Events delivered to a `Session` on its reply channel.
+pub enum ReplyEvent {
+    Reply(u64, Result<Reply, Error>),
+    Wake,
+}
+
 /// Replies of view processes, each tagged with the epoch of its process.
-pub type Replies = mpsc::Sender<(u64, Result<Reply, Error>)>;
+pub type Replies = mpsc::Sender<ReplyEvent>;
 
 /// One `evb-engine view` process. A thread forwards its checked replies
 /// until the process ends or breaks the protocol.
@@ -1281,7 +1422,11 @@ pub struct ViewProcess {
 
 impl ViewProcess {
     pub fn spawn(replies: Replies, epoch: u64) -> Result<Self, Error> {
-        let mut engine = Engine::spawn(&engine_path()?, "view")?;
+        let mut engine = Engine::spawn_with_options(
+            &engine_path()?,
+            "view",
+            crate::windows_job::LaunchOptions::default(),
+        )?;
         let stdin = engine.child.stdin.take().expect("piped stdin");
         let stdout = engine.child.stdout.take().expect("piped stdout");
         thread::Builder::new()
@@ -1294,7 +1439,7 @@ impl ViewProcess {
                         ANSWERED.store(true, Ordering::Relaxed);
                     }
                     let last = reply.is_err();
-                    if replies.send((epoch, reply)).is_err() || last {
+                    if replies.send(ReplyEvent::Reply(epoch, reply)).is_err() || last {
                         break;
                     }
                 }
@@ -1359,7 +1504,7 @@ impl ViewProcess {
 
     /// Gives the process `timeout` to exit after `close`, then kills it.
     pub fn finish(mut self, timeout: Duration) -> Result<(), Error> {
-        Ok(self.engine.finish(timeout)?)
+        Ok(self.engine.finish(timeout, &|| false)?)
     }
 }
 
@@ -1419,6 +1564,10 @@ impl Scratch {
 
     pub fn path(&self) -> &Path {
         &self.0
+    }
+
+    pub(crate) fn exit_unconfirmed(&self) -> bool {
+        self.2.load(Ordering::Relaxed)
     }
 
     /// Dropping it leaves the files, locked while this process runs.
@@ -1678,6 +1827,61 @@ mod tests {
             NOLDEKE.replace(r#""pageNumber":2,"#, r#""pageNumber":2,"futureFlag":true,"#);
         let sizes_unknown = parse_page_sizes_reply(with_unknown.as_bytes()).unwrap();
         assert_eq!(sizes_unknown, sizes);
+    }
+
+    fn check_legacy_sheets(payload: &str, sources: u32, expected: u32) {
+        let mut sizes = parse_page_sizes_reply(NOLDEKE.as_bytes()).unwrap();
+        for n in [expected, expected - 1] {
+            sizes.pages.truncate(n as usize);
+            sizes.page_count = n;
+            let report = json!({"pageCount":n,"data":{}});
+            assert_eq!(
+                layout_result(&report, &sizes, sources, &json!(payload)).is_ok(),
+                n == expected,
+                "{payload} returned {n} sheets for {sources} pages"
+            );
+            assert!(layout_result(&report, &sizes, sources, &json!({"viewMode":"facing"})).is_ok());
+        }
+    }
+
+    #[test]
+    fn legacy_facing_rejects_a_short_file_even_when_the_report_agrees() {
+        check_legacy_sheets("facing landscape", 5, 3);
+        check_legacy_sheets("facing auto", 4, 2);
+    }
+
+    #[test]
+    fn legacy_cover_rejects_a_short_file_even_when_the_report_agrees() {
+        check_legacy_sheets("facing-first-single portrait", 4, 3);
+        check_legacy_sheets("facing-first-single auto", 5, 3);
+    }
+
+    #[test]
+    fn layout_preview_transport_distinguishes_file_and_book_counts() {
+        let mut sizes = parse_page_sizes_reply(NOLDEKE.as_bytes()).unwrap();
+        sizes.pages.truncate(1);
+        sizes.page_count = 1;
+        let payload = json!({"renderPreview":true,"previewPage":2});
+        let slot = json!({"page":2,"matrix":[1,0,0,1,0,0],"formMatrix":[1,0,0,1,0,0]});
+        let report = json!({"pageCount":1,"data":{"preview":{"number":2,"outputCount":3,
+            "width":sizes.pages[0].width_points,"height":sizes.pages[0].height_points,"placements":[slot]}}});
+        assert_eq!(
+            layout_result(&report, &sizes, 4, &payload)
+                .unwrap()
+                .1
+                .unwrap()
+                .output_count,
+            3
+        );
+        for (key, value) in [("width", 0), ("number", 1), ("outputCount", 5)] {
+            let mut bad = report.clone();
+            bad["data"]["preview"][key] = value.into();
+            assert!(layout_result(&bad, &sizes, 4, &payload).is_err());
+        }
+        let mut bad = report.clone();
+        bad["data"]["preview"]["placements"][0]["page"] = 5.into();
+        assert!(layout_result(&bad, &sizes, 4, &payload).is_err());
+        assert!(layout_result(&report, &sizes, 4, &json!("single auto")).is_err());
     }
 
     #[test]
@@ -2027,6 +2231,155 @@ mod tests {
                 "cores={cores} memory_mb={memory_mb}"
             );
         }
+    }
+
+    #[test]
+    fn view_and_interactive_jobs_keep_normal_priority_while_background_jobs_lower_priority() {
+        use crate::ledger::resources::Resources;
+        use crate::shell::settings::PerformanceMode;
+        const GIB: u64 = 1 << 30;
+
+        let view = crate::windows_job::LaunchOptions::default();
+        assert!(!view.below_normal_priority);
+
+        let weak = Resources::for_test(2, Some(4 * GIB), PerformanceMode::Auto);
+        let low_mode = Resources::for_test(16, Some(32 * GIB), PerformanceMode::Low);
+        let strong = Resources::for_test(16, Some(32 * GIB), PerformanceMode::Auto);
+
+        for host in [weak, low_mode, strong] {
+            assert!(
+                launch_options_for_job_on(&json!({"kind":"ocr-scan-language"}), host)
+                    .below_normal_priority
+            );
+        }
+
+        // Interactive jobs stay at normal priority even on weak hosts.
+        for job in [
+            json!({"kind": "search", "options": {}}),
+            json!({"kind": "pdf-operation", "options": {"operation": "save"}}),
+            json!({"kind": "scan-convert", "options": {"preview": 1}}),
+            json!({"kind": "scan-convert", "options": {"calibrate": true}}),
+            json!({"kind": "ocr", "options": {"selectOnly": true}}),
+            json!({"kind": "image-export", "options": {"print": true}}),
+            json!({"kind": "fingerprint"}),
+        ] {
+            for host in [weak, low_mode, strong] {
+                let options = launch_options_for_job_on(&job, host);
+                assert!(
+                    !options.below_normal_priority,
+                    "interactive job must stay at normal priority: {job}"
+                );
+            }
+        }
+
+        // Background batch jobs lower priority only by the static weak host tier.
+        for job in [
+            json!({"kind": "ocr", "options": {}}),
+            json!({"kind": "scan-detect", "options": {}}),
+            json!({"kind": "scan-convert", "options": {}}),
+            json!({"kind": "optimize", "options": {}}),
+            json!({"kind": "djvu-to-pdf", "options": {}}),
+            json!({"kind": "images-to-pdf", "options": {}}),
+        ] {
+            for (host, label) in [(weak, "weak host"), (low_mode, "Low performance mode")] {
+                let options = launch_options_for_job_on(&job, host);
+                assert!(
+                    options.below_normal_priority,
+                    "background job must lower priority on {label}: {job}"
+                );
+            }
+
+            let strong_options = launch_options_for_job_on(&job, strong);
+            assert!(
+                !strong_options.below_normal_priority,
+                "strong host must keep normal priority for background job: {job}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_launcher_args_keep_020_contract_for_view_and_add_priority_for_background() {
+        let view_args = crate::windows_job::format_args(
+            r"\\.\pipe\evb-test",
+            Path::new(r"C:\EVB\evb-engine.exe"),
+            ["view"],
+            crate::windows_job::LaunchOptions::default(),
+        );
+        let view_strs: Vec<String> = view_args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            view_strs,
+            vec![
+                r"\\.\pipe\evb-test",
+                "1",
+                "--",
+                r"C:\EVB\evb-engine.exe",
+                "view"
+            ]
+        );
+
+        let args = crate::windows_job::format_args(
+            r"\\.\pipe\evb-test",
+            Path::new(r"C:\EVB\evb-engine.exe"),
+            ["run"],
+            crate::windows_job::LaunchOptions {
+                below_normal_priority: true,
+            },
+        );
+        let strs: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            strs,
+            vec![
+                r"\\.\pipe\evb-test",
+                "1",
+                "--below-normal-priority",
+                "--",
+                r"C:\EVB\evb-engine.exe",
+                "run"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_helper_spawn_keeps_normal_priority_for_view_and_lowers_for_background() {
+        let parent_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        let mut view = Engine::spawn_with_options(
+            Path::new("/bin/sleep"),
+            "5",
+            crate::windows_job::LaunchOptions::default(),
+        )
+        .expect("spawn view sleep helper");
+        let view_nice =
+            unsafe { libc::getpriority(libc::PRIO_PROCESS, view.child.id() as libc::id_t) };
+        let _ = view.kill();
+        assert_eq!(
+            view_nice, parent_nice,
+            "evb-engine view must stay at parent nice ({parent_nice}), got {view_nice}"
+        );
+
+        let mut helper = Engine::spawn_with_options(
+            Path::new("/bin/sleep"),
+            "5",
+            crate::windows_job::LaunchOptions {
+                below_normal_priority: true,
+            },
+        )
+        .expect("spawn background sleep helper");
+        let child_pid = helper.child.id() as libc::id_t;
+        let child_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, child_pid) };
+        helper.finish(Duration::from_secs(10), &|| true).unwrap();
+        assert!(!helper.child.try_wait().unwrap().unwrap().success());
+        let expected_min = (parent_nice + 5).min(19);
+        assert!(
+            child_nice >= expected_min,
+            "expected helper nice >= {expected_min} (parent {parent_nice}), got {child_nice}"
+        );
     }
 }
 

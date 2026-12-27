@@ -217,18 +217,27 @@ pub(super) struct Key {
 }
 
 /// Cache key for the unturned raw original raster (R2.4, R24.1): binds the cached image to the
-/// exact file edition (`generation`, `input`, `file_revision`), page, page view
-/// (`alternate_view`), and effective sampling policy (`high_dpi`) — every input `preview_raw`
-/// reads.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// real file `basis` (compared via `Basis::same_bytes` so a first-note private copy stays matched
+/// with its opened file revision), page, page view (`alternate_view`), and effective sampling
+/// policy (`high_dpi`) — every input `preview_raw` reads.
+#[derive(Clone, Debug)]
 pub(super) struct RawKey {
-    pub(super) generation: u64,
-    pub(super) input: std::path::PathBuf,
-    pub(super) file_revision: Option<String>,
+    pub(super) basis: crate::scan::job::Basis,
     pub(super) page: u32,
     pub(super) alternate_view: bool,
     pub(super) high_dpi: bool,
 }
+
+impl PartialEq for RawKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.basis.same_bytes(&other.basis)
+            && self.page == other.page
+            && self.alternate_view == other.alternate_view
+            && self.high_dpi == other.high_dpi
+    }
+}
+
+impl Eq for RawKey {}
 
 pub(super) type TurnedOriginals = Vec<(u16, Arc<RenderImage>)>;
 pub(super) type RawCandidates = (Option<Arc<RenderImage>>, TurnedOriginals);
@@ -250,6 +259,7 @@ pub(super) struct DetailTile {
 }
 
 pub(super) struct Rendered {
+    source: Option<RawKey>,
     pub(super) key: Key,
     pub(super) original: Arc<RenderImage>,
     /// The turned page's size in pixels of `original`.
@@ -664,7 +674,14 @@ impl Workspace {
 
     /// Empties rebuildable scan preview, raw original, and zoomed detail tile caches while keeping
     /// the currently shown base preview intact. Returns the approximate unique pixel bytes freed.
-    pub(super) fn clear_caches(&mut self) -> u64 {
+    /// With `keep_visible_detail` the zoomed high-DPI tiles of an open workspace stay, so a
+    /// pressured window keeps its sharp picture.
+    pub(super) fn clear_caches(
+        &mut self,
+        keep_visible_detail: bool,
+        registered: impl Fn(gpui::ImageId) -> bool,
+    ) -> u64 {
+        let retain_detail = keep_visible_detail && self.open;
         let mut retained = std::collections::HashSet::new();
         if let Some(shown) = self.shown_rendered() {
             retained.insert(Arc::as_ptr(&shown.original) as usize);
@@ -672,10 +689,18 @@ impl Workspace {
                 retained.insert(Arc::as_ptr(&output.image) as usize);
             }
         }
+        if let Some(held) = &self.preview_ui.loading_original {
+            retained.insert(Arc::as_ptr(&held.image) as usize);
+        }
+        if retain_detail && let Some(Some(tiles)) = self.detail.shown() {
+            for tile in tiles {
+                retained.insert(Arc::as_ptr(&tile.image) as usize);
+            }
+        }
         let mut seen = retained;
         let mut freed = 0u64;
         let mut count = |image: &Arc<RenderImage>| {
-            if seen.insert(Arc::as_ptr(image) as usize) {
+            if !registered(image.id) && seen.insert(Arc::as_ptr(image) as usize) {
                 freed = freed.saturating_add(preview::image_bytes(image));
             }
         };
@@ -688,15 +713,17 @@ impl Workspace {
                 count(&output.image);
             }
         }
-        if let Some(Some(tiles)) = self.detail.shown() {
+        if !retain_detail && let Some(Some(tiles)) = self.detail.shown() {
             for tile in tiles {
                 count(&tile.image);
             }
         }
-        self.raw_cache = LruCache::new();
-        self.preview_cache = LruCache::new();
+        self.raw_cache.entries.clear();
+        self.preview_cache.entries.clear();
         self.toolbar_cache.clear();
-        self.clear_detail();
+        if !retain_detail {
+            self.clear_detail();
+        }
         freed
     }
 
@@ -729,7 +756,7 @@ pub(super) fn text(cx: &App, key: &'static str) -> String {
 }
 
 impl Viewer {
-    pub(super) fn scan_open(&self) -> bool {
+    pub(crate) fn scan_open(&self) -> bool {
         self.scan.open
     }
 
@@ -804,7 +831,6 @@ impl Viewer {
         self.scan_commit_active_numbers(cx);
         self.scan.retire_pending();
         self.scan.retire_detail();
-        let _ = self.scan_clear_loading_original();
         if let Some(shared) = self.shared().cloned() {
             let view = cx.weak_entity();
             shared.update(cx, |document, cx| {
@@ -1286,6 +1312,8 @@ impl Viewer {
             }
         }
         match key {
+            "home" => self.scan_page_to(1, cx),
+            "end" => self.scan_page_to(self.scan_page_count(), cx),
             "pagedown" => self.scan_page_to(self.scan.page + 1, cx),
             "pageup" => self.scan_page_to(self.scan.page.saturating_sub(1), cx),
             "escape" => self.close_scan(window, cx),
@@ -1729,8 +1757,8 @@ mod tests {
             detail_viewports_needed, fit_with_shared_scale, image_of, placed, zoomed_bounds,
         },
         rail::{
-            SCAN_RAIL_GAP, scan_rail_count_badge, scan_rail_displayed_pages,
-            scan_rail_exclude_targets, scan_rail_row_summary,
+            SCAN_RAIL_GAP, scan_rail_displayed_pages, scan_rail_exclude_targets,
+            scan_rail_row_summary,
         },
         *,
     };
@@ -1935,6 +1963,7 @@ mod tests {
         };
         let dummy = |key: &Key| {
             Arc::new(Rendered {
+                source: None,
                 key: key.clone(),
                 original: image_of(image::RgbaImage::new(4, 4), 0),
                 turned: (4, 4),
@@ -2220,36 +2249,22 @@ mod tests {
     }
 
     #[test]
-    fn scan_rail_displayed_pages_filters_flagged_and_keeps_leader() {
+    fn scan_rail_displayed_pages_shows_only_outstanding_findings() {
         assert_eq!(
-            scan_rail_displayed_pages(5, &[2, 4], false, 3),
+            scan_rail_displayed_pages(5, &[2, 4], false),
             vec![1, 2, 3, 4, 5]
         );
-        // Filtered rail keeps current leader page 3 even after its finding is resolved.
-        assert_eq!(
-            scan_rail_displayed_pages(5, &[2, 4], true, 3),
-            vec![2, 3, 4]
-        );
+        assert_eq!(scan_rail_displayed_pages(5, &[2, 4], true), vec![2, 4]);
         // Out-of-range flagged pages are ignored.
-        assert_eq!(scan_rail_displayed_pages(3, &[0, 2, 9], true, 2), vec![2]);
+        assert_eq!(scan_rail_displayed_pages(3, &[0, 2, 9], true), vec![2]);
     }
 
     #[test]
-    fn scan_rail_exclude_targets_and_honest_counts_match_stable() {
+    fn scan_rail_exclude_targets_selected_pages() {
         let selected = BTreeSet::from([2u32, 4u32]);
         assert_eq!(scan_rail_exclude_targets(2, &selected), vec![2, 4]);
         assert_eq!(scan_rail_exclude_targets(3, &selected), vec![3]);
         assert_eq!(scan_rail_exclude_targets(2, &BTreeSet::from([2])), vec![2]);
-
-        let strings = crate::shell::catalog::Strings::default();
-        assert_eq!(
-            scan_rail_count_badge(200, 200, false, &strings),
-            ("200".into(), "200 source pages".into())
-        );
-        assert_eq!(
-            scan_rail_count_badge(3, 200, true, &strings),
-            ("3/200".into(), "3 / 200 source pages".into())
-        );
     }
 
     #[test]
@@ -2350,10 +2365,12 @@ mod tests {
         // so the summary line ("Einzelseite · S/W", "Page simple · N&B", "Одна · Ч/Б") is never clipped.
         for scale in [0.8_f32, 1.0, 1.25, 1.5] {
             let rail = ScanRail {
-                label_height: ScanRail::label_height_at(scale),
+                label_height: ScanRail::label_height_at(184. * scale, scale),
                 ..Default::default()
             };
             let label_allowance = rail.row_total_height(100.0) - 100.0;
+            // German “Einzelseite · Grau” needs another line on the compact strip.
+            assert!(ScanRail::label_height_at(88. * scale, scale) >= 60. * scale.max(1.));
             assert!(
                 label_allowance >= 42.0 * f64::from(scale.max(1.0)),
                 "scan rail label allowance={label_allowance} clips the second label line at {scale}"
@@ -2371,6 +2388,9 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
                 assert!(viewer.scan_scope(cx).pages > 0);
+                let before = viewer.page;
+                assert!(!viewer.agent_go_to_page(2, cx));
+                assert_eq!(viewer.page, before);
                 let total = viewer.scan_page_count();
                 viewer.scan_edit(
                     |options| {
@@ -2550,6 +2570,7 @@ mod tests {
                 cx.run_until_parked();
                 for id in [
                     "scan-back",
+                    "scan-split-view",
                     "scan-zoomout",
                     "scan-zoomreset",
                     "scan-zoomin",
@@ -2916,6 +2937,7 @@ mod tests {
                     h: 1.0,
                 };
                 let shown = Rendered {
+                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -3159,6 +3181,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn choosing_a_thumbnail_retires_the_previous_cutter_before_repaint(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-thumbnail-cutter", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan_edit(
+                    |o| {
+                        for page in [1, 2] {
+                            o.edit_page(page, |p| p.layout_override = PageLayout::Spread);
+                        }
+                    },
+                    cx,
+                );
+                viewer.scan.image = Some(Bounds::new(
+                    point(px(100.), px(50.)),
+                    size(px(400.), px(300.)),
+                ));
+                let press = MouseDownEvent {
+                    position: point(px(300.), px(150.)),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                };
+                assert!(viewer.scan_press(&press, cx));
+                viewer.scan_move(
+                    &MouseMoveEvent {
+                        position: point(px(320.), px(150.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                viewer.scan_select_page(2, Modifiers::default(), cx);
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                assert_eq!(viewer.scan.page, 2);
+                assert!(!viewer.scan_press(&press, cx));
+                for page in [1, 2] {
+                    assert_eq!(viewer.scan_options(cx).page(page).manual_split, None);
+                }
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn cutter_press_under_4px_records_nothing_in_original_and_cleaned_views(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -3316,6 +3385,7 @@ mod tests {
                     generation: 0,
                 };
                 let shown = Arc::new(Rendered {
+                    source: None,
                     key: key.clone(),
                     original: image_of(image::RgbaImage::new(800, 1000), 0),
                     turned: (800, 1000),
@@ -3422,6 +3492,7 @@ mod tests {
     #[test]
     fn detail_request_payload_includes_known_output_mode_for_mixed_pages() {
         let make_rendered = |mode: OutputMode| Rendered {
+            source: None,
             key: Key {
                 page: 1,
                 settings: String::new(),
@@ -3735,9 +3806,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn scan_headers_align_to_56px_and_needs_review_uses_neutral_or_primary_colors(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn scan_toolbar_and_both_page_filters_are_visible(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-header-align", cx);
         cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
         cx.simulate_resize(size(px(1280.), px(800.)));
@@ -3769,14 +3838,8 @@ mod tests {
             "floating scan-stage-controls bounds"
         );
 
-        let light = Theme::new(false);
-        let (bg_off, fg_off) = rail::needs_review_button_colors(&light, false);
-        assert_eq!(bg_off, gpui::transparent_black());
-        assert_eq!(fg_off, light.muted);
-        let (bg_on, fg_on) = rail::needs_review_button_colors(&light, true);
-        assert_eq!(bg_on, light.bar.on);
-        assert_eq!(fg_on, light.primary);
-
+        assert!(cx.debug_bounds("scan-page-filter-0").is_some());
+        assert!(cx.debug_bounds("scan-page-filter-1").is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3792,6 +3855,7 @@ mod tests {
                 let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
                 let fitted = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(600.)));
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -4004,6 +4068,7 @@ mod tests {
         let show_spread = |viewer: &mut Viewer, cx: &mut Context<Viewer>| {
             let split = viewer.scan_options(cx).page(1).manual_split;
             viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page: 1,
                     settings: String::new(),
@@ -4407,6 +4472,7 @@ mod tests {
                 viewer.scan.zone_mode = ZoneToolMode::Picture;
                 let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -4580,6 +4646,7 @@ mod tests {
                 );
 
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -4682,7 +4749,7 @@ mod tests {
     fn flagged_rail_card_uses_muted_caption_and_no_warning_outline() {
         for dark in [false, true] {
             let theme = Theme::new(dark);
-            assert_eq!(rail::scan_rail_caption_color(&theme), theme.muted);
+            assert_eq!(rail::scan_rail_caption_color(&theme), theme.text);
             assert_eq!(rail::scan_rail_outline_color(&theme, false), None);
             assert_eq!(
                 rail::scan_rail_outline_color(&theme, true),
@@ -4772,8 +4839,8 @@ mod tests {
             );
             // Leader page 1 carries the 2 px primary outline; multi-selected page 2 has
             // theme.bar.on fill without the leader outline.
-            let outline1 = item1.dilate(px(2.0)).scale(scale);
-            let outline2 = item2.dilate(px(2.0)).scale(scale);
+            let outline1 = card_bounds(item1).scale(scale);
+            let outline2 = card_bounds(item2).scale(scale);
             let card2 = card_bounds(item2).scale(scale);
             assert!(
                 quads.iter().any(|q| {
@@ -4822,25 +4889,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn needs_review_parts_preserves_count_and_narrow_header_does_not_overlap(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn narrow_header_keeps_page_filters_below_the_page_number(cx: &mut gpui::TestAppContext) {
         use crate::scan::job;
-        assert_eq!(
-            rail::needs_review_parts("Needs review · 6", 6),
-            ("Needs review · ".to_owned(), "6".to_owned(), String::new())
-        );
-        let light = Theme::new(false);
-        assert_eq!(
-            rail::needs_review_button_colors(&light, true),
-            (light.bar.on, light.primary)
-        );
-        let dark = Theme::new(true);
-        assert_eq!(
-            rail::needs_review_button_colors(&dark, true),
-            (dark.bar.on, dark.primary)
-        );
-
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-narrow-rail-hdr", cx);
         cx.update(|window, cx| {
@@ -4895,6 +4945,10 @@ mod tests {
             .debug_bounds("scan-pages-header")
             .expect("pages header bounds");
         assert!(f32::from(hdr.size.width) <= 130.0);
+        for id in ["scan-page-filter-0", "scan-page-filter-1"] {
+            let choice = cx.debug_bounds(id).unwrap();
+            assert!(choice.top() >= hdr.bottom() && choice.right() <= hdr.right() + px(1.));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4961,6 +5015,7 @@ mod tests {
                             reference_height_points: Some(600.0),
                             width_driver: None,
                             height_driver: None,
+                            original_papers: Default::default(),
                             cropped_margin_scale: None,
                             total_count: 1,
                             entries: vec![MatchedSizeEntry {
@@ -5380,6 +5435,7 @@ mod tests {
         let whole = |page, settings: &str, generation, layout_known| {
             let img = preview::image_of(image::RgbaImage::new(300, 200), 0);
             Arc::new(Rendered {
+                source: None,
                 key: Key {
                     page,
                     settings: settings.to_owned(),
@@ -5503,6 +5559,7 @@ mod tests {
                 let img = preview::image_of(image::RgbaImage::new(200, 300), 90);
                 viewer.scan_edit(|o| o.edit_page(1, |p| p.rotate_to(90)), cx);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -5540,6 +5597,7 @@ mod tests {
                 viewer.toggle_scan(window, cx);
                 let generation = viewer.shared().map(|s| s.read(cx).generation).unwrap_or(0);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
+                    source: None,
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -5626,6 +5684,8 @@ mod tests {
 
                 // Same-turn resize still reuses the retained 0-degree image.
                 viewer.prepare_scan_rail(wide, 1.0, cx);
+                let picture = viewer.scan.rail.items[0].bounds;
+                assert_eq!(picture.center().x, wide.center().x);
                 let scan_key0_wide = viewer.scan.rail.items[0].key.clone().unwrap();
                 assert_eq!(scan_key0_wide.rotation, 0);
                 assert!(
@@ -5706,6 +5766,7 @@ mod tests {
                 };
                 let make = |key: Key| {
                     Arc::new(Rendered {
+                        source: None,
                         key,
                         original: img.clone(),
                         turned: (200, 300),
@@ -5877,6 +5938,7 @@ mod tests {
                 let settings = viewer.scan_options(cx).engine_settings().to_string();
                 let img = preview::image_of(image::RgbaImage::new(300, 200), 0);
                 let shown = Arc::new(Rendered {
+                    source: None,
                     key: Key {
                         page: 1,
                         settings,
@@ -6220,9 +6282,12 @@ mod tests {
         }
         let raw = preview::image_of(page.clone(), 0);
         let raw_key = RawKey {
-            generation: 1,
-            input: std::path::PathBuf::from("synthetic.pdf"),
-            file_revision: Some("rev-1".to_owned()),
+            basis: crate::scan::job::Basis {
+                generation: 1,
+                input: std::path::PathBuf::from("synthetic.pdf"),
+                file_revision: Some("rev-1".to_owned()),
+                copy_of: None,
+            },
             page: 1,
             alternate_view: false,
             high_dpi: true,
@@ -6323,9 +6388,12 @@ mod tests {
                 generation: 1,
             };
             let raw_key = |page| RawKey {
-                generation: 1,
-                input: std::path::PathBuf::from("sample.pdf"),
-                file_revision: Some("rev-1".to_owned()),
+                basis: crate::scan::job::Basis {
+                    generation: 1,
+                    input: std::path::PathBuf::from("sample.pdf"),
+                    file_revision: Some("rev-1".to_owned()),
+                    copy_of: None,
+                },
                 page,
                 alternate_view: false,
                 high_dpi: false,
@@ -6386,7 +6454,7 @@ mod tests {
                 .detail
                 .set_ready(detail_key.clone(), Some(vec![detail_tile]));
 
-            let freed = viewer.free_rebuildable_caches(cx);
+            let freed = viewer.free_rebuildable_caches(cx).0;
             assert!(viewer.scan.raw_cache.entries.is_empty());
             assert!(viewer.scan.preview_cache.entries.is_empty());
             assert!(viewer.scan.detail.shown().is_none());

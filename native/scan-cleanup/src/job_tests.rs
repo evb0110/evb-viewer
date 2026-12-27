@@ -1285,7 +1285,8 @@ fn l7_ocr_clean_parity_scenarios() {
         ExpectedScenario {
             label: "glyph-ocr",
             page: 0x22b7_8240_0942_10e0,
-            meta: 0xd80c_09c0_595b_0ad9,
+            // The left stroke extends the crop to x=50. The body vote stays at 51.
+            meta: 0x4369_fbb8_540c_ed1b,
             mode: "bw",
             skew: true,
             planes: &[(1, 1, 0, 680, 600, 11_601_276_819_947_190_145)],

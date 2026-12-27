@@ -116,6 +116,8 @@ pub(super) enum Choice {
     ToggleKeepToolActive,
     /// Copy or save the annotations the list shows.
     TakeOut(TakeOut),
+    /// Open the workspace Split view menu (used when Split view folds into `More tools`).
+    SplitView,
 }
 
 /// A GPUI action a menu row dispatches from the view.
@@ -227,6 +229,7 @@ struct Dialog {
 struct PageEditor {
     field: Entity<Field>,
     synced_page: usize,
+    synced_text: String,
     /// Drawn over the pages, because fullscreen has no toolbar.
     fullscreen: bool,
     _blur: Subscription,
@@ -269,6 +272,7 @@ pub(super) struct Controls {
     pub(super) toolbar_focused: Option<FocusHandle>,
     /// Inline toolbar page-number editor (`PdfPageDropdown.vue`).
     page_editor: Option<PageEditor>,
+    label_width: std::cell::RefCell<Option<(crate::page_labels::PageLabels, f32, u32, f32)>>,
     /// Focus handle of the toolbar page button so Escape returns focus there.
     page_button_focus: FocusHandle,
     /// Anchored zoom popover with presets and inline custom zoom input (`PdfZoomDropdown.vue`).
@@ -369,6 +373,7 @@ impl Controls {
             toolbar_focus: cx.focus_handle(),
             toolbar_focused: None,
             page_editor: None,
+            label_width: Default::default(),
             page_button_focus: cx.focus_handle().tab_stop(true),
             zoom_popover: None,
             zoom_button_focus: cx.focus_handle().tab_stop(true),
@@ -556,6 +561,7 @@ impl Choice {
             Self::InvertPageSelection => "invert-page-selection",
             Self::ToggleKeepToolActive => "annotation-keep-active",
             Self::TakeOut(form) => form.name(),
+            Self::SplitView => "split-view",
         }
     }
 }
@@ -964,6 +970,7 @@ impl Viewer {
             return;
         }
         self.controls.error = None;
+        let _ = self.take_failed_zoom(Some(super::FailedZoomReason::Watchdog));
         if matches!(self.status, Status::Failed(_)) && !self.retained_output() {
             self.status = Status::Empty;
         }
@@ -1845,6 +1852,12 @@ impl Viewer {
                 }
                 self.take_out_annotations(form, cx);
             }
+            Choice::SplitView => {
+                let viewer = cx.entity();
+                window.defer(cx, move |_, cx| {
+                    viewer.update(cx, |_, cx| cx.emit(super::TabEvent::OpenSplitMenu));
+                });
+            }
             Choice::Row(index) => cx.emit(super::TabEvent::Chosen(index)),
             Choice::Canvas(choice) => {
                 if self.document.is_some() {
@@ -2031,7 +2044,7 @@ impl Viewer {
             gpui::TextAlign::Right
         };
         let initial = self.page_text();
-        let field = cx.new(|cx| Field::inline_page(initial, label, align, scale, cx));
+        let field = cx.new(|cx| Field::inline_page(initial.clone(), label, align, scale, cx));
         let focus = field.focus_handle(cx);
         let blur = cx.on_blur(&focus, window, |viewer, window, cx| {
             viewer.blur_page_editor(window, cx);
@@ -2039,6 +2052,7 @@ impl Viewer {
         self.controls.page_editor = Some(PageEditor {
             field,
             synced_page: self.page,
+            synced_text: initial,
             fullscreen: shell::fullscreen(window),
             _blur: blur,
         });
@@ -2064,8 +2078,10 @@ impl Viewer {
         let Some(editor) = self.controls.page_editor.take() else {
             return;
         };
-        if let Some(page) = self.entry_target(editor.field.read(cx)) {
-            self.jump(page);
+        if editor.field.read(cx).text() != editor.synced_text
+            && let Some(page) = self.entry_target(editor.field.read(cx))
+        {
+            self.explicit_jump(page, cx);
         }
         match return_focus {
             FocusReturn::Page => window.focus(&self.focus, cx),
@@ -2109,6 +2125,7 @@ impl Viewer {
             && editor.synced_page != page
         {
             editor.synced_page = page;
+            editor.synced_text.clone_from(&text);
             editor
                 .field
                 .update(cx, |field, cx| field.sync_text(&text, false, window, cx));
@@ -2537,7 +2554,7 @@ impl Viewer {
         self.controls.page_editor = None;
         let target = if last { count } else { 1 };
         if target != self.page {
-            self.reveal_at(target, 0.0, cx);
+            self.explicit_jump(target, cx);
         }
         cx.notify();
     }

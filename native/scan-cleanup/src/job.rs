@@ -364,6 +364,7 @@ pub fn render_cancellable(
     if is_canceled.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(crate::engine::cancellation_error().into());
     }
+    let canvas = page.options.original_paper.or(canvas);
     let preview = destination == Destination::Preview;
     validate_document_canvas(canvas)?;
     validate_page_options(&page.options, page.index, preview)?;

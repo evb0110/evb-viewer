@@ -544,6 +544,9 @@ impl Viewer {
             let mut item = ToastItem::new(format!("export-{tab_id}"), ToastTone::Info, line)
                 .lifetime(ToastLifetime::Persistent)
                 .dismissible(false);
+            item.countdown = total > 0
+                && !matches!(active, Running::SystemPrint(_))
+                && self.export.estimate.left().is_some();
             if !matches!(active, Running::SystemPrint(None)) {
                 let cancel_label = strings
                     .text(if matches!(active, Running::Docx(_)) {
@@ -1057,7 +1060,12 @@ impl Viewer {
                                 .bg(theme.primary),
                         ),
                 )
-                .child(div().text_color(theme.muted).child(count))
+                .child(
+                    div()
+                        .text_color(theme.muted)
+                        .children(estimate.left().map(|_| crate::ui::motion::Countdown))
+                        .child(count),
+                )
                 .into_any_element(),
         )
     }
@@ -1384,6 +1392,30 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.prepare_print(
+            pages,
+            generation,
+            window,
+            cx,
+            move |source, pages, stop, progress| print.prepare(source, pages, stop, progress),
+        );
+    }
+
+    fn prepare_print(
+        &mut self,
+        pages: Vec<u32>,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        prepare: impl FnOnce(
+            &output::Source,
+            Vec<u32>,
+            &Stop,
+            &mut dyn FnMut(u32, u32),
+        ) -> Result<output::Prepared, Error>
+        + Send
+        + 'static,
+    ) {
         if !self.targets_current(generation, cx) {
             return;
         }
@@ -1403,7 +1435,7 @@ impl Viewer {
             let cancel = stop.clone();
             let executor = cx.background_executor().clone();
             let work = executor.clone().spawn(async move {
-                let prepared = print.prepare(&source, pages, &cancel, &mut |done, total| {
+                let prepared = prepare(&source, pages, &cancel, &mut |done, total| {
                     let _ = tx.unbounded_send((done, total));
                 })?;
                 crate::print::queues(&cancel, &executor)

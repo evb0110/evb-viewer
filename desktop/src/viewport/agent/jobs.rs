@@ -315,6 +315,34 @@ impl Viewer {
         json!({"selectedPages": self.page_targets().pages.iter().map(|p| p + 1).collect::<Vec<_>>()})
     }
 
+    pub(super) fn agent_rotate(
+        &mut self,
+        clockwise: bool,
+        plan: super::rotation::Rotation,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Run, String> {
+        let action = if clockwise {
+            Action::RotatePagesClockwise
+        } else {
+            Action::RotatePagesCounterclockwise
+        };
+        self.agent_page_op(
+            action,
+            plan.reply(),
+            window,
+            cx,
+            move |viewer, receipt, _, cx| {
+                let op = crate::pilot_edit::PageOp::Rotate {
+                    pages: plan.pages,
+                    angle: plan.angle,
+                };
+                viewer.run_page_op_for(op, generation, Some(receipt), cx);
+            },
+        )
+    }
+
     /// Starts `start`'s page operation when `action` is enabled and pages are there to act on. Its
     /// answer is the operation's own end, not what the document says later.
     fn agent_page_op(
@@ -461,6 +489,7 @@ impl Viewer {
         if let Some(custom) = options.custom {
             settings.custom = custom;
         }
+        let explicit = options.languages.is_some();
         if let Some(languages) = options.languages {
             settings.languages = languages;
         }
@@ -489,9 +518,18 @@ impl Viewer {
         }
         let started = shared.update(cx, |document, cx| {
             let before = std::mem::replace(&mut document.ocr.settings, settings);
+            let origin = explicit.then(|| {
+                std::mem::replace(
+                    &mut document.ocr.origin,
+                    crate::ocr::session::Origin::Manual,
+                )
+            });
             let started = document.start_ocr(pages, cx);
             if started.is_err() {
                 document.ocr.settings = before;
+                if let Some(origin) = origin {
+                    document.ocr.origin = origin;
+                }
             }
             started.map(|run| {
                 let request = Arc::new(run);
@@ -554,9 +592,9 @@ impl Viewer {
     }
 
     /// `captureAgentPageImage`: the page, or a part of it, rendered from the tab's revision at the
-    /// view's rotation, after showing that page.
+    /// view's rotation without navigating the tab.
     fn agent_capture(
-        &mut self,
+        &self,
         input: &Map<String, Value>,
         cx: &mut Context<Self>,
     ) -> Result<Run, String> {
@@ -592,7 +630,6 @@ impl Viewer {
         let source = self.output_source(cx).ok_or_else(|| {
             format!("document.capture_page_image could not capture page {number}.")
         })?;
-        self.agent_go_to_page(number as u64, cx);
         let tile = self.options.tile;
         let (answer, wait) = later(CAPTURE_TIMEOUT);
         files::run_detached(
@@ -696,27 +733,6 @@ impl Viewer {
             }
             "export.images" => self.agent_export_wait(Action::ExportImages, window, cx),
             "export.multi_page_tiff" => self.agent_export_wait(Action::ExportTiff, window, cx),
-            "page_ops.rotate_cw_selected" | "page_ops.rotate_ccw_selected" => {
-                let clockwise = id == "page_ops.rotate_cw_selected";
-                let action = if clockwise {
-                    Action::RotatePagesClockwise
-                } else {
-                    Action::RotatePagesCounterclockwise
-                };
-                let payload = self.agent_selection();
-                self.agent_page_op(
-                    action,
-                    payload,
-                    window,
-                    cx,
-                    move |viewer, receipt, _, cx| {
-                        let targets = viewer.selected_page_targets();
-                        if !targets.pages.is_empty() {
-                            viewer.rotate_pages(clockwise, targets, Some(receipt), cx);
-                        }
-                    },
-                )
-            }
             "page_ops.delete_selected" => {
                 let payload = self.agent_selection();
                 self.agent_page_op(
@@ -749,8 +765,15 @@ impl Viewer {
             }
             "page_ops.insert_pages" => {
                 let total = self.pages().len() as u32;
-                let after = number(input, "afterPage")
-                    .map_or(total, |p| p.trunc().clamp(0.0, f64::from(total)) as u32);
+                let after = match number(input, "afterPage") {
+                    None => total,
+                    Some(n) if n.fract() == 0.0 && n >= 0.0 && n <= f64::from(total) => n as u32,
+                    _ => {
+                        return Err(format!(
+                            "afterPage must be a whole number from 0 to {total}."
+                        ));
+                    }
+                };
                 self.agent_page_op(
                     Action::InsertPagesAfter,
                     json!({}),
@@ -814,6 +837,9 @@ mod tests {
             [0.5, 0.0, 0.5, 1.0]
         );
         assert!(crop_input(&object(json!({"region": "middle"}))).is_err());
+        for pages in [json!([0, 2.9, 999]), json!([1, 2.9]), json!([1, 5])] {
+            assert!(pages_input(&object(json!({"pages":pages})), "page_ops.crop", 4).is_err());
+        }
         assert_eq!(
             pages_input(&object(json!({"pages": [2, 2, 3]})), "page_ops.crop", 4).unwrap(),
             [2, 3]
@@ -1046,15 +1072,93 @@ mod tests {
         gpui::Entity<Viewer>,
         &'a mut gpui::VisualTestContext,
     ) {
-        tab_with(name, cx, |store, source| {
+        tab_with(name, cx, blank_pages, |store, source| {
             crate::pilot_edit::PilotEdit::new(source.to_owned(), Some(store.clone()))
         })
+    }
+
+    fn blank_pages(path: &std::path::Path) {
+        std::fs::write(path, crate::whiteboard::build_blank_pdf(4)).unwrap();
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn capture_reads_another_page_without_moving_the_reader(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::Zoom;
+        use base64::Engine as _;
+        // Only page two has a red right half.
+        let write = |path: &std::path::Path| {
+            let ink = "1 0 0 rg 306 0 306 792 re f";
+            let mut objects = vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>".into(),
+            ];
+            for n in 1..=4 {
+                let content = if n == 2 { "/Contents 7 0 R" } else { "" };
+                objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> {content} >>"));
+            }
+            objects.push(format!(
+                "<< /Length {} >>\nstream\n{ink}\nendstream",
+                ink.len()
+            ));
+            crate::pilot_edit::page_process_tests::write_pdf(path, objects);
+        };
+        let (dir, view, cx) = tab_with("capture-page", cx, write, |store, path| {
+            crate::pilot_edit::PilotEdit::new(path.to_owned(), Some(store.clone()))
+        });
+        for (continuous, visible) in [(true, true), (false, true), (false, false)] {
+            for region in ["full", "right"] {
+                let mut wait = cx.update(|window, cx| {
+                    view.update(cx, |v, cx| {
+                        v.set_pane_visible(visible);
+                        v.continuous = continuous;
+                        v.page = 1;
+                        v.zoom = Zoom::Manual(1.75);
+                        v.scroll.left = 17.;
+                        v.scroll.top = 93.;
+                        v.rail.selection.pages.insert(3);
+                        let input = object(json!({"page":2,"region":region}));
+                        let Run::Wait(wait) = v
+                            .agent_action("document.capture_page_image", &input, false, window, cx)
+                            .unwrap()
+                        else {
+                            panic!("capture must start")
+                        };
+                        assert_eq!(
+                            (v.page, v.scroll.left, v.scroll.top, v.zoom),
+                            (1, 17., 93., Zoom::Manual(1.75))
+                        );
+                        assert_eq!(v.selected_page_targets().pages, [2]);
+                        assert_eq!(v.pane_visible, visible);
+                        wait
+                    })
+                });
+                cx.run_until_parked();
+                let reply = cx.update(|_, cx| (wait.poll)(cx)).unwrap().unwrap();
+                assert_eq!(reply["pageNumber"], 2);
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(reply["image"]["data"].as_str().unwrap())
+                    .unwrap();
+                let image = image::load_from_memory(&bytes).unwrap().into_rgb8();
+                let width = if region == "full" { 1236 } else { 618 };
+                assert_eq!(image.dimensions(), (width, 1600));
+                assert_eq!(image.get_pixel(width * 3 / 4, 800).0, [255, 0, 0]);
+                let left = if region == "full" {
+                    [255, 255, 255]
+                } else {
+                    [255, 0, 0]
+                };
+                assert_eq!(image.get_pixel(width / 4, 800).0, left);
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// As `stored_tab`, with the edit state `edits` makes of the store and the file.
     fn tab_with<'a>(
         name: &str,
         cx: &'a mut gpui::TestAppContext,
+        write: impl FnOnce(&std::path::Path),
         edits: impl FnOnce(&crate::store::Store, &std::path::Path) -> crate::pilot_edit::PilotEdit,
     ) -> (
         std::path::PathBuf,
@@ -1066,7 +1170,7 @@ mod tests {
 
         let dir = crate::store::testing::scratch(name);
         let source = dir.join("sample.pdf");
-        std::fs::write(&source, crate::whiteboard::build_blank_pdf(4)).unwrap();
+        write(&source);
         let revision = crate::engine::file_revision(&source).unwrap();
         let store = crate::store::Store::open(&dir.join("store")).unwrap();
         install(cx, None, Some(store.clone()));
@@ -1206,7 +1310,7 @@ mod tests {
     ) {
         use crate::{pilot_edit::protected_tests::decrypted, store::witness::approval};
 
-        let (dir, view, cx) = tab_with(name, cx, |store, source| {
+        let (dir, view, cx) = tab_with(name, cx, blank_pages, |store, source| {
             decrypted(store, source, recovered)
         });
         let renamed = dir.join("renamed.pdf");
@@ -1511,17 +1615,22 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("agent-ocr-run", cx);
         // The real run ends on its own thread.
         cx.executor().allow_parking();
-        let input = json!({"open": false, "replaceAllAcknowledged": true, "languages": ["deu"]});
+        let input = json!({"open": false, "replaceAllAcknowledged": true, "pageRange": "current"});
         let input = input.as_object().cloned().unwrap();
         // One step: no event of the real run arrives, so each run ends as written here.
         cx.update(|window, cx| {
+            let shared = view.read(cx).shared().cloned().unwrap();
+            shared.update(cx, |doc, _| {
+                doc.ocr.sample = Some([2, 3]);
+                doc.ocr.origin = ocr_session::Origin::Suggested(vec!["deu"]);
+                doc.ocr.settings.languages = vec!["eng"];
+            });
             let start = view.update(cx, |viewer, cx| {
                 viewer.agent_action("ocr.start", &input, false, window, cx)
             });
             let Run::Change(mut first, _) = start.unwrap() else {
                 panic!("expected Change");
             };
-            let shared = view.read(cx).shared().cloned().unwrap();
             let second = Handle::default();
             shared.update(cx, |document, _| {
                 document.ocr.cancel();

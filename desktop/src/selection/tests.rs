@@ -463,7 +463,7 @@ fn fit_bounding_links_keep_their_height() {
         let Some(layer::LinkTarget::Page(1, at)) = text.target_at(pointer(120., 92.)) else {
             panic!("no link");
         };
-        assert_eq!(at.fraction(page, 0), Some(expected));
+        assert_eq!(at.fractions(page, 0)[1], Some(expected));
     }
 }
 
@@ -1038,7 +1038,7 @@ fn a_named_destination_resolves_through_the_catalog_and_page_reference() {
         user_unit: 1.,
         rotation: 0,
     };
-    assert_eq!(at.fraction(page, 0), Some(232. / 792.));
+    assert_eq!(at.fractions(page, 0)[1], Some(232. / 792.));
 }
 
 #[test]
@@ -1088,9 +1088,18 @@ fn xyz_and_fit_h_keep_the_destination_coordinate_and_normalized_uri() {
     let Some(layer::LinkTarget::External(url)) = text.target_at(pointer(310., 92.)) else {
         panic!()
     };
-    assert_eq!(xyz.fraction(page, 0), Some(0.25));
-    assert_eq!(xyz.fraction(page, 90), Some(0.25));
-    assert_eq!(fit.fraction(page, 0), Some(0.5));
+    assert_eq!(xyz.fractions(page, 0), [Some(0.25), Some(0.25)]);
+    assert_eq!(xyz.fractions(page, 90), [Some(0.75), Some(0.25)]);
+    assert_eq!(fit.fractions(page, 0), [None, Some(0.5)]);
+    for kind in ["FitV", "FitBV"] {
+        let dest = layer::Destination::bookmark(&json!({"kind":kind,"coordinates":[480]}));
+        assert_eq!(dest.fractions(page, 0), [Some(0.75), None]);
+        assert_eq!(dest.fractions(page, 270), [None, Some(0.25)]);
+    }
+    let rect =
+        layer::Destination::bookmark(&json!({"kind":"FitR","coordinates":[330,240,630,640]}));
+    assert_eq!(rect.fractions(page, 0), [Some(0.75), Some(0.25)]);
+    assert_eq!(rect.fractions(page, 90), [Some(0.5), Some(0.5)]);
     assert_eq!(url.as_str(), "http://example.invalid/a%20b");
 }
 
@@ -2373,6 +2382,34 @@ fn paragraph_copy_across_unloaded_pages_follows_the_selected_text() {
 }
 
 #[test]
+fn glyphless_marks_fit_narrow_letters_and_stop_halfway_to_the_next_word() {
+    let word = |text: &str, x: f64, width: f64| {
+        json!({
+            "str":text, "dir":"ltr", "transform":[20.,0.,0.,20.,x,40.],
+            "width":width, "height":20., "fontName":"f", "hasEOL":false, "spaceWidth":10.
+        })
+    };
+    let page = Inventory::from_data(json!({
+        "kind":"text","content":{"styles":{"f":{"glyphlessFont":true,
+        "ascent":1., "descent":0., "charWidths":{"i":500,"m":500}}},
+        "items":[word("iim ",10.,40.),word("mi",41.,20.)]}
+    }))
+    .unwrap();
+    let prefix = page.select(0, 2).unwrap();
+    // In proportional type two i's take less room than one m.
+    assert!((20.0..24.0).contains(&prefix.quads[0][2]));
+    assert_eq!(page.mark_quads(0, 2).unwrap(), prefix.quads);
+    let whole = page.select(0, 3).unwrap();
+    assert_eq!(whole.text, "iim");
+    let [left, top, right, _, _, bottom, ..] = whole.quads[0];
+    assert!(left < 10.);
+    assert!((right - 40.5).abs() < 1e-9);
+    assert_eq!(page.match_quads(0, 3, true).unwrap(), whole.quads);
+    assert_eq!(page.words_in(&[[left, bottom, right, top]]), "iim");
+    assert!((page.select(4, 6).unwrap().quads[0][0] - right).abs() < 1e-9);
+}
+
+#[test]
 fn shared_glyphless_rows_cover_descenders_without_moving_other_fonts() {
     let item = |s: &str, x: f64, y: f64| {
         json!({
@@ -2395,7 +2432,7 @@ fn shared_glyphless_rows_cover_descenders_without_moving_other_fonts() {
     assert_eq!(page.hit([11., 125.]), None);
     assert_eq!(
         page.select(0, 1).unwrap().quads,
-        [[10., 124., 22., 124., 10., 92., 22., 92.]]
+        [[8.4, 124., 22., 124., 8.4, 92., 22., 92.]]
     );
     let hit = Occurrence {
         page_match_index: 0,
@@ -2429,7 +2466,7 @@ fn shared_glyphless_rows_cover_descenders_without_moving_other_fonts() {
             "ltr",
             [0., 24., -24., 0., 10., 100.],
             24.,
-            [-14., 100., -14., 112., 18., 100., 18., 112.],
+            [-14., 98.4, -14., 112., 18., 98.4, 18., 112.],
         ),
         (
             "ttb",
@@ -2729,4 +2766,250 @@ fn a_match_inside_a_glyph_of_several_letters_marks_the_whole_glyph() {
     assert_eq!(marked("of"), [40., 67.]);
     assert_eq!(marked("ice"), [51., 87.]);
     assert_eq!(marked("ce"), [67., 87.]);
+}
+
+#[gpui::test]
+fn partial_page_a11y_keeps_text_readable_and_hides_unpainted_links_and_notes(
+    cx: &mut gpui::TestAppContext,
+) {
+    struct ProbeWithEdits {
+        layer: layer::Layer,
+        remarks: Vec<layer::Remark>,
+        actions: std::rc::Rc<std::cell::RefCell<Vec<layer::PageAction>>>,
+    }
+
+    impl gpui::Render for ProbeWithEdits {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement, Role, StatefulInteractiveElement, Styled, div};
+            let layer = self.layer.clone();
+            let remarks = self.remarks.clone();
+            let actions = self.actions.clone();
+            let strings = crate::shell::catalog::Strings::default();
+            div()
+                .id("probe-partial-a11y")
+                .role(Role::Document)
+                .aria_label("Pages")
+                .size_full()
+                .a11y_synthetic_children(move |builder| {
+                    let edits = crate::pilot_edit::NoteEdits {
+                        added: Vec::new(),
+                        removed: Vec::new(),
+                        remarks: remarks.clone(),
+                    };
+                    let emitted =
+                        layer.accessible(1, 1.0, edits, &strings, &Default::default(), builder);
+                    *actions.borrow_mut() = emitted;
+                })
+        }
+    }
+
+    // Window y = 792 - pdf_y; painted band covers window y in [0, 350) -> pdf_y in (442, 792].
+    let painted_top = vec![gpui::Bounds::new(
+        pointer(0., 0.),
+        gpui::size(gpui::px(612.), gpui::px(350.)),
+    )];
+
+    for tagged in [false, true] {
+        let mut text = layer::Layer::default();
+        text.place_with_clips([(placed(1), Some(painted_top.clone()))].into_iter());
+        assert!(text.request(1, 1).is_some());
+        let inventory = marked_inventory(&[
+            ("mc0", "Top visible text", 72.0, 700.0),
+            ("mc1", "Top link label", 72.0, 685.0),
+            ("mc2", "Bottom hidden row text", 72.0, 140.0),
+            ("mc3", "Bottom link label", 72.0, 105.0),
+        ]);
+        text.receive(1, Some(layer::PageData::Text(inventory)));
+        assert_eq!(text.request(1, 1).unwrap()["kind"], "structure");
+        let tree_json = if tagged {
+            json!({
+                "kind": "structure",
+                "tree": {
+                    "role": "Root",
+                    "children": [
+                        {"role": "P", "children": [{"id": "mc0", "type": "content"}]},
+                        {"role": "Link", "children": [
+                            {"id": "mc1", "type": "content"},
+                            {"id": "10R", "type": "annotation"}
+                        ]},
+                        {"role": "P", "children": [{"id": "mc2", "type": "content"}]},
+                        {"role": "Link", "children": [
+                            {"id": "mc3", "type": "content"},
+                            {"id": "11R", "type": "annotation"}
+                        ]}
+                    ]
+                }
+            })
+        } else {
+            json!({"kind": "structure", "tree": null})
+        };
+        text.receive(1, layer::PageData::decode(tree_json));
+        assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
+        text.receive(
+            1,
+            layer::PageData::decode(json!({
+                "kind": "annotations",
+                "annotations": [
+                    {"subtype": "Link", "id": "10R", "rect": [72, 680, 180, 705], "url": "https://top.example.invalid"},
+                    {"subtype": "Link", "id": "11R", "rect": [72, 100, 180, 125], "url": "https://bottom.example.invalid"}
+                ]
+            })),
+        );
+        text.read_notes = true;
+        assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
+        text.receive(
+            1,
+            layer::PageData::decode(json!({
+                "kind": "annotations",
+                "annotations": [
+                    {"subtype": "FreeText", "id": "20R", "rect": [220, 680, 240, 700], "contentsObj": {"str": "Top saved note"}},
+                    {"subtype": "FreeText", "id": "21R", "rect": [220, 100, 240, 120], "contentsObj": {"str": "Bottom saved note"}}
+                ]
+            })),
+        );
+
+        let remarks = vec![
+            layer::Remark {
+                page: 1,
+                role: accesskit::Role::Button,
+                name: "Top remark".into(),
+                rect: [260., 680., 280., 700.],
+                focused: false,
+                id: "note-top".into(),
+            },
+            layer::Remark {
+                page: 1,
+                role: accesskit::Role::Button,
+                name: "Bottom remark".into(),
+                rect: [260., 100., 280., 120.],
+                focused: false,
+                id: "note-bottom".into(),
+            },
+        ];
+        let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (_, wcx) = cx.add_window_view({
+            let layer = text.clone();
+            let actions = actions.clone();
+            move |_, _| ProbeWithEdits {
+                layer: layer.clone(),
+                remarks: remarks.clone(),
+                actions: actions.clone(),
+            }
+        });
+        wcx.simulate_accessibility_activation();
+        let tree_str = wcx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+            window.debug_a11y_tree_json().expect("a11y tree")
+        });
+        // Page text on both sharp and blank rows stays readable for accessibility.
+        assert!(
+            tree_str.contains("Top visible text"),
+            "tagged={tagged}: {tree_str}"
+        );
+        assert!(
+            tree_str.contains("Bottom hidden row text"),
+            "tagged={tagged}: {tree_str}"
+        );
+        assert!(
+            tree_str.contains("Bottom link label"),
+            "tagged={tagged}: {tree_str}"
+        );
+        // Painted link, saved note, and remark are exposed.
+        assert!(
+            tree_str.contains("top.example.invalid"),
+            "tagged={tagged}: {tree_str}"
+        );
+        assert!(
+            tree_str.contains("Top saved note"),
+            "tagged={tagged}: {tree_str}"
+        );
+        assert!(
+            tree_str.contains("Top remark"),
+            "tagged={tagged}: {tree_str}"
+        );
+        // Unpainted link, saved note, and remark must not advertise a place or action.
+        assert!(
+            !tree_str.contains("bottom.example.invalid"),
+            "unpainted link must not advertise destination (tagged={tagged}): {tree_str}"
+        );
+        assert!(
+            !tree_str.contains("Bottom saved note"),
+            "unpainted saved note must not be emitted (tagged={tagged}): {tree_str}"
+        );
+        assert!(
+            !tree_str.contains("Bottom remark"),
+            "unpainted remark must not be emitted (tagged={tagged}): {tree_str}"
+        );
+        let emitted = actions.borrow();
+        assert_eq!(
+            emitted.len(),
+            2,
+            "only top painted link + top painted remark may have actions (tagged={tagged}): {emitted:?}"
+        );
+        assert!(emitted.iter().any(|(_, p)| matches!(
+            p,
+            layer::Press::Link(key)
+                if matches!(
+                    text.link_target(*key),
+                    Some(layer::LinkTarget::External(ref url))
+                        if url.host_str() == Some("top.example.invalid")
+                )
+        )));
+        assert!(emitted.iter().any(|(_, p)| matches!(
+            p,
+            layer::Press::Annotation { id, focusable: true } if id == "note-top"
+        )));
+    }
+}
+
+#[test]
+fn stored_ocr_marks_keep_old_and_new_quotations() {
+    use crate::pilot_edit::geometry::Rect;
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 200., 200.],
+        user_unit: 1.,
+        rotation: 90,
+    };
+    let item = |s: &str, dir: &str, y: f64| {
+        json!({
+            "str":s,"dir":dir,"transform":[20.,0.,0.,20.,10.,y],"width":70.,
+            "height":20.,"fontName":"f","hasEOL":true
+        })
+    };
+    let text = Inventory::from_data(json!({
+        "kind":"text","content":{"styles":{"f":{"glyphlessFont":true,"ascent":1.,"descent":0.,
+        "charWidths":{"m":500,"i":500,"l":500,"o":500,"n":500}}},
+        "items":[item("million","ltr",100.),item("אבmilגד","rtl",50.),item("iimAmWW","ltr",20.)]}
+    }))
+    .unwrap();
+    let old = [10., 100., 30., 120.];
+    assert_eq!(text.words_in(&[old]), "mi");
+    assert_eq!(text.words_in(&[old, old]), "mi");
+    let read = |r| text.words_under(page, &[Rect::from_pdf(page, r).unwrap()]);
+    assert_eq!(read(old), "mi");
+    // Old m and new A have exactly the same two boundaries.
+    assert_eq!(read([30., 20., 40., 40.]), "m");
+    assert_eq!(read([9., 99., 35., 121.]), "mi");
+    assert_eq!(read([8., 49., 82., 121.]), "million אבmilגד");
+    let ltr = [(0, 1), (0, 2), (1, 4), (4, 7), (0, 7)];
+    let rtl = [(8, 10), (10, 12), (13, 15), (8, 15)];
+    for (start, end) in ltr.into_iter().chain(rtl) {
+        let selection = text.select(start, end).unwrap();
+        let rects: Vec<_> = selection
+            .quads
+            .iter()
+            .map(|&[l, t, r, _, _, b, ..]| [l, b, r, t])
+            .collect();
+        let marks: Vec<_> = rects
+            .iter()
+            .map(|&r| Rect::from_pdf(page, r).unwrap())
+            .collect();
+        assert_eq!(text.words_in(&rects), selection.text);
+        assert_eq!(text.words_under(page, &marks), selection.text);
+    }
 }

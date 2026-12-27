@@ -230,6 +230,11 @@ impl ViewState {
         self.page
     }
 
+    #[cfg(test)]
+    pub(super) fn link_destination(&self) -> Anchor {
+        self.anchor.expect("link tab destination")
+    }
+
     pub(super) fn go_to(&mut self, anchor: Anchor) {
         self.page = anchor.page;
         self.anchor = Some(anchor);
@@ -336,10 +341,12 @@ pub(crate) fn opening_state(
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceContext {
     pub tabs: usize,
     pub can_split: bool,
+    pub is_split: bool,
+    pub split_menu_open: bool,
     pub moving: bool,
     pub can_maximize_pane: bool,
     pub pane_maximized: bool,
@@ -363,6 +370,10 @@ pub enum TabEvent {
     },
     FileOpened(PathBuf),
     Workspace(Action),
+    /// Toggle the workspace split-view menu anchored to the shared toolbar button.
+    ToggleSplitMenu,
+    /// Open the workspace split-view menu (used when switching directly from another open menu).
+    OpenSplitMenu,
     /// The row chosen from a list the window showed here (`Viewer::show_choices`).
     Chosen(usize),
     /// The protected PDF at this path needs the window for its password question (M18).
@@ -551,8 +562,8 @@ pub(super) struct Tab {
     lost_work: Option<LostWork>,
     silent: Option<Silent>,
     page_seen: usize,
-    /// The reading position the settle debounce last saw (document, page, scroll, zoom).
-    settle_mark: Option<(u64, usize, i64, i64, u64)>,
+    /// The reading position the settle debounce last saw (document, page, scroll, zoom, held).
+    settle_mark: Option<(u64, usize, i64, i64, u64, bool)>,
     /// One-shot debounce timer for the latest reading position change.
     settle_task: Option<Task<()>>,
 }
@@ -1027,8 +1038,12 @@ impl Viewer {
         self.tab.opened_ok
     }
 
-    pub fn set_context(&mut self, context: WorkspaceContext) {
+    pub fn set_context(&mut self, context: WorkspaceContext) -> bool {
+        if self.tab.context == context {
+            return false;
+        }
         self.tab.context = context;
+        true
     }
 
     /// The name the window shows. An open over Start has not happened for the
@@ -1219,7 +1234,7 @@ impl Viewer {
         if let Some(anchor) = &mut view.anchor {
             anchor.page = place(anchor.page);
         }
-        view.history.follow(&place);
+        view.history.follow(map);
     }
 
     pub(super) fn capture_view(&self, history: bool) -> ViewState {
@@ -1357,9 +1372,17 @@ impl Viewer {
     }
 
     /// A second view of this document for a split (`linkDocumentView`).
+    /// The new side starts without a side panel and with the whole page width
+    /// in view, leaving the original side unchanged.
     pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
         let mut seed = self.document_seed(false, cx)?;
         seed.note = None;
+        if let Some(view) = seed.view.as_mut() {
+            view.zoom = Zoom::FitWidth;
+            if let Some(sidebar) = view.sidebar.as_mut() {
+                sidebar.0 = false;
+            }
+        }
         Some(seed)
     }
 
@@ -1925,10 +1948,7 @@ impl Viewer {
                     match &moved {
                         Ok(Some(map)) => {
                             selection.follow(map);
-                            let place = |page: usize| {
-                                map.locate(page.saturating_sub(1) as u32) as usize + 1
-                            };
-                            viewer.tab.history.follow(&place);
+                            viewer.tab.history.follow(map);
                         }
                         Ok(None) => {}
                         Err(document::Forgotten) => {
@@ -2037,6 +2057,7 @@ impl Viewer {
     pub fn release(&mut self, cx: &mut Context<Self>) {
         self.remember(cx);
         self.close(cx);
+        self.retire_tab_images(cx);
     }
 
     /// Release after confirming every discard in the close request. A
@@ -2053,6 +2074,7 @@ impl Viewer {
             self.discard_open_note(cx);
         }
         self.close_document(discard, cx);
+        self.retire_tab_images(cx);
     }
 
     /// Drops an open note composition whose discard the user already confirmed.
@@ -2135,6 +2157,41 @@ impl Viewer {
         self.shared().map(|shared| shared.read(cx).key)
     }
 
+    pub(super) fn displayed_box(&self, number: usize) -> Option<crate::layout::PageBox> {
+        let mut page = *self.pages().get(number.checked_sub(1)?)?;
+        page.rotation = (page.rotation + self.rotation) % 360;
+        Some(page)
+    }
+
+    pub(super) fn displayed_page(&self) -> usize {
+        self.zoom_hold_before().map_or(self.page, |b| b.page)
+    }
+
+    pub(super) fn history_anchor(&self) -> navigation::Position {
+        let (page, sheet) = if let Some(b) = self.zoom_hold_before() {
+            let local = b.geometry.top_anchor(b.scroll).page;
+            let sheet = if b.continuous {
+                local
+            } else {
+                b.view_mode.row_bounds(b.page, self.pages().len()).0 + local - 1
+            };
+            (b.page, sheet)
+        } else {
+            (self.page, self.live_anchor().page)
+        };
+        let point = self.displayed_reading_point(sheet, false);
+        let inside = point.map_or([false; 2], |p| {
+            let bounds = self.pages()[sheet - 1].view_box;
+            [0, 1].map(|i| (bounds[i]..=bounds[i + 2]).contains(&p[i]))
+        });
+        navigation::Position {
+            page,
+            sheet,
+            point,
+            inside,
+        }
+    }
+
     /// After each frame: the first resting place of an open, and a settle one second after the reader
     /// stops moving (`VIEW_NAVIGATION_HISTORY_SETTLE_MS`).
     pub(super) fn navigation_tick(&mut self, cx: &mut Context<Self>) {
@@ -2146,7 +2203,7 @@ impl Viewer {
             return;
         }
         if self.tab.history.needs_rest(key) {
-            let live = self.live_anchor();
+            let live = self.history_anchor();
             self.tab.history.initial(key, live);
         }
         if self.page != self.tab.page_seen {
@@ -2159,6 +2216,7 @@ impl Viewer {
             self.scroll.left.round() as i64,
             self.scroll.top.round() as i64,
             self.scale(self.viewport).to_bits(),
+            self.zoom_hold_before().is_some(),
         );
         if self.tab.settle_mark == Some(mark) {
             return;
@@ -2173,7 +2231,7 @@ impl Viewer {
                 if let Some(key) = viewer.history_key(cx)
                     && viewer.geometry.is_some()
                 {
-                    let live = viewer.live_anchor();
+                    let live = viewer.history_anchor();
                     let rows = viewer.navigation_rows();
                     viewer.tab.history.settle(key, live, rows, Distance::Far);
                     viewer.remember(cx);
@@ -2187,7 +2245,7 @@ impl Viewer {
         self.tab.history.can(
             self.history_key(cx),
             step,
-            self.live_anchor().page,
+            self.history_anchor(),
             self.navigation_rows(),
         )
     }
@@ -2197,7 +2255,7 @@ impl Viewer {
         self.tab.history.target(
             self.history_key(cx),
             Step::Back,
-            self.live_anchor().page,
+            self.history_anchor(),
             self.navigation_rows(),
         )
     }
@@ -2214,16 +2272,49 @@ impl Viewer {
         let Some(key) = self.history_key(cx) else {
             return;
         };
-        let live = self.live_anchor();
+        let live = self.history_anchor();
         let rows = self.navigation_rows();
         let Some(target) = self.tab.history.step(key, step, live, rows) else {
             return;
         };
+        self.clear_quiet();
         self.wheel.fence();
-        self.position_anchor(target);
+        let mut anchor = Anchor::page_start(target.sheet);
+        if let (Some(point), Some(page)) = (target.point, self.displayed_box(target.sheet)) {
+            let clamped = [0, 1].map(|i| {
+                if target.inside[i] {
+                    point[i].clamp(page.view_box[i], page.view_box[i + 2])
+                } else {
+                    point[i]
+                }
+            });
+            let [x, y] = crate::pilot_edit::geometry::marker_point(page, clamped);
+            anchor.page_x_fraction = x;
+            anchor.page_y_fraction = y;
+            anchor.viewport_x_fraction = 0.;
+            if clamped != point {
+                // Compare in display space so rotation picks the correct edge.
+                // A clipped trailing edge belongs at the far side of the viewport.
+                let [old_x, old_y] = crate::pilot_edit::geometry::marker_point(page, point);
+                if old_x > x {
+                    anchor.viewport_x_fraction = 1.;
+                }
+                if old_y > y {
+                    anchor.viewport_y_fraction = 1.;
+                }
+            }
+            anchor.affinity = crate::layout::Affinity::Center;
+        }
+        self.position_anchor(
+            super::NavigationTarget {
+                page: target.page,
+                ..anchor.into()
+            },
+            None,
+        );
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
-            "pageY": target.page_y_fraction}),
+            "pageY": anchor.page_y_fraction}),
         );
         cx.notify();
     }
@@ -2268,25 +2359,51 @@ impl Viewer {
     }
 
     pub(super) fn sidebar_jump(&mut self, page: usize, cx: &mut Context<Self>) {
-        self.jump_from_sidebar(page, History::explicit_jump, cx);
-    }
-
-    pub(super) fn jump_from_sidebar(
-        &mut self,
-        page: usize,
-        record: fn(&mut History, u64, Anchor, navigation::Rows),
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(key) = self.history_key(cx) {
-            let live = self.live_anchor();
-            let rows = self.navigation_rows();
-            record(&mut self.tab.history, key, live, rows);
-        }
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.selected = page;
         }
         self.input("sidebar", json!({"page": page}));
-        self.jump(page);
+        self.explicit_jump(page, cx);
+        cx.notify();
+    }
+
+    pub(super) fn search_jump(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.clear_quiet();
+        self.wheel.fence();
+        if let Some(key) = self.history_key(cx) {
+            let live = self.history_anchor();
+            self.tab
+                .history
+                .search_jump(key, live, self.navigation_rows());
+        }
+        if let Some(sidebar) = &mut self.tab.sidebar {
+            sidebar.selected = page;
+        }
+        // Text can still be placed on the held picture from the previous jump.
+        let current_row = self.continuous || self.navigation_rows().same(self.page, page);
+        let local = self.geometry_page(page).saturating_sub(1);
+        let visible = current_row
+            && self.geometry.as_ref().is_some_and(|g| {
+                g.page_rects
+                    .get(local)
+                    .is_some_and(|r| g.visible_area(r, self.scroll, 0.) > 0.)
+            });
+        if !current_row
+            && self
+                .document
+                .as_ref()
+                .and_then(|d| d.text.placement(page))
+                .is_some()
+        {
+            // A → B → A before paint: A still owns the last prepared scroll.
+            self.hold_for_jump(page);
+            self.land(page, |v| {
+                v.geometry = Some(v.layout(v.viewport, v.scale_factor));
+                v.scroll = v.last_scroll;
+            });
+        } else if !visible {
+            self.position_page(page);
+        }
         cx.notify();
     }
 
@@ -2298,12 +2415,10 @@ impl Viewer {
 
     /// A jump to the top of `page` that Back returns from.
     pub(super) fn explicit_jump(&mut self, page: usize, cx: &gpui::App) {
-        if let Some(key) = self.history_key(cx) {
-            let live = self.live_anchor();
-            let rows = self.navigation_rows();
-            self.tab.history.explicit_jump(key, live, rows);
+        let count = self.pages().len();
+        if count > 0 {
+            self.explicit_anchor(Anchor::page_start(page.clamp(1, count)), None, cx);
         }
-        self.jump(page);
     }
 
     /// Number of pages in the open document, or 0 when none is loaded.
@@ -2489,7 +2604,12 @@ impl Viewer {
         }
     }
 
-    fn number_pages_footer(&self, open: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn number_pages_footer(
+        &self,
+        open: bool,
+        column: crate::ui::panel::Column,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let doc = self.document.as_ref()?;
         if !matches!(doc.source, super::Source::Pdf(_)) || doc.pages.is_empty() {
             return None;
@@ -2526,7 +2646,8 @@ impl Viewer {
             .unwrap_or_default();
 
         Some(
-            div()
+            column
+                .element()
                 .id("sidebar-number-pages")
                 .debug_selector(|| "sidebar-number-pages".into())
                 .flex()
@@ -2535,7 +2656,6 @@ impl Viewer {
                 .border_t_1()
                 .border_color(theme.border)
                 .bg(theme.chrome)
-                .px_2()
                 .py_1p5()
                 .gap_1p5()
                 .child(
@@ -2767,6 +2887,7 @@ impl Viewer {
         } else {
             live_px.unwrap_or_else(|| docked_sidebar_width(persisted_width, pane_width, scale))
         };
+        let column = ui::panel::Column::new(effective_width, scale);
         let compact_tabs = effective_width < 460.0;
         let text = sidebar.text.clone();
         let search_label = strings.text("sidebar.search").to_owned();
@@ -2780,8 +2901,8 @@ impl Viewer {
         let pages = (panel == Panel::Pages).then(|| {
             self.sync_sidebar_numbering(window, cx);
             (
-                self.rail_element(cx),
-                self.number_pages_footer(numbering_open, cx),
+                self.rail_element(column, cx),
+                self.number_pages_footer(numbering_open, column, cx),
             )
         });
         let search = (panel == Panel::Search).then(|| {
@@ -2794,7 +2915,7 @@ impl Viewer {
             (
                 query,
                 self.search_step_buttons(cx),
-                self.results_element(ring, window, cx),
+                self.results_element(ring, column, window, cx),
             )
         });
         let notes = (panel == Panel::Annotations).then(|| {
@@ -2803,7 +2924,7 @@ impl Viewer {
         });
         let outline = (panel == Panel::Bookmarks).then(|| {
             self.rail.hide();
-            self.bookmarks_element(cx)
+            self.bookmarks_element(column, cx)
         });
         if panel != Panel::Annotations {
             self.clear_note_bounds();
@@ -2883,9 +3004,10 @@ impl Viewer {
                         .min_h_0()
                         // The list runs the sidebar's width (`DocumentSearchPanel.vue`).
                         .child(
-                            div()
+                            column
+                                .element()
+                                .debug_selector(|| "search-query-column".into())
                                 .flex_none()
-                                .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                                 .py(px(tokens::SPACE_3XL * scale))
                                 .child(search_input),
                         )
@@ -2899,7 +3021,6 @@ impl Viewer {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .px_2()
                         .pb_2()
                         .child(notes),
                 )
@@ -2911,7 +3032,6 @@ impl Viewer {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .px_2()
                         .pb_2()
                         .child(outline),
                 )
@@ -3318,7 +3438,14 @@ pub(super) mod tests {
                 reused: false,
                 pixels: vec![200; (width * height * 4) as usize],
             };
-            viewer.reply(id, None, Ok(crate::engine::Reply::Tile(tile)), None, cx);
+            viewer.reply(
+                id,
+                crate::viewport::reader::RequestKind::Tile,
+                None,
+                Ok(crate::engine::Reply::Tile(tile)),
+                None,
+                cx,
+            );
         });
         cx.run_until_parked();
         view.update_in(cx, |viewer, _, cx| {
@@ -5072,6 +5199,195 @@ pub(super) mod tests {
             })
         });
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn agent_undo_leaves_pending_bookmark_and_rotated_page_alone(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (dir, view, cx) = editable_tab("agent-undo-rename", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                // Inert reader, post-rotation geometry and the corresponding native file entry.
+                viewer.document.as_mut().unwrap().pages[0].rotation = 90;
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.record_rotation_for_test(
+                    viewer.pages(),
+                    crate::history::metadata::Metadata {
+                        bookmarks: Some(vec![json!({"title":"Original","pageIndex":0,"items":[]})]),
+                        ..Default::default()
+                    },
+                );
+                assert!(viewer.commit_edits(edits, cx));
+                assert_eq!(viewer.agent_tab(cx).undo.as_deref(), Some("rotate page 1"));
+                let field = viewer.start_bookmark_rename_for_test(window, cx);
+                field.update(cx, |f, cx| {
+                    f.replace_text_in_range(None, "Pending", window, cx)
+                });
+                assert!(viewer.has_typed_value(cx));
+                let advertised = viewer.agent_tab(cx).undo;
+                let result =
+                    viewer.agent_action("history.undo", &serde_json::Map::new(), false, window, cx);
+                if let Ok(crate::viewport::agent::Run::Done(reply)) = &result {
+                    panic!("Undo reported {reply} with an uncommitted title");
+                }
+                assert!(result.is_err());
+                assert_eq!(advertised, None);
+                assert_eq!(viewer.pages()[0].rotation, 90);
+                assert_eq!(
+                    viewer
+                        .edit_snapshot()
+                        .unwrap()
+                        .1
+                        .metadata()
+                        .bookmarks
+                        .as_ref()
+                        .unwrap()[0]["title"],
+                    "Original"
+                );
+                assert!(viewer.is_typing_bookmark_title());
+                assert_eq!(field.read(cx).text(), "Pending");
+                assert_eq!(
+                    viewer
+                        .edit_snapshot()
+                        .unwrap()
+                        .1
+                        .step_label(false)
+                        .as_deref(),
+                    Some("rotate page 1")
+                );
+            });
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn agent_undo_preserves_pending_note(cx: &mut TestAppContext) {
+        pending_text_undo(
+            cx,
+            NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap(),
+            "agent-undo-note",
+        );
+    }
+
+    #[gpui::test]
+    fn agent_undo_preserves_pending_free_text(cx: &mut TestAppContext) {
+        pending_text_undo(
+            cx,
+            NoteDraft::new(0, PAGE, [20., 80., 200., 120.], 22.).unwrap(),
+            "agent-undo-label",
+        );
+    }
+
+    fn pending_text_undo(cx: &mut TestAppContext, mut draft: NoteDraft, name: &str) {
+        let (dir, view, cx) = editable_tab(name, cx);
+        draft.text = "Pending".into();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                    .unwrap();
+                assert!(viewer.commit_edits(edits, cx));
+                let step = viewer.agent_tab(cx).undo.unwrap();
+                viewer.edit_draft(draft.clone(), window, cx);
+                assert!(viewer.agent_tab(cx).undo.is_none());
+                for dry in [true, false] {
+                    assert!(
+                        viewer
+                            .agent_action("history.undo", &serde_json::Map::new(), dry, window, cx)
+                            .is_err()
+                    );
+                }
+                assert_eq!(viewer.note_draft(cx).unwrap().text, draft.text);
+                assert_eq!(
+                    viewer.edit_snapshot().unwrap().1.step_label(false),
+                    Some(step)
+                );
+            });
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn agent_undo_reports_the_step_from_the_snapshot(cx: &mut TestAppContext) {
+        use crate::viewport::agent::Run;
+        let (linked, cx) = linked(cx, "agent-undo-step");
+        let (view, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.dir.clone())
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.agent_tab(cx).undo.is_none());
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                note.text = "Review".into();
+                edits.accept_sticky(note).unwrap();
+                assert!(viewer.commit_edits(edits, cx));
+                let step = viewer.agent_tab(cx).undo.unwrap();
+                assert!(step.contains("page 1"));
+                let id = "history.undo";
+                let Run::Done(reply) = viewer
+                    .agent_action(id, &serde_json::Map::new(), false, window, cx)
+                    .unwrap()
+                else {
+                    panic!("annotation history should complete synchronously")
+                };
+                assert_eq!(reply["step"], step);
+                assert!(viewer.agent_tab(cx).undo.is_none());
+            });
+        });
+        cx.run_until_parked();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn agent_rotation_previews_and_dispatches_the_same_named_pages(cx: &mut TestAppContext) {
+        let (linked, cx) = linked(cx, "agent-named-rotation");
+        let (view, log, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.log.clone(), linked.dir.clone())
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page = 4;
+                viewer.rail.selection.click(2, toggle());
+                let id = "page_ops.rotate_ccw_selected";
+                let input = json!({"range":"1,3"});
+                let input = input.as_object().unwrap();
+                let preview = viewer.agent_action(id, input, true, window, cx).unwrap();
+                let crate::viewport::agent::Run::Done(reply) = preview else {
+                    panic!("expected preview")
+                };
+                assert_eq!(reply["selectedPages"], json!([1, 3]));
+                assert_eq!(reply["clockwiseDegrees"], 270);
+                let legacy = viewer
+                    .agent_action(id, &serde_json::Map::new(), true, window, cx)
+                    .unwrap();
+                let crate::viewport::agent::Run::Done(reply) = legacy else {
+                    panic!("expected preview")
+                };
+                assert_eq!(reply["selectedPages"], json!([2]));
+                assert!(
+                    viewer
+                        .agent_action(
+                            id,
+                            json!({"pages":[1,1]}).as_object().unwrap(),
+                            false,
+                            window,
+                            cx
+                        )
+                        .is_err()
+                );
+                assert!(operated(&log, "tab-a").is_empty());
+                let _ = viewer.agent_action(id, input, false, window, cx).unwrap();
+                assert_eq!(viewer.page, 4);
+            });
+        });
+        assert_eq!(operated(&log, "tab-a"), [json!([1, 3])]);
+        assert_eq!(selected(&view, cx), [2]);
+        cx.run_until_parked();
         let _ = fs::remove_dir_all(dir);
     }
 

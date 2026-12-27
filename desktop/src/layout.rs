@@ -22,7 +22,6 @@ const ZOOM_STEP: f64 = 0.25;
 const ZOOM_MULTIPLICATIVE_HIGH: f64 = 10.0;
 /// Maximum width-equalization scale factor (`PAGE_WIDTH_EQUALIZATION_MAX_FACTOR` in Stable).
 pub const EQUALIZE_MAX_FACTOR: f64 = 8.0;
-pub const EQUALIZE_MIN_FACTOR: f64 = 1.0 / EQUALIZE_MAX_FACTOR;
 
 /// `Math.min(Math.max(value, low), high)`: unlike `f64::clamp` it never
 /// panics when `low > high`, and then yields `high`, as the TypeScript does.
@@ -384,15 +383,12 @@ pub fn equalization_scale(width: f64, reference_width: f64) -> f64 {
     {
         return 1.0;
     }
-    clamp(
-        reference_width / width,
-        EQUALIZE_MIN_FACTOR,
-        EQUALIZE_MAX_FACTOR,
-    )
+    // A page that stays wider than the rest makes Fit Width leave a margin beside all others.
+    (reference_width / width).min(EQUALIZE_MAX_FACTOR)
 }
 
 /// Returns equalized `(width, height)` page dimensions and per-page scale factors
-/// using the lower median of known positive widths, clamped to `[1/8, 8]` (L06).
+/// using the lower median of known positive widths, at most `8` (L06).
 pub fn equalize_page_sizes(pages: &[(f64, f64)]) -> (Vec<(f64, f64)>, Vec<f64>) {
     let widths: Vec<f64> = pages.iter().map(|page| page.0).collect();
     let reference = equalization_reference_width(&widths);
@@ -1120,6 +1116,11 @@ impl Geometry {
         } else {
             gap
         };
+        // A fitted height rounds down to a device pixel. Split the remainder
+        // between the edges and leave enough gap to hide the adjacent row.
+        let spare = per_row_target.map_or(0., |h| (h - snap(h, step)).max(0.) / 2.);
+        let padding = padding + spare;
+        let row_gap = row_gap + spare;
         let count = heights.len();
         let bounds = input.view_mode.rows(count);
         let row_heights: Vec<f64> = bounds
@@ -1541,7 +1542,7 @@ impl Geometry {
             (self.content_width - self.viewport_width).max(0.0),
         );
         let top = clamp(
-            page.top + clamp(anchor.page_y_fraction, 0.0, 1.0) * page.height
+            page.top + anchor.page_y_fraction * page.height
                 - anchor
                     .pointer_y
                     .unwrap_or(clamp(anchor.viewport_y_fraction, 0.0, 1.0) * self.viewport_height)
@@ -1772,9 +1773,6 @@ impl Geometry {
     pub fn visibility(&self, scroll: Scroll, top_inset: f64) -> Visibility {
         let viewport_top = scroll.top + top_inset;
         let viewport_bottom = scroll.top + self.viewport_height;
-        let (left, right) = (scroll.left, scroll.left + self.viewport_width);
-        let overlap =
-            |start: f64, end: f64, low: f64, high: f64| (end.min(high) - start.max(low)).max(0.0);
         let mut visible = Visibility::default();
         let mut largest = 0.0;
         let first = self
@@ -1785,11 +1783,7 @@ impl Geometry {
             if rect.top > viewport_bottom {
                 break;
             }
-            let vertical = overlap(rect.top, rect.bottom(), viewport_top, viewport_bottom);
-            if vertical <= 0.0 {
-                continue;
-            }
-            let area = vertical * overlap(rect.left, rect.left + rect.width, left, right);
+            let area = self.visible_area(rect, scroll, top_inset);
             if area > 0.0 {
                 let page = index + 1;
                 visible.range = Some((visible.range.map_or(page, |range| range.0), page));
@@ -1800,6 +1794,14 @@ impl Geometry {
             }
         }
         visible
+    }
+
+    pub fn visible_area(&self, rect: &Rect, scroll: Scroll, inset: f64) -> f64 {
+        let height =
+            rect.bottom().min(scroll.top + self.viewport_height) - rect.top.max(scroll.top + inset);
+        let width = (rect.left + rect.width).min(scroll.left + self.viewport_width)
+            - rect.left.max(scroll.left);
+        height.max(0.) * width.max(0.)
     }
 }
 
@@ -2551,7 +2553,7 @@ mod tests {
     }
 
     #[test]
-    fn equalize_page_sizes_uses_lower_median_and_clamps_to_one_eighth_through_eight() {
+    fn equalize_page_sizes_uses_lower_median_and_enlarges_at_most_eight_times() {
         // Mixed-size fixture: 2 standard US Letter pages (612x792), 1 narrow slip (306x792),
         // 1 oversized scan (6120x7920 = 10x), and 1 tiny label (50x50 = 12.24x smaller).
         // Sorted widths: [50, 306, 612, 612, 6120] -> lower median index (5-1)/2 = 2 -> 612.
@@ -2566,17 +2568,13 @@ mod tests {
         close(scales[0], 1.0, "standard page keeps 1.0");
         close(scales[1], 2.0, "half-width page scales 2x to match median");
         close(scales[2], 1.0, "second standard page keeps 1.0");
-        close(
-            scales[3],
-            EQUALIZE_MIN_FACTOR,
-            "10x oversized scan clamps at 1/8",
-        );
+        close(scales[3], 0.1, "10x oversized scan takes the common width");
         close(scales[4], EQUALIZE_MAX_FACTOR, "tiny page clamps at 8x");
 
         close(sizes[0].0, 612.0, "p1 width");
         close(sizes[1].0, 612.0, "p2 equalized width");
         close(sizes[1].1, 1584.0, "p2 preserves aspect ratio");
-        close(sizes[3].0, 765.0, "p4 clamped 6120 * 1/8");
+        close(sizes[3].0, 612.0, "p4 equalized width");
         close(sizes[4].0, 400.0, "p5 clamped 50 * 8");
 
         // Even count picks lower median (index (4-1)/2 = 1), matching normalizePageMetrics.ts.
@@ -2891,11 +2889,11 @@ mod tests {
             "paged Fit Width still fits current outlier page",
         );
 
-        // Equalize on keeps existing behavior (reference 500, 4435 clamped by 1/8 -> 554.375).
+        // Equalize on: the 8.87x scan takes the common width too, and every page fills the view.
         close(
             cache.fit_width_scale(2, 1, &just_over, 0, true, 1, raw_w, true, ViewMode::Single),
-            1000.0 / (4435.0 / 8.0),
-            "equalize on stays unchanged",
+            1000.0 / 500.0,
+            "equalize on leaves no margin for an oversized page",
         );
 
         // 3. Majority wide: median is wide, so wide pages fit.
