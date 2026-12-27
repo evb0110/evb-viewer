@@ -1474,11 +1474,30 @@ impl Viewer {
                         for mut picture in fading {
                             picture.paint(window, cx);
                         }
-                        if !painted.is_empty() || !entity.read(cx).closing.is_empty() {
+                        let needs_retire = !painted.is_empty() || {
+                            let viewer = entity.read(cx);
+                            !viewer.closing.is_empty() || !viewer.retired_stand_ins.is_empty()
+                        };
+                        if needs_retire {
                             let dropped = entity
                                 .update(cx, |viewer, cx| viewer.retire_painted_tiles(&painted, cx));
+                            #[cfg(test)]
+                            let dropped_ptrs: Vec<usize> = dropped
+                                .iter()
+                                .map(|img| std::sync::Arc::as_ptr(img) as usize)
+                                .collect();
                             for image in dropped {
                                 let _ = window.drop_image(image);
+                            }
+                            #[cfg(test)]
+                            if !dropped_ptrs.is_empty() {
+                                entity.update(cx, |viewer, _| {
+                                    viewer
+                                        .scan
+                                        .preview_ui
+                                        .dropped_loading_ptrs
+                                        .extend(dropped_ptrs);
+                                });
                             }
                         }
                         rows.paint(window, cx);

@@ -576,7 +576,7 @@ impl Workspace {
         self.preview_ui
             .loading_original
             .as_ref()
-            .is_some_and(|(.., held)| Arc::ptr_eq(held, image))
+            .is_some_and(|held| Arc::ptr_eq(&held.image, image))
     }
 
     pub(super) fn shown_rendered(&self) -> Option<&Arc<Rendered>> {
@@ -2270,6 +2270,7 @@ mod tests {
             decision_basis: None,
             text_axis_sideways: false,
             suggested_keep_half: None,
+            alternate_view: false,
         };
         assert_eq!(
             scan_rail_row_summary(
@@ -3033,6 +3034,7 @@ mod tests {
                     decision_basis: None,
                     text_axis_sideways: false,
                     suggested_keep_half: None,
+                    alternate_view: false,
                 };
                 let pages = vec![
                     page_record(1, false),
@@ -4875,6 +4877,7 @@ mod tests {
                                     decision_basis: None,
                                     text_axis_sideways: false,
                                     suggested_keep_half: None,
+                                    alternate_view: false,
                                 }],
                             ))
                         ));
@@ -5031,6 +5034,7 @@ mod tests {
                                 decision_basis: None,
                                 text_axis_sideways: false,
                                 suggested_keep_half: None,
+                                alternate_view: false,
                             }],
                         ))
                     ));

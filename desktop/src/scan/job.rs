@@ -234,6 +234,8 @@ pub struct PageRecord {
     pub decision_basis: Option<String>,
     pub text_axis_sideways: bool,
     pub suggested_keep_half: Option<SuggestedKeepHalf>,
+    /// True when detection selected MediaBox over CropBox (`alternateView`).
+    pub alternate_view: bool,
 }
 
 impl PageRecord {
@@ -291,6 +293,7 @@ impl PageRecord {
             decision_basis: value["layoutDecisionBasis"].as_str().map(str::to_owned),
             text_axis_sideways: value["textAxis"]["sideways"].as_bool().unwrap_or(false),
             suggested_keep_half,
+            alternate_view: value["alternateView"] == true,
         })
     }
 
@@ -1431,6 +1434,11 @@ mod tests {
                 cutter_ratio: 0.52
             })
         );
+
+        let mut alt = value.clone();
+        alt["alternateView"] = json!(true);
+        assert!(!record.alternate_view);
+        assert!(PageRecord::read(&alt, 3).unwrap().alternate_view);
 
         let review_json = json!({
             "settled": true,

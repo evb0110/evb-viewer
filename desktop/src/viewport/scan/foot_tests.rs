@@ -76,6 +76,7 @@ fn record(page: u32, odd: bool) -> PageRecord {
         decision_basis: None,
         text_axis_sideways: false,
         suggested_keep_half: None,
+        alternate_view: false,
     }
 }
 
@@ -1546,6 +1547,7 @@ fn scan_one_row_screenshots() {
                     decision_basis: None,
                     text_axis_sideways: false,
                     suggested_keep_half: None,
+                    alternate_view: false,
                 })
                 .collect(),
         )

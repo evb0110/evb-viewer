@@ -2030,6 +2030,7 @@ mod tests {
             decision_basis: None,
             text_axis_sideways: false,
             suggested_keep_half: None,
+            alternate_view: false,
         };
         let size_review = |target: f64| MatchedSizeReview {
             settled: true,
@@ -2130,6 +2131,7 @@ mod tests {
             decision_basis: None,
             text_axis_sideways: false,
             suggested_keep_half: None,
+            alternate_view: false,
         };
         let make_entry = |page: u32, role: SizeReviewRole, w: f64, h: f64| MatchedSizeEntry {
             page,

@@ -4031,6 +4031,7 @@ mod tests {
                         decision_basis: None,
                         text_axis_sideways: false,
                         suggested_keep_half: None,
+                        alternate_view: false,
                     }],
                 );
                 assert!(doc.finish_scan_detection(serial, Ok(records), cx));
@@ -4080,6 +4081,7 @@ mod tests {
             decision_basis: None,
             text_axis_sideways: false,
             suggested_keep_half: None,
+            alternate_view: false,
         };
 
         cx.update(|cx| {
@@ -4309,6 +4311,7 @@ mod tests {
                         decision_basis: None,
                         text_axis_sideways: false,
                         suggested_keep_half: None,
+                        alternate_view: false,
                     }],
                 );
                 assert!(doc.finish_scan_detection(second_serial, Ok(records), cx));
@@ -4421,6 +4424,7 @@ mod tests {
                         decision_basis: None,
                         text_axis_sideways: false,
                         suggested_keep_half: None,
+                        alternate_view: false,
                     }],
                 );
                 assert!(doc.finish_scan_detection(serial, Ok(records), cx));
