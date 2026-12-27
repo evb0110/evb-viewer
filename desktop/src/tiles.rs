@@ -1058,7 +1058,13 @@ impl<I> Tiles<I> {
                     }
                 }
                 if reserved.is_empty() {
-                    if is_primary && !self.draining.is_empty() {
+                    if is_primary
+                        && (!self.draining.is_empty()
+                            || self
+                                .in_flight
+                                .iter()
+                                .any(|slot| slot.abandoned_lease.is_some()))
+                    {
                         self.ahead_deferred = true;
                     }
                     break;
@@ -1851,10 +1857,10 @@ impl<I> Tiles<I> {
         self.deliver(generation, false, true, ledger)
     }
 
-    /// Accounts for a tile reply or a failure for `generation`. Stale unwanted
-    /// requests of older generations still queued before it were answered and
-    /// dropped by the session, so they are retired here; wanted requests match
-    /// by exact generation so pipelined replies can complete in any order.
+    /// Accounts for a tile reply or a failure for `generation`. Every in-flight
+    /// slot—including abandoned or unwanted work—retires only on its own reply,
+    /// its own cancellation, or confirmed process loss (`lost_in_flight`), never
+    /// by inferring completion order from local generation numbers.
     pub fn delivered(&mut self, generation: u64, ok: bool, ledger: &mut Ledger) -> Delivery {
         self.deliver(generation, ok, false, ledger)
     }
@@ -1866,39 +1872,23 @@ impl<I> Tiles<I> {
         cancelled: bool,
         ledger: &mut Ledger,
     ) -> Delivery {
-        // Retire older unwanted entries only within the lane that answered, and
-        // only on an engine reply (`!cancelled`): visible viewport work may jump
-        // ahead of queued rail thumbnails, and `Queue::withdraw` can cancel a
-        // newer pending request out of order while an older abandoned decode is
-        // still running in the engine and must keep its CPU lease.
-        if self
+        if let Some(position) = self
             .in_flight
             .iter()
-            .any(|slot| slot.generation == generation)
+            .position(|slot| slot.generation == generation)
         {
-            if !cancelled {
-                while self.in_flight.front().is_some_and(|slot| {
-                    slot.generation < generation
-                        && (slot.abandoned_lease.is_some()
-                            || !self
-                                .entries
-                                .get(&slot.key)
-                                .is_some_and(|entry| entry.wanted))
-                }) {
-                    let old = self.in_flight.pop_front().expect("front");
-                    self.counts.stale += 1;
-                    self.retire_in_flight(old, ledger);
-                }
-            }
-            let position = self
-                .in_flight
-                .iter()
-                .position(|slot| slot.generation == generation)
-                .expect("in flight");
             let slot = self.in_flight.remove(position).expect("positioned");
             if let Some(lease) = slot.abandoned_lease {
                 self.counts.stale += u64::from(ok);
                 ledger.release(lease);
+                if self.ahead_deferred
+                    && self
+                        .in_flight
+                        .iter()
+                        .all(|other| other.abandoned_lease.is_none())
+                {
+                    self.replan = true;
+                }
                 return Delivery::Stale;
             }
             let key = slot.key;
@@ -1912,27 +1902,13 @@ impl<I> Tiles<I> {
             self.entries.get_mut(&key).expect("in flight").state = State::CpuReady;
             return Delivery::Ready(key);
         }
-        if !self
-            .rail_in_flight
-            .iter()
-            .any(|(_, sent, _)| *sent == generation)
-        {
-            return Delivery::Unexpected;
-        }
-        if !cancelled {
-            while self.rail_in_flight.front().is_some_and(|(key, sent, _)| {
-                *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
-            }) {
-                let (key, _, _) = self.rail_in_flight.pop_front().expect("front");
-                self.counts.stale += 1;
-                let _ = self.retire(&key, ledger);
-            }
-        }
-        let position = self
+        let Some(position) = self
             .rail_in_flight
             .iter()
             .position(|(_, sent, _)| *sent == generation)
-            .expect("rail in flight");
+        else {
+            return Delivery::Unexpected;
+        };
         let (key, _, _) = self.rail_in_flight.remove(position).expect("positioned");
         let wanted = self.entries.get(&key).is_some_and(|entry| entry.wanted);
         if !ok {
@@ -1956,8 +1932,13 @@ impl<I> Tiles<I> {
 
     /// The view process ended: no reply will come for anything in flight.
     pub fn lost_in_flight(&mut self, ledger: &mut Ledger) {
+        let mut released_abandoned = false;
         while let Some(slot) = self.in_flight.pop_front() {
+            released_abandoned |= slot.abandoned_lease.is_some();
             self.retire_in_flight(slot, ledger);
+        }
+        if released_abandoned && self.ahead_deferred {
+            self.replan = true;
         }
         while let Some((key, _, _)) = self.rail_in_flight.pop_front() {
             self.retire(&key, ledger);
@@ -3895,7 +3876,7 @@ mod tests {
     }
 
     #[test]
-    fn replies_the_session_dropped_are_retired_when_a_newer_one_arrives() {
+    fn newer_reply_does_not_retire_older_unwanted_slot_until_its_own_reply() {
         let mut ledger = Ledger::new(Policy {
             in_flight: 2,
             ..Policy::CONSTRAINED
@@ -3907,12 +3888,18 @@ mod tests {
         let new = key(1, 2, 1.0, 0);
         tiles.plan(vec![new.clone()], &mut ledger);
         tiles.next_request(2, &ledger);
-        // The generation-1 reply was dropped by the session.
+        // Generation 2 answers first (e.g. shared reader order opposite local order).
+        // Generation 1 stays charged until its own reply or cancellation arrives.
         assert_eq!(
             tiles.delivered(2, true, &mut ledger),
             Delivery::Ready(new.clone())
         );
-        assert_eq!(tiles.counts.stale, 1);
+        assert_eq!(tiles.counts.stale, 0);
+        assert_eq!(tiles.in_flight_len(), 1);
+        assert_eq!(tiles.pending(1), Some(&old));
+        assert_eq!(ledger.cpu(), old.bytes() + new.bytes());
+        assert_eq!(tiles.cancelled(1, &mut ledger), Delivery::Stale);
+        assert_eq!(tiles.in_flight_len(), 0);
         assert_eq!(ledger.cpu(), new.bytes());
     }
 
@@ -7663,7 +7650,16 @@ mod tests {
         );
         tiles.uploaded(&p7[2], 6, &mut ledger);
         assert_eq!(tiles.visible_in_flight_len(), 0);
-        // `deliver` for gen 3 retired older unwanted gens 1 and 2, freeing their leases.
+        // Gens 1 and 2 stay charged until their own replies or cancellations arrive,
+        // so read-ahead still waits for them rather than inferring completion from gen 3.
+        assert_eq!(tiles.in_flight_len(), 2);
+        assert_eq!(
+            ledger.cpu(),
+            p6_bytes + p7.iter().map(TileKey::bytes).sum::<u64>() + p8[0].bytes()
+        );
+        assert_eq!(tiles.next_ahead_request(7, &ledger), None);
+        assert_eq!(tiles.cancelled(1, &mut ledger), Delivery::Stale);
+        assert_eq!(tiles.cancelled(2, &mut ledger), Delivery::Stale);
         assert_eq!(tiles.in_flight_len(), 0);
         assert_eq!(
             ledger.cpu(),
@@ -7895,6 +7891,94 @@ mod tests {
             ),
             PageReveal::Shell
         ));
+
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn abandoned_lease_release_triggers_replan_for_deferred_primary_ahead_once() {
+        let tile_bytes = key(1, 1, 1.0, 0).bytes();
+        // Combined pool/share = 48 tiles (COMBINED_FLOOR). Two 12-tile pages take
+        // 48 tiles combined (CPU+GPU), so coming page 3 fits only once page 1's
+        // abandoned decodes release their CPU leases.
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: tile_bytes * 24,
+            gpu_bytes: tile_bytes * 24,
+            in_flight: 2,
+            read_ahead: true,
+            read_ahead_pages: 1,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles = Tiles::<u32>::default();
+        let page_tiles = |page: u32, count: u32| -> Vec<TileKey> {
+            (0..count).map(|i| key(1, page, 1.0, i * 512)).collect()
+        };
+        let p1 = page_tiles(1, 12);
+        let p2 = page_tiles(2, 12);
+        let p3 = page_tiles(3, 12);
+
+        tiles.plan(p1.clone(), &mut ledger);
+        assert_eq!(tiles.next_visible_request(1, &ledger), Some(p1[0].clone()));
+        assert_eq!(tiles.next_visible_request(2, &ledger), Some(p1[1].clone()));
+
+        // Turn to page 2 while 2 tiles of page 1 are abandoned: page 2 reserves,
+        // but coming page 3 (24 combined + 24 for page 2 + 2 abandoned = 50 > 48)
+        // is deferred.
+        let _ = tiles.invalidate_for_turn(2..=2, &mut ledger);
+        tiles.set_paged_ahead(Some(p3.len()));
+        tiles.plan_with_bases(
+            p2.clone(),
+            Vec::new(),
+            Vec::new(),
+            p3.clone(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert!(!tiles.needs_plan());
+        assert!(
+            p3.iter().all(|k| !tiles.entries.contains_key(k)),
+            "coming row was deferred while abandoned leases consumed share"
+        );
+
+        // Retiring the first abandoned lease keeps waiting; retiring the last one
+        // requests one replan so the coming row is reconsidered.
+        assert_eq!(tiles.cancelled(1, &mut ledger), Delivery::Stale);
+        assert!(!tiles.needs_plan());
+        assert_eq!(tiles.cancelled(2, &mut ledger), Delivery::Stale);
+        assert!(
+            tiles.needs_plan(),
+            "releasing the last abandoned lease must request replan for deferred ahead"
+        );
+        tiles.plan_with_bases(
+            p2.clone(),
+            Vec::new(),
+            Vec::new(),
+            p3.clone(),
+            Vec::new(),
+            &mut ledger,
+        );
+        assert!(!tiles.needs_plan());
+        assert!(
+            p3.iter().all(|k| tiles.entries.contains_key(k)),
+            "replan admitted the coming row whole once the abandoned leases freed"
+        );
+
+        // A coming row that can never fit even with no abandoned/draining leases
+        // must not trigger needs_plan() repeatedly.
+        let huge_ahead = page_tiles(4, 20);
+        tiles.set_paged_ahead(Some(huge_ahead.len()));
+        tiles.plan_with_bases(
+            p2,
+            Vec::new(),
+            Vec::new(),
+            huge_ahead,
+            Vec::new(),
+            &mut ledger,
+        );
+        assert!(!tiles.needs_plan());
 
         tiles.close(&mut ledger);
         tiles.frame_painted(&mut ledger);
