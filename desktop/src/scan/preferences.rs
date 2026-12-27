@@ -27,6 +27,9 @@ use std::{
 
 pub const FILE_NAME: &str = "scan-cleanup-settings.json";
 pub const DETECTIONS_FILE_NAME: &str = "scan-detections.json";
+// Electron flags any extra JSON key as a repair. Only explicit left-first needs
+// a marker because older writers always emitted "ltr", even for untouched books.
+const EXPLICIT_LTR: &str = "scan-explicit-ltr";
 const SCHEMA: u64 = 2;
 /// Schema 1 predates the `ink` alignment: a stored `top-center` was that era's default.
 const PRE_INK_SCHEMA: u64 = 1;
@@ -76,7 +79,7 @@ struct Settings<'a> {
 }
 
 /// Settings that `preferences` reads and `preferences_value` does not always write.
-const REPLACED_SETTINGS: [&str; 3] = ["autoDewarpDepth", "marginMm", "despeckle"];
+const REPLACED_SETTINGS: [&str; 4] = ["autoDewarpDepth", "marginMm", "despeckle", "readingOrder"];
 
 fn choice<T: serde::de::DeserializeOwned>(value: &Value, fallback: T) -> T {
     serde_json::from_value(value.clone()).unwrap_or(fallback)
@@ -148,7 +151,6 @@ pub(crate) fn preferences_value(options: &Options) -> Value {
         "preserveOriginalQuality": options.preserve_original_quality,
         "binarization": options.binarization,
         "normalizeIllumination": options.normalize_illumination,
-        "readingOrder": options.reading_order,
         "thickness": options.thickness,
         "crop": options.crop,
         "matchPageSize": options.match_page_size,
@@ -158,6 +160,9 @@ pub(crate) fn preferences_value(options: &Options) -> Value {
         "autoDewarp": options.auto_dewarp,
         "skipBlankPages": options.skip_blank_pages,
     });
+    if options.reading_order != ReadingOrder::Auto {
+        value["readingOrder"] = json!(options.reading_order);
+    }
     if let Some(depth) = options.auto_dewarp_depth {
         value["autoDewarpDepth"] = json!(depth);
     }
@@ -179,18 +184,22 @@ pub(crate) fn migrate_pre_ink_settings(settings: &mut serde_json::Map<String, Va
 }
 
 /// Decodes only the document-wide scan cleanup preferences from a schema 1 or 2 file.
-pub(crate) fn decode_general(value: &Value) -> Option<Options> {
+pub(crate) fn decode_general(value: &Value, explicit_ltr: bool) -> Option<Options> {
     let schema = value.get("schemaVersion")?.as_u64()?;
     if schema != SCHEMA && schema != PRE_INK_SCHEMA {
         return None;
     }
     // Anything but an object holds no choice, and each choice has its default.
-    Some(preferences(&value["settings"], schema == PRE_INK_SCHEMA))
+    let mut options = preferences(&value["settings"], schema == PRE_INK_SCHEMA);
+    if !explicit_ltr && options.reading_order == ReadingOrder::Ltr {
+        options.reading_order = ReadingOrder::Auto;
+    }
+    Some(options)
 }
 
 /// Decodes a schema 1 or 2 preferences file, keeping what it does not know as it is.
-fn decode(bytes: &[u8]) -> Option<Saved> {
-    let preferences = decode_general(&serde_json::from_slice(bytes).ok()?)?;
+fn decode(bytes: &[u8], explicit_ltr: bool) -> Option<Saved> {
+    let preferences = decode_general(&serde_json::from_slice(bytes).ok()?, explicit_ltr)?;
     let mut other_blocks: Unknown = serde_json::from_slice(bytes).ok()?;
     other_blocks.remove("schemaVersion");
     let mut other_settings = other_blocks
@@ -241,7 +250,7 @@ fn load_locked(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     let Some(bytes) = crate::store::replace::read_recovered(&file, || std::fs::read(&file))? else {
         return Ok(Saved::default());
     };
-    match decode(&bytes) {
+    match decode(&bytes, profile.join(EXPLICIT_LTR).try_exists()?) {
         Some(saved) => Ok(saved),
         None => {
             let _write = gate::write()?;
@@ -1024,7 +1033,24 @@ fn save_checked(profile: &Path, saved: &Saved) -> Result<(), fsio::AtomicWriteEr
     let mut bytes = serde_json::to_vec_pretty(&saved.file())
         .map_err(|error| fsio::AtomicWriteError::BeforeReplace(error.into()))?;
     bytes.push(b'\n');
-    fsio::write_atomic_checked(&path(profile), &bytes)
+    // Publish the order first. A stale marker cannot override RTL or Auto.
+    fsio::write_atomic_checked(&path(profile), &bytes)?;
+    let marker = profile.join(EXPLICIT_LTR);
+    let explicit = saved.preferences.reading_order == ReadingOrder::Ltr;
+    if explicit
+        != marker
+            .try_exists()
+            .map_err(fsio::AtomicWriteError::AfterReplace)?
+    {
+        if explicit {
+            fsio::write_atomic(&marker, b"")
+        } else {
+            let _write = gate::write().map_err(fsio::AtomicWriteError::AfterReplace)?;
+            std::fs::remove_file(marker)
+        }
+        .map_err(fsio::AtomicWriteError::AfterReplace)?;
+    }
+    Ok(())
 }
 
 /// Writes the file in one replacement.
@@ -1273,19 +1299,71 @@ mod tests {
     }
 
     #[test]
-    fn reading_order_defaults_to_auto_but_preserves_both_saved_directions() {
-        assert_eq!(
-            preferences(&json!({}), false).reading_order,
-            ReadingOrder::Auto
-        );
-        for (wire, choice) in [
-            ("ltr", ReadingOrder::Ltr),
-            ("rtl", ReadingOrder::Rtl),
-            ("auto", ReadingOrder::Auto),
-        ] {
-            let loaded = preferences(&json!({"readingOrder":wire}), false);
-            assert_eq!(loaded.reading_order, choice);
-            assert_eq!(preferences_value(&loaded)["readingOrder"], wire);
+    fn only_a_new_explicit_left_first_survives_as_left_first() {
+        use ReadingOrder::{Auto, Ltr, Rtl};
+        let dir = scratch("reading-order");
+        let documents = json!({BOOK: {"lastUsedAtMs": 5, "layoutMode": "force-two-page"}});
+        for (wire, expected) in [("ltr", Auto), ("rtl", Rtl), ("auto", Auto)] {
+            let file = json!({"schemaVersion":2, "settings":{"readingOrder":wire,"crop":false},"documentOverrides":documents});
+            std::fs::write(path(&dir), file.to_string()).unwrap();
+            let loaded = load(&dir, 1.).unwrap();
+            assert_eq!(loaded.preferences.reading_order, expected);
+            assert!(!loaded.preferences.crop);
+            assert_eq!(
+                loaded.document_options(BOOK).unwrap().layout_mode,
+                LayoutMode::ForceTwoPage
+            );
+        }
+        for order in [Ltr, Auto, Ltr, Rtl] {
+            update_patch(
+                &dir,
+                &GeneralPatch {
+                    reading_order: Some(order),
+                    ..Default::default()
+                },
+                2.,
+            )
+            .unwrap();
+            assert_eq!(load(&dir, 3.).unwrap().preferences.reading_order, order);
+            let raw: Value = serde_json::from_slice(&std::fs::read(path(&dir)).unwrap()).unwrap();
+            assert_eq!(raw["settings"].get("readingOrder").is_none(), order == Auto);
+            assert_eq!(raw["documentOverrides"], documents);
+            let marker = dir.join(EXPLICIT_LTR);
+            assert_eq!(marker.exists(), order == Ltr);
+            // Simulate interruption between publishing the JSON and changing the marker.
+            if order == Ltr {
+                std::fs::remove_file(&marker).unwrap();
+                assert_eq!(load(&dir, 4.).unwrap().preferences.reading_order, Auto);
+                std::fs::write(marker, []).unwrap();
+            } else {
+                std::fs::write(&marker, []).unwrap();
+                assert_eq!(load(&dir, 4.).unwrap().preferences.reading_order, order);
+                std::fs::remove_file(marker).unwrap();
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn transferring_a_profile_never_marks_a_legacy_default_explicit() {
+        let donor = tempfile::tempdir().unwrap();
+        let options = Options {
+            crop: false,
+            reading_order: ReadingOrder::Ltr,
+            ..Default::default()
+        };
+        update(donor.path(), &options, 1.).unwrap();
+        for merge in [false, true] {
+            let target = tempfile::tempdir().unwrap();
+            if merge {
+                crate::stable_import::merge_profile(donor.path(), target.path()).unwrap();
+            } else {
+                let _ = crate::stable_import::run_sync(donor.path(), target.path());
+            }
+            let loaded = load(target.path(), 2.).unwrap();
+            assert!(!loaded.preferences.crop);
+            assert_eq!(loaded.preferences.reading_order, ReadingOrder::Auto);
+            assert!(!target.path().join(EXPLICIT_LTR).exists());
         }
     }
 
@@ -1634,6 +1712,7 @@ mod tests {
                 "documentOverrides": {BOOK: entry},
             }))
             .unwrap(),
+            false,
         )
         .unwrap()
     }
@@ -1980,9 +2059,11 @@ mod tests {
                 .unwrap()
                 .len()
         };
-        let mut saved =
-            decode(br#"{"schemaVersion": 2, "settings": {}, "documentOverrides": {"odd": 1}}"#)
-                .unwrap();
+        let mut saved = decode(
+            br#"{"schemaVersion": 2, "settings": {}, "documentOverrides": {"odd": 1}}"#,
+            false,
+        )
+        .unwrap();
         for i in 0..60u32 {
             saved.record_document(&format!("{i:064x}"), &options, f64::from(i));
         }

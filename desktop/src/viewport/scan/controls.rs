@@ -3028,15 +3028,16 @@ impl Viewer {
         let wait = self.scan_geometry_wait(cx);
         let doc_rotation = options.page_override_defaults.rotation_degrees;
         let viewer_doc_rot = cx.entity();
-        let mut auto_order = t("scanCleanup.settings.automatic");
-        if let Some(records) = self.scan_preview_records(cx) {
-            let direction = if records.book_order == Some(ReadingOrder::Rtl) {
-                "scanCleanup.layout.rightToLeft"
-            } else {
-                "scanCleanup.layout.leftToRight"
-            };
-            auto_order = format!("{auto_order}: {}", t(direction));
-        }
+        let direction = self
+            .scan_preview_records(cx)
+            .filter(|_| options.reading_order == ReadingOrder::Auto)
+            .map(|records| {
+                t(if records.book_order == Some(ReadingOrder::Rtl) {
+                    "scanCleanup.layout.rightToLeft"
+                } else {
+                    "scanCleanup.layout.leftToRight"
+                })
+            });
         let viewer_ro = cx.entity();
         let viewer_blank = cx.entity();
         let doc_rotation_options = [0u16, 90, 180, 270]
@@ -3122,7 +3123,10 @@ impl Viewer {
                                 "scan-doc-reading-order",
                                 t("scanCleanup.layout.readingOrder"),
                                 vec![
-                                    SegmentOption::new(ReadingOrder::Auto, auto_order),
+                                    SegmentOption::new(
+                                        ReadingOrder::Auto,
+                                        t("scanCleanup.settings.automatic"),
+                                    ),
                                     SegmentOption::new(
                                         ReadingOrder::Ltr,
                                         t("scanCleanup.layout.leftToRight"),
@@ -3134,13 +3138,21 @@ impl Viewer {
                                 ],
                                 options.reading_order,
                             )
-                            // Long names wrap to a row of their own in a narrow panel.
                             .on_change(move |order, _, cx| {
                                 viewer_ro.update(cx, |viewer, cx| {
                                     viewer.scan_edit(|o| o.reading_order = order, cx);
                                 });
                             }),
-                        )),
+                        ))
+                        .child(
+                            div()
+                                .id("scan-doc-auto-direction")
+                                .h(s(tokens::CONTROL_HEIGHT_SM))
+                                .flex_none()
+                                .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                                .text_color(theme.muted)
+                                .children(direction),
+                        ),
                 )
             });
 
@@ -6446,7 +6458,7 @@ mod tests {
                     SettingsTab::Document
                 );
                 click(cx, "scan-settings-tabs-0");
-                click(cx, "scan-doc-reading-order-1");
+                click(cx, "scan-doc-reading-order-2");
                 assert_eq!(
                     cx.read(|cx| view.read(cx).scan_options(cx).reading_order),
                     ReadingOrder::Rtl

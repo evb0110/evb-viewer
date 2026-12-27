@@ -1356,7 +1356,7 @@ fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
         Ok(value) => value,
         Err(_) => return StepResult::Refused,
     };
-    let Some(stable_general) = scan::preferences::decode_general(&parsed) else {
+    let Some(stable_general) = scan::preferences::decode_general(&parsed, false) else {
         return StepResult::Refused;
     };
     let default_options = scan::settings::Options::default();
@@ -3039,7 +3039,7 @@ mod tests {
             &scan::preferences::path(&stable_wolf),
             &json!({
                 "schemaVersion": 2,
-                "settings": { "binarization": "wolf" },
+                "settings": { "binarization": "wolf", "readingOrder": "auto" },
                 "documentOverrides": {},
             }),
         );
@@ -3062,6 +3062,7 @@ mod tests {
             .unwrap()
             .preferences;
         assert_eq!(decoded.binarization, Binarization::Wolf);
+        assert_eq!(decoded.reading_order, scan::settings::ReadingOrder::Auto);
         assert_eq!(
             decoded.page_alignment,
             Alignment::Ink,
