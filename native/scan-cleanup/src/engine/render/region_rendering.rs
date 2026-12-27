@@ -4715,6 +4715,7 @@ fn process_fresh_bilevel_output(input: BilevelProcessingInput<'_>) -> BilevelPro
         Some(&mut raw_paper_reference),
         rendered_text_mask,
         rendered_text_vicinity_mask,
+        rendered_manual_protected_mask,
         options.dpi,
         matches!(
             binarization_mode,
@@ -5045,6 +5046,7 @@ fn process_mixed_without_picture(input: MixedProcessingInput<'_>) -> MixedProces
         Some(&mut raw_paper_reference),
         rendered_text_mask.as_ref(),
         rendered_text_vicinity_mask.as_ref(),
+        rendered_manual_protected_mask,
         options.dpi,
         matches!(
             mode,
@@ -5272,6 +5274,7 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             Some(&mut raw_paper_reference),
             rendered_text_mask.as_ref(),
             rendered_text_vicinity_mask.as_ref(),
+            rendered_manual_protected_mask,
             options.dpi,
             matches!(
                 diagnostics.route,
