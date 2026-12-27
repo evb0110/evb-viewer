@@ -952,6 +952,7 @@ pub struct Viewer {
     near_ahead: usize,
     /// Render-overscan rail thumbnails of the last plan (SB-T5).
     rail_overscan: Vec<TileKey>,
+    reading: bookmarks::ReadingPlace,
     quiet: quiet::Quiet,
     hand: bool,
     #[cfg(test)]
@@ -1179,6 +1180,7 @@ impl Viewer {
             ahead: Vec::new(),
             near_ahead: 0,
             rail_overscan: Vec::new(),
+            reading: Default::default(),
             quiet: quiet::Quiet::default(),
             hand: false,
             #[cfg(test)]
