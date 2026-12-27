@@ -593,70 +593,9 @@ impl Viewer {
         changed
     }
 
-    // Use the reader's cancellable, budgeted read-ahead lane. The rail's sorted
-    // sequence includes the current page even when only flagged pages are listed.
-    fn scan_nearby_originals(&self, cx: &App) -> Vec<TileKey> {
-        let ui = &self.scan.preview_ui;
-        let (Some(stage), Some(shared)) = (ui.stage_bounds, self.shared()) else {
-            return Vec::new();
-        };
-        let doc = shared.read(cx);
-        let pages = &self.scan.rail.displayed_pages;
-        let page = self.scan.page;
-        let index = pages.partition_point(|p| *p < page);
-        let mut ahead = Vec::new();
-        for next in [
-            pages.get(index + 1).copied(),
-            index.checked_sub(1).map(|i| pages[i]),
-            page.checked_add(1),
-            page.checked_sub(1),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let Some(sheet) = next
-                .checked_sub(1)
-                .and_then(|i| self.pages().get(i as usize))
-            else {
-                continue;
-            };
-            if next == page
-                || ahead.iter().any(|key: &TileKey| key.page == next)
-                || doc
-                    .scan
-                    .current(doc.generation)
-                    .and_then(|r| r.page(next))
-                    .is_some_and(|r| r.alternate_view)
-            {
-                continue;
-            }
-            let turn = doc.scan.options.page_ref(next).rotation_degrees;
-            let (w, h) = sheet.turned_size(turn);
-            let scale = (f64::from(f32::from(stage.size.width)) / w)
-                .min(f64::from(f32::from(stage.size.height)) / h)
-                * f64::from(ui.stage_scale_factor);
-            if !scale.is_finite() || scale <= 0. || w <= 0. || h <= 0. {
-                continue;
-            }
-            let raster = ((w * scale).ceil() as u32, (h * scale).ceil() as u32);
-            let placed = Placed {
-                page: next as usize,
-                origin: (0, 0),
-                raster,
-                scale,
-                rotation: (sheet.rotation + turn) % 360,
-            };
-            if let Some(key) = self.key(&placed, [0, 0, raster.0, raster.1]) {
-                ahead.push(key);
-            }
-        }
-        ahead
-    }
-
     pub(super) fn plan_scan_thumbnails(&mut self, cx: &mut Context<Self>) {
         let visible = self.scan.rail.wanted_visible.clone();
         let overscan = self.scan.rail.wanted_overscan.clone();
-        let ahead = self.scan_nearby_originals(cx);
         let changed = visible != self.planned;
         if changed {
             self.generation += 1;
@@ -665,21 +604,18 @@ impl Viewer {
         let retry = self.document.as_ref().is_some_and(|document| {
             document.tiles.needs_plan() || document.tiles.missing() > 0 || self.ledger.over_share()
         });
-        if changed || retry || overscan != self.rail_overscan || ahead != self.ahead {
-            self.ahead = ahead.clone();
+        if changed || retry || overscan != self.rail_overscan {
             self.rail_overscan = overscan.clone();
             if let Some(document) = self.document.as_mut() {
-                let mut keep = Vec::with_capacity(visible.len() + overscan.len() + ahead.len());
+                let mut keep = Vec::with_capacity(visible.len() + overscan.len());
                 keep.extend(visible.iter().cloned());
                 keep.extend(overscan.iter().cloned());
-                keep.extend(ahead.iter().cloned());
                 document.session.plan(&keep);
-                document.tiles.set_two_neighbour_ahead(false);
                 document.tiles.plan_with_rail(
                     Vec::new(),
                     visible,
                     overscan,
-                    ahead,
+                    Vec::new(),
                     &mut self.ledger,
                 );
             }
@@ -1585,35 +1521,5 @@ impl Viewer {
             .child(header)
             .child(list)
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[gpui::test]
-    fn read_ahead_tracks_the_review_list_and_drops_distant_pages(cx: &mut gpui::TestAppContext) {
-        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-rail-ahead", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-                viewer.scan.preview_ui.stage_bounds =
-                    Some(Bounds::new(point(px(0.), px(0.)), size(px(600.), px(800.))));
-                viewer.scan.preview_ui.stage_scale_factor = 2.;
-                viewer.scan.rail.displayed_pages = vec![1, 4];
-                let ahead = viewer.scan_nearby_originals(cx);
-                assert_eq!(ahead.iter().map(|key| key.page).collect::<Vec<_>>(), [4, 2]);
-                for key in ahead {
-                    assert_eq!(key.rect, [0, 0, key.raster.0, key.raster.1]);
-                    assert!(key.raster.0 >= 1200 || key.raster.1 >= 1600);
-                }
-                viewer.scan_page_to(4, cx);
-                viewer.scan.rail.displayed_pages = vec![3, 4];
-                let ahead = viewer.scan_nearby_originals(cx);
-                assert_eq!(ahead.iter().map(|key| key.page).collect::<Vec<_>>(), [3]);
-            });
-        });
-        let _ = std::fs::remove_dir_all(dir);
     }
 }
