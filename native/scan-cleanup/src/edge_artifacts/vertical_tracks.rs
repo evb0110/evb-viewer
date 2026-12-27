@@ -655,8 +655,8 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
     let inside = |zone: &[Knot], knots: &[Knot]| {
         let (first, last) = (zone[0], zone[zone.len() - 1]);
         knots.iter().all(|knot| {
-            knot.left >= first.left
-                && knot.right <= first.right
+            knot.left >= first.left.saturating_sub(1)
+                && knot.right <= first.right.saturating_add(1)
                 && knot.y >= first.y
                 && knot.y <= last.y
         })
@@ -704,7 +704,19 @@ fn outer_zones(
     let unauthored = vec![false; components.components().len() + 1];
     let fit = |(x0, x1, y0, y1): (usize, usize, usize, usize)| {
         let rows = [(y0, x0, x1), (y1 - 1, x0, x1)];
-        fit_knots(search, color_model, components, &unauthored, &rows).ok()
+        let mut knots = fit_knots(search, color_model, components, &unauthored, &rows).ok()?;
+        // Decoding rounds outward. Round the inner edge inward on the wire
+        // so the measured strip does not gain a second halo.
+        for knot in &mut knots {
+            if y0 == top && y1 == bottom + 1 {
+                if x0 == left {
+                    knot.right = quantize_left(x1, width);
+                } else {
+                    knot.left = quantize_right(x0, width);
+                }
+            }
+        }
+        Some(knots)
     };
     let sides: Vec<(usize, usize, usize, usize)> = [Side::Left, Side::Right]
         .into_iter()
@@ -2587,6 +2599,54 @@ fn protect_rows(
         let component_width = (component.right + 1 - component.left) as f64;
         component_height >= glyph_floor || component_width >= glyph_floor
     };
+    // Closing can link a line end to the binding. Keep the bundle as
+    // cutter evidence unless it includes print, but remove only the stroke
+    // at the measured axis. Only contact with the halo needs a row break.
+    let mut support_rows = runs.clone();
+    for (run, support) in runs.iter_mut().zip(&mut support_rows) {
+        let y = run.y;
+        if owned.track.kind == TrackKind::Binding
+            && !track_is_tonal
+            && !wedge.contains(&y)
+            && flare_at(y).is_none()
+        {
+            if let Some((left, right)) = envelope_at(y) {
+                let axis = ((left + right) * 0.5).round() as usize;
+                let Some(stroke) = run_at(ink, y, axis) else {
+                    protect(y, y, halo_pad);
+                    continue;
+                };
+                let mut clearance = usize::MAX;
+                for x in run.left..=run.right {
+                    let distance = stroke
+                        .left
+                        .saturating_sub(x)
+                        .max(x.saturating_sub(stroke.right));
+                    if distance == 0 {
+                        continue;
+                    }
+                    let label = components.label_at(x, y);
+                    if label != 0 && glyph_sized(&components.components()[label as usize - 1]) {
+                        clearance = clearance.min(distance - 1);
+                    }
+                }
+                run.left = run.left.max(stroke.left).max(left as usize);
+                run.right = run.right.min(stroke.right).min(right as usize);
+                if run.left > run.right {
+                    protect(y, y, halo_pad);
+                    continue;
+                }
+                let contact = left - stroke.left as f64 >= sustained as f64
+                    || stroke.right as f64 - right >= sustained as f64;
+                if clearance != usize::MAX || contact {
+                    *support = *run;
+                }
+                if clearance <= halo_pad || contact {
+                    protect(y, y, halo_pad);
+                }
+            }
+        }
+    }
     let neighbourhood = (x_height * 2.0).ceil() as usize;
     let track_left = runs.iter().map(|run| run.left).min().unwrap_or(0);
     let track_right = runs.iter().map(|run| run.right).max().unwrap_or(0);
@@ -2605,6 +2665,14 @@ fn protect_rows(
         .collect();
     let mut authored = vec![false; components.components().len() + 1];
     for component in &nearby {
+        let halo = if owned.track.kind == TrackKind::Binding
+            && !track_is_tonal
+            && glyph_scale_check(component)
+        {
+            halo_pad
+        } else {
+            halo
+        };
         let near = runs.iter().any(|run| {
             run.y + halo >= component.top
                 && run.y <= component.bottom + halo
@@ -2656,45 +2724,7 @@ fn protect_rows(
             }
         }
     }
-    // Closing may link a separate line end to a binding stroke. Use the
-    // bundle for tracking only. A short excursion cannot enlarge either
-    // the cutter evidence or the decoded removal ribbon.
-    if owned.track.kind == TrackKind::Binding && !track_is_tonal {
-        for run in &mut runs {
-            let y = run.y;
-            if wedge.contains(&y) || flare_at(y).is_some() {
-                continue;
-            }
-            let Some((left, right)) = envelope_at(y) else {
-                continue;
-            };
-            let axis = ((left + right) * 0.5).round() as usize;
-            let Some(stroke) = run_at(ink, y, axis) else {
-                protect(y, y, halo_pad);
-                joined[y] = true;
-                continue;
-            };
-            if left - stroke.left as f64 >= sustained as f64
-                || stroke.right as f64 - right >= sustained as f64
-                || (run.left..=run.right).any(|x| {
-                    let label = components.label_at(x, y);
-                    label != 0
-                        && (x < stroke.left || x > stroke.right)
-                        && glyph_sized(&components.components()[label as usize - 1])
-                })
-            {
-                protect(y, y, halo_pad);
-                joined[y] = true;
-            }
-            run.left = run.left.max(stroke.left).max(left as usize);
-            run.right = run.right.min(stroke.right).min(right as usize);
-            if run.left > run.right {
-                protect(y, y, halo_pad);
-                joined[y] = true;
-            }
-        }
-    }
-    let unambiguous = runs
+    let unambiguous = support_rows
         .iter()
         .filter(|run| !joined[run.y])
         .map(|run| (run.y, run.left, run.right + 1))
