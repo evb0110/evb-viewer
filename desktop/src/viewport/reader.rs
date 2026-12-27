@@ -523,6 +523,22 @@ impl Demand {
         }
     }
 
+    // A cacheable DjVu tile converts the whole page before cutting out its rectangle.
+    // Scrolling past that rectangle still needs the conversion for the new row.
+    fn converting_for(&self, target: &TileKey) -> bool {
+        if self.optional_base || !matches!(self.work, Work::Djvu { preview: false }) {
+            return false;
+        }
+        let Some(key) = &self.key else { return false };
+        let (w, h) = key.raster;
+        if u64::from(w) * u64::from(h) > crate::djvu::RETAIN_BUDGET / 3 {
+            return false;
+        }
+        let mut target = target.clone();
+        target.document = 0;
+        target.same_raster(key)
+    }
+
     fn is_preview(&self) -> bool {
         matches!(&self.work, Work::Pdf(tile, _) if tile.preview)
             || matches!(&self.work, Work::Djvu { preview: true })
@@ -784,7 +800,18 @@ impl Queue {
     /// Never revive an abandoned decode, even if a view goes back to the
     /// same zoom. Its last reservation waits for the reply or worker death.
     fn withdraw(&mut self, sender: &Arc<mpsc::Sender<Message>>, plan: Option<&[TileKey]>) {
-        for batch in self.active.iter_mut().chain(&mut self.pending) {
+        // Only the front request can already be converting. Drop obsolete queued tiles
+        // as usual. The tile ledger still rejects the old rectangle on delivery.
+        let running = !self.active.is_empty();
+        for (index, batch) in self.active.iter_mut().chain(&mut self.pending).enumerate() {
+            if running
+                && index == 0
+                && plan
+                    .and_then(|keys| keys.first())
+                    .is_some_and(|key| batch.demand.converting_for(key))
+            {
+                continue;
+            }
             if let Some(plan) = plan
                 && batch
                     .demand
@@ -2334,6 +2361,30 @@ mod tests {
             work: Work::Djvu { preview },
             optional_base: false,
         }
+    }
+
+    #[test]
+    fn moving_to_another_row_keeps_only_the_running_djvu_conversion() {
+        let mut queue = Queue::default();
+        let (view, _replies) = interest(1);
+        let sender = view.sender.clone();
+        let mut first = djvu_demand_for(3, false);
+        first.key.as_mut().unwrap().document = 0;
+        queue.submit(first, view);
+        let mut flight = VecDeque::from([InFlight {
+            serial: 1,
+            demand: queue.next().unwrap(),
+            started: Instant::now(),
+            cancel_sent: None,
+        }]);
+        let mut row = key(1);
+        row.rect[1] = 1;
+        queue.withdraw(&sender, Some(std::slice::from_ref(&row)));
+        assert!(pipelined_cancel_serials(&mut flight, &queue).is_empty());
+
+        row.page += 1;
+        queue.withdraw(&sender, Some(&[row]));
+        assert_eq!(pipelined_cancel_serials(&mut flight, &queue), [1]);
     }
 
     #[test]
