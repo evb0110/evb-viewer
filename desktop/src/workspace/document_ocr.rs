@@ -15,13 +15,9 @@ use crate::{
 use futures::StreamExt;
 use gpui::Context;
 use serde_json::json;
-use std::{
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+#[cfg(test)]
+use std::sync::{Mutex, PoisonError};
+use std::{sync::Arc, time::Duration};
 
 const FULL_DISK_RETRY_STEP: Duration = Duration::from_millis(100);
 const FULL_DISK_RETRY_STEPS: usize = 50;
@@ -31,6 +27,18 @@ fn ocr_cancelled() -> crate::engine::Error {
         "cancelled",
         "OCR was stopped before its result was applied.",
     )
+}
+
+/// Drops a finished OCR candidate on a worker thread whenever ownership ends off the worker
+/// (for example on a queued cancel or close), so the window thread never deletes files.
+struct OffUiDrop(Option<run::Candidate>);
+
+impl Drop for OffUiDrop {
+    fn drop(&mut self) {
+        if let Some(candidate) = self.0.take() {
+            crate::worker::run("evb-ocr-drop", move |_| drop(candidate));
+        }
+    }
 }
 
 impl SharedDocument {
@@ -170,58 +178,38 @@ impl SharedDocument {
     ) {
         self.ocr.status = Status::Applying;
         session::log(json!({"event": "ocr-applying"}), cx);
-        let candidate_slot = Arc::new(Mutex::new(Some(candidate)));
-        let initial_claimed = Arc::new(AtomicBool::new(false));
-        self.ocr_adopt_pending = Some(super::PendingOcrAdopt {
-            run: run.clone(),
-            candidate: candidate_slot.clone(),
-        });
+        let mut pending = OffUiDrop(Some(candidate));
+        let run_for_task = run.clone();
         let task = cx.spawn(async move |this, cx| {
+            let stopped = || run_for_task.cancelled() || crate::store::gate::is_closed();
             let committed = loop {
-                if run.cancelled() || crate::store::gate::is_closed() {
+                if stopped() {
                     break Err(ocr_cancelled());
                 }
-                let Ok(Some(work)) = this.update(cx, |doc, cx| {
-                    if doc.ocr.status != Status::Applying {
-                        doc.ocr.status = Status::Applying;
-                        cx.notify();
-                    }
-                    let Some(mut edits) = doc.edits.clone() else {
-                        doc.ocr_adopt = None;
-                        doc.ocr_adopt_pending = None;
+                let Ok(Some(work)) = this.update(cx, |document, cx| {
+                    document.ocr.status = Status::Applying;
+                    cx.notify();
+                    let Some(mut edits) = document.edits.clone() else {
+                        document.ocr_adopt = None;
+                        document.finish_ocr(&run_for_task, Outcome::Cancelled, cx);
                         return None;
                     };
-                    edits.review = doc.review.snapshot();
-                    let (revision, notes) = (doc.revision.clone(), doc.notes.clone());
-                    let place =
-                        doc.work_lane(basis.file_revision.is_none() && doc.directory.is_some());
-                    let claimed = Arc::new(AtomicBool::new(false));
-                    if let Some((slot_claimed, _)) = &mut doc.ocr_adopt {
-                        *slot_claimed = claimed.clone();
-                    }
-                    let (basis, run_for_stop, worker_slot) =
-                        (basis.clone(), run.clone(), candidate_slot.clone());
+                    edits.review = document.review.snapshot();
+                    let (revision, notes) = (document.revision.clone(), document.notes.clone());
+                    let place = document
+                        .work_lane(basis.file_revision.is_none() && document.directory.is_some());
+                    let (basis, run) = (basis.clone(), run_for_task.clone());
                     #[cfg(test)]
-                    let test_hook = doc.ocr_adopt_hook.clone();
-                    Some(files::run(place, cx.background_executor(), move || {
-                        if claimed.swap(true, Ordering::AcqRel) {
-                            return None;
-                        }
-                        let candidate = worker_slot
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .take()?;
+                    let test_hook = document.ocr_adopt_hook.clone();
+                    let (cancel, work) = files::run(place, cx.background_executor(), move || {
                         #[cfg(test)]
-                        let ran_hook = if let Some(hook) = &test_hook {
-                            (hook.lock().unwrap_or_else(PoisonError::into_inner))();
-                            true
-                        } else {
-                            false
-                        };
+                        let ran_hook = test_hook
+                            .as_ref()
+                            .map(|hook| (hook.lock().unwrap_or_else(PoisonError::into_inner))())
+                            .is_some();
+                        let path = pending.0.as_ref().expect("candidate").path();
                         let result =
-                            edits.adopt_ocr(&basis, &revision, candidate.path(), &notes, &|| {
-                                run_for_stop.cancelled()
-                            });
+                            edits.adopt_ocr(&basis, &revision, path, &notes, &|| run.cancelled());
                         #[cfg(test)]
                         if ran_hook {
                             crate::store::drill::testing::clear();
@@ -229,32 +217,46 @@ impl SharedDocument {
                         match result {
                             Err(ref error)
                                 if crate::shell::catalog::is_app_disk_full(error)
-                                    && !run_for_stop.cancelled() =>
+                                    && !run.cancelled() =>
                             {
-                                *worker_slot.lock().unwrap_or_else(PoisonError::into_inner) =
-                                    Some(candidate);
-                                None
+                                Err(pending)
                             }
-                            Err(_) if run_for_stop.cancelled() => Some(Err(ocr_cancelled())),
-                            other => Some(other),
+                            other => {
+                                drop(pending.0.take());
+                                Ok(if other.is_err() && run.cancelled() {
+                                    Err(ocr_cancelled())
+                                } else {
+                                    other
+                                })
+                            }
                         }
-                    }))
+                    })
+                    .cancellable();
+                    if let Some(adopt) = &mut document.ocr_adopt {
+                        adopt.queued = Some(cancel);
+                    }
+                    Some(work)
                 }) else {
                     return;
                 };
-                if let Some(final_result) = work.await {
-                    break final_result;
+                pending = match work.await {
+                    Some(Ok(result)) => break result,
+                    Some(Err(candidate)) => candidate,
+                    None => break Err(ocr_cancelled()),
+                };
+                if stopped() {
+                    break Err(ocr_cancelled());
                 }
                 let _ = this.update(cx, |document, cx| {
                     document.ocr.status = Status::WaitingForSpace;
+                    if let Some(adopt) = &mut document.ocr_adopt {
+                        adopt.queued = None;
+                    }
                     session::log(json!({"event": "ocr-waiting-for-space"}), cx);
                     cx.notify();
                 });
                 for _ in 0..FULL_DISK_RETRY_STEPS {
-                    if run.cancelled()
-                        || this.upgrade().is_none()
-                        || crate::store::gate::is_closed()
-                    {
+                    if stopped() || this.upgrade().is_none() {
                         break;
                     }
                     cx.background_executor().timer(FULL_DISK_RETRY_STEP).await;
@@ -262,30 +264,28 @@ impl SharedDocument {
             };
             let _ = this.update(cx, |document, cx| {
                 document.ocr_adopt = None;
-                document.ocr_adopt_pending = None;
                 match committed {
-                    Ok(adopted) => document.ocr_committed(&run, adopted, outline, cx),
-                    Err(error) if error.code == "cancelled" => {
-                        document.finish_ocr(&run, Outcome::Cancelled, cx)
+                    Ok(adopted) => document.ocr_committed(&run_for_task, adopted, outline, cx),
+                    Err(error) => {
+                        let outcome = match error.code.as_str() {
+                            "cancelled" => Outcome::Cancelled,
+                            "revision" => Outcome::Changed,
+                            "file-changed" => Outcome::FileChanged,
+                            _ => Outcome::Failed {
+                                code: format!("adopt:{}", error.code),
+                                outline: Default::default(),
+                            },
+                        };
+                        document.finish_ocr(&run_for_task, outcome, cx);
                     }
-                    Err(error) if error.code == "revision" => {
-                        document.finish_ocr(&run, Outcome::Changed, cx)
-                    }
-                    Err(error) if error.code == "file-changed" => {
-                        document.finish_ocr(&run, Outcome::FileChanged, cx)
-                    }
-                    Err(error) => document.finish_ocr(
-                        &run,
-                        Outcome::Failed {
-                            code: format!("adopt:{}", error.code),
-                            outline: Default::default(),
-                        },
-                        cx,
-                    ),
                 }
             });
         });
-        self.ocr_adopt = Some((initial_claimed, task));
+        self.ocr_adopt = Some(super::OcrAdopt {
+            run,
+            queued: None,
+            _task: task,
+        });
         cx.notify();
     }
 
@@ -296,7 +296,7 @@ impl SharedDocument {
         page: crate::ocr::review::Page,
         correction: serde_json::Value,
         cx: &mut Context<Self>,
-    ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
+    ) -> Option<gpui::Task<Result<(), String>>> {
         if self.saving || self.correcting || self.paging || self.ocr.active() {
             return None;
         }
@@ -307,18 +307,16 @@ impl SharedDocument {
         cx.notify();
         let (revision, notes) = (self.revision.clone(), self.notes.clone());
         let place = self.work_lane(basis.file_revision.is_none() && self.directory.is_some());
-        let claimed = Arc::new(AtomicBool::new(false));
-        let worker = claimed.clone();
-        let (reply_tx, reply_rx) = futures::channel::oneshot::channel();
-        let committed = files::run(place, cx.background_executor(), move || {
-            if worker.swap(true, Ordering::AcqRel) {
-                return Err(crate::engine::Error::new("cancelled", ""));
-            }
+        let (cancel, committed) = files::run(place, cx.background_executor(), move || {
             edits.correct_ocr(&basis, &revision, &page, &correction, &notes)
-        });
-        let task = cx.spawn(async move |this, cx| {
-            let committed = committed.await;
-            if let Ok(result) = this.update(cx, |document, cx| {
+        })
+        .cancellable();
+        self.correction = Some(cancel);
+        Some(cx.spawn(async move |this, cx| {
+            let Some(committed) = committed.await else {
+                return Err("cancelled".into());
+            };
+            this.update(cx, |document, cx| {
                 document.correction = None;
                 document.correcting = false;
                 session::log(
@@ -336,12 +334,9 @@ impl SharedDocument {
                         Err(error.code)
                     }
                 }
-            }) {
-                let _ = reply_tx.send(result);
-            }
-        });
-        self.correction = Some((claimed, task));
-        Some(reply_rx)
+            })
+            .unwrap_or_else(|_| Err("closed".into()))
+        }))
     }
 
     /// The working bytes are a new revision a file entry undoes: every view reads them again.
@@ -366,40 +361,40 @@ impl SharedDocument {
         if !self.ocr.active() {
             return;
         }
-        self.ocr.cancel();
         session::log(json!({"event": "ocr-cancel-requested"}), cx);
-        if super::cancel_queued(&mut self.ocr_adopt)
-            && let Some(pending) = self.ocr_adopt_pending.take()
-        {
-            let run = pending.run.clone();
-            drop(pending);
-            self.finish_ocr(&run, Outcome::Cancelled, cx);
+        if self.ocr_adopt.is_some() && self.claim_ocr_for_close(cx) {
             return;
         }
+        self.ocr.cancel();
         cx.notify();
     }
 
-    /// Atomically revokes any queued OCR adoption before a confirmed close is allowed.
+    /// Atomically revokes any queued or waiting OCR adoption before a confirmed close is allowed.
     /// Returns `false` if a worker already admitted the write, so the normal `Applying` block holds.
     pub fn claim_ocr_for_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.ocr.applying() {
+        let Some(adopt) = &self.ocr_adopt else {
             return true;
-        }
-        if !super::cancel_queued(&mut self.ocr_adopt) {
+        };
+        if let Some(cancel) = adopt.queued
+            && !cancel.cancel()
+        {
             return false;
         }
+        let run = adopt.run.clone();
         self.ocr.cancel();
-        if let Some(pending) = self.ocr_adopt_pending.take() {
-            let run = pending.run.clone();
-            drop(pending);
-            self.finish_ocr(&run, Outcome::Cancelled, cx);
-        }
+        self.ocr_adopt = None;
+        self.finish_ocr(&run, Outcome::Cancelled, cx);
         true
     }
 
+    pub fn correction_queued(&self) -> bool {
+        self.correction.is_some_and(|c| c.is_queued())
+    }
+
     pub fn cancel_correction(&mut self, cx: &mut Context<Self>) -> bool {
-        let cancelled = super::cancel_queued(&mut self.correction);
+        let cancelled = self.correction.is_some_and(|c| c.cancel());
         if cancelled {
+            self.correction = None;
             self.correcting = false;
             cx.notify();
         }

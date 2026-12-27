@@ -275,13 +275,8 @@ impl SharedDocument {
             cx,
         );
         let place = self.work_lane(basis.file_revision.is_none());
-        let claimed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let worker = claimed.clone();
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        let done = files::run(place, cx.background_executor(), move || {
-            if worker.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                return;
-            }
+        let (cancel, done) = files::run(place, cx.background_executor(), move || {
             crate::store::drill::delay_at("scan-run");
             let progress = tx.clone();
             let cleaned = job::convert(
@@ -328,8 +323,10 @@ impl SharedDocument {
                 other => other,
             };
             let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
-        });
-        let task = cx.spawn(async move |this, cx| {
+        })
+        .cancellable();
+        self.scan_run = Some(cancel);
+        cx.spawn(async move |this, cx| {
             let _done = done;
             let mut had_progress = false;
             while let Some(first) = rx.next().await {
@@ -377,8 +374,8 @@ impl SharedDocument {
                     return;
                 }
             }
-        });
-        self.scan_run = Some((claimed, task));
+        })
+        .detach();
         cx.notify();
     }
 
@@ -539,7 +536,7 @@ impl SharedDocument {
             self.scan.stop_run();
             self.scan_progress.clear();
             session::log(json!({"event": "scan-run-stop-requested"}), cx);
-            if super::cancel_queued(&mut self.scan_run) {
+            if self.scan_run.take().is_some_and(|c| c.cancel()) {
                 self.scan.end_run(serial, RunEnd::Stopped);
                 let done = json!({"event": "scan-run-finished", "outcome": "stopped"});
                 session::log(done, cx);
@@ -4411,25 +4408,33 @@ mod tests {
             guard.hold(dir.path().join(format!("{n}.pdf")));
         }
 
-        cx.update(|cx| {
-            document.update(cx, |doc, cx| {
-                doc.start_scan_run(
-                    None,
-                    [page].into(),
-                    gpui::WeakEntity::new_invalid(),
-                    None,
-                    cx,
-                )
-                .unwrap();
-                assert!(doc.scan.run.is_some());
-                doc.stop_scan_run(cx);
-                assert!(
-                    doc.scan.run.is_none(),
-                    "Cancel of a queued cleanup must settle Running immediately"
-                );
-                assert_eq!(doc.scan.ran, Some(RunEnd::Stopped));
+        for round in 0..3 {
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.start_scan_run(
+                        None,
+                        [page].into(),
+                        gpui::WeakEntity::new_invalid(),
+                        None,
+                        cx,
+                    )
+                    .unwrap();
+                    assert!(doc.scan.run.is_some());
+                    assert_eq!(guard.waiting_count(), 1);
+                    doc.stop_scan_run(cx);
+                    assert!(
+                        doc.scan.run.is_none(),
+                        "Cancel of a queued cleanup must settle Running immediately (round {round})"
+                    );
+                    assert_eq!(doc.scan.ran, Some(RunEnd::Stopped));
+                });
             });
-        });
+            assert_eq!(
+                guard.waiting_count(),
+                0,
+                "cancelled scan cleanup must be removed from the queue before held calls release (round {round})"
+            );
+        }
 
         guard.release();
         std::thread::sleep(std::time::Duration::from_millis(50));

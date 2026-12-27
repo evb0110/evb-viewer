@@ -175,7 +175,11 @@ fn ocr_waits_on_full_disk_then_adopts_without_second_run(cx: &mut gpui::TestAppC
         });
         cx.run_until_parked();
 
-        let (handle, _, viewer) = first_tab(cx);
+        let (handle, tab1_id, viewer) = first_tab(cx);
+        let _ = handle.update(cx, |workspace, window, cx| {
+            assert!(workspace.activate_tab(&tab1_id, window, cx));
+        });
+        cx.run_until_parked();
         cx.read(|cx| {
             let doc = shared.read(cx);
             assert!(doc.ocr.active());
@@ -961,10 +965,7 @@ fn ocr_close_atomically_revokes_queued_adoption_after_answers_and_blocks_if_work
         edits1.import(vec![], &rev1).unwrap();
         let doc1 = cx.new(|cx| SharedDocument::new(pdf.clone(), rev1, Some(edits1), cx));
         register(&doc1, cx);
-        let opened1 = cx
-            .global::<Session>()
-            .readers
-            .inert_pdf(pdf.clone(), PAGE);
+        let opened1 = cx.global::<Session>().readers.inert_pdf(pdf.clone(), PAGE);
         let mut seed1 = Seed::opened(Ok(opened1));
         seed1.tab.shared = Some(doc1.clone());
 
@@ -973,10 +974,7 @@ fn ocr_close_atomically_revokes_queued_adoption_after_answers_and_blocks_if_work
         edits2.import(vec![], &rev2).unwrap();
         let doc2 = cx.new(|cx| SharedDocument::new(pdf2.clone(), rev2, Some(edits2), cx));
         register(&doc2, cx);
-        let opened2 = cx
-            .global::<Session>()
-            .readers
-            .inert_pdf(pdf2.clone(), PAGE);
+        let opened2 = cx.global::<Session>().readers.inert_pdf(pdf2.clone(), PAGE);
         let mut seed2 = Seed::opened(Ok(opened2));
         seed2.tab.shared = Some(doc2.clone());
 
@@ -985,7 +983,11 @@ fn ocr_close_atomically_revokes_queued_adoption_after_answers_and_blocks_if_work
     });
     cx.run_until_parked();
 
-    let (handle, _, viewer) = first_tab(cx);
+    let (handle, tab1_id, viewer) = first_tab(cx);
+    let _ = handle.update(cx, |workspace, window, cx| {
+        assert!(workspace.activate_tab(&tab1_id, window, cx));
+    });
+    cx.run_until_parked();
     let basis =
         Arc::new(cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().ocr_basis().unwrap()));
     let bytes_before = cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().bytes());
@@ -1151,6 +1153,75 @@ fn ocr_close_atomically_revokes_queued_adoption_after_answers_and_blocks_if_work
         second_doc.update(cx, |doc, _| doc.ocr.end(&tab2_run, Outcome::Cancelled));
     });
 
+    // --- Part 2b: Scope::Quit does not revoke during prepare_close, revokes atomically in settle_quit_preservation ---
+    for n in 1..=3 {
+        lanes.hold(root.join(format!("race-quit-{n}.pdf")));
+    }
+    let output_quit = make_output_pdf(&root, b"OCR_CLOSE_RACE_QUIT");
+    let candidate_path_quit = output_quit.path.clone();
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
+            doc.adopt_ocr_candidate(
+                Candidate {
+                    output: output_quit,
+                },
+                basis.clone(),
+                Outline::default(),
+                run,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.read(|cx| shared.read(cx).ocr_adopt_queued()));
+
+    let mut quit_answers = Confirmations::default();
+    quit_answers.record(&Changes {
+        jobs: jobs_of(&shared, cx),
+        ..Default::default()
+    });
+    let quit_pre = handle
+        .update(cx, |workspace, window, cx| {
+            workspace.prepare_close(Scope::Quit, &quit_answers, window, cx)
+        })
+        .unwrap();
+    assert_eq!(quit_pre, Decision::Ready);
+    assert!(
+        cx.read(|cx| shared.read(cx).ocr_adopt_queued()),
+        "Quit prepare_close must not revoke OCR before preservation settles"
+    );
+    let quit_settled = cx.update(|cx| {
+        cx.global_mut::<Session>().quitting = Some(Quitting {
+            attempt: 1,
+            answers: quit_answers,
+            allow_unpreserved: false,
+            preserving: true,
+            work_written: true,
+            windowless: false,
+            ended: false,
+        });
+        settle_quit_preservation(1, true, false, cx)
+    });
+    assert!(matches!(
+        quit_settled,
+        crate::application::shutdown::QuitPreserve::Ready { clean: true }
+    ));
+    cx.update(|cx| {
+        cx.global_mut::<Session>().quitting = None;
+    });
+
+    // Release lane BEFORE finish_quit: revoked OCR must never commit.
+    lanes.release();
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert_eq!(doc.ocr.status, Status::Finished(Outcome::Cancelled));
+        assert_eq!(doc.edits.as_ref().unwrap().bytes(), bytes_before);
+    });
+    wait_until(|| !candidate_path_quit.exists());
+
     // --- Part 3: Worker wins admission before final check -> Blocked, commit lands, next close asks ---
     let (enter_tx, enter_rx) = std::sync::mpsc::channel::<()>();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
@@ -1195,9 +1266,15 @@ fn ocr_close_atomically_revokes_queued_adoption_after_answers_and_blocks_if_work
 
     // User already answered the initial question for run3, then the folder lane unblocks and the
     // worker claims admission BEFORE the final close check runs.
+    let run3_jobs = jobs_of(&shared, cx);
     let mut answers3 = Confirmations::default();
     answers3.record(&Changes {
-        jobs: jobs_of(&shared, cx),
+        jobs: run3_jobs.clone(),
+        ..Default::default()
+    });
+    let mut quit_answers3 = Confirmations::default();
+    quit_answers3.record(&Changes {
+        jobs: run3_jobs,
         ..Default::default()
     });
     lanes.release();
@@ -1217,6 +1294,25 @@ fn ocr_close_atomically_revokes_queued_adoption_after_answers_and_blocks_if_work
         blocked,
         Decision::Blocked,
         "once worker won admission, close must stay blocked under normal Applying rule"
+    );
+    let quit_reconfirm = cx.update(|cx| {
+        cx.global_mut::<Session>().quitting = Some(Quitting {
+            attempt: 2,
+            answers: quit_answers3,
+            allow_unpreserved: false,
+            preserving: true,
+            work_written: true,
+            windowless: false,
+            ended: false,
+        });
+        settle_quit_preservation(2, true, false, cx)
+    });
+    assert!(
+        matches!(
+            quit_reconfirm,
+            crate::application::shutdown::QuitPreserve::Reconfirm
+        ),
+        "once worker won admission, Quit must stay blocked too"
     );
     assert!(cx.read(|cx| shared.read(cx).ocr.applying()));
 
@@ -1264,7 +1360,11 @@ fn open_combine_window(
         window::open(options.clone(), vec![Seed::blank()], None, cx);
     });
     cx.run_until_parked();
-    let (handle, _, viewer) = first_tab(cx);
+    let (handle, tab1_id, viewer) = first_tab(cx);
+    let _ = handle.update(cx, |workspace, window, cx| {
+        assert!(workspace.activate_tab(&tab1_id, window, cx));
+    });
+    cx.run_until_parked();
     let _ = handle.update(cx, |_, window, cx| {
         viewer.update(cx, |v, cx| v.open_combine_page(window, cx));
     });

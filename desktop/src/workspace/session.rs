@@ -2694,7 +2694,7 @@ fn settle_quit_preservation(
     }
     for handle in workspaces(cx) {
         let claimed = handle.update(cx, |workspace, _, cx| {
-            workspace.claim_queued_ocr_for_close(Scope::Quit, cx)
+            workspace.claim_queued_ocr_for_close(None, cx)
         });
         if !matches!(claimed, Ok(true)) {
             quit_stopped(cx);

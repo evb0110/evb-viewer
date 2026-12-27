@@ -34,6 +34,18 @@ const ASKED: usize = 4;
 /// such threads.
 const MOST_ASKED: usize = 32;
 
+/// Whether a call runs in the folder of a user's file or in a document's own local store lane.
+pub(crate) enum Lane {
+    Folder(PathBuf),
+    Local(PathBuf),
+}
+
+impl From<PathBuf> for Lane {
+    fn from(file: PathBuf) -> Self {
+        Self::Folder(file)
+    }
+}
+
 type Work = Box<dyn FnOnce() + Send>;
 
 struct Running {
@@ -95,7 +107,7 @@ impl Lanes {
         }
     }
 
-    fn take(&mut self) -> Option<(u64, PathBuf, Work)> {
+    fn take(&mut self) -> Option<(u64, PathBuf, Place, Work)> {
         let fresh = self.running.iter();
         let fresh = fresh.filter(|run| run.since.elapsed() < self.long).count();
         if self.running.len() >= MOST || fresh >= self.places {
@@ -117,7 +129,7 @@ impl Lanes {
             file,
             folder,
             work,
-            ..
+            place,
         } = self.waiting.remove(place)?;
         self.running.push(Running {
             id,
@@ -126,18 +138,24 @@ impl Lanes {
             #[cfg(windows)]
             thread: None,
         });
-        Some((id, file, work))
+        Some((id, file, place, work))
     }
 
-    fn wait(&mut self, file: PathBuf, work: Work) {
+    fn wait(&mut self, lane: Lane, work: Work) -> u64 {
+        let (file, place) = match lane {
+            Lane::Folder(file) => (file, Place::Unknown),
+            Lane::Local(file) => (file, Place::Local),
+        };
         self.next += 1;
+        let id = self.next;
         self.waiting.push_back(Waiting {
-            id: self.next,
+            id,
             folder: folder(file.clone()),
             file,
             work,
-            place: Place::Unknown,
+            place,
         });
+        id
     }
 
     /// What has to be asked where it is, as only the last places are left.
@@ -183,9 +201,10 @@ fn folder(file: PathBuf) -> PathBuf {
     file.parent().map(Path::to_owned).unwrap_or(file)
 }
 
-fn submit(lanes: &'static Mutex<Lanes>, file: PathBuf, work: Work) {
-    lock(lanes).wait(file, work);
+fn submit(lanes: &'static Mutex<Lanes>, lane: Lane, work: Work) -> u64 {
+    let id = lock(lanes).wait(lane, work);
     start(lanes);
+    id
 }
 
 /// Starts what has a place.
@@ -199,7 +218,7 @@ fn start(lanes: &'static Mutex<Lanes>) {
         // As many as the shared executor would run, and enough that three silent places leave one.
         held.places = thread::available_parallelism().map_or(4, |cores| cores.get().clamp(4, 16));
     }
-    while let Some((id, file, work)) = held.take() {
+    while let Some((id, file, place, work)) = held.take() {
         let cell = std::sync::Arc::new(Mutex::new(Some(work)));
         let given = cell.clone();
         let thread = thread::Builder::new()
@@ -227,7 +246,14 @@ fn start(lanes: &'static Mutex<Lanes>) {
                 held.running.retain(|run| run.id != id);
                 let work = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
                 if let Some(work) = work {
-                    held.wait(file, work);
+                    let folder = folder(file.clone());
+                    held.waiting.push_front(Waiting {
+                        id,
+                        file,
+                        folder,
+                        work,
+                        place,
+                    });
                 }
                 break;
             }
@@ -284,38 +310,101 @@ fn start(lanes: &'static Mutex<Lanes>) {
     held.is_watched = watch.is_ok();
 }
 
+/// Cancels a queued job before it is admitted to a worker thread.
+#[derive(Clone, Copy)]
+pub(crate) struct Cancel(Option<(&'static Mutex<Lanes>, u64)>);
+
+impl Cancel {
+    /// Removes the job from the queue if not yet admitted, dropping captures outside the lock.
+    /// Returns `true` iff it never ran and never will.
+    pub(crate) fn cancel(&self) -> bool {
+        let Some((lanes, id)) = self.0 else {
+            return false;
+        };
+        let removed = {
+            let mut held = lock(lanes);
+            held.waiting
+                .iter()
+                .position(|w| w.id == id)
+                .and_then(|i| held.waiting.remove(i))
+        };
+        removed.is_some()
+    }
+
+    pub(crate) fn is_queued(&self) -> bool {
+        self.0
+            .is_some_and(|(lanes, id)| lock(lanes).waiting.iter().any(|w| w.id == id))
+    }
+}
+
+pub(crate) struct Cancellable<T>(Pin<Box<dyn Future<Output = Option<T>> + Send>>, Cancel);
+
+impl<T> Future for Cancellable<T> {
+    type Output = Option<T>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<T>> {
+        let out = self.0.as_mut().poll(cx);
+        if out.is_ready() {
+            self.1.0 = None;
+        }
+        out
+    }
+}
+
+impl<T> Drop for Cancellable<T> {
+    fn drop(&mut self) {
+        self.1.cancel();
+    }
+}
+
 /// The result of `run`. Dropped, it takes back work that has not begun.
-pub(crate) struct Answer<T>(Pin<Box<dyn Future<Output = T> + Send>>);
+pub(crate) struct Answer<T>(Cancellable<T>);
+
+impl<T> Answer<T> {
+    fn immediate<F: Future<Output = T> + Send + 'static>(future: F) -> Self {
+        Self(Cancellable(
+            Box::pin(async move { Some(future.await) }),
+            Cancel(None),
+        ))
+    }
+
+    pub(crate) fn cancellable(self) -> (Cancel, Cancellable<T>) {
+        (self.0.1, self.0)
+    }
+}
 
 impl<T> Future for Answer<T> {
     type Output = T;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
-        self.0.as_mut().poll(cx)
+        Pin::new(&mut self.0)
+            .poll(cx)
+            .map(|done| done.expect("work on a file ended without an answer"))
     }
 }
 
-/// Runs `work`, which uses `file`, on a thread of its own. The window thread and the shared executor never
-/// touch a file of the user themselves.
+/// Runs `work`, which uses `lane`, on a thread of its own. The window thread and the shared
+/// executor never touch a file of the user themselves.
 pub(crate) fn run<T: Send + 'static>(
-    file: PathBuf,
+    lane: impl Into<Lane>,
     executor: &BackgroundExecutor,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Answer<T> {
+    let lane = lane.into();
     #[cfg(test)]
     if let Some(lanes) = TEST_LANES.with(std::cell::Cell::get) {
-        return run_on(lanes, file, work);
+        return run_on(lanes, lane, work);
     }
     // GPUI's test scheduler does not wait for other threads.
     if cfg!(test) {
-        return Answer(Box::pin(executor.spawn(async move { work() })));
+        return Answer::immediate(executor.spawn(async move { work() }));
     }
-    run_on(&LANES, file, work)
+    run_on(&LANES, lane, work)
 }
 
 fn run_on<T: Send + 'static>(
     lanes: &'static Mutex<Lanes>,
-    file: PathBuf,
+    lane: Lane,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Answer<T> {
     let (tx, rx) = oneshot::channel();
@@ -324,18 +413,20 @@ fn run_on<T: Send + 'static>(
             let _ = tx.send(panic::catch_unwind(AssertUnwindSafe(work)));
         }
     });
-    submit(lanes, file, work);
-    answer(rx)
+    let id = submit(lanes, lane, work);
+    answer(rx, Cancel(Some((lanes, id))))
 }
 
-fn answer<T: Send + 'static>(rx: oneshot::Receiver<thread::Result<T>>) -> Answer<T> {
-    Answer(Box::pin(async move {
-        match rx.await {
-            Ok(done) => done.unwrap_or_else(|panic| panic::resume_unwind(panic)),
-            // The work sends before it ends, and only its answer takes it back.
-            Err(_) => unreachable!("work on a file ended without an answer"),
-        }
-    }))
+fn answer<T: Send + 'static>(
+    rx: oneshot::Receiver<thread::Result<T>>,
+    cancel: Cancel,
+) -> Answer<T> {
+    let fut = Box::pin(async move {
+        rx.await
+            .ok()
+            .map(|done| done.unwrap_or_else(|panic| panic::resume_unwind(panic)))
+    });
+    Answer(Cancellable(fut, cancel))
 }
 
 /// The threads of `run_apart`, for `let_go`.
@@ -349,13 +440,13 @@ pub(crate) fn run_apart<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Answer<T> {
     if cfg!(test) {
-        return Answer(Box::pin(executor.spawn(async move { work() })));
+        return Answer::immediate(executor.spawn(async move { work() }));
     }
     #[cfg(windows)]
     let mut apart = APART.lock().unwrap_or_else(PoisonError::into_inner);
     // The app ends, and `let_go` gives up what runs by now. Nobody waits for an answer any more.
     if gate::is_closed() {
-        return Answer(Box::pin(std::future::pending()));
+        return Answer::immediate(std::future::pending());
     }
     let (tx, rx) = oneshot::channel();
     let work = move || {
@@ -385,25 +476,26 @@ pub(crate) fn run_apart<T: Send + 'static>(
             }
         }
     }
-    answer(rx)
+    answer(rx, Cancel(None))
 }
 
 /// As `run` for work nobody waits for.
 pub(crate) fn run_detached(
-    file: PathBuf,
+    lane: impl Into<Lane>,
     executor: &BackgroundExecutor,
     work: impl FnOnce() + Send + 'static,
 ) {
+    let lane = lane.into();
     #[cfg(test)]
     if let Some(lanes) = TEST_LANES.with(std::cell::Cell::get) {
-        submit(lanes, file, Box::new(work));
+        submit(lanes, lane, Box::new(work));
         return;
     }
     if cfg!(test) {
         executor.spawn(async move { work() }).detach();
         return;
     }
-    submit(&LANES, file, Box::new(work));
+    submit(&LANES, lane, Box::new(work));
 }
 
 /// Whether the drive of `file` says anything about it within `limit`.
@@ -471,7 +563,7 @@ pub(crate) mod testing {
             let (end, ended) = mpsc::channel::<()>();
             submit(
                 self.lanes,
-                file,
+                Lane::Folder(file),
                 Box::new(move || {
                     let _ = begun.send(());
                     let _ = ended.recv();
@@ -481,6 +573,10 @@ pub(crate) mod testing {
                 .recv_timeout(Duration::from_secs(10))
                 .expect("held folder call began");
             self.held.push(end);
+        }
+
+        pub(crate) fn waiting_count(&self) -> usize {
+            lock(self.lanes).waiting.len()
         }
 
         pub(crate) fn release(&mut self) {
@@ -521,7 +617,7 @@ mod tests {
             let _ = begun.send(());
             let _ = ended.recv();
         };
-        submit(lanes, PathBuf::from(file), Box::new(work));
+        submit(lanes, Lane::Folder(PathBuf::from(file)), Box::new(work));
         end
     }
 
@@ -535,7 +631,7 @@ mod tests {
         for _ in 0..3 {
             begins.recv_timeout(SOON).unwrap();
         }
-        let near = run_on(lanes, PathBuf::from("/near/a.pdf"), || 7);
+        let near = run_on(lanes, Lane::Folder(PathBuf::from("/near/a.pdf")), || 7);
         assert_eq!(futures::executor::block_on(near), 7);
         assert!(begins.try_recv().is_err());
         // What waited goes on when the folder answers.
@@ -552,7 +648,7 @@ mod tests {
         let held: Vec<_> = (0..6)
             .map(|n| hang(lanes, &format!("/far{n}/a.pdf"), &begun))
             .collect();
-        let near = run_on(lanes, PathBuf::from("/near/a.pdf"), || 7);
+        let near = run_on(lanes, Lane::Folder(PathBuf::from("/near/a.pdf")), || 7);
         assert_eq!(futures::executor::block_on(near), 7);
         assert_eq!(begins.iter().take(6).count(), 6);
         drop(held);
@@ -620,14 +716,163 @@ mod tests {
         begins.recv_timeout(SOON).unwrap();
         let (done, ran) = mpsc::channel();
         let sent = done.clone();
-        drop(run_on(lanes, PathBuf::from("/far/b.pdf"), move || {
-            let _ = sent.send("dropped");
-        }));
-        let last = run_on(lanes, PathBuf::from("/far/c.pdf"), move || {
-            let _ = done.send("last");
-        });
+        drop(run_on(
+            lanes,
+            Lane::Folder(PathBuf::from("/far/b.pdf")),
+            move || {
+                let _ = sent.send("dropped");
+            },
+        ));
+        let last = run_on(
+            lanes,
+            Lane::Folder(PathBuf::from("/far/c.pdf")),
+            move || {
+                let _ = done.send("last");
+            },
+        );
         drop(held);
         futures::executor::block_on(last);
         assert_eq!(ran.iter().collect::<Vec<_>>(), ["last"]);
+    }
+
+    #[test]
+    fn cancel_removes_waiting_entry_and_drops_captures_outside_lock_before_release() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        struct Probe {
+            lanes: &'static Mutex<Lanes>,
+            dropped: Arc<AtomicUsize>,
+        }
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                // Acquiring the scheduler lock inside Drop proves captures are dropped outside it.
+                let _ = lock(self.lanes).waiting.len();
+                self.dropped.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let lanes = lanes(4, Duration::from_secs(3600));
+        let (begun, begins) = mpsc::channel();
+        let held: Vec<_> = (0..3)
+            .map(|n| hang(lanes, &format!("/far/{n}.pdf"), &begun))
+            .collect();
+        for _ in 0..3 {
+            begins.recv_timeout(SOON).unwrap();
+        }
+
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let ran = Arc::new(AtomicUsize::new(0));
+        for round in 0..5 {
+            let probe = Probe {
+                lanes,
+                dropped: dropped.clone(),
+            };
+            let ran_worker = ran.clone();
+            let answer = run_on(
+                lanes,
+                Lane::Folder(PathBuf::from("/far/doc4.pdf")),
+                move || {
+                    let _probe = probe;
+                    ran_worker.fetch_add(1, Ordering::SeqCst);
+                },
+            );
+            if round % 2 == 0 {
+                let (cancel, fut) = answer.cancellable();
+                assert!(cancel.is_queued());
+                assert!(
+                    cancel.cancel(),
+                    "round {round} must cancel before admission"
+                );
+                assert!(!cancel.cancel(), "second cancel must return false");
+                assert!(futures::executor::block_on(fut).is_none());
+            } else {
+                drop(answer);
+            }
+            assert_eq!(
+                lock(lanes).waiting.len(),
+                0,
+                "cancelled round {round} must not linger in waiting"
+            );
+            assert_eq!(
+                dropped.load(Ordering::SeqCst),
+                round + 1,
+                "captures must drop before releasing held calls"
+            );
+        }
+
+        drop(held);
+        let tail = run_on(lanes, Lane::Folder(PathBuf::from("/far/tail.pdf")), || 9);
+        assert_eq!(futures::executor::block_on(tail), 9);
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn cancel_at_admission_has_exactly_one_winner() {
+        use std::sync::{
+            Arc, Barrier,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let lanes = lanes(2, Duration::from_secs(3600));
+        for _ in 0..40 {
+            let (begun, begins) = mpsc::channel();
+            let held = hang(lanes, "/far/hold.pdf", &begun);
+            begins.recv_timeout(SOON).unwrap();
+
+            let ran = Arc::new(AtomicUsize::new(0));
+            let ran_worker = ran.clone();
+            let (cancel, fut) = run_on(
+                lanes,
+                Lane::Folder(PathBuf::from("/far/race.pdf")),
+                move || {
+                    ran_worker.fetch_add(1, Ordering::SeqCst);
+                    42
+                },
+            )
+            .cancellable();
+
+            let barrier = Arc::new(Barrier::new(2));
+            let b2 = barrier.clone();
+            let releaser = thread::spawn(move || {
+                b2.wait();
+                drop(held);
+            });
+            barrier.wait();
+            let cancelled = cancel.cancel();
+            releaser.join().unwrap();
+
+            let outcome = futures::executor::block_on(fut);
+            if cancelled {
+                assert_eq!(outcome, None);
+                assert_eq!(ran.load(Ordering::SeqCst), 0);
+            } else {
+                assert_eq!(outcome, Some(42));
+                assert_eq!(ran.load(Ordering::SeqCst), 1);
+            }
+            assert_eq!(lock(lanes).waiting.len(), 0);
+        }
+    }
+
+    #[test]
+    fn explicit_local_lane_uses_reserved_places_under_congestion() {
+        let lanes = lanes(MOST, Duration::from_millis(50));
+        let (begun, begins) = mpsc::channel();
+        let held: Vec<_> = (0..MOST + 4)
+            .map(|n| hang(lanes, &format!("/far/{n}/a.pdf"), &begun))
+            .collect();
+        for _ in 0..MOST - RESERVE {
+            begins.recv_timeout(SOON).unwrap();
+        }
+        // Synthetic relative path fails `is_local`, yet `Lane::Local` still gets a reserved place.
+        let local = run_on(
+            lanes,
+            Lane::Local(PathBuf::from("document-42/store")),
+            || 123,
+        );
+        assert_eq!(futures::executor::block_on(local), 123);
+        drop(held);
     }
 }

@@ -29,7 +29,6 @@ use crate::{
 use futures::StreamExt as _;
 use gpui::{App, AppContext, Context, Entity};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "document_ocr.rs"]
 mod ocr;
@@ -186,8 +185,7 @@ pub struct SharedDocument {
     inventory: Option<AnnotationInventory>,
     /// The document's OCR settings and run (M20).
     pub ocr: crate::ocr::session::Session,
-    pub(super) ocr_adopt: QueuedTask,
-    pub(super) ocr_adopt_pending: Option<PendingOcrAdopt>,
+    pub(super) ocr_adopt: Option<OcrAdopt>,
     #[cfg(test)]
     pub(super) ocr_adopt_hook: Option<AdoptTestHook>,
     /// The working revision's search index is shared by its linked panes.
@@ -196,14 +194,16 @@ pub struct SharedDocument {
     pub review: crate::ocr::review::Drafts,
     /// A review's corrections are being written.
     pub correcting: bool,
-    pub(super) correction: QueuedTask,
+    pub(super) correction: Option<files::Cancel>,
     /// The scan cleanup review and its detection (M21).
     pub scan: Review,
-    pub(super) scan_run: QueuedTask,
+    pub(super) scan_run: Option<files::Cancel>,
     /// Throttles scan progress notifications so rapid per-page updates do not force full-window repaints.
     scan_progress: scan::ProgressThrottle,
     /// A page operation runs (M18): editing, Save and OCR wait.
     pub paging: bool,
+    pub(super) paging_work: Option<files::Cancel>,
+    keep_copy: Option<files::Cancel>,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18), and
     /// what Scan Cleanup choices that arrive later need to follow them.
     moves: Vec<(u64, std::sync::Arc<PageMap>, Carried)>,
@@ -219,33 +219,14 @@ pub struct SharedDocument {
     unprotected_copy_ok: bool,
 }
 
-pub(super) type QueuedTask = Option<(std::sync::Arc<AtomicBool>, gpui::Task<()>)>;
+pub(super) struct OcrAdopt {
+    pub(super) run: std::sync::Arc<crate::ocr::session::Run>,
+    pub(super) queued: Option<files::Cancel>,
+    pub(super) _task: gpui::Task<()>,
+}
 
 #[cfg(test)]
 pub(super) type AdoptTestHook = std::sync::Arc<std::sync::Mutex<Box<dyn FnMut() + Send>>>;
-
-pub(super) struct PendingOcrAdopt {
-    pub(super) run: std::sync::Arc<crate::ocr::session::Run>,
-    pub(super) candidate: std::sync::Arc<std::sync::Mutex<Option<crate::ocr::run::Candidate>>>,
-}
-
-impl Drop for PendingOcrAdopt {
-    fn drop(&mut self) {
-        if let Some(candidate) = self
-            .candidate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            crate::worker::run("evb-ocr-drop", move |_| drop(candidate));
-        }
-    }
-}
-
-pub(super) fn cancel_queued(slot: &mut QueuedTask) -> bool {
-    matches!(slot, Some((s, _)) if !s.swap(true, Ordering::AcqRel)) && slot.take().is_some()
-}
-
 /// A picture a view is placing. The view owns the lease; the document keeps the picture as it is
 /// placed now, so that the recovery record holds it.
 struct Picture {
@@ -412,7 +393,6 @@ impl SharedDocument {
             inventory: None,
             ocr: Default::default(),
             ocr_adopt: None,
-            ocr_adopt_pending: None,
             #[cfg(test)]
             ocr_adopt_hook: None,
             search: Default::default(),
@@ -422,6 +402,8 @@ impl SharedDocument {
             scan_run: None,
             scan_progress: Default::default(),
             paging: false,
+            paging_work: None,
+            keep_copy: None,
             moves: Vec::new(),
             forgotten: 0,
             agent_step: None,
@@ -431,22 +413,23 @@ impl SharedDocument {
     }
 
     /// The place of work on this document's own store: what hangs in the folder of its file does not hold it.
-    fn lane(&self) -> PathBuf {
-        PathBuf::from(format!("document-{}/store", self.key))
+    fn lane(&self) -> files::Lane {
+        files::Lane::Local(PathBuf::from(format!("document-{}/store", self.key)))
     }
 
-    pub(super) fn work_lane(&self, local: bool) -> PathBuf {
+    pub(super) fn work_lane(&self, local: bool) -> files::Lane {
         if local {
             self.lane()
         } else {
-            self.destination()
+            files::Lane::Folder(self.destination())
         }
     }
 
     pub fn ocr_adopt_queued(&self) -> bool {
         self.ocr_adopt
             .as_ref()
-            .is_some_and(|(claimed, _)| !claimed.load(Ordering::Acquire))
+            .and_then(|adopt| adopt.queued)
+            .is_some_and(|cancel| cancel.is_queued())
     }
 
     pub fn ocr_writing(&self) -> bool {
@@ -940,7 +923,11 @@ impl SharedDocument {
             self.cancel_import(cx);
             self.cancel_ocr(cx);
             self.cancel_correction(cx);
+            self.cancel_paging(cx);
             self.stop_scan_run(cx);
+            if self.keep_copy.as_ref().is_some_and(files::Cancel::cancel) {
+                self.keep_copy = None;
+            }
             self.scan.stop_all();
             self.search.clear();
             self.flush_scan_preferences_sync(cx);
@@ -1598,10 +1585,21 @@ impl SharedDocument {
                 self.drafts.stored = Some(wanted);
                 self.drafts.failure = None;
                 self.drafts.retry = None;
-                if let Some(edits) = self.edits.clone() {
-                    files::run_detached(self.destination(), cx.background_executor(), move || {
-                        edits.keep_copy()
-                    });
+                if self.keep_copy.is_none()
+                    && let Some(edits) = self.edits.clone()
+                {
+                    let (cancel, task) =
+                        files::run(self.destination(), cx.background_executor(), move || {
+                            edits.keep_copy()
+                        })
+                        .cancellable();
+                    self.keep_copy = Some(cancel);
+                    cx.spawn(async move |this, cx| {
+                        if task.await.is_some() {
+                            let _ = this.update(cx, |document, _| document.keep_copy = None);
+                        }
+                    })
+                    .detach();
                 }
             }
             Err(error) => self.draft_refused(error, cx),
