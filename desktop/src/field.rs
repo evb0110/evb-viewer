@@ -295,6 +295,7 @@ pub struct Field {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     typing: bool,
+    pub(crate) local_history: bool,
     pub(crate) width: f32,
     pub(crate) direction: BaseDirection,
     layout: Option<Rc<Layout<Piece>>>,
@@ -953,6 +954,7 @@ impl Field {
             undo: Vec::new(),
             redo: Vec::new(),
             typing: false,
+            local_history: false,
             width,
             direction: BaseDirection::Auto,
             layout: None,
@@ -1682,10 +1684,9 @@ impl Field {
         self.typing = false;
     }
 
-    /// With nothing left of its own typing, only a note or text box passes Undo and Redo on to the
-    /// document it belongs to. In any other field they never reach the pages.
+    /// Only an inline label can hand history back to the page.
     fn pass_history_on(&self, cx: &mut Context<Self>) {
-        if self.mode == Mode::Draft {
+        if self.mode == Mode::Draft && !self.local_history {
             cx.propagate();
         }
     }

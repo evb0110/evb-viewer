@@ -501,9 +501,9 @@ fn first_write_names_the_new_directory_and_reopens_linked_compositions_once() {
     edits.import(Vec::new(), "1").unwrap();
     assert!(!edits.dirty());
     assert!(edits.note_edits(&[page(90)]).added.is_empty());
-    for (tab, draft) in notes {
-        assert_eq!(restored[&tab].text, draft.text);
-        assert_eq!(restored[&tab].base.identity, draft.base.identity);
+    for (tab, draft) in notes.iter() {
+        assert_eq!(restored[tab].text, draft.text);
+        assert_eq!(restored[tab].base.identity, draft.base.identity);
     }
     edits
         .clone()
@@ -790,28 +790,18 @@ fn every_note_open_in_the_predecessor_comes_back() {
     })
     .unwrap();
     assert!(!read.unread);
-    assert_eq!(read.notes.len(), 1);
-    let mut texts = vec![read.notes["tab"].text.clone()];
-    let mut edits = PilotEdit::new("unused.pdf".into(), None);
-    edits.late = read.late;
-    assert!(edits.dirty());
-    edits.import(Vec::new(), "2").unwrap();
-    let shown = |edits: &PilotEdit| -> Vec<String> {
-        edits
-            .live()
-            .map(|note| note.fields["contents"].as_str().unwrap().to_owned())
-            .collect()
-    };
-    assert_eq!(shown(&edits).len(), 2);
-    texts.extend(shown(&edits));
+    assert!(read.late.is_empty());
+    let mut texts: Vec<_> = read
+        .notes
+        .for_tab("tab")
+        .map(|note| note.text.clone())
+        .collect();
     texts.sort();
     assert_eq!(texts, ["One", "Three", "Two"]);
-    assert!(edits.undo());
-    assert_eq!(shown(&edits).len(), 1);
 }
 
 #[test]
-fn an_editor_whose_tab_is_gone_opens_here_and_the_others_become_edits() {
+fn orphan_notes_all_open_in_the_claiming_tab() {
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
     let note = |text: &str| {
         let mut note = NoteDraft::sticky(0, square_page(), [38., 150.], "#ffc400").unwrap();
@@ -823,10 +813,14 @@ fn an_editor_whose_tab_is_gone_opens_here_and_the_others_become_edits() {
         ("lost".into(), note("Second")),
     ]);
     edits.seat_notes(&mut notes, "tab", &[&"tab".to_owned()]);
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes["tab"].text, "First");
-    edits.import(Vec::new(), "2").unwrap();
-    assert_eq!(edits.live().next().unwrap().fields["contents"], "Second");
+    assert_eq!(
+        notes
+            .for_tab("tab")
+            .map(|n| n.text.as_str())
+            .collect::<Vec<_>>(),
+        ["First", "Second"]
+    );
+    assert!(!edits.dirty());
 
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
     let mut notes = NoteDrafts::from([
@@ -834,8 +828,9 @@ fn an_editor_whose_tab_is_gone_opens_here_and_the_others_become_edits() {
         ("gone".into(), note("First")),
     ]);
     edits.seat_notes(&mut notes, "tab", &[&"tab".to_owned(), &"other".to_owned()]);
-    assert_eq!(notes.keys().collect::<Vec<_>>(), ["other"]);
-    assert!(edits.dirty());
+    assert_eq!(notes["other"].text, "Its own");
+    assert_eq!(notes["tab"].text, "First");
+    assert!(!edits.dirty());
 }
 
 const NEW: [&str; 4] = ["new-squiggly", "new-note", "new-arrow", "new-ink"];
@@ -1428,22 +1423,16 @@ fn electron_editors_on_saved_annotations_reopen_with_their_text() {
     let mut record: Value =
         serde_json::from_str(include_str!("electron-m17-editors.json")).unwrap();
     record["annotationRecovery"]["workingCopyRef"] = json!(directory().join("document.pdf"));
-    // The predecessor names no tab: the label opens in the claiming one, and the note becomes an edit.
+    // The predecessor names no tab: the label and note both open in the claiming tab.
     let unowned = decode(&record, &directory(), &manifest(), "tab", |_| {
         Some(square_page())
     })
     .unwrap();
     assert!(!unowned.unread);
-    assert_eq!(unowned.notes.len(), 1);
+    assert_eq!(unowned.notes.len(), 2);
     assert_eq!(unowned.notes["tab"].text, "box edited");
-    let mut edits = PilotEdit::new("unused.pdf".into(), None);
-    Arc::make_mut(&mut edits.history).recover(unowned.entities, unowned.changed_fields);
-    edits.late = unowned.late;
-    edits.import(read_of_the_same_bytes(), "2").unwrap();
-    let contents = |edits: &PilotEdit| edits.get("anno_n1").unwrap().fields["contents"].clone();
-    assert_eq!(contents(&edits), "typing ܫܠܡܐ");
-    assert!(edits.undo());
-    assert_eq!(contents(&edits), "hello note");
+    assert!(unowned.notes.values().any(|n| n.text == "typing ܫܠܡܐ"));
+    assert!(unowned.late.is_empty());
     let drafts = &mut record["annotationRecovery"]["payload"]["drafts"];
     drafts[0]["ownerTabId"] = json!("left");
     drafts[1]["ownerTabId"] = json!("right");
@@ -2573,4 +2562,40 @@ fn deleted_hosts_without_pending_tombstones_are_editor_only() {
             json!({})
         );
     }
+}
+
+#[test]
+fn same_tab_cards_and_label_recover_even_when_a_sibling_outgrows_the_record() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(Vec::new(), "2").unwrap();
+    let page = square_page();
+    edits
+        .highlight(0, page, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+        .unwrap();
+    let mut notes = NoteDrafts::new();
+    for (tab, text) in [
+        ("a", "One"),
+        ("a", "Two"),
+        ("a", "Three"),
+        ("b", "Four"),
+        ("b", "Five"),
+    ] {
+        let mut note = NoteDraft::sticky(0, page, [30., 150.], "#ffc400").unwrap();
+        note.text = text.into();
+        notes.insert(tab.into(), note);
+    }
+    let mut label = NoteDraft::new(0, page, [20., 80., 170., 120.], 12.).unwrap();
+    label.text = "Label".into();
+    notes.insert("a".into(), label);
+    let mut huge = NoteDraft::sticky(0, page, [50., 150.], "#ffc400").unwrap();
+    huge.text = "x".repeat(MAX_TEXT + 1);
+    notes.insert("a".into(), huge);
+    let (kept, error) = recoverable(&notes);
+    assert!(error.is_some());
+    let record = encode(&edits, &kept, "book", 2).unwrap().unwrap();
+    let read = decode(&record, &directory(), &manifest(), "a", |_| Some(page)).unwrap();
+    assert_eq!(read.notes.for_tab("a").count(), 4);
+    assert_eq!(read.notes.for_tab("b").count(), 2);
+    assert!(read.late.is_empty());
+    assert_eq!(read.entities.len(), 1);
 }

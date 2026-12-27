@@ -87,7 +87,7 @@ pub struct TabSeed {
     /// taken from a view. The document can move on before the new view joins it.
     pub generation: Option<u64>,
     pub view: Option<ViewState>,
-    pub note: Option<NoteDraft>,
+    pub notes: Vec<NoteDraft>,
     /// A clean hidden restore may defer opening this checkpoint on the constrained tier.
     pub cold_checkpoint: Option<TabState>,
     /// Cloned visible painted tiles from the source pane (split or tab move)
@@ -570,7 +570,7 @@ pub(super) struct Tab {
     /// What the reader's last Undo or Redo changed, until this view shows that generation of the bytes
     /// and has gone there.
     pub(super) changed_places: Option<(u64, Vec<crate::pilot_edit::Place>)>,
-    pending_note: Option<NoteDraft>,
+    pending_notes: Vec<NoteDraft>,
     /// The anchor the first layout of an opened document scrolls to.
     pub anchor: Option<Anchor>,
     /// What the checkpoint keeps of a tab whose document is still opening.
@@ -658,7 +658,7 @@ impl Viewer {
             shared,
             generation,
             mut view,
-            note,
+            notes,
             cold_checkpoint,
             stand_ins,
             preview_seed,
@@ -718,7 +718,7 @@ impl Viewer {
             viewer.tab.restoring = Some(opening_state(path, owner, view.as_ref()));
         }
         viewer.tab.pending_view = view;
-        viewer.tab.pending_note = note;
+        viewer.tab.pending_notes = notes;
         viewer.tab.shared = shared;
         viewer.tab.from_disk = from_disk;
         if silent.is_some() {
@@ -786,7 +786,11 @@ impl Viewer {
     /// What takes the keyboard when this tab is shown.
     pub fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
         self.dialog_focus(cx)
-            .or_else(|| self.editor.draft_focus(cx))
+            .or_else(|| {
+                self.editor
+                    .label_draft()
+                    .and_then(|_| self.editor.draft_focus(cx))
+            })
             .unwrap_or_else(|| self.focus.clone())
     }
 
@@ -811,7 +815,7 @@ impl Viewer {
     /// Whether this tab must stay warm and cannot be released to cold (W22).
     pub fn is_eviction_protected(&self, cx: &gpui::App) -> bool {
         self.unsaved(cx)
-            || self.editor.composing()
+            || self.editor.label_draft().is_some()
             || matches!(self.status, Status::Opening)
             || self.tab.reopening
             || self.exporting()
@@ -1003,7 +1007,7 @@ impl Viewer {
         let path = match &shared {
             Some(shared) => {
                 let shared = shared.read(cx);
-                self.tab.pending_note = shared.note(&self.tab.id).cloned();
+                self.tab.pending_notes = shared.notes_for(&self.tab.id);
                 self.tab.joins_at = Some(shared.generation);
                 self.tab.from_disk = false;
                 self.tab.lost_work = None;
@@ -1208,6 +1212,11 @@ impl Viewer {
         self.rail.thumb_drag_for_test()
     }
 
+    #[cfg(test)]
+    pub(crate) fn open_note_texts(&self, cx: &gpui::App) -> Vec<String> {
+        self.editor.snapshots(cx).map(|n| n.text).collect()
+    }
+
     pub fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
         self.editor.note_draft(cx)
     }
@@ -1408,7 +1417,7 @@ impl Viewer {
     /// in view, leaving the original side unchanged.
     pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
         let mut seed = self.document_seed(false, cx)?;
-        seed.note = None;
+        seed.notes.clear();
         if let Some(view) = seed.view.as_mut() {
             view.zoom = Zoom::FitWidth;
             if let Some(sidebar) = view.sidebar.as_mut() {
@@ -1428,7 +1437,7 @@ impl Viewer {
                 search: self.search_to_repeat(),
                 ..self.persisted_view(history).0
             }),
-            note: self.editor.note_draft(cx),
+            notes: self.editor.snapshots(cx).collect(),
             stand_ins: self.clone_visible_stand_ins(),
             preview_seed: self.clone_preview_seed(),
             lost_work: self.tab.lost_work.clone(),
@@ -1631,8 +1640,8 @@ impl Viewer {
             if !self.tab.attached {
                 // Another pane can take or commit a recovered draft while this tab opens.
                 // Read it at attachment. A moved tab already carries its own editor.
-                if self.tab.pending_note.is_none() {
-                    self.tab.pending_note = shared.read(cx).note(&self.tab.id).cloned();
+                if self.tab.pending_notes.is_empty() {
+                    self.tab.pending_notes = shared.read(cx).notes_for(&self.tab.id);
                 }
                 self.bind_owner(shared, cx);
             }
@@ -1725,8 +1734,12 @@ impl Viewer {
         } else if let Some(pending) = self.tab.pending_all_jump.take() {
             self.apply_pending_all_jump(pending, cx);
         }
-        if let Some(note) = self.tab.pending_note.take() {
-            self.editor.restore_note(note, cx);
+        if !self.tab.pending_notes.is_empty() {
+            let mut notes = std::mem::take(&mut self.tab.pending_notes);
+            notes.sort_by_key(|n| !n.sticky_note());
+            for note in notes {
+                self.editor.restore_note(note, cx);
+            }
             self.follow_note_draft(None, cx);
             self.hide_edited_label();
         }
@@ -2134,6 +2147,7 @@ impl Viewer {
         if let Some(shared) = self.tab.shared.take() {
             let view = cx.weak_entity();
             shared.update(cx, |shared, cx| {
+                shared.release_cards(view.entity_id());
                 shared.leave_scan(&view, cx);
                 shared.detach(discarded, cx);
             });

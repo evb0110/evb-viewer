@@ -19,7 +19,7 @@ use crate::{history::plan::normalize_object_ref, store::manifest::Manifest};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, btree_map},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -523,6 +523,21 @@ fn portable(entity: Entity) -> Entity {
     entity
 }
 
+pub(super) fn recoverable(notes: &NoteDrafts) -> (std::borrow::Cow<'_, NoteDrafts>, Option<Error>) {
+    if !notes.values().any(is_too_long) {
+        return (std::borrow::Cow::Borrowed(notes), None);
+    }
+    let mut kept = notes.clone();
+    kept.retain(|_, n| !is_too_long(n));
+    (
+        std::borrow::Cow::Owned(kept),
+        Some(
+            Error::new("drafts", "The open note is too long to recover")
+                .with_reason(crate::engine::UserReason::RecoveryNoteTooLong),
+        ),
+    )
+}
+
 pub(super) fn is_too_long(note: &NoteDraft) -> bool {
     note.text.encode_utf16().count() > MAX_TEXT
 }
@@ -566,7 +581,7 @@ pub(super) fn encode(
         entities.push(json!(portable(entity.clone())));
     }
     let committed: BTreeSet<String> = changes.keys().cloned().collect();
-    for (tab, note) in notes {
+    for (tab, note) in notes.iter() {
         if is_too_long(note) {
             return Err(Error::new("drafts", "The open note is too long to recover")
                 .with_reason(crate::engine::UserReason::RecoveryNoteTooLong));
@@ -1324,8 +1339,7 @@ impl Reader<'_> {
         Some(())
     }
 
-    /// Gives each tab one open editor. The predecessor names no tab and can have several notes open; `tab`
-    /// takes a label first, and the others become edits.
+    /// Only a second inline label needs to wait for import.
     fn into_recovered(self, tab: &str) -> Recovered {
         let mut recovered = self.recovered;
         let mut open = self.open;
@@ -1334,11 +1348,8 @@ impl Reader<'_> {
         });
         for (owner, note) in open {
             let owner = owner.unwrap_or_else(|| tab.to_owned());
-            match recovered.notes.entry(owner) {
-                btree_map::Entry::Vacant(place) => {
-                    place.insert(note);
-                }
-                btree_map::Entry::Occupied(_) => recovered.late.extend(LateEdit::of_note(note)),
+            if let Some(label) = recovered.notes.seat(owner, note) {
+                recovered.late.extend(LateEdit::of_note(label));
             }
         }
         recovered

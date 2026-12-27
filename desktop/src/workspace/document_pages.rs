@@ -722,7 +722,7 @@ mod draft_receipts {
         cx.update(|cx| {
             shared.update(cx, |doc, cx| {
                 doc.set_note("other", Some(label), cx);
-                assert!(doc.notes.contains_key("other") && !doc.has_open_note());
+                assert!(doc.note("other").is_some() && !doc.has_open_note());
                 doc.commit_moved(PageMap::delete(2, &[1]).unwrap(), cx);
                 assert!(doc.notes.is_empty());
             });

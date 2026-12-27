@@ -1085,7 +1085,7 @@ fn draft_commands_use_the_owning_tabs_dot_and_submit_one_shared_edit(
         assert!(a.read(cx).note_draft(cx).is_none());
         // N6: Save keeps the note open on its owning tab with clean draft state.
         assert_eq!(b.read(cx).note_draft(cx).unwrap().text, "Second view");
-        assert!(b.read(cx).unsaved_note_draft(cx).is_none());
+        assert!(b.read(cx).unsaved_notes(cx).is_empty());
         for tab in [&a, &b] {
             let viewer = tab.read(cx);
             let mut edits = viewer.edit_snapshot().unwrap().1;
@@ -1173,13 +1173,13 @@ fn draft_commands_drop_an_empty_label_and_commit_before_a_tool_or_page_turn(
             );
             viewer.run_action(Action::Draw, Origin::Menu, window, cx);
             assert_eq!(viewer.editor.tool, Some(Tool::Draw));
-            assert!(!viewer.editor.composing());
+            assert_eq!(viewer.editor.snapshots(cx).count(), 1);
             viewer.edit_draft(sticky("Before moving"), window, cx);
             let focus = viewer.focus_state(window, cx);
             assert!(!Action::Reader(Command::Undo).state(focus).enabled);
             viewer.run_action(Action::NextPage, Origin::Toolbar, window, cx);
             assert_eq!(viewer.page, 2);
-            assert!(!viewer.editor.composing());
+            assert_eq!(viewer.editor.snapshots(cx).count(), 2);
             assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 2);
         })
     });
@@ -1406,7 +1406,9 @@ fn a_dropped_label_commit_never_cancels_a_later_close(cx: &mut gpui::TestAppCont
                     "document closed" => viewer.close(cx),
                     _ => {
                         let shared = viewer.shared().unwrap().clone();
-                        shared.update(cx, |doc, cx| doc.edit_note("another", label, cx));
+                        shared.update(cx, |doc, cx| {
+                            doc.edit_note("another", cx.entity_id(), label, cx)
+                        });
                     }
                 }
             })
@@ -1934,7 +1936,7 @@ fn save_keeps_open_note_open_preserves_caret_marks_later_typing_unsaved_and_uses
             "Save must preserve caret and selection"
         );
         assert!(
-            viewer.unsaved_note_draft(cx).is_none(),
+            viewer.unsaved_notes(cx).is_empty(),
             "saved text must no longer count as unsaved draft"
         );
         let edits = viewer.edit_snapshot().unwrap().1;
@@ -5167,4 +5169,74 @@ fn refused_note_commit_keeps_draft_and_settles_close_and_callers_stay_clean(
     });
 
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn sibling_cards_survive_commit_save_and_exhausted_local_undo(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("sibling-cards", cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |v, cx| {
+            v.open_draft(
+                NoteDraft::sticky(0, PAGE, [40., 620.], "#ffd400"),
+                window,
+                cx,
+            );
+        });
+    });
+    cx.simulate_input("Erste");
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.open_draft(
+                NoteDraft::sticky(0, PAGE, [400., 300.], "#ffd400"),
+                window,
+                cx,
+            );
+        })
+    });
+    cx.simulate_input("Вторая");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let shared = v.shared().unwrap().clone();
+            assert_eq!(shared.read(cx).notes_for(&v.tab.id).len(), 2);
+            v.escape_note(window, cx);
+            let pending = shared.read(cx).notes_for(&v.tab.id);
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].text, "Erste");
+            v.edit_draft(pending[0].clone(), window, cx);
+            let second = v
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .live()
+                .next()
+                .and_then(NoteDraft::editing)
+                .unwrap();
+            v.edit_draft(second, window, cx);
+        })
+    });
+    cx.simulate_input("!");
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        })
+    });
+    cx.run_until_parked();
+    for _ in 0..3 {
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-z"
+        } else {
+            "ctrl-z"
+        });
+    }
+    cx.read(|cx| {
+        let v = view.read(cx);
+        let notes: Vec<_> = v.editor.snapshots(cx).map(|n| n.text).collect();
+        assert_eq!(notes, ["Erste", "Вторая"]);
+        let edits = v.edit_snapshot().unwrap().1;
+        assert_eq!(edits.live().count(), 2);
+        assert!(edits.live().any(|e| e.fields["contents"] == "Вторая!"));
+    });
+    let _ = fs::remove_dir_all(dir);
 }

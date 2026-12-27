@@ -465,7 +465,7 @@ pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory, mode: Mode) -> V
         .count();
     if mode == Mode::Cancel {
         // As `cancel_note` in the view does.
-        notes.clear();
+        notes = Default::default();
     }
     let editors = notes
         .values()

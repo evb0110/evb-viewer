@@ -469,18 +469,23 @@ impl Viewer {
                 Ok(self.agent_list(reply, "annotations", cx))
             }
             "annotation.list_notes" => {
-                let open = self.editor.note_draft(cx);
+                let open: Vec<_> = self.editor.snapshots(cx).collect();
                 let edits = self.agent_edits()?;
                 let notes = edits
                     .live()
+                    .chain(
+                        open.iter()
+                            .filter(|d| edits.get(d.id()).is_none())
+                            .map(NoteDraft::annotation),
+                    )
                     .filter(|e| note_eligible(e))
                     .filter(|e| {
                         e.kind == Kind::Note
                             || !text_of(e).trim().is_empty()
-                            || open.as_ref().is_some_and(|d| d.id() == e.identity.id)
+                            || open.iter().any(|d| d.id() == e.identity.id)
                     })
                     .map(|e| {
-                        let draft = open.as_ref().filter(|d| d.id() == e.identity.id);
+                        let draft = open.iter().find(|d| d.id() == e.identity.id);
                         let mut note = summary(e, edits.bytes());
                         if let Some(draft) = draft {
                             note["text"] = draft.text.clone().into();
@@ -520,6 +525,9 @@ impl Viewer {
                 done(json!({"comment": self.agent_comment(&entity)}))
             }
             "annotation.update_note" => {
+                if !self.flush_cards(false, cx) {
+                    return Err("The open notes could not be applied.".into());
+                }
                 let entity = self.agent_find(input)?;
                 if crate::pilot_edit::locked(&entity) {
                     return Err("This annotation is read-only.".into());
@@ -541,6 +549,7 @@ impl Viewer {
                     self.agent_edit("annotation-note-updated", cx, |edits| {
                         edits.accept_sticky(draft)
                     })?;
+                    self.follow_note_draft(None, cx);
                     return done(json!({"updated": true, "comment": self.agent_summary(&id)}));
                 }
                 // A label's text needs its appearance shaped first, off the interface thread.

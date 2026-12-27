@@ -46,7 +46,7 @@ pub struct Changes {
     /// Document and preference generation of cleanup choices a write could not keep.
     pub scan: Option<(u64, u64)>,
     /// A composition belongs to one tab, even in a linked document.
-    pub note: Option<(String, NoteDraft)>,
+    pub notes: Vec<(String, NoteDraft)>,
     /// The jobs that closing would stop.
     pub jobs: Vec<Job>,
 }
@@ -56,7 +56,7 @@ impl Changes {
     pub fn without_save(&self) -> bool {
         (self.review.is_some() || self.scan.is_some() || !self.jobs.is_empty())
             && self.document.is_none()
-            && self.note.is_none()
+            && self.notes.is_empty()
     }
 }
 
@@ -80,7 +80,7 @@ impl Confirmations {
         if let Some((key, generation)) = changes.scan {
             self.scan.insert(key, generation);
         }
-        if let Some((tab, note)) = &changes.note {
+        for (tab, note) in &changes.notes {
             self.notes.insert(tab.clone(), note.clone());
         }
         self.jobs.extend(&changes.jobs);
@@ -96,10 +96,7 @@ impl Confirmations {
             && changes
                 .scan
                 .is_none_or(|(key, generation)| self.scan.get(&key) == Some(&generation))
-            && changes
-                .note
-                .as_ref()
-                .is_none_or(|(tab, note)| self.notes.get(tab) == Some(note))
+            && changes.notes.iter().all(|(t, n)| self.covers_note(t, n))
             && changes.jobs.iter().all(|job| self.jobs.contains(job))
     }
 
@@ -112,7 +109,7 @@ impl Confirmations {
     }
 
     pub fn covers_note(&self, tab: &str, note: &NoteDraft) -> bool {
-        self.notes.get(tab) == Some(note)
+        self.notes.for_tab(tab).any(|n| n == note)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -135,7 +132,7 @@ mod tests {
             document: Some((7, 3)),
             review: None,
             scan: None,
-            note: Some((
+            notes: vec![(
                 "left".into(),
                 NoteDraft::new(
                     2,
@@ -148,15 +145,15 @@ mod tests {
                     14.,
                 )
                 .unwrap(),
-            )),
+            )],
             jobs: Vec::new(),
         };
         assert!(!answers.covers(&changes));
         answers.record(&changes);
         assert!(answers.covers(&changes));
-        changes.note.as_mut().unwrap().1.text.push('!');
+        changes.notes[0].1.text.push('!');
         assert!(!answers.covers(&changes));
-        changes.note = None;
+        changes.notes.clear();
         assert!(answers.covers(&changes));
         changes.document = Some((7, 4));
         assert!(!answers.covers(&changes));

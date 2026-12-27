@@ -1520,7 +1520,82 @@ pub(crate) fn locked(entity: &Entity) -> bool {
 }
 
 /// Compositions belong to the stable tab, including through a transfer.
-pub type NoteDrafts = std::collections::BTreeMap<String, NoteDraft>;
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NoteDrafts(Vec<(String, NoteDraft)>);
+
+impl NoteDrafts {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &NoteDraft)> {
+        self.0.iter().map(|(t, n)| (t, n))
+    }
+    pub fn values(&self) -> impl Iterator<Item = &NoteDraft> {
+        self.iter().map(|(_, n)| n)
+    }
+    pub fn for_tab<'a>(&'a self, tab: &'a str) -> impl Iterator<Item = &'a NoteDraft> {
+        self.iter()
+            .filter_map(move |(t, n)| (t == tab).then_some(n))
+    }
+    pub fn retain(&mut self, mut keep: impl FnMut(&str, &NoteDraft) -> bool) {
+        self.0.retain(|(t, n)| keep(t, n))
+    }
+    pub fn insert(&mut self, tab: String, note: NoteDraft) {
+        self.retain(|_, n| n.id() != note.id());
+        self.0.push((tab, note));
+    }
+    fn seat(&mut self, tab: String, note: NoteDraft) -> Option<NoteDraft> {
+        if !note.sticky_note() && self.for_tab(&tab).any(|n| !n.sticky_note()) {
+            return Some(note);
+        }
+        self.insert(tab, note);
+        None
+    }
+}
+
+#[cfg(test)]
+impl FromIterator<(String, NoteDraft)> for NoteDrafts {
+    fn from_iter<I: IntoIterator<Item = (String, NoteDraft)>>(items: I) -> Self {
+        let mut notes = Self::new();
+        for (t, n) in items {
+            notes.insert(t, n);
+        }
+        notes
+    }
+}
+
+#[cfg(test)]
+impl<const N: usize> From<[(String, NoteDraft); N]> for NoteDrafts {
+    fn from(items: [(String, NoteDraft); N]) -> Self {
+        items.into_iter().collect()
+    }
+}
+#[cfg(test)]
+impl std::ops::Index<&str> for NoteDrafts {
+    type Output = NoteDraft;
+    fn index(&self, tab: &str) -> &NoteDraft {
+        self.get(tab).unwrap()
+    }
+}
+#[cfg(test)]
+impl NoteDrafts {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn get(&self, tab: &str) -> Option<&NoteDraft> {
+        self.iter().find_map(|(t, n)| (t == tab).then_some(n))
+    }
+    pub fn get_mut(&mut self, tab: &str) -> Option<&mut NoteDraft> {
+        self.0.iter_mut().find_map(|(t, n)| (t == tab).then_some(n))
+    }
+    pub fn remove(&mut self, tab: &str) -> Option<NoteDraft> {
+        let i = self.0.iter().position(|(t, _)| t == tab)?;
+        Some(self.0.remove(i).1)
+    }
+}
 
 fn history_revision(directory: &DocumentDirectory) -> u64 {
     directory.snapshot().current.as_ref().map_or(1, |r| r.id)
@@ -1975,7 +2050,7 @@ impl PilotEdit {
 
     /// Border 2: reconciles every crash-recovered note draft against the live file read.
     pub(crate) fn reconcile_recovered_notes(&self, notes: &mut NoteDrafts, pages: &[PageBox]) {
-        for draft in notes.values_mut() {
+        for (_, draft) in &mut notes.0 {
             if let Some(&page) = pages.get(draft.annotation().page_index as usize) {
                 self.reconcile_recovered_note(draft, page);
             }
@@ -3327,8 +3402,9 @@ impl PilotEdit {
             .current
             .as_ref()
             .map(|current| current.id);
+        let (notes, oversized) = recovery::recoverable(notes);
         let drafts = if pending {
-            recovery::encode(&self, notes, document.id(), expected.unwrap_or(1))?
+            recovery::encode(&self, &notes, document.id(), expected.unwrap_or(1))?
         } else {
             None
         };
@@ -3337,7 +3413,7 @@ impl PilotEdit {
             .set_drafts(expected, drafts, DraftGuard::default())
             .map_err(store_error)?
         {
-            DraftResult::Stored(_) => Ok(named(slot)),
+            DraftResult::Stored(_) => oversized.map_or_else(|| Ok(named(slot)), Err),
             DraftResult::Stale { .. } => {
                 Err(Error::new("drafts-superseded", "the document changed"))
             }

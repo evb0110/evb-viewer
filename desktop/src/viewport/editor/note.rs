@@ -261,17 +261,23 @@ impl Viewer {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let sticky = self.editor.draft.as_ref()?.note.sticky_note();
+        if !self.editor.composing() {
+            return None;
+        }
         let view = cx.entity();
         Some(
             container_query(move |_, window, cx| {
                 view.update(cx, |viewer, cx| {
-                    if sticky {
-                        viewer.floating_note(cx)
-                    } else {
-                        viewer.inline_label(window, cx)
+                    let mut layer = div().absolute().inset_0();
+                    for index in 0..viewer.editor.cards.len() {
+                        layer = layer.children(viewer.floating_note(Some(index), window, cx));
                     }
-                    .unwrap_or_else(|| div().into_any_element())
+                    if viewer.editor.label_draft().is_some() {
+                        layer = layer.children(viewer.inline_label(window, cx));
+                    } else {
+                        layer = layer.children(viewer.floating_note(None, window, cx));
+                    }
+                    layer.into_any_element()
                 })
             })
             .absolute()
@@ -383,10 +389,7 @@ impl Viewer {
     }
 
     fn note_is_open(&self, id: &str) -> bool {
-        self.editor
-            .draft
-            .as_ref()
-            .is_some_and(|draft| draft.note.id() == id)
+        self.editor.drafts().any(|draft| draft.note.id() == id)
     }
 
     /// Renders `PdfNoteTooltip` for the hovered or keyboard-focused note marker.
@@ -449,17 +452,42 @@ impl Viewer {
         let Some(draft) = &self.editor.draft else {
             return;
         };
-        if draft.note.markup_comment() {
+        let comment = draft.note.markup_comment();
+        let id = draft.note.id().to_owned();
+        if !comment
+            && let Some(error) = self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.edits.as_ref())
+                .filter(|edits| edits.get(&id).is_some())
+                .and_then(|edits| edits.check_delete(&id).err())
+        {
+            self.editor
+                .feedback_error("errors.annotation.delete", &error);
+            cx.notify();
+            return;
+        }
+        if !self.flush_cards(false, cx) {
+            return;
+        }
+        if comment {
+            if let Some(draft) = self.editor.draft.as_mut() {
+                draft.session_undo_key = None;
+            }
             self.finish_note(super::FinishNote::DeleteComment, window, cx);
             return;
         }
-        let id = draft.note.id().to_owned();
         if self.delete_annotations(&[id], cx) {
             self.cancel_note(window, cx);
         }
     }
 
-    fn floating_note(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn floating_note(
+        &mut self,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let note_notice_key = match self
             .editor
             .feedback_state()
@@ -468,19 +496,32 @@ impl Viewer {
             Some(key @ ("noteWindow.writeNote" | "noteWindow.saving")) => Some(key),
             _ => None,
         };
-        let locked = self
-            .editor
-            .draft
-            .as_ref()
-            .is_some_and(|draft| crate::pilot_edit::locked(draft.note.annotation()));
-        let note_notice_key = note_notice_key.or(locked.then_some("errors.annotation.lockedNote"));
-        // The editor toast speaks the same notice, except while a new note is written.
-        let voice = if self.editor.composing_sticky_note() {
+        let draft = match index {
+            Some(i) => self.editor.cards.get_mut(i)?,
+            None => self.editor.draft.as_mut()?,
+        };
+        let locked = crate::pilot_edit::locked(draft.note.annotation());
+        let voice = if index.is_none() && !locked {
             Voice::Status
         } else {
             Voice::Quiet
         };
-        let draft = self.editor.draft.as_mut()?;
+        let note_notice_key = note_notice_key
+            .filter(|_| index.is_none())
+            .or(locked.then_some("errors.annotation.lockedNote"));
+        let field_id = draft.field.entity_id();
+        if draft.blur.is_none() {
+            let id = draft.note.id().to_owned();
+            draft.blur =
+                Some(
+                    cx.on_focus(&draft.field.focus_handle(cx), window, move |v, _, cx| {
+                        if v.editor.raise_card(&id) {
+                            v.editor.select(Some(id.clone()));
+                            cx.notify();
+                        }
+                    }),
+                );
+        }
         let doc = self.document.as_ref()?;
         let pane = self.page_hitbox.as_ref()?.bounds;
         let page = doc.text.placement(draft.note.page())?.bounds;
@@ -519,7 +560,10 @@ impl Viewer {
             .as_ref()
             .is_some_and(|edits| edits.get(draft.note.id()).is_some());
         let is_new_sticky = draft.note.annotation().kind == Kind::Note && !existing_note;
-        let can_delete_header = !locked && (existing_note || draft.note.markup_comment());
+        let can_delete_header = !locked
+            && (existing_note
+                || draft.note.markup_comment()
+                || !draft.field.read(cx).text().trim().is_empty());
 
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
@@ -564,6 +608,10 @@ impl Viewer {
         let view = cx.entity();
         let delete_view = view.clone();
         let minimize_view = view.clone();
+        let delete_id = draft.note.id().to_owned();
+        let minimize_id = delete_id.clone();
+        let grab_id = delete_id.clone();
+        let resize_id = delete_id.clone();
         let header_actions = div()
             .flex()
             .items_center()
@@ -583,7 +631,9 @@ impl Viewer {
                             .hover_fg(note_theme.delete_fg)
                             .on_click(move |_, window, cx| {
                                 delete_view.update(cx, |viewer, cx| {
-                                    viewer.delete_open_note(window, cx);
+                                    if viewer.editor.raise_card(&delete_id) {
+                                        viewer.delete_open_note(window, cx);
+                                    }
                                 });
                             }),
                     ),
@@ -602,7 +652,9 @@ impl Viewer {
                         .hover_fg(note_theme.button_fg)
                         .on_click(move |_, window, cx| {
                             minimize_view.update(cx, |viewer, cx| {
-                                viewer.escape_note(window, cx);
+                                if viewer.editor.raise_card(&minimize_id) {
+                                    viewer.escape_note(window, cx);
+                                }
                             });
                         }),
                 ),
@@ -626,7 +678,9 @@ impl Viewer {
                 MouseButton::Left,
                 cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
                     window.prevent_default();
-                    if let Some(draft) = &mut viewer.editor.draft {
+                    if viewer.editor.raise_card(&grab_id)
+                        && let Some(draft) = &mut viewer.editor.draft
+                    {
                         draft.window.grab = Some(event.position - origin);
                         cx.notify();
                     }
@@ -710,7 +764,9 @@ impl Viewer {
             cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
-                if let Some(draft) = &mut viewer.editor.draft {
+                if viewer.editor.raise_card(&resize_id)
+                    && let Some(draft) = &mut viewer.editor.draft
+                {
                     draft.window.grab = None;
                     draft.window.resize = Some(ResizeGrab {
                         origin,
@@ -831,8 +887,9 @@ impl Viewer {
 
         Some(
             div()
-                .size_full()
-                .relative()
+                .id(("note-card", field_id.as_u64()))
+                .absolute()
+                .inset_0()
                 .when(moving || resizing, |overlay| {
                     overlay.occlude().child(
                         canvas(
@@ -850,18 +907,18 @@ impl Viewer {
                     )
                 })
                 .on_mouse_move(cx.listener(move |viewer, event: &MouseMoveEvent, _, cx| {
-                    viewer.drag_note_window(frame, event.position, event.dragging(), cx);
+                    viewer.drag_note_window(field_id, frame, event.position, event.dragging(), cx);
                 }))
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |viewer, event: &MouseUpEvent, _, cx| {
-                        viewer.drag_note_window(frame, event.position, false, cx);
+                        viewer.drag_note_window(field_id, frame, event.position, false, cx);
                     }),
                 )
                 .on_mouse_up_out(
                     MouseButton::Left,
                     cx.listener(move |viewer, event: &MouseUpEvent, _, cx| {
-                        viewer.drag_note_window(frame, event.position, false, cx);
+                        viewer.drag_note_window(field_id, frame, event.position, false, cx);
                     }),
                 )
                 .children(connector)
@@ -882,6 +939,7 @@ impl Viewer {
 
     fn drag_note_window(
         &mut self,
+        field_id: gpui::EntityId,
         frame: Frame,
         pointer: Point<Pixels>,
         held: bool,
@@ -890,6 +948,9 @@ impl Viewer {
         let Some(draft) = &mut self.editor.draft else {
             return;
         };
+        if draft.field.entity_id() != field_id {
+            return;
+        }
         if let Some(grab) = draft.window.grab {
             let anchor = frame.anchor(frame.clamp(pointer - grab));
             draft.window.anchor = Some(anchor);
@@ -1021,21 +1082,36 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
-        let card = cx.debug_bounds("note-window").expect("note-window bounds");
-        for name in ["note-header-delete", "note-minimize"] {
-            let bounds = cx.debug_bounds(name).expect("header button bounds");
-            assert!(
-                bounds.bottom() <= card.bottom() + px(1.),
-                "{name} sticks out below card: button bottom {:?} > card bottom {:?}",
-                bounds.bottom(),
-                card.bottom()
-            );
-            assert!(
-                bounds.right() <= card.right() + px(1.),
-                "{name} sticks out past card right: {:?} > {:?}",
-                bounds.right(),
-                card.right()
-            );
+        for (language, dark, scale) in [
+            ("ru", false, 1.),
+            ("de", false, 1.5),
+            ("ru", true, 1.5),
+            ("de", true, 1.),
+        ] {
+            cx.update(|window, cx| {
+                let settings = &mut cx.global_mut::<Settings>().active;
+                settings.strings = catalog::Strings::new(catalog::language(language));
+                settings.dark = dark;
+                settings.set_scale_override_for_test(Some(scale));
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let card = cx.debug_bounds("note-window").expect("note-window bounds");
+            for name in ["note-header-delete", "note-minimize"] {
+                let bounds = cx.debug_bounds(name).expect("header button bounds");
+                assert!(
+                    bounds.bottom() <= card.bottom() + px(1.),
+                    "{name} sticks out below card: button bottom {:?} > card bottom {:?}",
+                    bounds.bottom(),
+                    card.bottom()
+                );
+                assert!(
+                    bounds.right() <= card.right() + px(1.),
+                    "{name} sticks out past card right: {:?} > {:?}",
+                    bounds.right(),
+                    card.right()
+                );
+            }
         }
         let _ = fs::remove_dir_all(dir);
     }
@@ -1700,6 +1776,7 @@ mod tests {
                 saved_a.fields["contents"], "Alpha edited",
                 "switching to second note must save half-typed edits on first note"
             );
+            assert_eq!(v.editor.snapshots(cx).count(), 2);
             let draft_b = v.editor.sticky_draft().expect("B should now be open");
             assert_eq!(draft_b.id(), id_b);
             assert_eq!(v.editor.note_draft(cx).unwrap().text, "Beta");
@@ -2360,7 +2437,7 @@ mod tests {
         cx.run_until_parked();
         cx.read(|cx| {
             let viewer = view.read(cx);
-            assert!(!viewer.editor.composing());
+            assert_eq!(viewer.editor.note_draft(cx).unwrap().id(), first_id);
             assert!(
                 viewer.editor.selected.is_empty(),
                 "closing a note must leave nothing selected that the user did not select"
@@ -2401,7 +2478,7 @@ mod tests {
                 viewer.run_page_op(turn, generation, cx);
                 assert!(viewer.editor.composing(), "a late page change waits");
                 viewer.drop_pages(targets, 2, window, cx);
-                assert!(!viewer.editor.composing());
+                assert!(viewer.editor.composing());
                 let edits = viewer.edit_snapshot().unwrap().1;
                 assert_eq!(edits.get(&id).unwrap().fields["contents"], "On page one");
             });
@@ -3055,7 +3132,7 @@ mod tests {
                 .expect("one Undo must bring the deleted note back");
             assert_eq!(
                 restored.fields.get("contents").and_then(|v| v.as_str()),
-                Some("Original note")
+                Some("Original note unsaved edit")
             );
         });
         let _ = fs::remove_dir_all(dir);

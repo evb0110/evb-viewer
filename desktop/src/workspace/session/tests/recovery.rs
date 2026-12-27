@@ -60,7 +60,7 @@ impl Disk {
         shared.update(cx, |shared, cx| shared.set_note(&tab, note.clone(), cx));
         seed.tab.tab_id = Some(tab);
         seed.tab.shared = Some(shared);
-        seed.tab.note = note;
+        seed.tab.notes = note.into_iter().collect();
         seed
     }
 
@@ -2695,7 +2695,7 @@ fn a_held_quit_warns_about_edits_only_while_they_are_not_on_the_disk(cx: &mut Te
     // The reader chose not to keep the note: only the tabs are left to lose.
     let mut answers = Confirmations::default();
     answers.record(&close::Changes {
-        note: Some((tab, note)),
+        notes: vec![(tab, note)],
         ..Default::default()
     });
     let (title, _) = held_on_a_full_disk(answers, cx);

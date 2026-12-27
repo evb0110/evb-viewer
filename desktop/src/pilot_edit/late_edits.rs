@@ -117,17 +117,15 @@ impl LateEdit {
 }
 
 impl PilotEdit {
-    /// Of the editors whose tab is none of `owners`, one opens in `tab` and the others become edits.
+    /// Keep every orphan card and at most one inline label on the fallback tab.
     pub(crate) fn seat_notes(&mut self, notes: &mut NoteDrafts, tab: &str, owners: &[&String]) {
-        let (owned, strays): (NoteDrafts, NoteDrafts) = std::mem::take(notes)
+        let (owned, strays): (Vec<_>, Vec<_>) = std::mem::take(&mut notes.0)
             .into_iter()
             .partition(|(id, _)| owners.contains(&id));
-        *notes = owned;
+        notes.0 = owned;
         for (_, note) in strays {
-            if notes.is_empty() {
-                notes.insert(tab.to_owned(), note);
-            } else {
-                self.late.extend(LateEdit::of_note(note));
+            if let Some(label) = notes.seat(tab.to_owned(), note) {
+                self.late.extend(LateEdit::of_note(label));
             }
         }
     }

@@ -887,7 +887,7 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
         note.text = "Captured edit".into();
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared);
-        seed.tab.note = Some(note);
+        seed.tab.notes.push(note);
         window::open(options, vec![Seed::blank(), seed], None, cx);
     });
     cx.run_until_parked();
@@ -1354,7 +1354,7 @@ fn noted_tab(
     note.text = text.into();
     let mut seed = Seed::opened(Ok(opened));
     seed.tab.shared = Some(shared.clone());
-    seed.tab.note = Some(note);
+    seed.tab.notes.push(note);
     (seed, shared)
 }
 
@@ -1635,7 +1635,7 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
         note.text = "Unsaved at shutdow".into();
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared);
-        seed.tab.note = Some(note);
+        seed.tab.notes.push(note);
         window::open(options, vec![seed], None, cx);
     });
     cx.run_until_parked();
@@ -3747,7 +3747,7 @@ fn w45_busy_tab_refuses_update_restart(cx: &mut gpui::TestAppContext) {
             crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
         note.text = "Composing".into();
         let mut seed = Seed::opened(Ok(opened));
-        seed.tab.note = Some(note);
+        seed.tab.notes.push(note);
         let options = cx.global::<Session>().options.clone();
         window::open(options, vec![seed], None, cx);
     });
@@ -4062,7 +4062,7 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
         note.text = "a first line".into();
         let mut seed_b = Seed::opened(Ok(opened_b));
         seed_b.tab.shared = Some(shared);
-        seed_b.tab.note = Some(note);
+        seed_b.tab.notes.push(note);
         window::open(options, vec![seed_a, seed_b], None, cx);
     });
     cx.run_until_parked();
@@ -7832,7 +7832,7 @@ fn confirm_close_save_commits_half_typed_note_across_tab_window_and_two_window_q
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared.clone());
         if !committed {
-            seed.tab.note = Some(note);
+            seed.tab.notes.push(note);
         }
         (shared, note_id, seed)
     };
@@ -7896,9 +7896,10 @@ fn confirm_close_save_commits_half_typed_note_across_tab_window_and_two_window_q
     cx.simulate_keystrokes(win2.window(), "down enter");
     cx.run_until_parked();
 
-    assert!(
-        cx.read(|cx| viewer2.read(cx).note_draft(cx).is_none()),
-        "Save changes must commit Window 2's open note draft instead of leaving it open"
+    assert_eq!(
+        cx.read(|cx| viewer2.read(cx).note_draft(cx).unwrap().text),
+        "Half-typed note",
+        "a failed Save must keep the card open"
     );
     let committed = cx.read(|cx| {
         shared2
@@ -7960,7 +7961,11 @@ fn confirm_close_save_commits_half_typed_note_on_tab_close(cx: &mut gpui::TestAp
         let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared.clone());
-        seed.tab.note = Some(note);
+        seed.tab.notes.push(note);
+        let mut sibling =
+            crate::pilot_edit::NoteDraft::sticky(0, page, [200., 400.], "#ffd400").unwrap();
+        sibling.text = "Same tab".into();
+        seed.tab.notes.push(sibling);
         window::open(options, vec![Seed::blank(), seed], None, cx);
         (shared, note_id)
     });
@@ -7995,10 +8000,20 @@ fn confirm_close_save_commits_half_typed_note_on_tab_close(cx: &mut gpui::TestAp
     );
     cx.simulate_keystrokes(tab_win.window(), "down enter");
     cx.run_until_parked();
-    assert!(
-        cx.read(|cx| tab_viewer.read(cx).note_draft(cx).is_none()),
-        "closing a tab with Save changes must commit the open draft"
+    assert_eq!(
+        cx.read(|cx| tab_viewer.read(cx).open_note_texts(cx)),
+        ["Tab close note", "Same tab"],
+        "a failed Save must keep both cards open"
     );
+    assert!(cx.read(|cx| {
+        tab_shared
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .any(|e| e.fields["contents"] == "Same tab")
+    }));
     assert_eq!(
         cx.read(|cx| {
             tab_shared
@@ -8041,7 +8056,7 @@ fn confirm_close_window_save_discard_and_composing_error_toast(cx: &mut gpui::Te
         let shared = cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx));
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared.clone());
-        seed.tab.note = Some(note);
+        seed.tab.notes.push(note);
         (shared, note_id, seed)
     };
     let (win_save_shared, win_save_note_id) = cx.update(|cx| {
@@ -8242,7 +8257,7 @@ fn empty_note_on_clean_doc_closes_tab_without_asking(cx: &mut gpui::TestAppConte
         let note = crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
         let mut seed = Seed::opened(Ok(opened));
         seed.tab.shared = Some(shared);
-        seed.tab.note = Some(note);
+        seed.tab.notes.push(note);
         window::open(options, vec![Seed::blank(), seed], None, cx);
     });
     cx.run_until_parked();
