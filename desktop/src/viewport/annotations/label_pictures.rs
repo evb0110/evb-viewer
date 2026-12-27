@@ -195,15 +195,30 @@ impl LabelPictures {
             snap(place.origin.y + picture.offset.y * scale),
         );
         let bounds = Bounds::new(origin, picture.size.map(|edge| edge * scale));
-        let clip = ContentMask {
-            bounds: placed.placement.bounds,
+        let clips = if held.is_some() {
+            std::slice::from_ref(&placed.placement.bounds)
+        } else {
+            doc.text.painted_bounds(label.page_index as usize + 1)
         };
-        window
-            .with_content_mask(Some(clip), |window| {
-                let pixels = picture.pixels.clone();
-                window.paint_image(bounds, bounds, gpui::Corners::default(), pixels, 0, false)
-            })
-            .is_ok()
+        let mut painted = false;
+        for &clip_bounds in clips {
+            if !clip_bounds.intersects(&bounds) {
+                continue;
+            }
+            let clip = ContentMask {
+                bounds: clip_bounds,
+            };
+            if window
+                .with_content_mask(Some(clip), |window| {
+                    let pixels = picture.pixels.clone();
+                    window.paint_image(bounds, bounds, gpui::Corners::default(), pixels, 0, false)
+                })
+                .is_ok()
+            {
+                painted = true;
+            }
+        }
+        painted
     }
 
     /// Release every picture of the closing reader, even if the next file uses the same IDs.

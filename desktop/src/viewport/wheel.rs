@@ -991,6 +991,9 @@ mod tests {
             drawn[0]["missing"].as_u64() > Some(0),
             "the page has no picture yet: {text}"
         );
+        assert_eq!(drawn[0]["ready_rows"].as_u64(), Some(0));
+        assert_eq!(drawn[0]["painted_rows"].as_u64(), Some(0));
+        assert!(drawn[0]["layout_plan"].as_f64().is_some());
         assert_eq!(drawn[0]["uploads"], 0);
         assert_eq!(wheels[0]["stepped"], false, "packets of pixels");
         assert_eq!(drawn[0]["low_power"], false);
