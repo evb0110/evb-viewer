@@ -874,7 +874,9 @@ impl SharedDocument {
     }
 
     pub(crate) fn clean_picture(&self) -> Option<&Path> {
-        self.picture.as_deref().filter(|_| !self.unsaved())
+        self.picture
+            .as_deref()
+            .filter(|_| !self.published_destination && !self.unsaved())
     }
 
     pub fn name(&self) -> String {

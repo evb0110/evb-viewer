@@ -124,6 +124,37 @@ impl Grant {
             && !witness::renumbered(Some(&fact), version)
     }
 
+    pub(crate) fn check_picture(&self) -> Result<(), Error> {
+        self.recheck()?;
+        if witness::approval(&self.path)?.as_deref() != Some(self.version()) {
+            return Err(Error::new("revision", "The picture changed while opening."));
+        }
+        Ok(())
+    }
+
+    // The engine accepts paths. Give it a private snapshot of the granted revision.
+    pub(crate) fn copy_picture(&self, path: &Path, stop: &crate::jobs::Stop) -> Result<(), Error> {
+        use std::io::{Read, Seek, Write};
+        if fsio::clone_new_working(&self.path, path).is_err() {
+            let pin = held::Held::new(self.handle.try_clone()?);
+            let mut input = pin.bytes()?;
+            input.rewind()?;
+            let mut output = File::create_new(path)?;
+            let mut buffer = vec![0; 256 * 1024];
+            loop {
+                if stop.stopped() {
+                    return Err(Error::new("cancelled", "Open cancelled"));
+                }
+                let count = input.read(&mut buffer)?;
+                if count == 0 {
+                    break;
+                }
+                output.write_all(&buffer[..count])?;
+            }
+        }
+        self.check_picture()
+    }
+
     pub fn recheck(&self) -> Result<(), Error> {
         if witness::stat(&self.handle)?.fact() != self.source.fact()
             || witness::path_fact(&self.path)?.as_deref() != Some(&self.source.fact())
@@ -182,6 +213,22 @@ fn acquire_error(path: &Path, error: io::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewed_picture_snapshot_rejects_replacement_during_conversion() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("scan.tif");
+        let input = dir.path().join("engine.tif");
+        fs::write(&image, b"granted revision").unwrap();
+        let grant = Grant::acquire(image.clone()).unwrap();
+        grant
+            .copy_picture(&input, &crate::jobs::Stop::default())
+            .unwrap();
+        fs::rename(&image, dir.path().join("old.pdf")).unwrap();
+        fs::write(&image, b"newer version!!!").unwrap();
+        assert_eq!(fs::read(input).unwrap(), b"granted revision");
+        assert_eq!(grant.check_picture().unwrap_err().code, "revision");
+    }
 
     #[test]
     fn a_missing_selected_file_is_distinct_from_other_io_failures() {

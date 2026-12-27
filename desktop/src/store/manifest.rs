@@ -306,17 +306,12 @@ impl Manifest {
     }
 
     // Older stores preserve unknown fields and still see the conversion's clean baseline.
-    pub(super) fn set_picture(&mut self, path: &Path) {
-        self.extra.insert(
-            "evbViewedPicture".into(),
-            signed::encode(&signed::capture(path)),
-        );
+    pub(super) fn set_picture(&mut self, original: &signed::Protected) {
+        self.extra
+            .insert("evbViewedPicture".into(), signed::encode(original));
     }
 
     pub(crate) fn picture(&self) -> Option<signed::Protected> {
-        if self.destination.is_some() {
-            return None;
-        }
         signed::decode(self.extra.get("evbViewedPicture")?)
     }
 

@@ -199,7 +199,7 @@ pub enum Name<'a> {
     Ext(&'a str),
     /// The file name the document is created under; its extension, or `bin`, names the revision files.
     File(&'a str),
-    Picture(&'a str, &'a Path),
+    Picture(&'a str, &'a Protected),
 }
 
 pub enum Init<'a> {
@@ -428,8 +428,8 @@ impl DocumentDirectory {
             )));
         }
         let mut base = Manifest::new(ext.clone(), file_name);
-        if let Name::Picture(_, path) = name {
-            base.set_picture(path);
+        if let Name::Picture(_, original) = name {
+            base.set_picture(original);
         }
         let mut doc = Self::blank(store, id, base.clone());
         if !fsio::list(&doc.dir)?.is_empty() {

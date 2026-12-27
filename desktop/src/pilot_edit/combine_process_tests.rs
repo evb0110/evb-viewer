@@ -1026,8 +1026,8 @@ fn viewed_picture_preserves_all_tiff_pages() {
     let (docs, store) = root("view-tiff");
     let image = docs.join("scan.tiff");
     long_tiff(&image, 2);
-    let (_scratch, pdf, _) = combine::one_pdf(std::slice::from_ref(&image)).unwrap();
-    let edits = PilotEdit::viewed_picture(&store, &image, &pdf).unwrap();
+    let (edits, _) =
+        PilotEdit::convert_picture(&store, &image, &jobs::Stop::default(), &mut |_| {}).unwrap();
     assert_eq!(widths(&edits.working().unwrap().path).len(), 2);
     assert!(!edits.dirty() && edits.needs_save_as());
 }
@@ -1046,13 +1046,14 @@ fn viewed_picture_open_timings() {
         for pair in 0..=6 {
             for index in [pair % 2, 1 - pair % 2] {
                 let start = Instant::now();
-                let (_scratch, pdf, _) = combine::one_pdf(sources).unwrap();
                 let edits = if index == 0 {
-                    PilotEdit::generated_in(&store, combine::combined_name(sources), &pdf)
+                    let (_scratch, pdf, _) = combine::one_pdf(sources).unwrap();
+                    PilotEdit::generated_in(&store, combine::combined_name(sources), &pdf).unwrap()
                 } else {
-                    PilotEdit::viewed_picture(&store, &source, &pdf)
-                }
-                .unwrap();
+                    PilotEdit::convert_picture(&store, &source, &jobs::Stop::default(), &mut |_| {})
+                        .unwrap()
+                        .0
+                };
                 let elapsed = start.elapsed();
                 if pair != 0 {
                     times[index].push(elapsed);

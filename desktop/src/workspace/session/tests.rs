@@ -19116,3 +19116,28 @@ fn viewed_picture_fifty_clean_closes_and_a_crash_leave_no_recovery_or_notice() {
         assert_eq!(std::fs::read(picture).unwrap(), b"picture");
     }
 }
+
+#[gpui::test]
+fn viewed_picture_dropped_restore_leaves_the_bounded_queue(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.tiff");
+    let mut lanes = files::testing::Guard::new(2, Duration::from_secs(60));
+    let pending = cx.update(|cx| {
+        test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(dir.path()).unwrap());
+        lanes.hold(path.clone());
+        convert_image(
+            path,
+            None,
+            false,
+            Some(Box::new(|made, _| {
+                assert!(matches!(made, Err(None)));
+            })),
+            cx,
+        )
+    });
+    assert_eq!(lanes.waiting_count(), 1);
+    drop(pending);
+    assert_eq!(lanes.waiting_count(), 0);
+    lanes.release();
+}

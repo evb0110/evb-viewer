@@ -5215,6 +5215,22 @@ fn viewed_picture_save_as_refuses_alias_without_signed_wording() {
     drop(edits);
     let mut dir = DocumentDirectory::open(&store, &id).unwrap();
     assert!(dir.state().protected_original.is_none());
+    let saved = root.path().join("published.pdf");
+    dir.save(SaveOptions {
+        expected: Some(1),
+        save_as: Some(&saved),
+        save_as_expected: crate::store::publication::Expected::Missing,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(saved.exists());
+    assert!(dir.snapshot().picture().is_some());
+    assert!(
+        PilotEdit::new(saved, Some(store.clone()))
+            .projection()
+            .picture
+            .is_none()
+    );
     for target in [&image, &alias] {
         let error = dir
             .save(SaveOptions {

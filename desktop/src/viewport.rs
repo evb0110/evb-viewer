@@ -1705,6 +1705,7 @@ impl Viewer {
 
     /// Read the bytes without giving up this tab's owner (initial open or Retry).
     fn start_open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.tab.picture_open = None;
         self.options.file = Some(path.clone());
         self.status = Status::Opening;
         self.observations = Default::default();
@@ -1767,6 +1768,7 @@ impl Viewer {
                 if id != viewer.next_document {
                     return;
                 }
+                viewer.tab.picture_open = None;
                 match result.take().unwrap() {
                     Ok((edits, name)) => {
                         let owner = crate::workspace::document::recovered(
@@ -1788,10 +1790,10 @@ impl Viewer {
                 }
             });
             if let Some(Ok((edits, _))) = result {
-                let _ = edits.retire(true);
+                session::discard_picture(edits, cx);
             }
         });
-        session::convert_image(path, None, false, Some(restore), cx);
+        self.tab.picture_open = session::convert_image(path, None, false, Some(restore), cx);
     }
 
     fn opened(&mut self, id: u64, opened: Result<Opened, Error>, cx: &mut Context<Self>) {
@@ -2426,6 +2428,7 @@ impl Viewer {
 
     /// A reopen after Save keeps the shared document and retires this subscription.
     fn close_session(&mut self, cx: &mut Context<Self>) {
+        self.tab.picture_open = None;
         self.health.clear_rest_watch();
         self.clear_page_turn_hold();
         self.capture = Default::default();

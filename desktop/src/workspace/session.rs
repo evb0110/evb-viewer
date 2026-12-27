@@ -35,7 +35,7 @@ use crate::{
     engine::Error,
     jobs::{Stop, files},
     pilot_edit::{
-        PilotEdit, Unrecovered, combine,
+        PilotEdit, Unrecovered,
         combine_progress::{self, Progress, Ran},
         recovery, store_error,
     },
@@ -1889,7 +1889,7 @@ pub(crate) fn open_image_in(
     external: bool,
     cx: &mut App,
 ) {
-    convert_image(path, target, external, None, cx);
+    let _ = convert_image(path, target, external, None, cx);
 }
 
 pub(crate) type ImageResult = Result<(PilotEdit, PathBuf), Option<Error>>;
@@ -1901,37 +1901,44 @@ pub(crate) fn convert_image(
     external: bool,
     restore: Option<ImageRestore>,
     cx: &mut App,
-) {
+) -> Option<PictureOpen> {
     let Some(store) = cx.global::<Session>().store.clone() else {
         if let Some(restore) = restore {
             restore(Err(Some(Error::new("store", "No document store"))), cx);
         } else {
             show_error_with_reason("errors.file.open", Some(path), None, target, external, cx);
         }
-        return;
+        return None;
     };
     let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
     let stop = Stop::default();
     let (image, stopped) = (path.clone(), stop.clone());
-    let worker = files::run_apart(cx.background_executor(), move || {
-        let made = || {
-            let sources = std::slice::from_ref(&image);
-            let (scratch, pdf, _) =
-                combine::one_pdf_reporting(sources, &stopped, &mut |progress| {
-                    reporter.progress(progress)
-                })?;
-            // Only the engine's disposable output may be moved into the store.
-            let _scratch =
-                scratch.ok_or_else(|| Some(Error::new("image", "Expected a converted picture")))?;
-            let name = combine::combined_name(sources);
-            let edits = PilotEdit::viewed_picture(&store, &image, &pdf).map_err(Some)?;
-            Ok((edits, name))
-        };
-        let made = made();
+    let worker = files::run(path.clone(), cx.background_executor(), move || {
+        let made =
+            PilotEdit::convert_picture(&store, &image, &stopped, &mut |at| reporter.progress(at));
         reporter.done(made);
     });
-    cx.background_executor().spawn(worker).detach();
+    let (cancel, work) = worker.cancellable();
+    cx.background_executor().spawn(work).detach();
+    let pending = restore.as_ref().map(|_| PictureOpen(stop.clone(), cancel));
     follow_image(path, target, external, stop, events, restore, cx);
+    pending
+}
+
+pub(crate) struct PictureOpen(Stop, files::Cancel);
+
+impl Drop for PictureOpen {
+    fn drop(&mut self) {
+        self.0.stop();
+        self.1.cancel();
+    }
+}
+
+pub(crate) fn discard_picture(edits: PilotEdit, cx: &App) {
+    let work = files::run_apart(cx.background_executor(), move || {
+        let _ = edits.retire(true);
+    });
+    cx.background_executor().spawn(work).detach();
 }
 
 /// An image that is still being read after this long says so.
@@ -2011,7 +2018,7 @@ fn follow_image(
             }
             if let Some(restore) = restore {
                 if stop.stopped() {
-                    if let Ok((edits, _)) = made { let _ = edits.retire(true); }
+                    if let Ok((edits, _)) = made { discard_picture(edits, cx); }
                     restore(Err(None), cx);
                 } else {
                     restore(made, cx);
@@ -2021,7 +2028,7 @@ fn follow_image(
             match made {
                 // A Cancel that came while the result was being kept still wins: nothing opens.
                 Ok((edits, _)) if stop.stopped() => {
-                    let _ = edits.retire(true);
+                    discard_picture(edits, cx);
                 }
                 Ok((edits, name)) => {
                     log(

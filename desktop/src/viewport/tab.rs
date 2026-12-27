@@ -543,6 +543,7 @@ impl Default for SashKey {
 
 #[derive(Default)]
 pub(super) struct Tab {
+    pub(super) picture_open: Option<session::PictureOpen>,
     pub id: String,
     pub(super) viewer_id: Option<gpui::EntityId>,
     pub(super) pending_all_jump: Option<super::search_all::PendingAllJump>,

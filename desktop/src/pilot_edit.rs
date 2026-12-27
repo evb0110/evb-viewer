@@ -3454,7 +3454,9 @@ impl PilotEdit {
             ));
         }
         let shown = self.document.shown();
-        if save_as.is_none() && (self.unplaced() || shown.picture.is_some()) {
+        if save_as.is_none()
+            && (self.unplaced() || (!shown.published_destination && shown.picture.is_some()))
+        {
             return Err(Error::new(
                 "save-as",
                 "Choose a new file name to save a copy.",

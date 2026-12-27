@@ -498,21 +498,44 @@ impl PilotEdit {
         Self::from_conversion(store, name, bytes, None)
     }
 
-    /// Takes ownership of the disposable conversion, never the source picture.
+    #[cfg(test)]
     pub(crate) fn viewed_picture(store: &Store, image: &Path, bytes: &Path) -> Result<Self, Error> {
         Self::from_conversion(
             store,
             combined_name(&[image.to_owned()]),
             bytes,
-            Some(image),
+            Some(&crate::store::signed::capture(image)),
         )
+    }
+
+    /// Only the disposable output belongs to the store. The source stays with its owner.
+    pub(crate) fn convert_picture(
+        store: &Store,
+        image: &Path,
+        stop: &Stop,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<(Self, PathBuf), Option<Error>> {
+        let grant = crate::application::grant::Grant::acquire(image.to_owned()).map_err(Some)?;
+        let original = crate::store::signed::capture_opened(image, Some(&grant.fact()));
+        let input = Scratch::create().map_err(|error| Some(super::scratch_error(error)))?;
+        let snapshot = input
+            .path()
+            .join(image.file_name().ok_or_else(|| Some(no_pdf()))?);
+        grant.copy_picture(&snapshot, stop).map_err(Some)?;
+        let (scratch, pdf, _) = one_pdf_reporting(&[snapshot], stop, progress)?;
+        let _scratch = scratch.ok_or_else(|| Some(no_pdf()))?;
+        grant.check_picture().map_err(Some)?;
+        let name = combined_name(&[image.to_owned()]);
+        let edits =
+            Self::from_conversion(store, name.clone(), &pdf, Some(&original)).map_err(Some)?;
+        Ok((edits, name))
     }
 
     fn from_conversion(
         store: &Store,
         name: PathBuf,
         bytes: &Path,
-        image: Option<&Path>,
+        image: Option<&crate::store::signed::Protected>,
     ) -> Result<Self, Error> {
         use crate::store::directory::{Init, Name, Source};
         let file = name
