@@ -15,7 +15,7 @@ use std::{
 
 pub struct Source {
     /// A protected original may have moved since unlock. A missing version is inconclusive.
-    pub protected_version: Option<Option<String>>,
+    pub originals: Vec<crate::workspace::document::Original>,
     pub grant: Grant,
     pub destination: PathBuf,
     pub lease: Option<Arc<ReadLease>>,
@@ -44,6 +44,7 @@ pub(super) fn check(stop: &Stop) -> io::Result<()> {
 impl Source {
     pub(super) fn protected(&self) -> Vec<&Path> {
         let mut paths = vec![self.destination.as_path(), self.grant.path.as_path()];
+        paths.extend(self.originals.iter().map(|own| own.path.as_path()));
         if let Some(components) = &self.components {
             paths.extend(
                 components

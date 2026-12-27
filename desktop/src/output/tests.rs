@@ -76,7 +76,7 @@ pub(super) fn fixture_source(root: &Path, name: &str) -> Source {
 pub(super) fn local_source(root: &Path, destination: PathBuf) -> Source {
     let components = (destination.extension() == Some("djvu".as_ref())).then(Arc::default);
     Source {
-        protected_version: None,
+        originals: Vec::new(),
         grant: Grant::acquire(destination.clone()).unwrap(),
         destination,
         lease: None,
@@ -420,7 +420,7 @@ fn snapshot_requires_grant_and_lease_of_the_same_working_revision() {
 
     // Matching grant and lease from the same revision produce an exact snapshot.
     let matching = Source {
-        protected_version: None,
+        originals: Vec::new(),
         grant: working_grant.clone(),
         destination: original_path.clone(),
         lease: Some(lease.clone()),
@@ -434,7 +434,7 @@ fn snapshot_requires_grant_and_lease_of_the_same_working_revision() {
 
     // Joining an older grant with a different working lease is refused.
     let mismatched = Source {
-        protected_version: None,
+        originals: Vec::new(),
         grant: original_grant.clone(),
         destination: original_path,
         lease: Some(lease.clone()),
@@ -527,7 +527,10 @@ fn protected_copy_refuses_the_moved_original_and_its_remaining_link() {
         fs::write(&working, b"%PDF-1.7 working").unwrap();
         let mut source = local_source(&root, working);
         source.destination = path.clone();
-        source.protected_version = Some(crate::store::witness::path_fact(&path).unwrap());
+        source.originals.push(crate::workspace::document::Original {
+            path: path.clone(),
+            version: crate::store::witness::path_fact(&path).unwrap(),
+        });
         if link {
             fs::hard_link(&path, &moved).unwrap();
             fs::remove_file(&path).unwrap();

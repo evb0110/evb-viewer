@@ -773,7 +773,7 @@ fn docx_reads_one_revision_even_if_the_pdf_changes_between_catalog_windows() {
 fn output_source(check: &Check) -> crate::output::Source {
     let pages = boxes(check);
     crate::output::Source {
-        protected_version: None,
+        originals: Vec::new(),
         grant: crate::application::grant::Grant::acquire(current(check)).unwrap(),
         destination: check.edits.source(),
         lease: check.edits.working().map(Arc::new),
@@ -1492,7 +1492,7 @@ fn a_converted_pdf_that_the_system_touches_keeps_all_that_is_made_for_it() {
         let fixture = "../tests/fixtures/djvu/sources/searchable-mixed-dpi.djvu";
         fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture), &djvu).unwrap();
         let source = output::Source {
-            protected_version: None,
+            originals: Vec::new(),
             grant: Grant::acquire(djvu.clone()).unwrap(),
             destination: djvu,
             lease: None,

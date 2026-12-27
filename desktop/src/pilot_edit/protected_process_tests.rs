@@ -494,7 +494,7 @@ fn extract_discloses_signatures_only_on_signed_sources() {
             plain(&path, false);
         }
         let source = crate::output::Source {
-            protected_version: None,
+            originals: Vec::new(),
             grant: crate::application::grant::Grant::acquire(path.clone()).unwrap(),
             destination: path,
             lease: None,
