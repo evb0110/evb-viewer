@@ -155,6 +155,9 @@ fn capture_annotation_graph(
             }
             if annotation_seen.contains(&reference) {
                 dict.remove(b"P");
+                if let Ok(Object::Dictionary(popup)) = dict.get_mut(b"Popup") {
+                    popup.remove(b"P");
+                }
             }
             if reference == root {
                 match mode {

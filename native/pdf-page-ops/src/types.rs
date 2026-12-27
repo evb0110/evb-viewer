@@ -475,6 +475,8 @@ pub(crate) struct TextNote {
     pub(crate) page_index: u32,
     pub(crate) stable_key: String,
     pub(crate) text: String,
+    #[serde(default)]
+    pub(crate) text_changed: Option<bool>,
     #[serde(deserialize_with = "deserialize_mark_on_page")]
     pub(crate) marker_rect: MarkerRect,
     pub(crate) author: Option<String>,

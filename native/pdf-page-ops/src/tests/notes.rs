@@ -1760,6 +1760,7 @@ fn appends_free_text_note_delete_by_stable_key_as_incremental_revision() {
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
                 text: "delete me".to_string(),
+                text_changed: None,
                 marker_rect: MarkerRect {
                     left: 0.1,
                     top: 0.2,
@@ -1841,6 +1842,7 @@ fn appends_free_text_note_as_text_annotation_for_legacy_callers() {
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
                 text: "native editor note".to_string(),
+                text_changed: None,
                 marker_rect: MarkerRect {
                     left: 0.1,
                     top: 0.2,
@@ -1948,6 +1950,7 @@ fn canonical_notes_input_also_writes_a_text_annotation() {
                 page_index: 0,
                 stable_key: "canonical-note".to_string(),
                 text: "canonical text".to_string(),
+                text_changed: None,
                 marker_rect: MarkerRect {
                     left: 0.3,
                     top: 0.4,
@@ -3198,6 +3201,7 @@ fn incremental_mixed_free_text_mutations_preserve_every_page_annotation() {
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
                 text: "popup note".to_string(),
+                text_changed: None,
                 marker_rect: MarkerRect {
                     left: 0.1,
                     top: 0.2,
@@ -3341,6 +3345,7 @@ fn repeated_free_text_note_append_updates_existing_named_note() {
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
                 text: "first text".to_string(),
+                text_changed: None,
                 marker_rect: MarkerRect {
                     left: 0.1,
                     top: 0.2,
@@ -3368,6 +3373,7 @@ fn repeated_free_text_note_append_updates_existing_named_note() {
                 page_index: 0,
                 stable_key: "uid:0:pdfjs_internal_editor_0".to_string(),
                 text: "second text".to_string(),
+                text_changed: None,
                 marker_rect: MarkerRect {
                     left: 0.1,
                     top: 0.2,
@@ -3443,6 +3449,7 @@ fn same_page_free_text_batch_indexes_initial_annots_once_and_preserves_order() {
             page_index: 0,
             stable_key: format!("existing-{index}"),
             text: format!("updated-{index}"),
+            text_changed: None,
             marker_rect: MarkerRect {
                 left: 0.1,
                 top: 0.2,
@@ -3497,6 +3504,7 @@ fn incremental_same_batch_duplicate_note_reuses_the_indexed_annotation() {
             page_index: 0,
             stable_key: "same-batch".to_string(),
             text: text.to_string(),
+            text_changed: None,
             marker_rect: MarkerRect {
                 left: 0.1,
                 top: 0.2,
@@ -4712,6 +4720,7 @@ fn pdf_2_0_new_notes_write_note_icon_appearance_for_header_and_catalog_version()
                 page_index: 0,
                 stable_key: "pdf2-note".to_string(),
                 text: "New PDF 2.0 note".to_string(),
+                text_changed: None,
                 marker_rect: MarkerRect {
                     left: 0.1,
                     top: 0.2,
@@ -4812,6 +4821,7 @@ fn pdf_1_7_note_append_is_byte_identical_and_omits_ap() {
             page_index: 0,
             stable_key: "pdf2-note".to_string(),
             text: "New PDF 2.0 note".to_string(),
+            text_changed: None,
             marker_rect: MarkerRect {
                 left: 0.1,
                 top: 0.2,
@@ -4856,6 +4866,7 @@ fn pdf_1_7_note_append_is_byte_identical_and_omits_ap() {
                 page_index: 0,
                 stable_key: "pdf17-note".to_string(),
                 text: "PDF 1.7 note".to_string(),
+                text_changed: None,
                 marker_rect: MarkerRect {
                     left: 0.1,
                     top: 0.2,
@@ -5139,6 +5150,7 @@ fn pdf_2_0_preserves_imported_text_note_ap_on_text_geometry_and_recovery() {
             page_index: 0,
             stable_key: "imported-ap-note".to_string(),
             text: "Restored text".to_string(),
+            text_changed: None,
             marker_rect: MarkerRect {
                 left: 0.4,
                 top: 0.3,
@@ -5260,6 +5272,7 @@ fn pdf_2_0_converted_legacy_markers_get_note_icon_ap_while_untouched_marker_stay
                 page_index: 0,
                 stable_key: "stable-marker".to_string(),
                 text: "upserted".to_string(),
+                text_changed: None,
                 marker_rect: MarkerRect {
                     left: 0.25,
                     top: 0.35,
@@ -5343,6 +5356,7 @@ fn pdf_2_0_converted_legacy_markers_get_note_icon_ap_while_untouched_marker_stay
                 page_index: 0,
                 stable_key: "rec-marker".to_string(),
                 text: "recovered marker".to_string(),
+                text_changed: None,
                 marker_rect: MarkerRect {
                     left: 0.3,
                     top: 0.4,
@@ -6238,6 +6252,336 @@ fn note_and_markup_move_recolour_and_explicit_clear_handle_rc_with_direct_and_in
                     pdf_string_to_text(cleared.get_dictionary(hl_id).unwrap().get(b"Contents").unwrap()).as_deref(),
                     Some(""),
                     "clear hl contents {case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn restored_note_and_highlight_handle_rc_in_direct_and_indirect_popups() {
+    let rc = Object::string_literal("<body><p><b>Original rich</b></p></body>");
+    let modified = "D:20261227030000Z";
+    for direct_popup in [false, true] {
+        for incremental in [false, true] {
+            let mut doc = create_opening_page_test_document(1);
+            let page_id = doc.get_pages()[&1];
+
+            let mut note_dict = dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "Name" => "Note",
+                "NM" => Object::string_literal("note-rec-rc"),
+                "P" => page_id,
+                "Rect" => vec![20.into(), 60.into(), 44.into(), 84.into()],
+                "Contents" => Object::string_literal("Original note"),
+                "RC" => rc.clone(),
+                "C" => vec![1.0_f32.into(), 0.8_f32.into(), 0.2_f32.into()],
+                "T" => Object::string_literal("Alice"),
+            };
+            let mut hl_dict = dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Highlight",
+                "NM" => Object::string_literal("hl-rec-rc"),
+                "P" => page_id,
+                "Rect" => vec![20.into(), 20.into(), 160.into(), 40.into()],
+                "QuadPoints" => vec![
+                    20.into(), 40.into(), 160.into(), 40.into(),
+                    20.into(), 20.into(), 160.into(), 20.into(),
+                ],
+                "Contents" => Object::string_literal("Original highlight"),
+                "RC" => rc.clone(),
+                "C" => vec![1.0_f32.into(), 1.0_f32.into(), 0.0_f32.into()],
+                "CA" => 1.0_f32,
+                "T" => Object::string_literal("Alice"),
+            };
+            let note_id = doc.new_object_id();
+            let hl_id = doc.new_object_id();
+            let mut page_annots = vec![Object::Reference(note_id), Object::Reference(hl_id)];
+
+            let build_popup = |parent: ObjectId, text: &str| {
+                dictionary! {
+                    "Type" => "Annot",
+                    "Subtype" => "Popup",
+                    "Parent" => parent,
+                    "P" => page_id,
+                    "Rect" => vec![20.into(), 20.into(), 140.into(), 60.into()],
+                    "Contents" => Object::string_literal(text),
+                    "RC" => rc.clone(),
+                    "T" => Object::string_literal("Alice"),
+                }
+            };
+            if direct_popup {
+                note_dict.set(
+                    "Popup",
+                    Object::Dictionary(build_popup(note_id, "Original note")),
+                );
+                hl_dict.set(
+                    "Popup",
+                    Object::Dictionary(build_popup(hl_id, "Original highlight")),
+                );
+            } else {
+                let np = doc.add_object(build_popup(note_id, "Original note"));
+                let hp = doc.add_object(build_popup(hl_id, "Original highlight"));
+                note_dict.set("Popup", Object::Reference(np));
+                hl_dict.set("Popup", Object::Reference(hp));
+                page_annots.push(Object::Reference(np));
+                page_annots.push(Object::Reference(hp));
+            }
+            // Give both the note and highlight a reply so annotation_parse captures
+            // recovery_data for both through the real recovery pipeline.
+            let note_reply_id = doc.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "P" => page_id,
+                "IRT" => note_id,
+                "RT" => "R",
+                "Rect" => vec![20.into(), 60.into(), 40.into(), 80.into()],
+                "Contents" => Object::string_literal("Note reply"),
+                "T" => Object::string_literal("Bob"),
+            });
+            let reply_id = doc.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Text",
+                "P" => page_id,
+                "IRT" => hl_id,
+                "RT" => "R",
+                "Rect" => vec![20.into(), 20.into(), 40.into(), 40.into()],
+                "Contents" => Object::string_literal("Reply"),
+                "T" => Object::string_literal("Bob"),
+            });
+            page_annots.push(Object::Reference(note_reply_id));
+            page_annots.push(Object::Reference(reply_id));
+            doc.set_object(note_id, Object::Dictionary(note_dict));
+            doc.set_object(hl_id, Object::Dictionary(hl_dict));
+            doc.get_dictionary_mut(page_id)
+                .unwrap()
+                .set("Annots", page_annots);
+
+            let parsed = collect_parsed_annotations(&doc, modified).unwrap();
+            let note_recovery = parsed
+                .iter()
+                .find_map(|entry| match entry {
+                    PdfAnnotationParseEntry::Note(n) if n.name == "note-rec-rc" => {
+                        n.recovery_data.clone()
+                    }
+                    _ => None,
+                })
+                .expect("note must capture recovery_data");
+            let hl_recovery = parsed
+                .iter()
+                .find_map(|entry| match entry {
+                    PdfAnnotationParseEntry::Highlight(h) if h.name == "hl-rec-rc" => {
+                        h.recovery_data.clone()
+                    }
+                    _ => None,
+                })
+                .expect("highlight with reply must capture recovery_data");
+
+            let save = |base: &Document, mutations: &NativeMutationsFile| -> Document {
+                let mut bytes = Vec::new();
+                base.clone().save_to(&mut bytes).unwrap();
+                if incremental {
+                    let appended =
+                        append_native_mutations_to_bytes(&bytes, mutations, modified).unwrap();
+                    Document::load_mem(&appended.data).unwrap()
+                } else {
+                    let mut next = base.clone();
+                    apply_native_mutations(&mut next, mutations, modified).unwrap();
+                    next
+                }
+            };
+
+            // Step 1: Delete both and Save.
+            let deleted = save(
+                &doc,
+                &NativeMutationsFile {
+                    deletes: vec![
+                        AnnotationDelete {
+                            page_index: 0,
+                            object_number: Some(note_id.0),
+                            generation_number: Some(note_id.1),
+                            stable_key: Some("note-rec-rc".to_string()),
+                            created_at: None,
+                        },
+                        AnnotationDelete {
+                            page_index: 0,
+                            object_number: Some(hl_id.0),
+                            generation_number: Some(hl_id.1),
+                            stable_key: Some("hl-rec-rc".to_string()),
+                            created_at: None,
+                        },
+                    ],
+                    ..Default::default()
+                },
+            );
+
+            let find_by_nm = |d: &Document, nm: &str| -> ObjectId {
+                let annots = get_page_annots(d, d.get_pages()[&1]).unwrap();
+                annots
+                    .iter()
+                    .filter_map(|o| o.as_reference().ok())
+                    .find(|&id| {
+                        d.get_dictionary(id)
+                            .ok()
+                            .and_then(read_annotation_name)
+                            .as_deref()
+                            == Some(nm)
+                    })
+                    .expect("restored annotation must exist")
+            };
+            let resolve_popup = |d: &Document, root: ObjectId| -> Dictionary {
+                match d.get_dictionary(root).unwrap().get(b"Popup").unwrap() {
+                    Object::Dictionary(dict) => dict.clone(),
+                    Object::Reference(id) => d.get_dictionary(*id).unwrap().clone(),
+                    other => panic!("unexpected /Popup: {other:?}"),
+                }
+            };
+
+            let build_restore =
+                |note_text: &str, hl_text: &str, text_changed: bool| NativeMutationsFile {
+                    notes: vec![TextNote {
+                        recovery_data: Some(note_recovery.clone()),
+                        page_index: 0,
+                        stable_key: "note-rec-rc".to_string(),
+                        text: note_text.to_string(),
+                        text_changed: Some(text_changed),
+                        marker_rect: MarkerRect {
+                            left: 0.3,
+                            top: 0.3,
+                            width: 0.04,
+                            height: 0.04,
+                        },
+                        author: Some("Alice".to_string()),
+                        color: Some("#22aa44".to_string()),
+                        created_at: None,
+                        open: false,
+                    }],
+                    markup: Some(MarkupMutation {
+                        hints: vec![MarkupSubtypeHint {
+                            subtype: "Highlight".to_string(),
+                            page_index: 0,
+                            marker_rect: MarkerRect {
+                                left: 0.2,
+                                top: 0.4,
+                                width: 0.3,
+                                height: 0.06,
+                            },
+                            markup_geometry: Some(vec![MarkerRect {
+                                left: 0.2,
+                                top: 0.4,
+                                width: 0.3,
+                                height: 0.06,
+                            }]),
+                            annotation_id: None,
+                            app_annotation_id: Some("hl-rec-rc".to_string()),
+                            color: Some("#33cc66".to_string()),
+                            author: Some("Alice".to_string()),
+                            created_at: None,
+                            modified_at: None,
+                            contents: Some(hl_text.to_string()),
+                            text_changed: Some(text_changed),
+                            id: None,
+                            page_markup_index: None,
+                            source: Some("editor".to_string()),
+                            opacity: Some(1.0),
+                            recovery_data: Some(hl_recovery.clone()),
+                        }],
+                    }),
+                    ..Default::default()
+                };
+
+            let case = format!("direct_popup={direct_popup} incremental={incremental}");
+
+            // Case A: Geometry-only restore (text_changed: false) keeps /RC on both root and popup.
+            let geom_restored = save(
+                &deleted,
+                &build_restore("Original note", "Original highlight", false),
+            );
+            let rn = find_by_nm(&geom_restored, "note-rec-rc");
+            let rh = find_by_nm(&geom_restored, "hl-rec-rc");
+            assert_eq!(
+                geom_restored
+                    .get_dictionary(rn)
+                    .unwrap()
+                    .get(b"RC")
+                    .unwrap(),
+                &rc,
+                "geom note root {case}"
+            );
+            assert_eq!(
+                resolve_popup(&geom_restored, rn).get(b"RC").unwrap(),
+                &rc,
+                "geom note popup {case}"
+            );
+            assert_eq!(
+                geom_restored
+                    .get_dictionary(rh)
+                    .unwrap()
+                    .get(b"RC")
+                    .unwrap(),
+                &rc,
+                "geom hl root {case}"
+            );
+            assert_eq!(
+                resolve_popup(&geom_restored, rh).get(b"RC").unwrap(),
+                &rc,
+                "geom hl popup {case}"
+            );
+
+            // Case B: Edit restore (text_changed: true) updates text and drops /RC on both root and popup.
+            let edited = save(
+                &deleted,
+                &build_restore("Edited note", "Edited highlight", true),
+            );
+            let en = find_by_nm(&edited, "note-rec-rc");
+            let eh = find_by_nm(&edited, "hl-rec-rc");
+            for (label, id, expected) in
+                [("note", en, "Edited note"), ("hl", eh, "Edited highlight")]
+            {
+                let root_dict = edited.get_dictionary(id).unwrap();
+                let pop = resolve_popup(&edited, id);
+                assert!(
+                    !root_dict.has(b"RC"),
+                    "edit {label} root must drop /RC ({case})"
+                );
+                assert!(!pop.has(b"RC"), "edit {label} popup must drop /RC ({case})");
+                assert_eq!(
+                    pdf_string_to_text(root_dict.get(b"Contents").unwrap()).as_deref(),
+                    Some(expected),
+                    "edit {label} root contents ({case})"
+                );
+                assert_eq!(
+                    pdf_string_to_text(pop.get(b"Contents").unwrap()).as_deref(),
+                    Some(expected),
+                    "edit {label} popup contents ({case})"
+                );
+            }
+
+            // Case C: Explicit clear restore (text_changed: true with "") clears text and drops /RC on both root and popup.
+            let cleared = save(&deleted, &build_restore("", "", true));
+            let cn = find_by_nm(&cleared, "note-rec-rc");
+            let ch = find_by_nm(&cleared, "hl-rec-rc");
+            for (label, id) in [("note", cn), ("hl", ch)] {
+                let root_dict = cleared.get_dictionary(id).unwrap();
+                let pop = resolve_popup(&cleared, id);
+                assert!(
+                    !root_dict.has(b"RC"),
+                    "clear {label} root must drop /RC ({case})"
+                );
+                assert!(
+                    !pop.has(b"RC"),
+                    "clear {label} popup must drop /RC ({case})"
+                );
+                assert_eq!(
+                    pdf_string_to_text(root_dict.get(b"Contents").unwrap()).as_deref(),
+                    Some(""),
+                    "clear {label} root contents ({case})"
+                );
+                assert_eq!(
+                    pdf_string_to_text(pop.get(b"Contents").unwrap()).as_deref(),
+                    Some(""),
+                    "clear {label} popup contents ({case})"
                 );
             }
         }

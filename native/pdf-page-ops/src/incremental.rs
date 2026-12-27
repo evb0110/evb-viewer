@@ -253,7 +253,7 @@ fn with_staged_incremental_output_after_admission(
 
 #[cfg(test)]
 pub(crate) fn apply_native_mutations(
-    document: &mut impl PdfObjectStore,
+    document: &mut (impl PdfObjectStore + OutlineProvenanceSource),
     mutations: &NativeMutationsFile,
     modified_at: &str,
 ) -> Result<()> {
@@ -261,7 +261,7 @@ pub(crate) fn apply_native_mutations(
 }
 
 pub(crate) fn apply_native_mutations_with_bindings(
-    document: &mut impl PdfObjectStore,
+    document: &mut (impl PdfObjectStore + OutlineProvenanceSource),
     mutations: &NativeMutationsFile,
     modified_at: &str,
     identity_bindings: &mut Vec<AnnotationIdentityBinding>,
@@ -272,7 +272,7 @@ pub(crate) fn apply_native_mutations_with_bindings(
 /// Applies one mutation payload, in this order, to a loaded document for a
 /// full rewrite or to an incremental one for an append.
 fn apply_native_mutations_internal(
-    document: &mut impl PdfObjectStore,
+    document: &mut (impl PdfObjectStore + OutlineProvenanceSource),
     mutations: &NativeMutationsFile,
     modified_at: &str,
     mut identity_bindings: Option<&mut Vec<AnnotationIdentityBinding>>,

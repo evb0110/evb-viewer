@@ -556,14 +556,44 @@ fn original_key(entry: &Value) -> String {
     .to_string()
 }
 
+fn has_source_action(entry: &Value) -> bool {
+    entry.get("originalAction").is_some_and(|v| !v.is_null())
+        || entry.get("sourceActionItem").is_some_and(|v| !v.is_null())
+}
+
 /// `preserveMatchingOriginalDestinations`: a proposed entry that is unambiguously a current one keeps
-/// the source destination the catalog read.
-fn preserve_destinations(proposed: &mut [Value], current: &[Value]) {
-    fn index<'a>(items: &'a [Value], out: &mut HashMap<String, Option<&'a Value>>) {
+/// the source destination and action fields the catalog read. Ambiguity involving preserved actions
+/// is refused instead of borrowing or silently dropping another bookmark's action.
+fn preserve_destinations(
+    proposed: &mut [Value],
+    current: &[Value],
+    id: &str,
+) -> Result<(), String> {
+    enum CurrentMatch<'a> {
+        Unique(&'a Value),
+        Ambiguous { has_action: bool },
+    }
+    fn index<'a>(items: &'a [Value], out: &mut HashMap<String, CurrentMatch<'a>>) {
         for entry in items {
             let key = original_key(entry);
-            let seen = out.contains_key(&key);
-            out.insert(key, (!seen).then_some(entry));
+            let entry_has_action = has_source_action(entry);
+            match out.get_mut(&key) {
+                None => {
+                    out.insert(key, CurrentMatch::Unique(entry));
+                }
+                Some(CurrentMatch::Unique(prev)) => {
+                    let prev_has_action = has_source_action(prev);
+                    out.insert(
+                        key,
+                        CurrentMatch::Ambiguous {
+                            has_action: prev_has_action || entry_has_action,
+                        },
+                    );
+                }
+                Some(CurrentMatch::Ambiguous { has_action }) => {
+                    *has_action |= entry_has_action;
+                }
+            }
             index(kids(entry), out);
         }
     }
@@ -575,30 +605,58 @@ fn preserve_destinations(proposed: &mut [Value], current: &[Value]) {
     }
     fn apply(
         items: &mut [Value],
-        current: &HashMap<String, Option<&Value>>,
+        current: &HashMap<String, CurrentMatch<'_>>,
         counts: &HashMap<String, usize>,
-    ) {
+        id: &str,
+    ) -> Result<(), String> {
+        const SOURCE_FIELDS: &[&str] = &[
+            "originalDestination",
+            "originalNamedDest",
+            "originalAction",
+            "sourceActionItem",
+        ];
         for entry in items {
-            if entry.get("originalDestination").is_none_or(Value::is_null) {
-                let key = original_key(entry);
-                if counts.get(&key) == Some(&1)
-                    && let Some(Some(matched)) = current.get(&key)
-                    && let Some(destination) =
-                        matched.get("originalDestination").filter(|d| !d.is_null())
-                {
-                    entry["originalDestination"] = destination.clone();
+            let key = original_key(entry);
+            let proposed_count = counts.get(&key).copied().unwrap_or(0);
+            match current.get(&key) {
+                Some(CurrentMatch::Unique(matched)) if proposed_count == 1 => {
+                    for &field in SOURCE_FIELDS {
+                        if entry.get(field).is_none_or(Value::is_null)
+                            && let Some(value) = matched.get(field).filter(|v| !v.is_null())
+                        {
+                            entry[field] = value.clone();
+                        }
+                    }
                 }
+                Some(CurrentMatch::Unique(matched))
+                    if proposed_count > 1
+                        && has_source_action(matched)
+                        && !has_source_action(entry) =>
+                {
+                    let title = entry["title"].as_str().unwrap_or_default().trim();
+                    return Err(format!(
+                        "{id} refused: bookmark \"{title}\" matches a preserved PDF action ambiguously; edit by path instead."
+                    ));
+                }
+                Some(CurrentMatch::Ambiguous { has_action: true }) if !has_source_action(entry) => {
+                    let title = entry["title"].as_str().unwrap_or_default().trim();
+                    return Err(format!(
+                        "{id} refused: bookmark \"{title}\" matches multiple existing bookmarks with preserved PDF actions; edit by path instead."
+                    ));
+                }
+                _ => {}
             }
             if let Some(children) = entry.get_mut("items").and_then(Value::as_array_mut) {
-                apply(children, current, counts);
+                apply(children, current, counts, id)?;
             }
         }
+        Ok(())
     }
     let mut by_key = HashMap::new();
     index(current, &mut by_key);
     let mut counts = HashMap::new();
     count(proposed, &mut counts);
-    apply(proposed, &by_key, &counts);
+    apply(proposed, &by_key, &counts, id)
 }
 
 /// `createAgentBookmarkPlan` and the preview's revision: the proposal, its diff and its issues.
@@ -609,7 +667,7 @@ pub fn plan(
 ) -> Result<(Vec<Value>, Value), String> {
     require_pages(outline.total, id)?;
     let (mode, mut proposed, mut found) = tree_input(input, outline, id)?;
-    preserve_destinations(&mut proposed, outline.items);
+    preserve_destinations(&mut proposed, outline.items, id)?;
     let current = snapshot(outline.items, outline.dirty);
     let next = snapshot(&proposed, outline.dirty);
     found.extend(next["issues"].as_array().cloned().unwrap_or_default());
@@ -1293,6 +1351,73 @@ mod tests {
         assert_eq!(
             plan(&outline(&items), &outside, "bookmarks.preview_tree").unwrap_err(),
             "bookmarks.preview_tree page 21 is outside the document."
+        );
+    }
+
+    #[test]
+    fn whole_tree_plan_carries_source_actions_unambiguously_and_refuses_ambiguity() {
+        let uri_action =
+            json!({"type": "dict", "entries": [["S", {"type": "name", "value": "URI"}]]});
+        let current = vec![
+            json!({
+                "title": "Docs", "pageIndex": null, "namedDest": null,
+                "bold": false, "italic": false, "color": null, "items": [],
+                "originalAction": uri_action,
+                "sourceActionItem": {"num": 11, "gen": 0},
+            }),
+            json!({
+                "title": "Chained GoTo", "pageIndex": 2, "namedDest": null,
+                "bold": false, "italic": false, "color": null, "items": [],
+                "originalDestination": {"kind": "XYZ", "sourceTarget": 2, "coordinates": [0, 700, null]},
+                "sourceActionItem": {"num": 12, "gen": 0},
+            }),
+        ];
+        // Unambiguous match preserves originalAction, sourceActionItem, and originalDestination.
+        let add_sibling = object(json!({"bookmarks": [
+            {"title": "Docs"},
+            {"title": "Chained GoTo", "pageIndex": 2},
+            {"title": "New Section", "pageIndex": 5},
+        ]}));
+        let (proposed, _) =
+            plan(&outline(&current), &add_sibling, "bookmarks.replace_tree").unwrap();
+        assert_eq!(proposed[0]["originalAction"], uri_action);
+        assert_eq!(
+            proposed[0]["sourceActionItem"],
+            json!({"num": 11, "gen": 0})
+        );
+        assert_eq!(proposed[1]["originalDestination"]["kind"], "XYZ");
+        assert_eq!(
+            proposed[1]["sourceActionItem"],
+            json!({"num": 12, "gen": 0})
+        );
+        assert!(proposed[2].get("sourceActionItem").is_none());
+
+        // Ambiguous in proposed: two proposed bookmarks match the same action bookmark -> refuse.
+        let dup_proposed = object(json!({"bookmarks": [
+            {"title": "Docs"},
+            {"title": "Docs"},
+        ]}));
+        let err = plan(&outline(&current), &dup_proposed, "bookmarks.replace_tree").unwrap_err();
+        assert!(err.contains("ambiguously"), "unexpected error: {err}");
+
+        // Ambiguous in current: two current bookmarks share a key and one holds an action -> refuse.
+        let dup_current = vec![
+            current[0].clone(),
+            json!({
+                "title": "Docs", "pageIndex": null, "namedDest": null,
+                "bold": false, "italic": false, "color": null, "items": [],
+            }),
+        ];
+        let single_proposed = object(json!({"bookmarks": [{"title": "Docs"}]}));
+        let err = plan(
+            &outline(&dup_current),
+            &single_proposed,
+            "bookmarks.replace_tree",
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("multiple existing bookmarks"),
+            "unexpected error: {err}"
         );
     }
 

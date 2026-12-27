@@ -1243,6 +1243,9 @@ fn note(entity: &Entity, payload: &mut Value, text_changed: Option<bool>) -> Res
                 "markerRect": position, "author": entity.author, "color": color,
                 "createdAt": field(entity, "createdAt"), "open": open,
             });
+            if let Some(changed) = text_changed {
+                record["textChanged"] = Value::Bool(changed);
+            }
             if let Some(recovery) = entity.fields.get("recoveryData") {
                 record["recoveryData"] = recovery.clone();
             }

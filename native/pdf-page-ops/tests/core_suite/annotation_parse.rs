@@ -1151,7 +1151,22 @@ fn large_metadata_reads_keep_inherited_geometry_catalog_and_note_recovery_depend
         &[root, label],
     );
     let direct_outline = metadata_command(Op::ReadCatalog, &input, None);
-    assert_eq!(direct_outline["bookmarks"], catalog["bookmarks"]);
+    let mut expected_direct_bookmarks = catalog["bookmarks"].clone();
+    assert!(
+        expected_direct_bookmarks[0]
+            .as_object_mut()
+            .unwrap()
+            .remove("sourceActionItem")
+            .is_some(),
+        "indirect outline item with /A must carry sourceActionItem"
+    );
+    assert!(
+        direct_outline["bookmarks"][0]
+            .get("sourceActionItem")
+            .is_none(),
+        "direct inline outline dictionary has no indirect sourceActionItem"
+    );
+    assert_eq!(direct_outline["bookmarks"], expected_direct_bookmarks);
     assert_eq!(
         metadata_command(Op::ReadPageSizesSidecar, &input, Some(&sizes)),
         geometry

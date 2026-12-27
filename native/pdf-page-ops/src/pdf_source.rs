@@ -512,9 +512,20 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
         len: u64,
         mutations: &NativeMutationsFile,
     ) -> Result<(Self, IncrementalDocument)> {
-        let (pdf, mut base, located_pages) =
+        let (pdf, mut base, loaded) =
             open_targeted_append_base(bytes, len, |target| load_for_mutations(target, mutations))?;
-        base.located_pages = located_pages;
+        let mut proven_outline_items = loaded.proven_outline_items;
+        if !loaded.unresolved_source_actions.is_empty() {
+            prove_source_actions_in_prior_revisions(
+                pdf.bytes_ref(),
+                pdf.len_bytes(),
+                &base.previous_document,
+                loaded.unresolved_source_actions,
+                &mut proven_outline_items,
+            );
+        }
+        base.located_pages = loaded.located_pages;
+        base.proven_outline_items = Some(proven_outline_items);
         Ok((pdf, base))
     }
 
@@ -530,10 +541,16 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
     }
 }
 
+struct MutationLoadOutcome {
+    located_pages: Option<LocatedPages>,
+    proven_outline_items: HashSet<ObjectId>,
+    unresolved_source_actions: HashSet<ObjectId>,
+}
+
 fn load_for_mutations<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,
     mutations: &NativeMutationsFile,
-) -> Result<Option<LocatedPages>> {
+) -> Result<MutationLoadOutcome> {
     // 1. Load catalog, full page tree, and inherited geometry keys without
     //    touching page /Contents, /Resources, /Annots, /StructTreeRoot, or
     //    /Outlines. Loading every page-tree node also ensures corrupt leaf
@@ -562,6 +579,17 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
         target.load_outlines_continuation_path(path)?;
     }
     let mut loaded_source_actions = HashSet::new();
+    let proven_outline_items = if plan.source_action_items.is_empty() {
+        HashSet::new()
+    } else {
+        load_current_outline_item_ids(target, &mut loaded_source_actions)?
+    };
+    let unresolved_source_actions: HashSet<ObjectId> = plan
+        .source_action_items
+        .iter()
+        .copied()
+        .filter(|id| !proven_outline_items.contains(id))
+        .collect();
     for &id in &plan.source_action_items {
         load_bookmark_source_action_item(target, id, &mut loaded_source_actions)?;
     }
@@ -599,10 +627,14 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
             clean
         };
         if all_clean {
-            return Ok(Some(LocatedPages {
-                count: resolver.page_count(),
-                ids: touched_located_ids,
-            }));
+            return Ok(MutationLoadOutcome {
+                located_pages: Some(LocatedPages {
+                    count: resolver.page_count(),
+                    ids: touched_located_ids,
+                }),
+                proven_outline_items,
+                unresolved_source_actions,
+            });
         }
     }
 
@@ -659,7 +691,11 @@ fn load_for_mutations<S: ByteSource + ?Sized>(
         target.load_remaining_reachable(&plan.restored_images)?;
     }
 
-    Ok(None)
+    Ok(MutationLoadOutcome {
+        located_pages: None,
+        proven_outline_items,
+        unresolved_source_actions,
+    })
 }
 
 struct MutationLoadPlan<'a> {
@@ -860,38 +896,359 @@ impl<'a> MutationLoadPlan<'a> {
     }
 }
 
+fn load_current_outline_item_ids<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    loaded: &mut HashSet<ObjectId>,
+) -> Result<HashSet<ObjectId>> {
+    use evb_pdf_reader::catalog::{CatalogWalkState, CATALOG_WALK_DEPTH_LIMIT};
+    let mut proven = HashSet::new();
+    let Ok(outlines_value) = target
+        .document
+        .catalog()
+        .and_then(|catalog| catalog.get(b"Outlines").cloned())
+    else {
+        return Ok(proven);
+    };
+    let outlines = match resolve_loaded_dict(target, outlines_value, loaded, None)? {
+        Some(dict) => dict,
+        None => return Ok(proven),
+    };
+    let Some(first) = outlines.get(b"First").ok().cloned() else {
+        return Ok(proven);
+    };
+    let mut state = CatalogWalkState::default();
+    let mut stack = vec![(first, 0usize)];
+    while let Some((current, depth)) = stack.pop() {
+        if depth >= CATALOG_WALK_DEPTH_LIMIT || !state.enter(&current) {
+            continue;
+        }
+        let Some(dict) = resolve_loaded_dict(target, current, loaded, Some(&mut proven))? else {
+            continue;
+        };
+        if let Ok(next) = dict.get(b"Next") {
+            stack.push((next.clone(), depth));
+        }
+        if let Ok(child) = dict.get(b"First") {
+            stack.push((child.clone(), depth + 1));
+        }
+    }
+    Ok(proven)
+}
+
+fn resolve_loaded_dict<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    mut value: Object,
+    loaded: &mut HashSet<ObjectId>,
+    mut record_ids: Option<&mut HashSet<ObjectId>>,
+) -> Result<Option<lopdf::Dictionary>> {
+    let mut seen = HashSet::new();
+    for _ in 0..=PDF_REFERENCE_LIMIT {
+        match value {
+            Object::Dictionary(dict) => return Ok(Some(dict)),
+            Object::Reference(id) => {
+                if !seen.insert(id) || !index_has_object(target.index, id) {
+                    return Ok(None);
+                }
+                if loaded.insert(id) {
+                    target.ensure_object(id)?;
+                }
+                let Some(next) = target.document.objects.get(&id).cloned() else {
+                    return Ok(None);
+                };
+                if let Some(ids) = record_ids.as_deref_mut() {
+                    if matches!(next, Object::Dictionary(_) | Object::Reference(_)) {
+                        ids.insert(id);
+                    }
+                }
+                value = next;
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
+fn is_pdf_ws(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | 0x0c | 0x00)
+}
+
+fn is_pdf_delim(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+    )
+}
+
+fn skip_pdf_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        if is_pdf_ws(bytes[i]) {
+            i += 1;
+        } else if bytes[i] == b'%' {
+            while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
+            }
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+fn parse_pdf_u64_token(bytes: &[u8], start: usize) -> Option<(u64, usize)> {
+    let i = skip_pdf_ws_and_comments(bytes, start);
+    let mut end = i;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+    }
+    if end == i {
+        return None;
+    }
+    if end < bytes.len() && !is_pdf_ws(bytes[end]) && !is_pdf_delim(bytes[end]) {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes[i..end]).ok()?;
+    Some((text.parse::<u64>().ok()?, end))
+}
+
+fn parse_trailer_prev_from_dict(bytes: &[u8]) -> Option<u64> {
+    let start = bytes.windows(2).position(|w| w == b"<<")?;
+    let mut i = start + 2;
+    let mut depth = 1usize;
+    while i < bytes.len() && depth > 0 {
+        match bytes[i] {
+            b'%' => {
+                while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                    i += 1;
+                }
+            }
+            b'(' => {
+                i += 1;
+                let mut parens = 1usize;
+                while i < bytes.len() && parens > 0 {
+                    match bytes[i] {
+                        b'\\' => i = (i + 2).min(bytes.len()),
+                        b'(' => {
+                            parens += 1;
+                            i += 1;
+                        }
+                        b')' => {
+                            parens -= 1;
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+            }
+            b'<' if bytes.get(i + 1) == Some(&b'<') => {
+                depth += 1;
+                i += 2;
+            }
+            b'>' if bytes.get(i + 1) == Some(&b'>') => {
+                depth -= 1;
+                i += 2;
+            }
+            b'<' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'>' {
+                    i += 1;
+                }
+                i = (i + 1).min(bytes.len());
+            }
+            b'/' if depth == 1 && bytes[i..].starts_with(b"/Prev") => {
+                let after = i + 5;
+                if bytes.get(after).is_some_and(|&b| is_pdf_ws(b) || b == b'%') {
+                    if let Some((value, _)) = parse_pdf_u64_token(bytes, after) {
+                        return Some(value);
+                    }
+                }
+                i = after;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Reads `(current_xref_start, prev_xref_offset)` from the revision ending at `rev_end`.
+fn read_revision_prev_offset<S: ByteSource>(bytes: &S, rev_end: u64) -> Option<(u64, u64)> {
+    const TAIL_SCAN: u64 = 2048;
+    const TRAILER_SCAN: u64 = 8192;
+    const XREF_STREAM_SCAN: u64 = 4096;
+    let tail_start = rev_end.saturating_sub(TAIL_SCAN);
+    let tail_len = usize::try_from(rev_end - tail_start).ok()?;
+    let mut tail = vec![0u8; tail_len];
+    bytes.read_at(tail_start, &mut tail).ok()?;
+
+    let marker = b"startxref";
+    let rel_startxref = tail.windows(marker.len()).rposition(|w| w == marker)?;
+    let (xref_start, _) = parse_pdf_u64_token(&tail, rel_startxref + marker.len())?;
+    let startxref_pos = tail_start.checked_add(rel_startxref as u64)?;
+    if xref_start >= startxref_pos {
+        return None;
+    }
+
+    // Classic xref table: `trailer << ... /Prev N ... >>` immediately precedes `startxref`.
+    let trailer_win_start = startxref_pos.saturating_sub(TRAILER_SCAN).max(xref_start);
+    let trailer_win_len = usize::try_from(startxref_pos - trailer_win_start).ok()?;
+    let mut trailer_win = vec![0u8; trailer_win_len];
+    bytes.read_at(trailer_win_start, &mut trailer_win).ok()?;
+    if let Some(rel_trailer) = trailer_win
+        .windows(7)
+        .rposition(|w| w == b"trailer")
+        .filter(|&pos| {
+            (pos == 0 || is_pdf_ws(trailer_win[pos - 1]))
+                && trailer_win
+                    .get(pos + 7)
+                    .is_some_and(|&b| is_pdf_ws(b) || b == b'<')
+        })
+    {
+        let prev = parse_trailer_prev_from_dict(&trailer_win[rel_trailer + 7..])?;
+        return Some((xref_start, prev));
+    }
+
+    // Xref stream: `N 0 obj << /Type /XRef ... /Prev N ... >> stream` starts at `xref_start`.
+    let stream_win_len =
+        usize::try_from((startxref_pos - xref_start).min(XREF_STREAM_SCAN)).ok()?;
+    let mut stream_win = vec![0u8; stream_win_len];
+    bytes.read_at(xref_start, &mut stream_win).ok()?;
+    let header_end = stream_win
+        .windows(6)
+        .position(|w| w == b"stream")
+        .unwrap_or(stream_win.len());
+    let prev = parse_trailer_prev_from_dict(&stream_win[..header_end])?;
+    Some((xref_start, prev))
+}
+
+fn find_revision_eof_candidates<S: ByteSource>(bytes: &S, start: u64, limit: u64) -> Vec<u64> {
+    const CHUNK: usize = 64 * 1024;
+    const MAX_SCAN: u64 = 4 * 1024 * 1024;
+    const MARKER: &[u8] = b"%%EOF";
+    let end = limit.min(start.saturating_add(MAX_SCAN));
+    let mut out = Vec::new();
+    let mut offset = start;
+    let mut carry = Vec::new();
+    while offset < end {
+        let to_read = usize::try_from((end - offset).min(CHUNK as u64)).unwrap_or(CHUNK);
+        let mut buf = vec![0u8; to_read];
+        if bytes.read_at(offset, &mut buf).is_err() {
+            break;
+        }
+        let carry_len = carry.len();
+        let mut window = Vec::with_capacity(carry_len + buf.len());
+        window.extend_from_slice(&carry);
+        window.extend_from_slice(&buf);
+        let mut pos = 0;
+        while let Some(found) = window[pos..]
+            .windows(MARKER.len())
+            .position(|w| w == MARKER)
+        {
+            let eof_end = offset
+                .saturating_sub(carry_len as u64)
+                .saturating_add((pos + found + MARKER.len()) as u64);
+            out.push(eof_end);
+            pos += found + MARKER.len();
+        }
+        carry = window[window.len().saturating_sub(MARKER.len() - 1)..].to_vec();
+        offset = offset.saturating_add(to_read as u64);
+    }
+    out
+}
+
+fn prove_source_actions_in_prior_revisions<S: ByteSource>(
+    bytes: &S,
+    len: u64,
+    current_doc: &Document,
+    mut unresolved: HashSet<ObjectId>,
+    proven: &mut HashSet<ObjectId>,
+) {
+    const MAX_PRIOR_REVISIONS: usize = 64;
+    let mut current_rev_end = len;
+    let mut visited_offsets = HashSet::new();
+    for _ in 0..MAX_PRIOR_REVISIONS {
+        if unresolved.is_empty() {
+            break;
+        }
+        let Some((current_xref_start, prev_offset)) =
+            read_revision_prev_offset(bytes, current_rev_end)
+        else {
+            break;
+        };
+        if prev_offset >= current_xref_start || !visited_offsets.insert(prev_offset) {
+            break;
+        }
+        let mut opened = None;
+        for eof_end in find_revision_eof_candidates(bytes, prev_offset, current_xref_start) {
+            if let Ok((reader, index)) = open_append_base_index(bytes, eof_end) {
+                opened = Some((eof_end, reader, index));
+                break;
+            }
+        }
+        let Some((prev_rev_end, reader, index)) = opened else {
+            break;
+        };
+        let mut prev_target = TargetedLoader::new(&reader, &index);
+        let Ok(root_id) = prev_target
+            .document
+            .trailer
+            .get(b"Root")
+            .and_then(Object::as_reference)
+        else {
+            break;
+        };
+        if prev_target.ensure_object(root_id).is_err() {
+            break;
+        }
+        let mut prev_loaded = HashSet::new();
+        if let Ok(prev_proven) = load_current_outline_item_ids(&mut prev_target, &mut prev_loaded) {
+            let matched: Vec<ObjectId> = unresolved
+                .iter()
+                .copied()
+                .filter(|id| {
+                    prev_proven.contains(id)
+                        && prev_target.document.dictionary(*id).ok()
+                            == current_doc.dictionary(*id).ok()
+                })
+                .collect();
+            for id in matched {
+                let mut action_matches = true;
+                if let Ok(Ok(Object::Reference(action_id))) =
+                    prev_target.document.dictionary(id).map(|d| d.get(b"A"))
+                {
+                    let action_id = *action_id;
+                    if index_has_object(prev_target.index, action_id)
+                        && prev_target.ensure_object(action_id).is_ok()
+                    {
+                        action_matches = prev_target.document.objects.get(&action_id)
+                            == current_doc.objects.get(&action_id);
+                    }
+                }
+                if action_matches {
+                    unresolved.remove(&id);
+                    proven.insert(id);
+                }
+            }
+        }
+        current_rev_end = prev_rev_end;
+    }
+}
+
 fn load_bookmark_source_action_item<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,
     id: ObjectId,
     loaded: &mut HashSet<ObjectId>,
 ) -> Result<()> {
-    if !loaded.insert(id) || !index_has_object(target.index, id) {
+    if !index_has_object(target.index, id) {
         return Ok(());
     }
-    target.ensure_object(id)?;
-    let (type_ref, title_ref, mut action_ref) = match target.document.dictionary(id) {
-        Ok(dict) => (
-            dict.get(b"Type").ok().and_then(|v| v.as_reference().ok()),
-            dict.get(b"Title").ok().and_then(|v| v.as_reference().ok()),
-            dict.get(b"A").ok().and_then(|v| v.as_reference().ok()),
-        ),
-        Err(_) => (None, None, None),
-    };
-    for mut extra_ref in [type_ref, title_ref].into_iter().flatten() {
-        let mut seen_extra = HashSet::new();
-        for _ in 0..=PDF_REFERENCE_LIMIT {
-            if !seen_extra.insert(extra_ref) || !index_has_object(target.index, extra_ref) {
-                break;
-            }
-            if loaded.insert(extra_ref) {
-                target.ensure_object(extra_ref)?;
-            }
-            match target.document.objects.get(&extra_ref) {
-                Some(Object::Reference(next)) => extra_ref = *next,
-                _ => break,
-            }
-        }
+    if loaded.insert(id) {
+        target.ensure_object(id)?;
     }
+    let mut action_ref = target
+        .document
+        .dictionary(id)
+        .ok()
+        .and_then(|dict| dict.get(b"A").ok())
+        .and_then(|v| v.as_reference().ok());
     let mut seen = HashSet::new();
     let mut resolved_action_id = None;
     for _ in 0..=PDF_REFERENCE_LIMIT {

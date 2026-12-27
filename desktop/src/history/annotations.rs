@@ -348,6 +348,9 @@ pub struct AnnotationStore {
     changed: OnceLock<bool>,
     /// What the working bytes hold: a refused publication can put edits there that the saved file lacks.
     working: Arc<HashMap<String, SavedEntry>>,
+    /// The original parsed snapshot captured alongside `recoveryData`, so a restored annotation whose
+    /// working entry is now a tombstone still derives text-change intent against its captured graph.
+    captured: Arc<HashMap<String, SavedEntry>>,
     frontiers: HashMap<u64, HashMap<String, SavedEntry>>,
     next_frontier: u64,
     /// Identities of entities a replay removed, so a redo of a saved creation restores the saved object.
@@ -375,6 +378,7 @@ pub struct PageState {
     order: Arc<Vec<String>>,
     entities: HashMap<String, Arc<Entity>>,
     working: Arc<HashMap<String, SavedEntry>>,
+    captured: Arc<HashMap<String, SavedEntry>>,
     removed: HashMap<String, PersistenceIdentity>,
     read_revision: Option<String>,
     locked_reply_refs: Arc<BTreeSet<String>>,
@@ -620,19 +624,27 @@ impl AnnotationStore {
         self.list().filter(|entity| entity.is_dirty()).collect()
     }
 
-    /// Whether `entity`'s text field differs from what the working bytes hold.
-    /// Returns `None` for new annotations not yet in the working bytes or kinds without text.
+    /// Whether `entity`'s text field differs from what the working bytes hold, or from the
+    /// original snapshot captured with `recoveryData` when the working entry is a tombstone.
+    /// Returns `None` for new annotations without a baseline or kinds without text.
     pub fn text_changed_since_working(&self, entity: &Entity) -> Option<bool> {
         let key = match entity.kind {
             Kind::Note | Kind::TextMarkup => "contents",
             Kind::TextBox => "text",
             Kind::Shape | Kind::PlacedImage => return None,
         };
-        let working = self
+        let baseline = self
             .working
             .get(entity.id())
-            .filter(|entry| !entry.deleted())?;
-        let changed = entity.changed_since(Some(working));
+            .filter(|entry| !entry.deleted())
+            .or_else(|| {
+                entity
+                    .fields
+                    .contains_key("recoveryData")
+                    .then(|| self.captured.get(entity.id()))
+                    .flatten()
+            })?;
+        let changed = entity.changed_since(Some(baseline));
         Some(changed.iter().any(|field| field == key))
     }
 
@@ -744,9 +756,13 @@ impl AnnotationStore {
         }
         let entry = entity.entry();
         let id = entity.id().to_owned();
+        let has_recovery = !entity.deleted && entity.fields.contains_key("recoveryData");
         self.set(entity);
         if update_saved {
             Arc::make_mut(&mut self.working).insert(id.clone(), entry.clone());
+            if has_recovery {
+                Arc::make_mut(&mut self.captured).insert(id.clone(), entry.clone());
+            }
             if was_clean {
                 self.set_saved(&id, Some(entry));
                 self.adopt_current_as_saved();
@@ -1116,6 +1132,7 @@ impl AnnotationStore {
             self.remove(&id);
             Arc::make_mut(&mut self.saved).remove(&id);
             Arc::make_mut(&mut self.working).remove(&id);
+            Arc::make_mut(&mut self.captured).remove(&id);
             self.removed.remove(&id);
             self.kept_pictures.retain(|(kept, _)| *kept != id);
         }
@@ -1286,7 +1303,11 @@ impl AnnotationStore {
                 deleted: false,
                 ..entity
             };
-            Arc::make_mut(&mut next.working).insert(id.clone(), entity.entry());
+            let entry = entity.entry();
+            Arc::make_mut(&mut next.working).insert(id.clone(), entry.clone());
+            if entity.fields.contains_key("recoveryData") {
+                Arc::make_mut(&mut next.captured).insert(id.clone(), entry);
+            }
             if next.entities.insert(id.clone(), Arc::new(entity)).is_some() {
                 return Err(Error::DuplicateParse(id));
             }
@@ -1303,6 +1324,7 @@ impl AnnotationStore {
             order: self.order.clone(),
             entities: self.entities.clone(),
             working: self.working.clone(),
+            captured: self.captured.clone(),
             removed: self.removed.clone(),
             read_revision: self.read_revision.clone(),
             locked_reply_refs: self.locked_reply_refs.clone(),
@@ -1316,6 +1338,7 @@ impl AnnotationStore {
         std::mem::swap(&mut self.order, &mut other.order);
         std::mem::swap(&mut self.entities, &mut other.entities);
         std::mem::swap(&mut self.working, &mut other.working);
+        std::mem::swap(&mut self.captured, &mut other.captured);
         std::mem::swap(&mut self.removed, &mut other.removed);
         std::mem::swap(&mut self.read_revision, &mut other.read_revision);
         std::mem::swap(&mut self.locked_reply_refs, &mut other.locked_reply_refs);
@@ -1433,6 +1456,11 @@ impl AnnotationStore {
         let parsed_of = |id: &str| indices.get(id).map(|&i| &parsed_by_id[i].1);
         let mut working: HashMap<_, _> = parsed_by_id
             .iter()
+            .map(|(id, entity)| (id.clone(), entity.entry()))
+            .collect();
+        let captured_from_read: Vec<(String, SavedEntry)> = parsed_by_id
+            .iter()
+            .filter(|(_, entity)| entity.fields.contains_key("recoveryData"))
             .map(|(id, entity)| (id.clone(), entity.entry()))
             .collect();
 
@@ -1639,6 +1667,10 @@ impl AnnotationStore {
         for id in &forgotten {
             self.remove(id);
             self.removed.remove(id);
+            Arc::make_mut(&mut self.captured).remove(id);
+        }
+        for (id, entry) in captured_from_read {
+            Arc::make_mut(&mut self.captured).insert(id, entry);
         }
         for entity in next {
             self.set(entity);

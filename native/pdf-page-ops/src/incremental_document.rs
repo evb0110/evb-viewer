@@ -63,6 +63,9 @@ pub(crate) struct IncrementalDocument {
     /// page dictionaries and their inherited-attribute ancestors, so it has no
     /// page tree to walk: the pages it located by number.
     pub(crate) located_pages: Option<LocatedPages>,
+    /// Outline item object IDs proven by traversing the pre-save catalog `/Outlines`
+    /// (and, for Undo of deleted bookmarks, prior incremental revisions' `/Outlines`).
+    pub(crate) proven_outline_items: Option<HashSet<ObjectId>>,
     /// Zero-based page indices whose annotation objects failed to load from the
     /// source file during a tolerant annotation open.
     pub(crate) unreadable_annotation_pages: std::collections::BTreeSet<u64>,
@@ -88,6 +91,7 @@ impl IncrementalDocument {
             cleared_real_prefixes: HashMap::new(),
             has_base_reals: false,
             located_pages: None,
+            proven_outline_items: None,
             unreadable_annotation_pages: std::collections::BTreeSet::new(),
             preserve_trailer_id: false,
             new_document,

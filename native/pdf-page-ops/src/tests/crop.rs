@@ -1751,6 +1751,7 @@ fn missing_media_zero_media_and_missing_parent_support_read_crop_delete_reorder_
                 page_index: 0,
                 stable_key: format!("ws02-{label}"),
                 text: format!("Note on {label}"),
+                text_changed: None,
                 marker_rect: MarkerRect {
                     left: 0.25,
                     top: 0.25,

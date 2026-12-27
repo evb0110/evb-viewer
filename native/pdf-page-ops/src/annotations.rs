@@ -362,6 +362,14 @@ where
                 Some(popup_ref) => popup_ref,
                 None => document.new_object_id(),
             };
+            let inline_popup =
+                document
+                    .dictionary(annot_id)
+                    .ok()
+                    .and_then(|dict| match dict.get(b"Popup") {
+                        Ok(Object::Dictionary(popup)) => Some(popup.clone()),
+                        _ => None,
+                    });
             let note_fields = (*note, note_name.as_str(), pdf_rect, modified_at);
             rewrite_text_note(
                 document.dictionary_mut(annot_id)?,
@@ -374,8 +382,10 @@ where
                 attach_pdf_2_0_note_appearance_to_object(document, annot_id)?;
             }
             if document.stored_object(popup_ref).is_none() {
-                let mut popup_dict =
-                    build_popup_annotation_dict(note, pdf_rect, modified_at, annot_id);
+                let mut popup_dict = inline_popup.unwrap_or_else(|| {
+                    build_popup_annotation_dict(note, pdf_rect, modified_at, annot_id)
+                });
+                set_popup_annotation_fields(&mut popup_dict, note, pdf_rect, modified_at, annot_id);
                 popup_dict.set("P", Object::Reference(page_id));
                 document.put_object(popup_ref, Object::Dictionary(popup_dict));
             } else {
@@ -383,6 +393,13 @@ where
                 set_popup_annotation_fields(popup_dict, note, pdf_rect, modified_at, annot_id);
                 popup_dict.set("P", Object::Reference(page_id));
             }
+            apply_annotation_root_and_popup_text_with_intent(
+                document,
+                annot_id,
+                &note.text,
+                modified_at,
+                RichTextIntent::from_flag(note.text_changed),
+            )?;
             annotation_indexes
                 .get_mut(&page_id)
                 .expect("Text note pages are indexed before mutation")
@@ -402,7 +419,7 @@ where
             }
         }
         let note_fields = (*note, note_name.as_str(), pdf_rect, modified_at);
-        write_text_note_pair(document, note_fields, page_id, (annot_ref, popup_ref));
+        write_text_note_pair(document, note_fields, page_id, (annot_ref, popup_ref))?;
         report_annotation_identity_binding(identity_bindings, &note.stable_key, annot_ref);
         annotation_indexes
             .get_mut(&page_id)
@@ -951,8 +968,14 @@ fn write_text_note_pair(
     (note, note_name, pdf_rect, modified_at): (&TextNote, &str, PdfRect, &str),
     page_id: ObjectId,
     (annot_ref, popup_ref): (ObjectId, ObjectId),
-) {
+) -> Result<()> {
     let recovered_annot = document.dictionary(annot_ref).ok().cloned();
+    let inline_popup = recovered_annot
+        .as_ref()
+        .and_then(|dict| match dict.get(b"Popup") {
+            Ok(Object::Dictionary(popup)) => Some(popup.clone()),
+            _ => None,
+        });
     let preserved_ap = recovered_annot
         .as_ref()
         .filter(|dict| {
@@ -976,16 +999,25 @@ fn write_text_note_pair(
         .dictionary(popup_ref)
         .ok()
         .cloned()
+        .or(inline_popup)
         .unwrap_or_else(|| build_popup_annotation_dict(note, pdf_rect, modified_at, annot_ref));
     set_popup_annotation_fields(&mut popup_dict, note, pdf_rect, modified_at, annot_ref);
     popup_dict.set("P", Object::Reference(page_id));
     document.put_object(annot_ref, Object::Dictionary(annot_dict));
     document.put_object(popup_ref, Object::Dictionary(popup_dict));
+    apply_annotation_root_and_popup_text_with_intent(
+        document,
+        annot_ref,
+        &note.text,
+        modified_at,
+        RichTextIntent::from_flag(note.text_changed),
+    )
 }
 
-/// Populate the fields owned by the canonical sticky-note writer. The
-/// caller owns the page and Popup references, so this helper deliberately
-/// leaves those keys alone.
+/// Populate the non-text fields owned by the canonical sticky-note writer.
+/// Callers apply `/Contents` and `/RC` through
+/// `apply_annotation_root_and_popup_text_with_intent` so recovered and
+/// existing notes follow the same text-intent rules.
 pub(crate) fn set_text_note_annotation_fields(
     dict: &mut Dictionary,
     note: &TextNote,
@@ -997,7 +1029,9 @@ pub(crate) fn set_text_note_annotation_fields(
     dict.set("Name", Object::Name(b"Note".to_vec()));
     dict.set("F", Object::Integer(4));
     dict.set("Rect", rect_object(pdf_rect));
-    dict.set("Contents", note_contents(&note.text));
+    if !dict.has(b"Contents") && !dict.has(b"RC") {
+        dict.set("Contents", text_object(&note.text));
+    }
     dict.set("T", text_object(note.author.as_deref().unwrap_or("")));
     dict.set("M", Object::string_literal(modified_at.as_bytes().to_vec()));
     if dict
@@ -1118,9 +1152,16 @@ pub(crate) fn set_popup_annotation_fields(
     modified_at: &str,
     parent_ref: ObjectId,
 ) {
+    dict.set("Type", Object::Name(b"Annot".to_vec()));
+    dict.set("Subtype", Object::Name(b"Popup".to_vec()));
+    if !dict.has(b"F") {
+        dict.set("F", Object::Integer(28));
+    }
     dict.set("Parent", Object::Reference(parent_ref));
     dict.set("Rect", rect_object(pdf_rect));
-    dict.set("Contents", note_contents(&note.text));
+    if !dict.has(b"Contents") && !dict.has(b"RC") {
+        dict.set("Contents", text_object(&note.text));
+    }
     dict.set("M", Object::string_literal(modified_at.as_bytes().to_vec()));
     dict.set("T", text_object(note.author.as_deref().unwrap_or("")));
 }
@@ -1457,29 +1498,44 @@ pub(crate) fn update_annotation_text_by_ref_with_intent(
             intent,
         )?;
     }
-    take_in_contents(document, target_id)?;
-    {
-        let target_dict = document.dictionary_mut(target_id)?;
-        set_annotation_dict_contents_with_intent(target_dict, text, modified_at, intent);
-        if let Ok(Object::Dictionary(popup_dict)) = target_dict.get_mut(b"Popup") {
-            set_annotation_dict_contents_with_intent(popup_dict, text, modified_at, intent);
-        }
-    }
-    if let Some(popup_id) = target.popup_ref {
-        if popup_id != target_id {
-            set_annotation_object_contents_with_intent(
-                document,
-                popup_id,
-                text,
-                modified_at,
-                intent,
-            )?;
-        }
-    }
+    apply_annotation_root_and_popup_text_with_intent(
+        document,
+        target_id,
+        text,
+        modified_at,
+        intent,
+    )?;
     if converted_legacy_marker {
         attach_pdf_2_0_note_appearance_to_object(document, target.annotation_id)?;
     }
     Ok(true)
+}
+
+/// Applies text and rich-text (`/RC`) intent consistently to an annotation
+/// dictionary and its direct or indirect `/Popup`.
+pub(crate) fn apply_annotation_root_and_popup_text_with_intent(
+    document: &mut impl PdfObjectStore,
+    root_id: ObjectId,
+    text: &str,
+    modified_at: &str,
+    intent: RichTextIntent,
+) -> Result<()> {
+    let popup_ref = document
+        .dictionary(root_id)
+        .ok()
+        .and_then(|dict| note_popup_ref(document, dict));
+    take_in_contents(document, root_id)?;
+    {
+        let root_dict = document.dictionary_mut(root_id)?;
+        set_annotation_dict_contents_with_intent(root_dict, text, modified_at, intent);
+        if let Ok(Object::Dictionary(popup_dict)) = root_dict.get_mut(b"Popup") {
+            set_annotation_dict_contents_with_intent(popup_dict, text, modified_at, intent);
+        }
+    }
+    if let Some(popup_id) = popup_ref.filter(|&id| id != root_id) {
+        set_annotation_object_contents_with_intent(document, popup_id, text, modified_at, intent)?;
+    }
+    Ok(())
 }
 
 /// Sets the text of the annotation stored as `object_id`, when that object is

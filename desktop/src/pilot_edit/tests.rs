@@ -5280,3 +5280,102 @@ fn text_change_intent_distinguishes_move_recolour_and_explicit_clear() {
     assert_eq!(hint["contents"], json!(""));
     assert_eq!(hint["textChanged"], json!(true));
 }
+
+#[test]
+fn restored_note_and_highlight_derive_text_intent_from_captured_original() {
+    let mut edit = PilotEdit::new(PathBuf::from("/tmp/rc-restore-intent.pdf"), None);
+    let note = kinds::from_parse(&json!({
+        "kind": "note",
+        "pageIndex": 0,
+        "objectNumber": 10,
+        "generationNumber": 0,
+        "name": "note-rec",
+        "contents": "Original note",
+        "author": "Alice",
+        "createdAt": null,
+        "modifiedAt": null,
+        "position": { "left": 0.1, "top": 0.2, "width": 0.04, "height": 0.04 },
+        "color": "#ffd966",
+        "open": false,
+        "readOnly": false,
+        "recoveryData": "deadbeef",
+        "replies": []
+    }))
+    .unwrap();
+    let hl = kinds::from_parse(&json!({
+        "kind": "highlight",
+        "pageIndex": 0,
+        "objectNumber": 12,
+        "generationNumber": 0,
+        "name": "hl-rec",
+        "subtype": "Highlight",
+        "contents": "Original highlight",
+        "author": "Alice",
+        "createdAt": null,
+        "modifiedAt": null,
+        "quadPoints": [{ "left": 0.1, "top": 0.4, "width": 0.3, "height": 0.04 }],
+        "color": "#ffff00",
+        "opacity": 1.0,
+        "recoveryData": "cafebabe",
+        "replies": [{ "contents": "Reply", "author": "Bob" }]
+    }))
+    .unwrap();
+    let note_id = note.identity.id.clone();
+    let hl_id = hl.identity.id.clone();
+    edit.import(vec![note, hl], "rev-1").unwrap();
+
+    // Delete both and acknowledge Save so working entries become tombstones.
+    edit.remove(&note_id).unwrap();
+    edit.remove(&hl_id).unwrap();
+    let save = Arc::make_mut(&mut edit.history).begin_save(Some("rev-1".into()));
+    Arc::make_mut(&mut edit.history)
+        .settle(save, Settled::Published(&[]))
+        .unwrap();
+
+    // Undo both deletions -> restored annotations have pdf_ref: None + recoveryData.
+    assert!(
+        edit.step(crate::history::ledger::Direction::Undo, false)
+            .unwrap()
+    );
+    assert!(
+        edit.step(crate::history::ledger::Direction::Undo, false)
+            .unwrap()
+    );
+    assert!(edit.get(&note_id).unwrap().identity.pdf_ref.is_none());
+    assert!(edit.get(&hl_id).unwrap().identity.pdf_ref.is_none());
+
+    // Geometry/colour-only change after Undo -> textChanged = false from captured original.
+    edit.recolor(&note_id, "#22aa44").unwrap();
+    edit.recolor(&hl_id, "#33cc66").unwrap();
+    let plan = edit.history.pending_plan();
+    assert_eq!(plan.text_changed.get(&note_id), Some(&false));
+    assert_eq!(plan.text_changed.get(&hl_id), Some(&false));
+    let payload =
+        kinds::payload_with_text_intent(&plan.expected, &[], &[page()], &plan.text_changed)
+            .unwrap();
+    assert_eq!(payload["notes"][0]["textChanged"], json!(false));
+    assert_eq!(payload["notes"][0]["recoveryData"], json!("deadbeef"));
+    assert_eq!(payload["markup"]["hints"][0]["textChanged"], json!(false));
+    assert_eq!(
+        payload["markup"]["hints"][0]["recoveryData"],
+        json!("cafebabe")
+    );
+
+    // Explicit clear after Undo -> textChanged = true from captured original.
+    let mut note_draft = NoteDraft::editing(edit.get(&note_id).unwrap()).unwrap();
+    note_draft.text.clear();
+    edit.accept_sticky(note_draft).unwrap();
+    let mut hl_draft = NoteDraft::editing(edit.get(&hl_id).unwrap()).unwrap();
+    hl_draft.text.clear();
+    edit.accept_sticky(hl_draft).unwrap();
+    let plan = edit.history.pending_plan();
+    assert_eq!(plan.text_changed.get(&note_id), Some(&true));
+    assert_eq!(plan.text_changed.get(&hl_id), Some(&true));
+    let payload =
+        kinds::payload_with_text_intent(&plan.expected, &[], &[page()], &plan.text_changed)
+            .unwrap();
+    assert_eq!(payload["notes"][0]["text"], json!(""));
+    assert_eq!(payload["notes"][0]["textChanged"], json!(true));
+    assert_eq!(payload["markup"]["hints"][0]["contents"], json!(""));
+    assert_eq!(payload["markup"]["hints"][0]["textChanged"], json!(true));
+}

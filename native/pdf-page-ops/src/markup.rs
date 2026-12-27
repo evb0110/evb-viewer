@@ -501,9 +501,6 @@ fn create_markup_annotation(
     } else {
         Vec::new()
     };
-    if hint.recovery_data.is_some() && hint.contents.is_some() {
-        take_in_contents(document, object_id)?;
-    }
     let mut dict = if hint.recovery_data.is_some() {
         document
             .dictionary(object_id)
@@ -534,17 +531,6 @@ fn create_markup_annotation(
             Object::String(encode_pdf_text_string(author), StringFormat::Hexadecimal),
         );
     }
-    if let Some(contents) = hint.contents.as_deref() {
-        drop_stale_rich_text_with_intent(
-            &mut dict,
-            contents,
-            RichTextIntent::from_flag(hint.text_changed),
-        );
-        dict.set(
-            "Contents",
-            Object::String(encode_pdf_text_string(contents), StringFormat::Hexadecimal),
-        );
-    }
     if let Some(opacity) = hint.opacity {
         dict.set("CA", number_object(opacity));
     } else {
@@ -563,10 +549,27 @@ fn create_markup_annotation(
         "CreationDate",
         Object::string_literal(creation_date.into_bytes()),
     );
-    dict.set("M", Object::string_literal(modification_date.into_bytes()));
+    dict.set(
+        "M",
+        Object::string_literal(modification_date.clone().into_bytes()),
+    );
     attach_markup_appearance(&mut dict, appearance_ref);
 
     document.put_object(object_id, Object::Dictionary(dict));
+    let text_intent = RichTextIntent::from_flag(hint.text_changed);
+    if let Some(contents) = hint
+        .contents
+        .as_deref()
+        .or_else(|| matches!(text_intent, RichTextIntent::ChangedOrCleared).then_some(""))
+    {
+        apply_annotation_root_and_popup_text_with_intent(
+            document,
+            object_id,
+            contents,
+            &modification_date,
+            text_intent,
+        )?;
+    }
     Ok((object_id, recovered_members))
 }
 

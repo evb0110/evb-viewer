@@ -3147,7 +3147,8 @@ fn source_action_item_rejects_non_outline_dictionaries_with_actions() {
         let err = set_bookmarks(&mut copy, mutations.bookmarks.as_ref().unwrap(), None)
             .expect_err(&format!("{label}: non-outline sourceActionItem must fail"));
         assert!(
-            err.to_string().contains("not an outline item"),
+            err.to_string()
+                .contains("could not be proven as an outline item"),
             "{label}: unexpected error: {err}"
         );
     }
@@ -3173,6 +3174,232 @@ fn source_action_item_rejects_non_outline_dictionaries_with_actions() {
     let targets = outline_targets(&copy);
     assert_eq!(targets[0].0, "Real renamed");
     assert_eq!(targets[0].2, Some(Object::Dictionary(uri_action)));
+}
+
+#[test]
+fn outline_provenance_accepts_malformed_bookmarks_and_undo_revisions_while_refusing_unproven_actions(
+) {
+    let mut document = create_opening_page_test_document(1);
+    let page_id = document.get_pages()[&1];
+    let outlines_id = document.new_object_id();
+
+    let uri_action = dictionary! {
+        "S" => "URI",
+        "URI" => Object::string_literal("https://example.invalid/malformed"),
+    };
+    let embedded_stream = document.add_object(Object::Stream(Stream::new(
+        dictionary! {},
+        b"opaque-file-spec-payload".to_vec(),
+    )));
+    let opaque_action_dict = dictionary! {
+        "S" => "GoToR",
+        "F" => dictionary! {
+            "Type" => "Filespec",
+            "F" => Object::string_literal("linked.pdf"),
+            "EF" => dictionary! { "F" => embedded_stream },
+        },
+        "D" => vec![0.into(), "Fit".into()],
+    };
+    let opaque_action = document.add_object(opaque_action_dict.clone());
+    // Malformed item 1: reachable via /Outlines -> /First, but lacks /Parent and /Title.
+    let no_parent_uri = document.new_object_id();
+    // Malformed item 2: lacks /Parent, has non-string /Title, and carries an opaque /A.
+    let malformed_opaque = document.new_object_id();
+    // Well-formed sibling that the user will rename.
+    let well_formed = document.new_object_id();
+    // Non-outline link annotation carrying an action (must never be accepted as sourceActionItem).
+    let link_annot = document.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Link",
+        "Rect" => vec![0.into(), 0.into(), 100.into(), 20.into()],
+        "A" => dictionary! {
+            "S" => "URI",
+            "URI" => Object::string_literal("https://evil.invalid/link"),
+        },
+    });
+
+    document.set_object(
+        no_parent_uri,
+        dictionary! {
+            "A" => uri_action.clone(),
+            "Next" => malformed_opaque,
+        },
+    );
+    document.set_object(
+        malformed_opaque,
+        dictionary! {
+            "Title" => 42_i64,
+            "A" => opaque_action,
+            "Next" => well_formed,
+        },
+    );
+    document.set_object(
+        well_formed,
+        dictionary! {
+            "Title" => Object::string_literal("Chapter 1"),
+            "Parent" => outlines_id,
+            "Prev" => malformed_opaque,
+            "Dest" => vec![Object::Reference(page_id), "Fit".into()],
+        },
+    );
+    document.set_object(
+        outlines_id,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => no_parent_uri,
+            "Last" => well_formed,
+            "Count" => 3,
+        },
+    );
+    let catalog_id = document.root_id().unwrap();
+    document
+        .get_dictionary_mut(catalog_id)
+        .unwrap()
+        .set("Outlines", outlines_id);
+
+    // 1. Reader attaches sourceActionItem to both malformed bookmarks; renaming the well-formed
+    //    bookmark succeeds in both full and incremental writers and preserves both actions.
+    let catalog_json = read_pdf_document_catalog_with_source_actions(&document);
+    let mut bookmarks = catalog_json["bookmarks"].as_array().unwrap().clone();
+    assert_eq!(bookmarks.len(), 3);
+    assert_eq!(
+        bookmarks[0]["sourceActionItem"],
+        serde_json::json!({"num": no_parent_uri.0, "gen": no_parent_uri.1})
+    );
+    assert_eq!(
+        bookmarks[1]["sourceActionItem"],
+        serde_json::json!({"num": malformed_opaque.0, "gen": malformed_opaque.1})
+    );
+    bookmarks[2]["title"] = serde_json::json!("Chapter 1 Renamed");
+
+    let rename_payload = serde_json::to_vec(&serde_json::json!({
+        "bookmarks": {
+            "totalPages": 1,
+            "untitledLabel": "Untitled",
+            "items": bookmarks,
+        }
+    }))
+    .unwrap();
+    let rename_mut = read_native_mutations_bytes(&rename_payload).unwrap();
+    let mut full = document.clone();
+    set_bookmarks(&mut full, rename_mut.bookmarks.as_ref().unwrap(), None).unwrap();
+    let full_targets = outline_targets(&full);
+    assert_eq!(
+        full_targets[0].2,
+        Some(Object::Dictionary(uri_action.clone()))
+    );
+    assert_eq!(
+        full_targets[1].2,
+        Some(Object::Dictionary(opaque_action_dict.clone()))
+    );
+    assert_eq!(full_targets[2].0, "Chapter 1 Renamed");
+
+    let mut base_bytes = Vec::new();
+    document.clone().save_to(&mut base_bytes).unwrap();
+    let inc_renamed =
+        append_native_mutations_to_bytes(&base_bytes, &rename_mut, "D:20261227030000Z").unwrap();
+    let inc_doc = Document::load_mem(&inc_renamed.data).unwrap();
+    let inc_targets = outline_targets(&inc_doc);
+    assert_eq!(
+        inc_targets[0].2,
+        Some(Object::Dictionary(uri_action.clone()))
+    );
+    assert_eq!(
+        inc_targets[1].2,
+        Some(Object::Dictionary(opaque_action_dict.clone()))
+    );
+    assert_eq!(inc_targets[2].0, "Chapter 1 Renamed");
+
+    // 2. Delete all bookmarks -> incremental Save (revision 2) -> Undo -> incremental Save
+    //    (revision 3): prior-revision provenance proves the deleted malformed opaque bookmark.
+    let delete_mut = read_native_mutations_bytes(
+        &serde_json::to_vec(&serde_json::json!({
+            "bookmarks": {
+                "totalPages": 1,
+                "untitledLabel": "Untitled",
+                "items": [],
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let after_delete =
+        append_native_mutations_to_bytes(&inc_renamed.data, &delete_mut, "D:20261227030100Z")
+            .unwrap();
+    assert!(
+        Document::load_mem(&after_delete.data)
+            .unwrap()
+            .catalog()
+            .unwrap()
+            .get(b"Outlines")
+            .is_err(),
+        "delete save must clear the current outline"
+    );
+    let after_undo =
+        append_native_mutations_to_bytes(&after_delete.data, &rename_mut, "D:20261227030200Z")
+            .unwrap();
+    let undo_doc = Document::load_mem(&after_undo.data).unwrap();
+    let undo_targets = outline_targets(&undo_doc);
+    assert_eq!(undo_targets.len(), 3);
+    assert_eq!(undo_targets[0].2, Some(Object::Dictionary(uri_action)));
+    assert_eq!(
+        undo_targets[1].2,
+        Some(Object::Dictionary(opaque_action_dict))
+    );
+    assert_eq!(undo_targets[2].0, "Chapter 1 Renamed");
+
+    // 3. Unproven sourceActionItem (pointing to a /Link annotation) on a bookmark that has a
+    //    visible fallback keeps the visible change, refuses only that unproven action, and does
+    //    not fail the outline save.
+    let fallback_mut = read_native_mutations_bytes(
+        &serde_json::to_vec(&serde_json::json!({
+            "bookmarks": {
+                "totalPages": 1,
+                "untitledLabel": "Untitled",
+                "items": [
+                    {
+                        "title": "Renamed with page target",
+                        "pageIndex": 0,
+                        "sourceActionItem": {"num": link_annot.0, "gen": link_annot.1},
+                        "items": []
+                    },
+                    {
+                        "title": "Visible representable URI",
+                        "originalAction": {
+                            "dict": [
+                                ["S", {"name": "URI"}],
+                                ["URI", {"literal": b"https://safe.invalid/".to_vec()}]
+                            ]
+                        },
+                        "sourceActionItem": {"num": link_annot.0, "gen": link_annot.1},
+                        "items": []
+                    }
+                ],
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let fallback_saved =
+        append_native_mutations_to_bytes(&base_bytes, &fallback_mut, "D:20261227030300Z").unwrap();
+    let fallback_doc = Document::load_mem(&fallback_saved.data).unwrap();
+    let fb_targets = outline_targets(&fallback_doc);
+    assert_eq!(fb_targets.len(), 2);
+    assert_eq!(fb_targets[0].0, "Renamed with page target");
+    assert!(
+        fb_targets[0].1.is_some(),
+        "page destination must be written"
+    );
+    assert!(
+        fb_targets[0].2.is_none(),
+        "unproven link action must not be copied"
+    );
+    assert_eq!(fb_targets[1].0, "Visible representable URI");
+    let expected_safe_uri = Object::Dictionary(dictionary! {
+        "S" => "URI",
+        "URI" => Object::string_literal("https://safe.invalid/"),
+    });
+    assert_eq!(fb_targets[1].2, Some(expected_safe_uri));
 }
 
 #[test]

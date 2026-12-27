@@ -7,6 +7,7 @@
             page_index: 0,
             stable_key: "uid:0:note-one".to_string(),
             text: "hello".to_string(),
+            text_changed: None,
             marker_rect: MarkerRect {
                 left: 0.1,
                 top: 0.2,

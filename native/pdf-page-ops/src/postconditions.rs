@@ -4,7 +4,7 @@ pub(crate) const FULL_POSTCONDITION_AUDIT: bool = false;
 
 #[cfg(test)]
 pub(crate) fn validate_appended_revision_postconditions(
-    document: &impl PdfObjectSource,
+    document: &(impl PdfObjectSource + OutlineProvenanceSource),
     mutations: &NativeMutationsFile,
     modified_at: &str,
 ) -> Result<()> {
@@ -229,7 +229,7 @@ impl PageAnnotationIndex {
 }
 
 pub(crate) fn validate_appended_revision_postconditions_with_page_ids(
-    document: &impl PdfObjectSource,
+    document: &(impl PdfObjectSource + OutlineProvenanceSource),
     mutations: &NativeMutationsFile,
     modified_at: &str,
     located_pages: Option<&LocatedPages>,
@@ -657,7 +657,13 @@ fn validate_text_note_document_postconditions_with_index(
         {
             return Err("Text note annotation has the wrong icon name".into());
         }
-        validate_annotation_text_fields(annot_dict, &note.text, modified_at, "Text note")?;
+        validate_annotation_text_fields_with_intent(
+            annot_dict,
+            &note.text,
+            modified_at,
+            "Text note",
+            note.text_changed,
+        )?;
         validate_optional_author(annot_dict, note.author.as_deref(), "Text note")?;
         let actual_name = annot_dict
             .get(b"NM")
@@ -918,15 +924,6 @@ fn keeps_absent_rich_only_contents(
         && matches!(dict.get(b"Contents"), Err(_) | Ok(Object::Null))
 }
 
-pub(crate) fn validate_annotation_text_fields(
-    dict: &Dictionary,
-    expected_text: &str,
-    modified_at: &str,
-    label: &str,
-) -> Result<()> {
-    validate_annotation_text_fields_with_intent(dict, expected_text, modified_at, label, None)
-}
-
 pub(crate) fn validate_annotation_text_fields_with_intent(
     dict: &Dictionary,
     expected_text: &str,
@@ -986,7 +983,13 @@ pub(crate) fn validate_popup_annotation_fields(
     if annotation_subtype(dict) != "popup" {
         return Err("FreeText popup has the wrong subtype".into());
     }
-    validate_annotation_text_fields(dict, &note.text, modified_at, "FreeText popup")?;
+    validate_annotation_text_fields_with_intent(
+        dict,
+        &note.text,
+        modified_at,
+        "FreeText popup",
+        note.text_changed,
+    )?;
     validate_optional_author(dict, note.author.as_deref(), "FreeText popup")?;
     if annotation_related_ref(dict, b"Parent") != Some(expected_parent) {
         return Err("FreeText popup Parent did not reference the FreeText annotation".into());
@@ -1303,7 +1306,7 @@ pub(crate) fn validate_page_labels_fragment_postconditions(
 }
 
 pub(crate) fn validate_bookmarks_document_postconditions(
-    document: &impl PdfObjectSource,
+    document: &(impl PdfObjectSource + OutlineProvenanceSource),
     bookmarks: &BookmarksMutation,
     located_pages: Option<&LocatedPages>,
 ) -> Result<()> {
@@ -1327,9 +1330,13 @@ pub(crate) fn validate_bookmarks_document_postconditions(
     }
     let first = outlines.get(b"First")?.as_reference()?;
     let last = outlines.get(b"Last")?.as_reference()?;
+    let proven = any_bookmark_has_source_action(&normalized)
+        .then(|| document.proven_outline_items())
+        .flatten();
     validate_bookmark_level(
         document,
         &PageLookup::new(document, located_pages)?,
+        proven.as_deref(),
         &normalized,
         outlines_id,
         first,
@@ -1349,7 +1356,7 @@ fn resolve_bookmark_parent_postcondition(
 }
 
 fn validate_bookmarks_fragment_postconditions(
-    document: &impl PdfObjectSource,
+    document: &(impl PdfObjectSource + OutlineProvenanceSource),
     bookmarks: &BookmarksMutation,
     bookmark_path: &[u32],
     located_pages: Option<&LocatedPages>,
@@ -1379,9 +1386,13 @@ fn validate_bookmarks_fragment_postconditions(
         .get(b"Prev")
         .ok()
         .and_then(|value| value.as_reference().ok());
+    let proven = any_bookmark_has_source_action(&normalized)
+        .then(|| document.proven_outline_items())
+        .flatten();
     validate_bookmark_level(
         document,
         &PageLookup::new(document, located_pages)?,
+        proven.as_deref(),
         &normalized,
         parent_id,
         first,
@@ -1393,6 +1404,7 @@ fn validate_bookmarks_fragment_postconditions(
 fn validate_bookmark_level(
     document: &impl PdfObjectSource,
     page_resolver: &PageLookup<'_>,
+    proven: Option<&HashSet<ObjectId>>,
     items: &[MutationBookmarkEntry],
     parent_id: ObjectId,
     first: ObjectId,
@@ -1416,7 +1428,7 @@ fn validate_bookmark_level(
         if bookmark.get(b"Title")?.as_str()? != encode_pdf_text_string(&item.title) {
             return Err("Bookmark title did not match the request".into());
         }
-        validate_bookmark_destination(document, page_resolver, bookmark, item)?;
+        validate_bookmark_destination(document, page_resolver, proven, bookmark, item)?;
 
         if item.items.is_empty() {
             if bookmark.get(b"First").is_ok()
@@ -1436,6 +1448,7 @@ fn validate_bookmark_level(
             validate_bookmark_level(
                 document,
                 page_resolver,
+                proven,
                 &item.items,
                 object_id,
                 child_first,

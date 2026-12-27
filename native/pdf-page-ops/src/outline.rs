@@ -556,54 +556,113 @@ fn should_attach_source_action(
     !(is_plain_goto && entry_has_resolved_target(entry))
 }
 
-fn source_bookmark_action(
-    document: &impl PdfObjectSource,
-    source_item: BookmarkObjectRef,
-) -> Result<Object> {
-    if source_item.num == 0 {
-        return Err("Invalid bookmark source action item reference".into());
+pub(crate) trait OutlineProvenanceSource {
+    fn proven_outline_items(&self) -> Option<std::borrow::Cow<'_, HashSet<ObjectId>>> {
+        None
     }
-    let id = (source_item.num, source_item.gen);
-    let dict = document
-        .dictionary(id)
-        .map_err(|_| "Bookmark source action item was not found in the document")?;
-    // ISO 32000-1 Table 153: an outline item has optional /Type /Outline,
-    // required /Title string, required indirect /Parent, and none of the
-    // annotation/action/XObject discriminator keys (/Subtype, /Rect, /S).
-    if let Ok(raw_type) = dict.get(b"Type") {
-        if !raw_type.is_null()
-            && document
-                .resolved(raw_type)
-                .ok()
-                .and_then(|value| value.as_name().ok())
-                != Some(b"Outline".as_slice())
-        {
-            return Err("Bookmark source action item is not an outline item".into());
+}
+
+impl OutlineProvenanceSource for Document {}
+impl OutlineProvenanceSource for DocumentWithSpellings<'_> {}
+impl OutlineProvenanceSource for IncrementalDocument {
+    fn proven_outline_items(&self) -> Option<std::borrow::Cow<'_, HashSet<ObjectId>>> {
+        match &self.proven_outline_items {
+            Some(proven) => Some(std::borrow::Cow::Borrowed(proven)),
+            None => Some(std::borrow::Cow::Owned(collect_outline_item_ids(
+                &self.previous_document,
+            ))),
         }
     }
-    if dict.has(b"Subtype") || dict.has(b"Rect") || dict.has(b"S") {
-        return Err("Bookmark source action item is not an outline item".into());
+}
+
+/// Collects every indirect outline-item `ObjectId` reachable through the
+/// catalog's `/Outlines` list, matching the tolerant reader's traversal
+/// without requiring `/Parent` or a string `/Title`.
+pub(crate) fn collect_outline_item_ids(document: &impl PdfObjectSource) -> HashSet<ObjectId> {
+    let mut proven = HashSet::new();
+    let Ok(catalog) = document.root_id().and_then(|id| document.dictionary(id)) else {
+        return proven;
+    };
+    let Ok(outlines_value) = catalog.get(b"Outlines") else {
+        return proven;
+    };
+    let Ok(outlines) = resolve_catalog_dictionary(document, outlines_value, "outlines") else {
+        return proven;
+    };
+    let Some(first) = outlines.get(b"First").ok().cloned() else {
+        return proven;
+    };
+    let mut state = CatalogWalkState::default();
+    let mut stack = vec![(first, 0usize)];
+    while let Some((current_object, depth)) = stack.pop() {
+        if depth >= CATALOG_WALK_DEPTH_LIMIT || !state.enter(&current_object) {
+            continue;
+        }
+        let Ok(dictionary) = resolve_catalog_dictionary(document, &current_object, "outline")
+        else {
+            continue;
+        };
+        if let Ok(mut item_id) = current_object.as_reference() {
+            proven.insert(item_id);
+            for _ in 0..PDF_REFERENCE_LIMIT {
+                match document.stored_object(item_id) {
+                    Some(Object::Reference(next_id)) => {
+                        item_id = *next_id;
+                        proven.insert(item_id);
+                    }
+                    _ => break,
+                }
+            }
+        }
+        if let Ok(next) = dictionary.get(b"Next") {
+            stack.push((next.clone(), depth));
+        }
+        if let Ok(child) = dictionary.get(b"First") {
+            stack.push((child.clone(), depth + 1));
+        }
     }
-    let title_ok = dict
-        .get(b"Title")
-        .ok()
-        .and_then(|value| document.resolved(value).ok())
-        .is_some_and(|value| matches!(value, Object::String(..)));
-    let parent_ok = dict
-        .get(b"Parent")
-        .ok()
-        .and_then(|value| value.as_reference().ok())
-        .is_some_and(|parent_id| parent_id.0 > 0 && parent_id != id);
-    if !title_ok || !parent_ok {
-        return Err("Bookmark source action item is not an outline item".into());
+    proven
+}
+
+fn bookmark_has_representable_fallback(item: &MutationBookmarkEntry) -> bool {
+    item.page_index.is_some()
+        || item.named_dest.is_some()
+        || item.original_destination.is_some()
+        || item.original_action.is_some()
+}
+
+fn source_bookmark_action(
+    document: &impl PdfObjectSource,
+    proven: Option<&HashSet<ObjectId>>,
+    item: &MutationBookmarkEntry,
+    source_item: BookmarkObjectRef,
+) -> Result<Option<Object>> {
+    let refuse = |message: &str| -> Result<Option<Object>> {
+        if bookmark_has_representable_fallback(item) {
+            Ok(None)
+        } else {
+            Err(message.into())
+        }
+    };
+    if source_item.num == 0 {
+        return refuse("Invalid bookmark source action item reference");
     }
-    let action = dict
-        .get(b"A")
-        .map_err(|_| "Bookmark source action item has no action")?;
+    let id = (source_item.num, source_item.gen);
+    if let Some(proven) = proven {
+        if !proven.contains(&id) {
+            return refuse("Bookmark source action item could not be proven as an outline item");
+        }
+    }
+    let Ok(dict) = document.dictionary(id) else {
+        return refuse("Bookmark source action item was not found in the document");
+    };
+    let Ok(action) = dict.get(b"A") else {
+        return refuse("Bookmark source action item has no action");
+    };
     if action.is_null() {
-        return Err("Bookmark source action item has no action".into());
+        return refuse("Bookmark source action item has no action");
     }
-    Ok(action.clone())
+    Ok(Some(action.clone()))
 }
 
 fn action_named_dest_text(document: &impl PdfObjectSource, value: &Object) -> Option<String> {
@@ -668,12 +727,15 @@ fn source_action_matches_target(
 fn preserved_source_action(
     document: &impl PdfObjectSource,
     page_resolver: &PageLookup<'_>,
+    proven: Option<&HashSet<ObjectId>>,
     item: &MutationBookmarkEntry,
 ) -> Result<Option<Object>> {
     let Some(source_item) = item.source_action_item else {
         return Ok(None);
     };
-    let action = source_bookmark_action(document, source_item)?;
+    let Some(action) = source_bookmark_action(document, proven, item, source_item)? else {
+        return Ok(None);
+    };
     if item.page_index.is_none() && item.named_dest.is_none() && item.original_destination.is_none()
     {
         return Ok(Some(action));
@@ -761,13 +823,20 @@ fn is_legacy_dests_only(document: &impl PdfObjectSource, name: &str) -> Result<b
         && crate::catalog::find_name_tree_dest(document, catalog, name.as_bytes()).is_none())
 }
 
+pub(crate) fn any_bookmark_has_source_action(items: &[MutationBookmarkEntry]) -> bool {
+    items.iter().any(|item| {
+        item.source_action_item.is_some() || any_bookmark_has_source_action(&item.items)
+    })
+}
+
 pub(crate) fn validate_bookmark_destination(
     document: &impl PdfObjectSource,
     page_resolver: &PageLookup<'_>,
+    proven: Option<&HashSet<ObjectId>>,
     bookmark: &Dictionary,
     item: &MutationBookmarkEntry,
 ) -> Result<()> {
-    if let Some(expected_action) = preserved_source_action(document, page_resolver, item)? {
+    if let Some(expected_action) = preserved_source_action(document, page_resolver, proven, item)? {
         if bookmark.get(b"Dest").is_ok() {
             return Err("Bookmark unexpectedly retained a destination".into());
         }
@@ -835,10 +904,11 @@ pub(crate) fn resolve_bookmark_destination_position(
 pub(crate) fn set_bookmark_destination(
     base_document: &impl PdfObjectSource,
     page_resolver: &PageLookup<'_>,
+    proven: Option<&HashSet<ObjectId>>,
     dict: &mut Dictionary,
     item: &MutationBookmarkEntry,
 ) -> Result<()> {
-    if let Some(action) = preserved_source_action(base_document, page_resolver, item)? {
+    if let Some(action) = preserved_source_action(base_document, page_resolver, proven, item)? {
         dict.set("A", action);
         return Ok(());
     }
@@ -921,6 +991,7 @@ impl OutlineObjects {
         &mut self,
         source: &impl PdfObjectSource,
         page_resolver: &PageLookup<'_>,
+        proven: &HashSet<ObjectId>,
         items: &[MutationBookmarkEntry],
         parent_ref: ObjectId,
     ) -> Result<OutlineLevel> {
@@ -930,7 +1001,7 @@ impl OutlineObjects {
             let title = encode_pdf_text_string(&item.title);
             let mut dict =
                 dictionary! {"Title" => Object::String(title, StringFormat::Hexadecimal)};
-            set_bookmark_destination(source, page_resolver, &mut dict, item)?;
+            set_bookmark_destination(source, page_resolver, Some(proven), &mut dict, item)?;
             set_bookmark_style(&mut dict, item);
             dict.set("Parent", Object::Reference(parent_ref));
             if let Some(previous) = index.checked_sub(1).map(|previous| ids[previous]) {
@@ -939,7 +1010,7 @@ impl OutlineObjects {
             if let Some(next) = ids.get(index + 1) {
                 dict.set("Next", Object::Reference(*next));
             }
-            let children = self.level(source, page_resolver, &item.items, ids[index])?;
+            let children = self.level(source, page_resolver, proven, &item.items, ids[index])?;
             if let (Some(first), Some(last)) = (children.first, children.last) {
                 dict.set("First", Object::Reference(first));
                 dict.set("Last", Object::Reference(last));
@@ -963,13 +1034,14 @@ impl OutlineObjects {
         &mut self,
         source: &impl PdfObjectSource,
         page_resolver: &PageLookup<'_>,
+        proven: &HashSet<ObjectId>,
         items: &[MutationBookmarkEntry],
     ) -> Result<Option<ObjectId>> {
         if items.is_empty() {
             return Ok(None);
         }
         let outlines_ref = self.next_id();
-        let level = self.level(source, page_resolver, items, outlines_ref)?;
+        let level = self.level(source, page_resolver, proven, items, outlines_ref)?;
         let Some((first, last)) = level.first.zip(level.last) else {
             return Ok(None);
         };
@@ -1022,7 +1094,7 @@ fn normalized_bookmarks(
 /// appends its items under the outline item its bookmark path names; any
 /// other save replaces the outline.
 pub(crate) fn set_bookmarks(
-    document: &mut impl PdfObjectStore,
+    document: &mut (impl PdfObjectStore + OutlineProvenanceSource),
     bookmarks: &BookmarksMutation,
     continuation: Option<&NativeMutationContinuation>,
 ) -> Result<()> {
@@ -1030,18 +1102,27 @@ pub(crate) fn set_bookmarks(
     let located = document.located_pages().cloned();
     let page_resolver = PageLookup::new(document, located.as_ref())?;
     let normalized = normalized_bookmarks(document, &page_resolver, bookmarks)?;
+    let proven: HashSet<ObjectId> = if any_bookmark_has_source_action(&normalized) {
+        match document.proven_outline_items() {
+            Some(proven) => proven.into_owned(),
+            None => collect_outline_item_ids(document),
+        }
+    } else {
+        HashSet::new()
+    };
     if let Some(continuation) =
         continuation.filter(|value| value.family == NativeMutationContinuationFamily::Bookmarks)
     {
         return append_bookmarks(
             document,
             &page_resolver,
+            &proven,
             &normalized,
             &continuation.bookmark_path,
         );
     }
     let mut objects = OutlineObjects::after(document);
-    let outlines = objects.outline(document, &page_resolver, &normalized)?;
+    let outlines = objects.outline(document, &page_resolver, &proven, &normalized)?;
     objects.add_to(document);
     let catalog_id = document.root_id()?;
     set_catalog_outlines(document.dictionary_mut(catalog_id)?, outlines);
@@ -1064,6 +1145,7 @@ pub(crate) fn outline_level_item_at(
 fn append_bookmarks(
     document: &mut impl PdfObjectStore,
     page_resolver: &PageLookup<'_>,
+    proven: &HashSet<ObjectId>,
     items: &[MutationBookmarkEntry],
     bookmark_path: &[u32],
 ) -> Result<()> {
@@ -1086,7 +1168,7 @@ fn append_bookmarks(
         return Ok(());
     }
     let mut objects = OutlineObjects::after(document);
-    let tree = objects.level(document, page_resolver, items, parent_id)?;
+    let tree = objects.level(document, page_resolver, proven, items, parent_id)?;
     objects.add_to(document);
     let (Some(first), Some(last)) = (tree.first, tree.last) else {
         return Ok(());
