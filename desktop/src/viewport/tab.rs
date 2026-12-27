@@ -7081,8 +7081,9 @@ pub(super) mod tests {
                     shared.update(cx, |doc, cx| doc.ensure_import(cx));
                 }
                 let mut next = shared.read(cx).edits.as_ref().unwrap().clone();
-                next.ink(0, &[vec![[0.1, 0.2], [0.4, 0.25]]], "#2266dd", 2.0, 1.0)
-                    .unwrap();
+                let mut meta = next.metadata().clone();
+                meta.labels = Some(crate::history::metadata::normalize(&[], 1));
+                next.set_metadata(meta).unwrap();
                 shared.update(cx, |doc, cx| {
                     assert_eq!(doc.import_deferred(), defer);
                     doc.set_edits("dmg-tab", next, cx);
@@ -7391,8 +7392,9 @@ pub(super) mod tests {
                     shared.update(cx, |doc, cx| doc.ensure_import(cx));
                 }
                 let mut next = shared.read(cx).edits.as_ref().unwrap().clone();
-                next.ink(0, &[vec![[0.1, 0.2], [0.4, 0.25]]], "#2266dd", 2.0, 1.0)
-                    .unwrap();
+                let mut meta = next.metadata().clone();
+                meta.labels = Some(crate::history::metadata::normalize(&[], 1));
+                next.set_metadata(meta).unwrap();
                 shared.update(cx, |doc, cx| {
                     doc.set_edits("rd-tab", next, cx);
                     let wait = doc
