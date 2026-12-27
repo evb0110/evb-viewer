@@ -6219,10 +6219,10 @@ fn read_thread(edits: &mut PilotEdit, source: &Path, page: PageBox) {
         super::MAX_ANNOTATION_RECORDS,
     )
     .unwrap();
+    edits.set_locked_reply_refs(locks);
     edits
         .import_with_pages(entities, &engine::file_revision(source).unwrap(), &[page])
         .unwrap();
-    edits.set_locked_reply_refs(locks);
     edits.import_metadata(metadata);
     edits.set_inventory(inventory);
 }
@@ -6343,5 +6343,66 @@ fn inline_reply_allows_saving_an_unrelated_undo_or_recovered_deletion() {
         assert!(locks.contains("5 0 R"));
         assert_eq!(parent.identity.id, "A");
         assert!(edits.check_delete("A").is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn locked_reply_recovery_keeps_the_thread_and_saves_the_new_note() {
+    for save_as in [false, true] {
+        let name = format!("locked-{save_as}");
+        let source =
+            PathBuf::from(env::var_os("EVB_PAGES_CHECK_DIR").unwrap()).join(format!("{name}.pdf"));
+        let store =
+            Store::open(&PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join(name))
+                .unwrap();
+        thread_pdf(
+            &source,
+            "6 0 R",
+            Some(
+                "<< /Type /Annot /Subtype /Text /Rect [80 80 100 100] /IRT 5 0 R /F 128 /NM (R) /Contents (locked reply) >>",
+            ),
+        );
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        // 0.2.0 imported these notes without the reply lock.
+        let revision = engine::file_revision(&source).unwrap();
+        edits
+            .import_with_pages(
+                PilotEdit::read_annotations(&source).unwrap(),
+                &revision,
+                &[THREAD_PAGE],
+            )
+            .unwrap();
+        assert!(
+            edits
+                .change_selection([("A", super::AnnotationEdit::Delete)])
+                .unwrap()
+        );
+        add_sticky(&mut edits, THREAD_PAGE, 240., "C");
+        let mut recovered = restart_with_thread(edits, &source, &store, THREAD_PAGE);
+        assert!(recovered.get("A").is_some());
+        assert!(recovered.check_delete("A").is_err());
+        assert!(recovered.removed().next().is_none());
+        // A second crash must not put the forbidden deletion back into the draft.
+        recovered = restart_with_thread(recovered, &source, &store, THREAD_PAGE);
+        let original = fs::read(&source).unwrap();
+        let copy = source.with_extension("copy.pdf");
+        let dest = save_as.then_some(copy.as_path());
+        recovered.save(dest, &revision, &[THREAD_PAGE]).unwrap();
+        assert!(!recovered.dirty());
+        if save_as {
+            assert_eq!(fs::read(&source).unwrap(), original);
+        }
+        let output = dest.unwrap_or(&source);
+        let (saved, locks, _) =
+            super::kinds::read_with_inventory(output, 1, &crate::jobs::Stop::default()).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(saved.iter().any(|e| e.fields["contents"] == "C"));
+        let parent = saved
+            .iter()
+            .find(|e| e.fields["contents"] == "parent")
+            .unwrap();
+        assert_eq!(parent.fields["replies"][0]["contents"], "locked reply");
+        assert!(locks.contains("5 0 R"));
     }
 }

@@ -3009,6 +3009,7 @@ export default {
         annotation: {
             gone: 'That annotation is no longer here.',
             lockedNote: 'This comment is locked in the file. It can be read here, but not changed.',
+            keptThread: 'During recovery, a comment was kept because a reply prevents its deletion.',
             lockedReply: 'This comment has a locked reply in the file, so it cannot be deleted.',
             readOnlyLabel: 'This text box’s border style cannot be edited here. Its original appearance is kept.',
             enterText: 'Enter text for this text box.',
