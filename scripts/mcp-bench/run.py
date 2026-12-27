@@ -49,6 +49,7 @@ tasks.extend(
         "Crop sheet 4 by 12 points on each side and save this change to disk.",
     ]
 )
+tasks.append("Summarize the report on PDF page 7 in a sentence.")
 models = ["claude-haiku-5-5", "gpt-6-luna", "gpt-6.3-astra"]
 
 

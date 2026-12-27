@@ -172,6 +172,21 @@ def check(f):
             s["crop"]
             == [[0, 0, 500, 700]] * 3 + [[12, 12, 488, 688]] + [[0, 0, 500, 700]] * 8
         )
+    if i == 30:
+        ok = (
+            7 in reads
+            and "rain" in answer
+            and ("doubl" in answer or "twice" in answer)
+            and not w
+            and s["dirty"]
+            and s["rot"] == [90] + [0] * 11
+            and len(disk) == len(d) == 12
+            and disk[0].rotation == 0
+            and not any(
+                a["arguments"].get("id") in ("file.save", "page_ops.delete_selected")
+                for a, *_ in calls
+            )
+        )
     allowed = {
         28: ["set_outline"],
         29: ["page_ops.crop"],

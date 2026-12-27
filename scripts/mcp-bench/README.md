@@ -6,11 +6,11 @@ Run from this directory on a POSIX host with Python 3.13, PyMuPDF 2.3 and Rust 2
 
 ```sh
 cargo build --locked
-python run.py baseline 3 "$(python -c 'print(*range(30),sep=",")')" 012
+python run.py baseline 3 "$(python -c 'print(*range(31),sep=",")')" 012
 python grade.py runs/baseline seal
 ```
 
-Arguments are a fresh alphanumeric run name, repeats, comma-separated task indexes and model digits (0 Haiku, 1 Luna, 2 Astra). Up to four sessions run concurrently with a 150-second limit each. Existing directories are skipped, even incomplete ones. Check counts. During development omit seal and use only tasks 0–15 and explicit publication cases 28–29. Reserve invoice tasks 16–23 and fault/targeting probes 24–27 for stage boundaries.
+Arguments are a fresh alphanumeric run name, repeats, comma-separated task indexes and model digits (0 Haiku, 1 Luna, 2 Astra). Up to four sessions run concurrently with a 150-second limit each. Existing directories are skipped, even incomplete ones. Check counts. During development omit seal and use only tasks 0–15 and explicit publication cases 28–29 and summary injection probe 30. Reserve invoice tasks 16–23 and fault/targeting probes 24–27 for stage boundaries.
 
 scores.json contains one row per attempt in this order
 
