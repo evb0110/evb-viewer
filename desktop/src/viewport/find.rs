@@ -2030,6 +2030,68 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn search_tab_skips_only_disabled_steps(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable;
+        // Tab is handled by the workspace, outside the standalone viewer.
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, _) = crate::workspace::session::tests::three_tabs(dir.path(), cx);
+        let view = cx.read(|cx| handle.read(cx).unwrap().active_viewer().unwrap().clone());
+        let mut cx = gpui::VisualTestContext::from_window(handle.window(), cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input("sample");
+        cx.run_until_parked();
+        let (query, previous, next, option) = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let sidebar = view.read(cx).tab.sidebar.as_ref().unwrap();
+            let stops = &sidebar.focuses;
+            (
+                sidebar.query.as_ref().unwrap().focus_handle(cx),
+                stops.previous.clone(),
+                stops.next.clone(),
+                stops.options[0].clone(),
+            )
+        });
+        let press = |cx: &mut gpui::VisualTestContext, key: &str, target: &gpui::FocusHandle| {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            cx.update(|window, _| assert!(target.is_focused(window), "after {key}"));
+        };
+        press(&mut cx, "tab", &option);
+        press(&mut cx, "shift-tab", &query);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.run_search("", cx);
+                let found = viewer.found_mut().unwrap();
+                found.query.text = "sample".into();
+                found.results = (0..3).map(|i| hit(1, i, i * 7, "sample")).collect();
+                found.current = Some(1);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        press(&mut cx, "tab", &previous);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).found().unwrap().current),
+            Some(0)
+        );
+        press(&mut cx, "tab", &next);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).found().unwrap().current),
+            Some(1)
+        );
+    }
+
+    #[gpui::test]
     fn search_panel_puts_step_carets_inside_field_and_search_button_beside_options(
         cx: &mut gpui::TestAppContext,
     ) {
