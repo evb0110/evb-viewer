@@ -1182,10 +1182,11 @@ impl Viewer {
             return None;
         }
         if let Some((basis, alternate_view)) = &shown.source {
-            let records = doc.scan.current(doc.generation);
-            if records.is_some_and(|r| !r.basis.same_bytes(basis))
+            let records = self.scan_preview_records(cx);
+            if records.as_ref().is_some_and(|r| !r.basis.same_bytes(basis))
                 || *alternate_view
                     != records
+                        .as_ref()
                         .and_then(|r| r.page(self.scan.page))
                         .is_some_and(|r| r.alternate_view)
             {
