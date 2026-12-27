@@ -379,6 +379,27 @@ impl PilotEdit {
     }
 
     #[cfg(test)]
+    pub fn record_rotation_for_test(
+        &mut self,
+        pages: &[PageBox],
+        metadata: crate::history::metadata::Metadata,
+    ) {
+        let history = Arc::make_mut(&mut self.history);
+        history
+            .record_pages(
+                2,
+                PageMap::touch(pages.len() as u32, &[0]).unwrap(),
+                vec![],
+                metadata,
+                None,
+                pages,
+            )
+            .unwrap();
+        history.label_page_change("rotate page 1".into());
+        self.generation += 1;
+    }
+
+    #[cfg(test)]
     pub fn apply_pages_for_test(&mut self, map: PageMap, parsed: Vec<Entity>) {
         let map = Arc::new(map);
         let after = self.bytes + 2;
