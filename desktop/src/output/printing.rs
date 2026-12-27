@@ -252,7 +252,19 @@ impl PdfLayout {
     }
 }
 
-type PreviewPage = (u32, Vec<u32>, [f64; 2], image::RgbaImage);
+// The writer has already validated the sheet. A missing raster must not invalidate it.
+fn preview_image(
+    path: &std::path::Path,
+    page: &engine::PageSize,
+    stop: &Stop,
+) -> Option<image::RgbaImage> {
+    crate::pilot_edit::optimize::render_preview(path, 1, page, &|| stop.stopped())
+        .ok()
+        .filter(|r| !r.partial)
+        .map(|r| r.image)
+}
+
+type PreviewPage = (u32, Vec<u32>, [f64; 2], Option<image::RgbaImage>);
 
 impl Export {
     pub fn preview_pdf(
@@ -295,12 +307,7 @@ impl Export {
         if !layout.imposed() && !layout.marks {
             let sizes = engine::read_page_sizes_cancellable(pdf.path(), &|| stop.stopped())?;
             let page = sizes.pages.first().ok_or_else(invalid)?;
-            let raster = crate::pilot_edit::optimize::render_preview(pdf.path(), 1, page, &|| {
-                stop.stopped()
-            })?;
-            if raster.partial {
-                return Err(invalid());
-            }
+            let image = preview_image(pdf.path(), page, stop);
             let mut size = [
                 page.width_points * page.user_unit,
                 page.height_points * page.user_unit,
@@ -308,7 +315,7 @@ impl Export {
             if page.rotation.rem_euclid(180) == 90 {
                 size.swap(0, 1);
             }
-            return Ok((total, self.pages, size, raster.image));
+            return Ok((total, self.pages, size, image));
         }
         let mut plan = layout.payload();
         plan["previewCount"] = count.into();
@@ -424,7 +431,7 @@ impl Export {
     }
 }
 
-type SheetPreview = (engine::PreviewSheet, image::RgbaImage);
+type SheetPreview = (engine::PreviewSheet, Option<image::RgbaImage>);
 
 impl Pdf {
     fn compose(
@@ -461,20 +468,8 @@ impl Pdf {
         };
         let sizes = engine::read_page_sizes_cancellable(pdf.path(), &|| stop.stopped())?;
         let (sheets, preview) = engine::layout_result(&report, &sizes, count, &payload)?;
-        let preview = if let Some(sheet) = preview {
-            let raster = crate::pilot_edit::optimize::render_preview(
-                pdf.path(),
-                1,
-                &sizes.pages[0],
-                &|| stop.stopped(),
-            )?;
-            if raster.partial {
-                return Err(Error::new("preview", "Incomplete page picture"));
-            }
-            Some((sheet, raster.image))
-        } else {
-            None
-        };
+        let preview =
+            preview.map(|sheet| (sheet, preview_image(pdf.path(), &sizes.pages[0], stop)));
         snapshot::check(stop)?;
         progress(count, count);
         Ok((
@@ -563,7 +558,7 @@ mod tests {
                 false
             })
             .unwrap();
-        assert_eq!(image, raster.image);
+        assert_eq!(image.unwrap(), raster.image);
         let copy = choose();
         fs::write(&destination, b"replacement").unwrap();
         assert!(matches!(
@@ -599,6 +594,7 @@ mod tests {
         plan["previewPage"] = 1.into();
         let (_, preview) = compose(plan);
         let (sheet, image) = preview.unwrap();
+        let image = image.unwrap();
         assert_eq!(
             sheet.placements.iter().map(|p| p.page).collect::<Vec<_>>(),
             [2, 1]

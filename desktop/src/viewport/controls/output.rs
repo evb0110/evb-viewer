@@ -249,7 +249,15 @@ impl PdfSelect {
     }
 }
 
-type Preview = Result<(u32, Vec<u32>, [f64; 2], std::sync::Arc<gpui::RenderImage>), String>;
+type Preview = Result<
+    (
+        u32,
+        Vec<u32>,
+        [f64; 2],
+        Option<std::sync::Arc<gpui::RenderImage>>,
+    ),
+    String,
+>;
 pub(super) struct OutputDialog {
     selects: Vec<PdfSelect>,
     extras: (bool, bool),
@@ -334,6 +342,10 @@ pub(crate) fn print_summary(s: &Strings, print: Print, selected_pages: usize) ->
 }
 
 impl OutputDialog {
+    fn retry_preview(&self) -> bool {
+        matches!(self.picture.current(), Some(Err(_) | Ok((_, _, _, None))))
+    }
+
     fn rows(&self) -> Vec<Row> {
         let mut rows = vec![Row::Close];
         if self.djvu {
@@ -368,7 +380,10 @@ impl OutputDialog {
                         }
                     }
                 }
-                rows.extend([Row::Previous, Row::Next, Row::PrintLayout]);
+                if !self.retry_preview() {
+                    rows.push(Row::Previous);
+                }
+                rows.extend([Row::Next, Row::PrintLayout]);
             }
             Target::Docx | Target::File(Format::MultipageTiff) => {}
             Target::Print(_) => rows.extend([Row::Layout, Row::Orientation]),
@@ -438,6 +453,7 @@ impl OutputDialog {
             Row::Metadata => s.text("pageOps.extractOmitMetadata").to_owned(),
             Row::Marks => s.text("print.marks").to_owned(),
             Row::Previous => s.text("pageDropdown.previousPage").to_owned(),
+            Row::Next if self.retry_preview() => s.text("print.tryPreview").to_owned(),
             Row::Next => s.text("pageDropdown.nextPage").to_owned(),
             Row::PrintLayout => s.text("print.printLayout").to_owned(),
             Row::Conversion => s.text(self.conversion.label()).to_owned(),
@@ -981,12 +997,14 @@ impl Viewer {
                 (generation == v.shown_generation() && v.targets_current(generation, cx)).then(
                     || {
                         result
-                            .map(|(n, p, size, img)| (n, p, size, super::optimize::image_of(img)))
+                            .map(|(n, p, size, img)| {
+                                (n, p, size, img.map(super::optimize::image_of))
+                            })
                             .map_err(|_| {
                                 cx.global::<Settings>()
                                     .active
                                     .strings
-                                    .text("print.previewFailed")
+                                    .text("print.planFailed")
                                     .to_owned()
                             })
                     },
@@ -1371,7 +1389,7 @@ impl Viewer {
                 }
                 Row::Marks => d.layout.marks = !d.layout.marks,
                 Row::Previous | Row::Next => {
-                    if let Some(Ok((total, _, _, _))) = d.picture.current() {
+                    if let Some(Ok((total, _, _, Some(_)))) = d.picture.current() {
                         d.sheet = if row == Row::Next {
                             (d.sheet + 1).min(*total)
                         } else {
@@ -1512,7 +1530,7 @@ impl Viewer {
             "pageup" | "pagedown" | "home" | "end"
                 if !in_field && matches!(row, Row::Previous | Row::Next) =>
             {
-                if let Some(Ok((total, _, _, _))) = d.picture.current() {
+                if let Some(Ok((total, _, _, Some(_)))) = d.picture.current() {
                     d.sheet = match key {
                         "home" => 1,
                         "end" => *total,
@@ -1584,7 +1602,7 @@ impl Viewer {
             .flex_col()
             .flex_none()
             .gap(pad(if pdf {
-                tokens::SPACE_MD
+                tokens::SPACE_3XL
             } else {
                 tokens::SPACE_12XL
             }))
@@ -2147,33 +2165,24 @@ impl Viewer {
             let handle = cx.entity();
             let nav = |row: Row, disabled: bool| {
                 let viewer = handle.clone();
-                let retry = row == Row::Next && matches!(d.picture.current(), Some(Err(_)));
-                let icon = if retry {
-                    "ph:arrow-clockwise"
-                } else if row == Row::Previous {
+                let icon = if row == Row::Previous {
                     "ph:caret-left"
                 } else {
                     "ph:caret-right"
                 };
-                ui::IconButton::new(
-                    ("pdf-nav", row as usize),
-                    icon,
-                    if retry {
-                        s.text("common.retry").to_owned()
+                ui::IconButton::new(("pdf-nav", row as usize), icon, d.caption(row, &s))
+                    .size(pad(tokens::CONTROL_HEIGHT_SM))
+                    .icon_size(pad(tokens::CONTROL_ICON_SM))
+                    .bg(if active_row == Some(row) {
+                        theme.raised.on
                     } else {
-                        d.caption(row, &s)
-                    },
-                )
-                .size(pad(tokens::CONTROL_HEIGHT_SM))
-                .icon_size(pad(tokens::CONTROL_ICON_SM))
-                .bg(if active_row == Some(row) {
-                    theme.raised.on
-                } else {
-                    theme.chrome
-                })
-                .border_color(theme.border)
-                .disabled(disabled)
-                .on_click(move |_, w, cx| viewer.update(cx, |v, cx| v.choose_row(row, 1, w, cx)))
+                        theme.chrome
+                    })
+                    .border_color(theme.border)
+                    .disabled(disabled)
+                    .on_click(move |_, w, cx| {
+                        viewer.update(cx, |v, cx| v.choose_row(row, 1, w, cx))
+                    })
             };
             let mut rows = d.rows();
             if d.layout.imposed() {
@@ -2185,6 +2194,7 @@ impl Viewer {
                     body = body.child(
                         div()
                             .id(("pdf-setting", row as usize))
+                            .when(row == Row::Layout, |el| el.mt(pad(tokens::SPACE_3XL)))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -2205,7 +2215,6 @@ impl Viewer {
                                         label,
                                         cx,
                                     )
-                                    .compact()
                                     .whole_label()
                                     .disabled(row == Row::Marks && d.layout.imposed()),
                                 ),
@@ -2231,9 +2240,6 @@ impl Viewer {
                                     }),
                             ),
                     );
-                }
-                if row == Row::Layout && d.layout.print.layout == ViewMode::FacingFirstSingle {
-                    body = body.child(s.text("print.cover").to_owned());
                 }
             }
             let note = |key| {
@@ -2264,7 +2270,39 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .justify_center();
-            if let Some(Ok((_, _, size, image))) = d.picture.shown() {
+            if d.retry_preview() {
+                let message = match d.picture.current() {
+                    Some(Err(error)) => error.clone(),
+                    _ => s.text("print.previewFailed").to_owned(),
+                };
+                let retry = d.caption(Row::Next, &s);
+                canvas = canvas
+                    .flex_col()
+                    .gap(pad(tokens::SPACE_3XL))
+                    .child(
+                        div()
+                            .id("pdf-preview-error")
+                            .message(Voice::Alert, message.clone())
+                            .child(message),
+                    )
+                    .child(
+                        div()
+                            .id("pdf-preview-retry")
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(retry.clone()))
+                            .px(pad(12.))
+                            .py(pad(5.))
+                            .rounded(pad(tokens::CONTROL_RADIUS))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.chrome)
+                            .control_states(theme.raised, active_row == Some(Row::Next))
+                            .on_click(cx.listener(|v, _: &ClickEvent, w, cx| {
+                                v.choose_row(Row::Next, 1, w, cx)
+                            }))
+                            .child(retry),
+                    );
+            } else if let Some(Ok((_, _, size, Some(image)))) = d.picture.shown() {
                 let width = if narrow {
                     window.viewport_size().width - pad(115.)
                 } else {
@@ -2288,9 +2326,13 @@ impl Viewer {
             }
             preview = preview.child(canvas);
             match d.picture.current() {
-                Some(Ok((total, pages, size, _))) => {
+                Some(Ok((total, pages, size, Some(_)))) => {
                     let page = s
-                        .text("scanCleanup.preview.page")
+                        .text(if d.layout.print.layout == ViewMode::Single {
+                            "scanCleanup.preview.page"
+                        } else {
+                            "print.sheet"
+                        })
                         .replace("{page}", &d.sheet.to_string())
                         .replace("{total}", &total.to_string());
                     let source = if let [left, right] = pages.as_slice() {
@@ -2302,7 +2344,6 @@ impl Viewer {
                             .replace("{page}", &pages[0].to_string())
                     };
                     let mm = |pt: f64| s.format_decimal(pt * 25.4 / 72., 1);
-                    let count = selected_pages.as_ref().map_or(0, Vec::len);
                     preview = preview
                         .items_center()
                         .child(
@@ -2314,28 +2355,19 @@ impl Viewer {
                                 .child(page)
                                 .child(nav(Row::Next, d.sheet == *total)),
                         )
-                        .child(format!("{source} · {} × {} mm", mm(size[0]), mm(size[1])))
-                        .when(count != *total as usize, |el| {
-                            el.child(
-                                s.text(if *total == 1 {
-                                    "print.oneSheet"
-                                } else {
-                                    "print.count"
-                                })
-                                .replace("{input}", &count.to_string())
-                                .replace("{output}", &total.to_string()),
-                            )
-                        });
-                }
-                Some(Err(error)) => {
-                    preview = preview.child(error.clone()).child(nav(Row::Next, false))
+                        .child(div().text_color(theme.muted).child(format!(
+                            "{source} · {} × {} mm",
+                            mm(size[0]),
+                            mm(size[1])
+                        )));
                 }
                 None if d.picture.is_waiting() => {
                     preview = preview.child(s.text("common.loading").to_owned())
                 }
-                None => {}
+                _ => {}
             }
             div()
+                .min_h(pad(if d.djvu { 680. } else { 465. }))
                 .flex()
                 .gap(pad(tokens::SPACE_12XL))
                 .when(narrow, |el| el.flex_col())

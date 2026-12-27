@@ -1600,16 +1600,16 @@ export default {
         ownSize: 'Originalgröße',
         size: 'Seitengröße',
         editable: 'Bearbeitbar lassen',
-        cover: 'Die erste ausgewählte Seite steht allein.',
+        planFailed: 'PDF kann nicht erstellt werden. Die ausgewählten Seiten konnten nicht vorbereitet werden.',
         missing:
             'Auf Seite {page} kann ein Feld oder eine Markierung nicht angezeigt werden. Lassen Sie die Datei bearbeitbar oder wählen Sie andere Seiten.',
         marks: 'Markierungen und Felder',
-        printable: 'Wie angezeigt drucken',
+        printable: 'Teil der Seite',
         composedNote:
             'Markierungen und Feldwerte werden Teil der Seite und können nicht mehr bearbeitet werden. Ausgeblendete Ebenen können in der Datei verbleiben.',
         sourcePages: 'Seiten {left} und {right}',
-        count: '{input} Seiten auf {output} Blättern',
-        oneSheet: '{input} Seiten auf einem Blatt',
+        sheet: 'Blatt {page} von {total}',
+        tryPreview: 'Erneut versuchen',
         title: 'Drucken',
         dialogDescription:
             'Wählen Sie aus, welche Seiten und welches Layout gedruckt werden sollen, bevor der Systemdruckdialog geöffnet wird.',
