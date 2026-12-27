@@ -239,3 +239,27 @@ fn full_height_shadow_does_not_take_a_joined_line_with_it() {
     assert_authored_pixels(&line, |x, y| clean.get(x, y) && !removed.get(x, y));
     assert!((20..580).all(|y| removed.get(5, y)));
 }
+
+#[test]
+fn pinholes_borrow_only_the_shared_rail_and_never_relay_support() {
+    let mut gray = GrayImage::new(800, 600, 255);
+    let mut source = BinaryImage::new(800, 600);
+    for y in 0..600 {
+        let broken = matches!(y, 100 | 200..=201 | 300..=303);
+        let width = if y == 100 { 18 } else { 12 };
+        for x in 0..width {
+            if !broken || x != 4 {
+                source.set(x, y, true);
+                gray.set(x, y, if broken && x == 8 { 20 } else { 120 });
+            }
+        }
+    }
+    let (clean, removed) =
+        suppress_scanner_edge_bands(&source, &gray, &BinaryImage::new(800, 600), None, 150.);
+    for y in [100, 200, 201] {
+        assert!(removed.get(3, y) && removed.get(11, y));
+        assert!(!removed.get(4, y) && clean.get(8, y));
+    }
+    assert!((12..18).all(|x| clean.get(x, 100)));
+    assert!((300..=303).all(|y| clean.get(3, y) && clean.get(11, y)));
+}

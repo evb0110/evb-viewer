@@ -35,72 +35,87 @@ pub(super) fn mark_tracks(
     };
     // Keep the outermost contiguous run. Never fill pinholes.
     let mut rows = vec![(0usize, 0usize); length];
-    // Fixed tracks also admit regularly broken rails.
+    let mut broken = vec![false; length];
     let mut tracks = vec![[(0usize, 0usize); 2]; depth];
-    for &(y, l, r) in runs {
-        let y = y as usize;
-        for x in l as usize..r as usize {
-            let (along, across) = coordinates(x, y);
-            let tone = usize::from(gray.get(x, y) <= 96);
-            let (start, width) = &mut rows[along];
-            if *width > 0 && *start + *width == across {
-                *width += 1;
-            } else if *width == 0 || last < first {
-                (*start, *width) = (across, 1);
-            }
-            let (last, pitch) = &mut tracks[across][tone];
-            let step = along + 1 - *last;
-            if *last == 0 {
-                if step > 3 {
-                    *pitch = usize::MAX;
-                }
-            } else if *pitch == 0 && *last <= step {
-                *pitch = step;
-            } else if *pitch != step {
+    let pixels = runs
+        .iter()
+        .flat_map(|&(y, l, r)| (l..r).map(move |x| (x as usize, y as usize)));
+    for (x, y) in pixels.clone() {
+        let (along, across) = coordinates(x, y);
+        let tone = usize::from(gray.get(x, y) <= 96);
+        let (start, width) = &mut rows[along];
+        broken[along] |= *width > 0 && *start + *width + 1 == across;
+        if *width > 0 && *start + *width == across {
+            *width += 1;
+        } else if *width == 0 || last < first {
+            (*start, *width) = (across, 1);
+        }
+        let (last, pitch) = &mut tracks[across][tone];
+        let step = along + 1 - *last;
+        if *last == 0 {
+            if step > 3 {
                 *pitch = usize::MAX;
             }
-            *last = along + 1;
+        } else if *pitch == 0 && *last <= step {
+            *pitch = step;
+        } else if *pitch != step {
+            *pitch = usize::MAX;
         }
+        *last = along + 1;
     }
     // Cap joins at the narrow end of the measured width range.
-    let point = |j, i| {
-        let (x, y) = if vertical { (i, j) } else { (j, i) };
-        (c.left + x, c.top + y)
-    };
-    let mut widths: Vec<_> = rows.iter().map(|r| r.1).collect();
+    let intact = (0..length).filter(|&j| !broken[j]);
+    let mut widths: Vec<_> = intact.map(|j| rows[j].1).collect();
     widths.sort_unstable();
-    let rail = widths[length / 2];
-    let noise = (widths[length * 9 / 10] - rail).min(3).min(rail / 3);
+    let quantile = |i: usize| widths.get(i).copied().unwrap_or(0);
+    let rail = quantile(widths.len() / 2);
+    let noise = (quantile(widths.len() * 9 / 10) - rail)
+        .min(3)
+        .min(rail / 3);
     let from_start = first <= last;
     let outer = |(start, n): (usize, usize)| if from_start { start } else { start + n };
-    let mut intervals = Vec::new();
+    let mut proven_rows = Vec::new();
+    let mut limits = vec![0..0; length];
     let mut tones = Vec::new();
     for (j, row @ (start, n)) in rows.iter().copied().enumerate() {
         let follows =
             |&r: &(usize, usize)| r.1 + noise >= rail && outer(row).abs_diff(outer(r)) <= 1;
         let adjacent = |k: usize| rows.get(k).is_some_and(follows);
-        if n + noise < rail || !(adjacent(j.wrapping_sub(1)) || adjacent(j + 1)) {
+        let aligned = (1..=2).any(|d| adjacent(j.wrapping_sub(d)) || adjacent(j + d));
+        if rail == 0 || n + noise < rail || !aligned {
             continue;
         }
         let width = if n > rail + noise { rail - noise } else { n };
         let left = if from_start { start } else { start + n - width };
-        let (x, y) = point(j, left + width / 2);
-        tones.push(gray.get(x, y));
-        intervals.push((j, left..left + width));
+        let mid = left + width / 2;
+        let (x, y) = if vertical { (mid, j) } else { (j, mid) };
+        tones.push(gray.get(c.left + x, c.top + y));
+        limits[j] = left..left + width;
+        proven_rows.push(j);
     }
-    if thickness.contains(&rail) && length >= rail * 8 && intervals.len() * 4 >= length * 3 {
+    if thickness.contains(&rail) && length >= rail * 8 && tones.len() * 4 >= length * 3 {
         tones.sort_unstable();
         let middle = tones[tones.len() / 2];
         // Only measured grain can justify darker samples in a pale rail.
         let spread = middle - tones[tones.len() / 4];
         let floor = middle.saturating_sub(spread.saturating_mul(3).min(48));
-        for (j, interval) in intervals {
-            for i in interval {
-                let (x, y) = point(j, i);
-                let value = gray.get(x, y);
-                if value >= floor && (allow_dark || value > 96) {
-                    removed.set(x, y, true);
+        // Only original, proven neighbours can lend their intersection.
+        for pair in proven_rows.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if b > a + 1 && outer(rows[a]).abs_diff(outer(rows[b])) <= 1 {
+                let shared = limits[a].start.max(limits[b].start)..limits[a].end.min(limits[b].end);
+                for j in (a + 1).max(b.saturating_sub(2))..b.min(a + 3) {
+                    if broken[j] {
+                        limits[j] = shared.clone();
+                    }
                 }
+            }
+        }
+        for (x, y) in pixels {
+            let (j, i) = coordinates(x, y);
+            let value = gray.get(x, y);
+            if limits[j].contains(&i) && value >= floor && (allow_dark || value > 96) {
+                removed.set(x, y, true);
             }
         }
         return;
@@ -125,13 +140,10 @@ pub(super) fn mark_tracks(
             start = i + 1;
         }
     }
-    for &(y, l, r) in runs {
-        let y = y as usize;
-        for x in l as usize..r as usize {
-            let (_, i) = coordinates(x, y);
-            if accepted[i] && supported(i, usize::from(gray.get(x, y) <= 96)) {
-                removed.set(x, y, true);
-            }
+    for (x, y) in pixels {
+        let (_, i) = coordinates(x, y);
+        if accepted[i] && supported(i, usize::from(gray.get(x, y) <= 96)) {
+            removed.set(x, y, true);
         }
     }
 }
