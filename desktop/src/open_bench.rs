@@ -30,7 +30,7 @@ const BOOKMARKS: usize = 20;
 fn push_pdf_obj(out: &mut Vec<u8>, offsets: &mut Vec<usize>, body: &[u8]) -> u32 {
     let id = offsets.len() as u32;
     offsets.push(out.len());
-    let _ = write!(out, "{id} 0 obj\n");
+    let _ = writeln!(out, "{id} 0 obj");
     out.extend_from_slice(body);
     out.extend_from_slice(b"\nendobj\n");
     id
@@ -172,7 +172,7 @@ pub(crate) fn write_synthetic_pdf(path: &Path, page_count: usize) -> std::io::Re
     let total_objects = offsets.len();
     let _ = write!(&mut out, "xref\n0 {total_objects}\n0000000000 65535 f \n");
     for &offset in &offsets[1..] {
-        let _ = write!(&mut out, "{offset:010} 00000 n \n");
+        let _ = writeln!(&mut out, "{offset:010} 00000 n ");
     }
     let _ = write!(
         &mut out,
