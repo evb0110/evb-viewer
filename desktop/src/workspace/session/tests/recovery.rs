@@ -664,6 +664,22 @@ fn an_edit_is_stored_while_the_drive_of_its_file_is_silent(cx: &mut TestAppConte
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Pumps the test executor until the background side-write beside a hanging Save settles, or fails
+/// with a clear message at the turn limit.
+fn wait_until_kept_beside_save(
+    shared: &gpui::Entity<SharedDocument>,
+    case: &str,
+    cx: &mut TestAppContext,
+) {
+    for _ in 0..100 {
+        cx.run_until_parked();
+        if cx.read(|cx| shared.read(cx).is_kept_beside_save()) {
+            return;
+        }
+    }
+    panic!("{case}: typed work beside hanging Save was not kept within 100 executor turns");
+}
+
 /// The drive goes silent in the middle of a Save, for good. Quit ends the app without that Save, and the next
 /// start has the old file and everything that was typed before and during the Save. The last window's close
 /// button does the same, and so does a second Quit when the first one waits for the Save the reader chose.
@@ -736,6 +752,8 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
             let notice = cx.update(|cx| tab.update(cx, |viewer, cx| viewer.notice(cx)));
             notice.is_some_and(|notice| notice.title.contains("start the app again"))
         };
+        assert!(!says(cx), "{case}");
+        wait_until_kept_beside_save(&shared, case, cx);
         assert!(!says(cx), "{case}");
         cx.update(|cx| shared.update(cx, |shared, _| shared.age_save_for_test()));
         assert!(says(cx), "{case}");
@@ -817,11 +835,7 @@ fn a_quit_beside_a_hanging_save_takes_the_last_words_along(cx: &mut TestAppConte
             quit(cx);
         });
         // The work is written. The quit still waits for the window's checkpoint.
-        cx.run_until_parked();
-        assert!(
-            cx.read(|cx| shared.read(cx).is_kept_beside_save()),
-            "{case}"
-        );
+        wait_until_kept_beside_save(&shared, case, cx);
         assert_eq!(cx.read(|cx| workspaces(cx).len()), 1, "{case}");
         if !is_kept {
             drill::on("meanwhile", || Err(io::Error::other("full")));
@@ -948,9 +962,7 @@ fn a_long_save_notice_advises_quitting_only_when_complete_state_is_kept(cx: &mut
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
     });
     hung.recv_timeout(Duration::from_secs(60)).unwrap();
-    cx.run_until_parked();
-
-    assert!(cx.read(|cx| shared.read(cx).is_kept_beside_save()));
+    wait_until_kept_beside_save(&shared, "after-during-write", cx);
     let kept_notice = long_save_title(cx);
     assert!(
         kept_notice.starts_with("Saving Book.pdf takes longer than expected."),
