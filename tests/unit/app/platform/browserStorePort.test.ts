@@ -334,93 +334,223 @@ function createFakeOpfsRoot(backing = new Map<string, Uint8Array>(), writeError?
 }
 
 function withTimeout<T>(promise: Promise<T>, label: string, ms = 250): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     return Promise.race([
         promise,
         new Promise<never>((_resolve, reject) => {
-            setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), ms);
+            timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), ms);
         }),
-    ]);
+    ]).finally(() => {
+        if (timer !== undefined) {
+            clearTimeout(timer);
+        }
+    });
 }
 
-async function createPairedOpfsWorker(
+interface ITrackedPairedWorker {
+    isIdle(): boolean;
+    waitForIdle(): Promise<void>;
+    terminate(): void;
+}
+
+let pairedWorkerSetupChain: Promise<void> = Promise.resolve();
+const pendingPairedWorkerSetups = new Set<Promise<unknown>>();
+const activePairedWorkers = new Set<ITrackedPairedWorker>();
+
+async function waitForActivePairedWorkersIdle(): Promise<void> {
+    while ([...activePairedWorkers].some((worker) => !worker.isIdle())) {
+        await Promise.all([...activePairedWorkers].map((worker) => worker.waitForIdle()));
+    }
+}
+
+async function drainPairedWorkers(): Promise<void> {
+    while (pendingPairedWorkerSetups.size > 0 || [...activePairedWorkers].some((worker) => !worker.isIdle())) {
+        if (pendingPairedWorkerSetups.size > 0) {
+            await Promise.allSettled([...pendingPairedWorkerSetups]);
+        }
+        await waitForActivePairedWorkersIdle();
+    }
+    for (const worker of activePairedWorkers) {
+        worker.terminate();
+    }
+    activePairedWorkers.clear();
+}
+
+function createPairedOpfsWorker(
     backing: Map<string, Uint8Array>,
     options: { failReplyOn?: (message: unknown) => boolean; onWriteAtomic?: (path: string) => void; writeError?: () => unknown } = {},
 ) {
-    const workerBus = new EventTarget();
-    const hostBus = new EventTarget();
-    let terminated = false;
-    const workerSelf = Object.assign(workerBus, {
-        setTimeout(fn: () => void) {
-            queueMicrotask(() => {
-                if (terminated) {
+    const setup = (async () => {
+        const previousSetup = pairedWorkerSetupChain;
+        let releaseSetup!: () => void;
+        pairedWorkerSetupChain = new Promise<void>((resolve) => {
+            releaseSetup = resolve;
+        });
+        await previousSetup;
+        try {
+            // Drain any already-started requests on earlier paired workers before replacing global `self`.
+            await waitForActivePairedWorkersIdle();
+            const workerBus = new EventTarget();
+            const hostBus = new EventTarget();
+            let terminated = false;
+            let inFlight = 0;
+            const pendingRequestIds = new Map<number, number>();
+            const idleWaiters: Array<() => void> = [];
+            const enterInFlight = () => {
+                inFlight += 1;
+            };
+            const leaveInFlight = () => {
+                inFlight -= 1;
+                if (inFlight === 0) {
+                    for (const resolve of idleWaiters.splice(0)) {
+                        resolve();
+                    }
+                }
+            };
+            const resolveRequestId = (id: number) => {
+                const count = pendingRequestIds.get(id);
+                if (!count) {
                     return;
                 }
-                try {
-                    fn();
-                } catch (error) {
-                    const message = error instanceof Error ? error.message : String(error);
-                    hostBus.dispatchEvent(new ErrorEvent('error', { message }));
+                if (count === 1) {
+                    pendingRequestIds.delete(id);
+                } else {
+                    pendingRequestIds.set(id, count - 1);
                 }
+                leaveInFlight();
+            };
+            const workerSelf = Object.assign(workerBus, {
+                setTimeout(fn: () => void) {
+                    enterInFlight();
+                    queueMicrotask(() => {
+                        try {
+                            if (terminated) {
+                                return;
+                            }
+                            try {
+                                fn();
+                            } catch (error) {
+                                const message = error instanceof Error ? error.message : String(error);
+                                hostBus.dispatchEvent(new ErrorEvent('error', { message }));
+                            }
+                        } finally {
+                            leaveInFlight();
+                        }
+                    });
+                    return 0;
+                },
+                postMessage(message: unknown) {
+                    const replyId =
+                        typeof message === 'object' && message !== null && typeof Reflect.get(message, 'id') === 'number'
+                            ? (Reflect.get(message, 'id') as number)
+                            : null;
+                    if (terminated) {
+                        if (replyId !== null) {
+                            resolveRequestId(replyId);
+                        }
+                        return;
+                    }
+                    if (options.failReplyOn?.(message)) {
+                        if (replyId !== null && typeof message === 'object' && message !== null && 'transportError' in message) {
+                            resolveRequestId(replyId);
+                        }
+                        throw new DOMException('Reply could not be cloned', 'DataCloneError');
+                    }
+                    enterInFlight();
+                    if (replyId !== null) {
+                        resolveRequestId(replyId);
+                    }
+                    queueMicrotask(() => {
+                        try {
+                            if (!terminated) {
+                                hostBus.dispatchEvent(new MessageEvent('message', { data: message }));
+                            }
+                        } finally {
+                            leaveInFlight();
+                        }
+                    });
+                },
             });
-            return 0;
-        },
-        postMessage(message: unknown) {
-            if (terminated) {
-                return;
-            }
-            if (options.failReplyOn?.(message)) {
-                throw new DOMException('Reply could not be cloned', 'DataCloneError');
-            }
-            queueMicrotask(() => {
-                if (!terminated) {
-                    hostBus.dispatchEvent(new MessageEvent('message', { data: message }));
-                }
+            const { root } = createFakeOpfsRoot(backing, options.writeError);
+            const existingLocks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+            vi.stubGlobal('self', workerSelf);
+            vi.stubGlobal('navigator', {
+                storage: { getDirectory: async () => root },
+                locks: existingLocks ?? {
+                    request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
+                        const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
+                        return cb({ name: _name });
+                    },
+                },
             });
-        },
-    });
-    const { root } = createFakeOpfsRoot(backing, options.writeError);
-    const existingLocks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
-    vi.stubGlobal('self', workerSelf);
-    vi.stubGlobal('navigator', {
-        storage: { getDirectory: async () => root },
-        locks: existingLocks ?? {
-            request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
-                const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                return cb({ name: _name });
-            },
-        },
-    });
-    vi.resetModules();
-    await import('@app/platform/browser/opfsStore.worker');
-    const hostWorker = Object.assign(hostBus, {
-        terminated: false,
-        postMessage(message: unknown) {
-            if (terminated) {
-                return;
-            }
-            if (typeof message === 'object' && message !== null && Reflect.get(message, 'op') === 'writeAtomic') {
-                const args = Reflect.get(message, 'args') as [string, Uint8Array];
-                options.onWriteAtomic?.(args[0]);
-            }
-            queueMicrotask(() => {
-                if (!terminated) {
-                    workerBus.dispatchEvent(new MessageEvent('message', { data: message }));
-                }
+            vi.resetModules();
+            await import('@app/platform/browser/opfsStore.worker');
+            const hostWorker = Object.assign(hostBus, {
+                terminated: false,
+                isIdle() {
+                    return inFlight === 0;
+                },
+                waitForIdle() {
+                    return inFlight === 0
+                        ? Promise.resolve()
+                        : new Promise<void>((resolve) => {
+                              idleWaiters.push(resolve);
+                          });
+                },
+                postMessage(message: unknown) {
+                    if (terminated) {
+                        return;
+                    }
+                    if (typeof message === 'object' && message !== null && Reflect.get(message, 'op') === 'writeAtomic') {
+                        const args = Reflect.get(message, 'args') as [string, Uint8Array];
+                        options.onWriteAtomic?.(args[0]);
+                    }
+                    const requestId =
+                        typeof message === 'object' && message !== null && typeof Reflect.get(message, 'id') === 'number'
+                            ? (Reflect.get(message, 'id') as number)
+                            : null;
+                    enterInFlight();
+                    queueMicrotask(() => {
+                        if (terminated) {
+                            leaveInFlight();
+                            return;
+                        }
+                        if (requestId !== null) {
+                            pendingRequestIds.set(requestId, (pendingRequestIds.get(requestId) ?? 0) + 1);
+                            workerBus.dispatchEvent(new MessageEvent('message', { data: message }));
+                        } else {
+                            try {
+                                workerBus.dispatchEvent(new MessageEvent('message', { data: message }));
+                            } finally {
+                                leaveInFlight();
+                            }
+                        }
+                    });
+                },
+                emitWorkerMessageError() {
+                    workerBus.dispatchEvent(new MessageEvent('messageerror'));
+                },
+                terminate() {
+                    terminated = true;
+                    this.terminated = true;
+                },
             });
-        },
-        emitWorkerMessageError() {
-            workerBus.dispatchEvent(new MessageEvent('messageerror'));
-        },
-        terminate() {
-            terminated = true;
-            this.terminated = true;
-        },
+            activePairedWorkers.add(hostWorker);
+            return hostWorker;
+        } finally {
+            releaseSetup();
+        }
+    })();
+    pendingPairedWorkerSetups.add(setup);
+    void setup.finally(() => {
+        pendingPairedWorkerSetups.delete(setup);
     });
-    return hostWorker;
+    return setup;
 }
 
 describe('G-4 OPFS worker transport fault handling', () => {
-    afterEach(() => {
+    afterEach(async () => {
+        await drainPairedWorkers();
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
     });
@@ -1394,7 +1524,8 @@ describe('G-4 OPFS worker transport fault handling', () => {
 });
 
 describe('OPFS worker import copy', () => {
-    afterEach(() => {
+    afterEach(async () => {
+        await drainPairedWorkers();
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
     });

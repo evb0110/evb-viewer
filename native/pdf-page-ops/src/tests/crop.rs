@@ -138,24 +138,63 @@ fn page_boxes_still_reject_zero_area_and_nonfinite_corners() {
 }
 
 #[test]
-fn annotation_rectangles_keep_strict_corner_validation() {
+fn annotation_rectangles_accept_all_four_corner_orders_and_reject_degenerate() {
+    let document = Document::with_version("1.7");
     let ascending = Object::Array([20.0_f32, 10.0, 180.0, 90.0].map(Object::Real).to_vec());
     let rect = parse_rect(&ascending).unwrap();
     assert_eq!(
         [rect.x1, rect.y1, rect.x2, rect.y2],
         [20.0, 10.0, 180.0, 90.0]
     );
+    // Strict `parse_rect` stays ordered for newly written rectangles.
     for corners in [
         [180.0_f32, 90.0, 20.0, 10.0],
         [180.0, 10.0, 20.0, 90.0],
         [20.0, 90.0, 180.0, 10.0],
-        [20.0, 10.0, 20.0, 90.0],
+    ] {
+        let array = Object::Array(corners.map(Object::Real).to_vec());
+        assert!(parse_rect(&array).is_err());
+        let dict = dictionary! { "Rect" => array };
+        let normalized = read_annotation_rect(&document, &dict).unwrap();
+        assert_eq!(
+            [normalized.x1, normalized.y1, normalized.x2, normalized.y2],
+            [20.0, 10.0, 180.0, 90.0]
+        );
+    }
+    // Zero area and non-finite coordinates are refused everywhere.
+    for corners in [
+        [20.0_f32, 10.0, 20.0, 90.0],
         [20.0, 10.0, 180.0, 10.0],
         [f32::NAN, 10.0, 180.0, 90.0],
         [20.0, 10.0, f32::INFINITY, 90.0],
+        [20.0, f32::NEG_INFINITY, 180.0, 90.0],
     ] {
-        assert!(parse_rect(&Object::Array(corners.map(Object::Real).to_vec())).is_err());
+        let array = Object::Array(corners.map(Object::Real).to_vec());
+        assert!(parse_rect(&array).is_err());
+        let dict = dictionary! { "Rect" => array };
+        assert!(read_annotation_rect(&document, &dict).is_err());
     }
+    // Preserve exact IEEE f32->f64 values even on incremental sources with real spellings
+    // (avoiding decimal shortest-string re-rounding shifts at large crop origins).
+    let mut inc = IncrementalDocument::from_document(document, 100, Some(b'\n'));
+    inc.record_real_spellings(
+        (1, 0),
+        b"MediaBox",
+        vec![(b"MediaBox[0]".as_slice().into(), 1.5_f32.to_bits(), "1.500".into())],
+    );
+    assert!(PdfObjectSource::has_real_spellings(&inc));
+    let large = [10_616.681_f32, 11_614.385_f32, 10_583.319_f32, 11_585.615_f32];
+    let dict = dictionary! { "Rect" => Object::Array(large.map(Object::Real).to_vec()) };
+    let rect = read_annotation_rect(&inc, &dict).unwrap();
+    assert_eq!(
+        [rect.x1, rect.y1, rect.x2, rect.y2],
+        [
+            f64::from(large[2]),
+            f64::from(large[3]),
+            f64::from(large[0]),
+            f64::from(large[1]),
+        ]
+    );
 }
 
 #[test]

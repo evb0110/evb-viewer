@@ -256,6 +256,80 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
     }
 }
 
+const MAX_NO_TEXT_PAGE_RUNS: usize = 6;
+
+fn format_page_ranges(pages: &[u32], strings: &Strings) -> (String, usize) {
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for &page in pages {
+        match runs.last_mut() {
+            Some((_, end)) if page == end.saturating_add(1) => *end = page,
+            Some((_, end)) if page <= *end => {}
+            _ => runs.push((page, page)),
+        }
+    }
+    let visible = runs.len().min(MAX_NO_TEXT_PAGE_RUNS);
+    let formatted = runs[..visible]
+        .iter()
+        .map(|&(start, end)| {
+            if start == end {
+                strings.format_uint(u64::from(start))
+            } else {
+                format!(
+                    "{}\u{2013}{}",
+                    strings.format_uint(u64::from(start)),
+                    strings.format_uint(u64::from(end))
+                )
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let shown: usize = runs[..visible]
+        .iter()
+        .map(|&(start, end)| (end - start) as usize + 1)
+        .sum();
+    (format!("\u{2068}{formatted}\u{2069}"), shown)
+}
+
+fn no_text_line(pages: &[u32], total: usize, strings: &Strings) -> Option<String> {
+    if total == 0 {
+        return None;
+    }
+    if total == 1
+        && let [only] = pages
+    {
+        return Some(fill(
+            strings.text("ocr.noTextPagesOne"),
+            &[("page", strings.format_uint(u64::from(*only)))],
+        ));
+    }
+    if pages.is_empty() {
+        return Some(fill(
+            strings.text("ocr.noTextPagesCount"),
+            &[("count", strings.format_uint(total as u64))],
+        ));
+    }
+    let (listed, shown) = format_page_ranges(pages, strings);
+    let more = total.saturating_sub(shown);
+    if more == 0 {
+        Some(fill(
+            strings.text("ocr.noTextPagesMany"),
+            &[
+                ("count", strings.format_uint(total as u64)),
+                ("pages", listed),
+            ],
+        ))
+    } else {
+        Some(fill(
+            strings.text("ocr.noTextPagesMore"),
+            &[
+                ("count", strings.format_uint(total as u64)),
+                ("pages", listed),
+                ("more", strings.format_uint(more as u64)),
+            ],
+        ))
+    }
+}
+
 /// The outcome as the reader reads it: a title, whether it warns, and its detail lines.
 pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<String>) {
     let diagnostic = |d: &super::run::Diagnostic| {
@@ -266,6 +340,7 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             )
         })
     };
+    let is_no_text = |d: &&super::run::Diagnostic| d.code == "OCR_NO_TEXT_RECOGNIZED";
     match outcome {
         Outcome::Cancelled => (
             format!(
@@ -277,13 +352,22 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             Vec::new(),
         ),
         Outcome::Applied { outline } => {
+            let no_text = outline.no_text_pages();
             let mut lines: Vec<String> = outline
                 .errors
                 .iter()
                 .cloned()
-                .chain(outline.warnings(true).filter_map(diagnostic))
+                .chain(
+                    outline
+                        .warnings()
+                        .filter(|d| !is_no_text(d))
+                        .filter_map(diagnostic),
+                )
                 .collect();
             let warn = !lines.is_empty();
+            if let Some(line) = no_text_line(&no_text, outline.no_text_total(), strings) {
+                lines.push(line);
+            }
             let kept = outline.kept_pages();
             if kept > 0 {
                 lines.push(fill(
@@ -306,7 +390,9 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                 .iter()
                 .filter(|d| d.info && d.code == "OCR_EXISTING_TEXT_SKIPPED")
                 .collect();
-            let count = if kept.is_empty() {
+            let count = if outline.kept_count > 0 {
+                outline.kept_count as usize
+            } else if kept.is_empty() {
                 0
             } else {
                 kept.len() + outline.omitted as usize
@@ -345,8 +431,17 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             Vec::new(),
         ),
         Outcome::Failed { code, outline } => {
+            let no_text = outline.no_text_pages();
             let mut lines: Vec<String> = outline.errors.clone();
-            lines.extend(outline.warnings(false).filter_map(diagnostic));
+            lines.extend(
+                outline
+                    .warnings()
+                    .filter(|d| !is_no_text(d))
+                    .filter_map(diagnostic),
+            );
+            if let Some(line) = no_text_line(&no_text, outline.no_text_total(), strings) {
+                lines.push(line);
+            }
             let title = if code.starts_with("model:") && code.ends_with(":DISK_FULL") {
                 "errors.disk.appFull"
             } else if code.starts_with("model:") {
@@ -480,5 +575,125 @@ mod tests {
                 .iter()
                 .any(|line| line == strings.text("ocr.languagePicker.retryDownload"))
         );
+    }
+
+    #[test]
+    fn applied_outcome_names_no_text_pages_calmly_once_without_alarm() {
+        let strings = Strings::default();
+        let no_text_diag = |page: u32| super::super::run::Diagnostic {
+            code: "OCR_NO_TEXT_RECOGNIZED".into(),
+            info: false,
+            page: Some(page),
+        };
+
+        // Single page without recognized text: calm success tone (warn == false), names page 4,
+        // placed ahead of existingTextKept so the completion toast always shows it.
+        let one = super::super::run::Outline {
+            diagnostics: vec![
+                super::super::run::Diagnostic {
+                    code: "OCR_EXISTING_TEXT_SKIPPED".into(),
+                    info: true,
+                    page: Some(1),
+                },
+                no_text_diag(4),
+            ],
+            ..Default::default()
+        };
+        let (title, warn, lines) = outcome(&Outcome::Applied { outline: one }, &strings);
+        assert_eq!(title, strings.text("ocr.complete"));
+        assert!(!warn, "missing-text pages alone must not raise an alarm");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], "No text found on page 4.");
+
+        // Multiple pages collapse into one calm grouped line with total count and ranges.
+        let ranges = super::super::run::Outline {
+            diagnostics: [9, 4, 2, 6, 5, 4].into_iter().map(no_text_diag).collect(),
+            ..Default::default()
+        };
+        let (_, warn, lines) = outcome(&Outcome::Applied { outline: ranges }, &strings);
+        assert!(!warn);
+        assert_eq!(
+            lines,
+            vec!["No text found on 5 pages: \u{2068}2, 4\u{2013}6, 9\u{2069}."]
+        );
+
+        // Many disjoint ranges cap cleanly and report total count and remaining page count.
+        let many = super::super::run::Outline {
+            diagnostics: [2, 4, 6, 8, 10, 12, 14, 15, 18]
+                .into_iter()
+                .map(no_text_diag)
+                .collect(),
+            ..Default::default()
+        };
+        let (_, warn, lines) = outcome(&Outcome::Applied { outline: many }, &strings);
+        assert!(!warn);
+        assert_eq!(
+            lines,
+            vec!["No text found on 9 pages: \u{2068}2, 4, 6, 8, 10, 12\u{2069}, and 3 more."]
+        );
+
+        // Capped diagnostics: engine counted 12 pages without text, only page 2 fit in diagnostics.
+        let partially_capped = super::super::run::Outline {
+            diagnostics: vec![no_text_diag(2)],
+            no_text_count: 12,
+            ..Default::default()
+        };
+        let (_, warn, lines) = outcome(
+            &Outcome::Applied {
+                outline: partially_capped,
+            },
+            &strings,
+        );
+        assert!(!warn);
+        assert_eq!(
+            lines,
+            vec!["No text found on 12 pages: \u{2068}2\u{2069}, and 11 more."]
+        );
+
+        // Fully capped diagnostics: engine counted 12 pages without text, none fit in diagnostics.
+        let fully_capped = super::super::run::Outline {
+            no_text_count: 12,
+            ..Default::default()
+        };
+        let (_, warn, lines) = outcome(
+            &Outcome::Applied {
+                outline: fully_capped,
+            },
+            &strings,
+        );
+        assert!(!warn);
+        assert_eq!(lines, vec!["Pages without recognized text: 12"]);
+
+        // When combined with a real error, warn stays true and no-text pages are still named.
+        let with_error = super::super::run::Outline {
+            errors: vec!["Page 3 failed".into()],
+            diagnostics: vec![no_text_diag(7)],
+            ..Default::default()
+        };
+        let (title, warn, lines) = outcome(
+            &Outcome::Applied {
+                outline: with_error,
+            },
+            &strings,
+        );
+        assert_eq!(title, strings.text("ocr.partialComplete"));
+        assert!(warn);
+        assert_eq!(lines, vec!["Page 3 failed", "No text found on page 7."]);
+
+        // Every shipped language provides plain-word strings with all placeholders filled.
+        for code in ["en", "de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"] {
+            let loc = Strings::new(crate::shell::catalog::language(code));
+            let l1 = no_text_line(&[3], 1, &loc).unwrap();
+            let l2 = no_text_line(&[2, 4, 5], 3, &loc).unwrap();
+            let l3 = no_text_line(&[2, 4, 6, 8, 10, 12, 14, 15], 8, &loc).unwrap();
+            let l4 = no_text_line(&[], 12, &loc).unwrap();
+            for line in [&l1, &l2, &l3, &l4] {
+                assert!(!line.is_empty(), "{code}");
+                assert!(
+                    !line.contains('{') && !line.contains('}'),
+                    "unresolved placeholder in {code}: {line}"
+                );
+            }
+        }
     }
 }

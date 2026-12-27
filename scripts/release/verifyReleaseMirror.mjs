@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createMirrorClient, mirrorDrillPrefix, parseMirrorChannelArgs, resolveMirrorChannel } from './publish-release-mirror.mjs';
+import { assertReleaseRecordSize } from './desktopReleaseFiles.mjs';
 import { isReleaseTagForChannel, parseReleaseChannel } from './releaseTag.mjs';
 import { androidAssetNames, verifyAndroidBlobBytes, verifySignedAndroidManifest } from './androidReleaseArtifacts.mjs';
 import {
@@ -388,7 +389,9 @@ async function verify(
             `https://api.github.com/repos/${repository}/releases/latest`,
             token ? { headers: { authorization: `Bearer ${token}` } } : undefined,
         );
-        const release = await response.json();
+        const releaseText = await response.text();
+        assertReleaseRecordSize(`GitHub latest release record`, releaseText);
+        const release = JSON.parse(releaseText);
         if (!isReleaseTagForChannel(release.tag_name, 'stable') || release.draft === true || release.prerelease === true) {
             throw new Error('GitHub latest is not a published stable release');
         }
@@ -398,7 +401,9 @@ async function verify(
                 `https://api.github.com/repos/${repository}/releases/tags/${encodeURIComponent(tag)}`,
                 token ? { headers: { authorization: `Bearer ${token}` } } : undefined,
             );
-            const published = await nightly.json();
+            const publishedText = await nightly.text();
+            assertReleaseRecordSize(`GitHub nightly release ${tag} record`, publishedText);
+            const published = JSON.parse(publishedText);
             if (published.tag_name !== tag || published.prerelease !== true || published.draft !== false || !published.published_at) {
                 throw new Error(`GitHub nightly ${tag} is not a published prerelease`);
             }
