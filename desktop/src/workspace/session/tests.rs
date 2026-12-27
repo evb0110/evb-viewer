@@ -10164,7 +10164,9 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
                     starts: 2,
                     dismissals: 0,
                     last_dismissed_at_ms: None,
+                    takeover_receipt: None,
                 },
+                false,
             ),
             cx,
         );

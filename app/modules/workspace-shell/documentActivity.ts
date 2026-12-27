@@ -14,7 +14,16 @@ import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
 import { displayProcessedCount, formatEtaDuration } from '@app/utils/progressFormatting';
 
 export type TDocumentActivityKind =
-    'ocr' | 'djvu-convert' | 'page-op' | 'raster-export' | 'docx-export' | 'share-pdf' | 'print-prep' | 'optimize' | 'scan-cleanup';
+    | 'ocr'
+    | 'djvu-convert'
+    | 'page-op'
+    | 'raster-export'
+    | 'docx-export'
+    | 'share-pdf'
+    | 'print-prep'
+    | 'optimize'
+    | 'scan-cleanup'
+    | 'save';
 
 /**
  * One job running on a document, as its owner describes it. The list is a
@@ -506,6 +515,22 @@ export function describeOcrActivity(ocr: TOcrPopupPresenter, t: TTranslateFn): I
                 : ocr.progressStatusText.value,
         percent: ocr.progressPercent.value,
         ...(progress.status === 'cancel-requested' ? {} : { cancel: () => void ocr.cancel() }),
+    };
+}
+
+/** Shown while Save waits for the deferred content verification of the original file. */
+export function describeSaveWaitActivity(isWaitingForOriginalCheck: boolean, t: TTranslateFn): IDocumentActivity | null {
+    if (!isWaitingForOriginalCheck) {
+        return null;
+    }
+    return {
+        id: 'save-original-check',
+        kind: 'save',
+        label: t('status.savingChanges'),
+        detail: t('status.checkingOriginalFile'),
+        percent: null,
+        surface: 'chip',
+        immediate: true,
     };
 }
 

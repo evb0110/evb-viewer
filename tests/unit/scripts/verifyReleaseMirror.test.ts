@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ASSET_VERIFY_CONCURRENCY, verify, verifyMirrorObjects } from '@scripts/release/verifyReleaseMirror.mjs';
+import { shippedUpdaterLimits } from '@scripts/release/desktopReleaseFiles.mjs';
 import { GetObjectCommand, HeadObjectCommand } from '@scripts/release/s3-sigv4-client.mjs';
 
 function response(body: unknown, status = 200) {
@@ -316,5 +317,37 @@ describe('public release mirror verification', () => {
             `${root}releases/${tag}/a.deb`,
             `${root}releases/${tag}/b.dmg`,
         ]);
+    });
+
+    it('accepts a public GitHub release record at 2 MiB and refuses 2 MiB + 1 byte', async () => {
+        const limit = shippedUpdaterLimits.releaseRecordBytes;
+        const makeRecord = (targetBytes: number) => {
+            const base = JSON.stringify({ tag_name: 'v1.2.3', draft: false, prerelease: false, body: '' });
+            const text = JSON.stringify({
+                tag_name: 'v1.2.3',
+                draft: false,
+                prerelease: false,
+                body: 'r'.repeat(targetBytes - Buffer.byteLength(base, 'utf8')),
+            });
+            expect(Buffer.byteLength(text, 'utf8')).toBe(targetBytes);
+            return text;
+        };
+        const fetchWithRecord =
+            (recordText: string): typeof fetch =>
+            async (url) => {
+                const requestUrl = String(url);
+                if (requestUrl.includes('/releases/latest')) {
+                    return new Response(recordText, { status: 200 });
+                }
+                return response({ release: { tag: 'v1.2.3' }, assets: [{ name: 'package.deb' }] });
+            };
+
+        await expect(verify('v1.2.3', { repository: 'owner/repo', fetchFn: fetchWithRecord(makeRecord(limit)) })).resolves.toMatchObject({
+            publicRoute: true,
+            tag: 'v1.2.3',
+        });
+        await expect(verify('v1.2.3', { repository: 'owner/repo', fetchFn: fetchWithRecord(makeRecord(limit + 1)) })).rejects.toThrow(
+            String(limit),
+        );
     });
 });
