@@ -176,8 +176,18 @@ impl Viewer {
         if self.exporting() || self.reopening() {
             return;
         }
+        let filtered = self.annotations_filter_active(cx);
+        if filtered && self.marked_words_reading() {
+            return;
+        }
+        let filter_gaps = if filtered {
+            self.marked_words_filter_gaps()
+        } else {
+            crate::viewport::marked_words::FilterGaps::default()
+        };
         let mut list = self.annotations_to_take_out(cx);
         if list.is_empty() {
+            cx.notify();
             return;
         }
         let mut words = self.words_of(&list.iter().map(|item| item.id.as_str()).collect());
@@ -187,23 +197,24 @@ impl Viewer {
         let (grant, revision) = (document.grant.clone(), document.revision.to_string());
         let owner = shared.read(cx).key;
         let strings = cx.global::<Settings>().active.strings.clone();
-        let notice = shared
-            .read(cx)
-            .inventory()
-            .filter(|read| !read.complete)
-            .map(|read| {
-                if read.unreadable_pages.is_empty() {
+        let mut notices = Vec::new();
+        if let Some(read) = shared.read(cx).inventory().filter(|read| !read.complete) {
+            if read.unreadable_pages.is_empty() {
+                notices.push(
                     strings
                         .text("annotations.inventoryIncompleteTitle")
-                        .to_owned()
-                } else {
-                    crate::viewport::comments::unreadable_pages_detail(
-                        &read.unreadable_pages,
-                        &strings,
-                        false,
-                    )
-                }
-            });
+                        .to_owned(),
+                );
+            } else {
+                notices.push(crate::viewport::comments::unreadable_pages_detail(
+                    &read.unreadable_pages,
+                    &strings,
+                    false,
+                ));
+            }
+        }
+        notices.extend(filter_gaps.notes(&strings));
+        let notice = (!notices.is_empty()).then(|| notices.join("\n"));
         let pages = words.pages_to_read();
         let mut target = None;
         if let Some(form) = how.form() {
@@ -223,9 +234,9 @@ impl Viewer {
             let done = Done {
                 text: compose(&mut list, &words.found, &strings, notice),
                 count: list.len(),
-                unread: 0,
-                partial: partial(&words.found),
-                file_changed: false,
+                unread: filter_gaps.unread,
+                partial: partial(&words.found) || filter_gaps.partial,
+                file_changed: filter_gaps.file_changed,
             };
             self.annotations_taken_out(Ok(Some(done)), None, cx);
             return;
@@ -307,9 +318,14 @@ impl Viewer {
                 Ok::<_, output::OutputNotice>(Some(Done {
                     text,
                     count: list.len(),
-                    partial: partial(&words.found),
-                    file_changed: words.file_changed,
-                    unread: words.found.values().filter(|words| words.is_none()).count(),
+                    partial: partial(&words.found) || filter_gaps.partial,
+                    file_changed: words.file_changed || filter_gaps.file_changed,
+                    unread: words
+                        .found
+                        .values()
+                        .filter(|words| words.is_none())
+                        .count()
+                        .max(filter_gaps.unread),
                 }))
             });
             let progress = report_progress(viewer.clone(), cx.clone(), rx);

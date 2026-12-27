@@ -344,11 +344,10 @@ impl Viewer {
 
     /// The summary of one annotation, with its marked words if they are already read.
     fn agent_comment(&self, entity: &Entity) -> Value {
-        let id = entity.identity.id.as_str();
-        let words = self.words_of(&[id].into()).found;
         let mut comment = summary(entity, self.agent_edits().map_or(0, PilotEdit::bytes));
         if entity.kind == Kind::TextMarkup {
-            add_words(&mut comment, words.get(id).and_then(Option::as_ref));
+            let words = self.word_of(entity);
+            add_words(&mut comment, words.as_ref());
         }
         comment
     }

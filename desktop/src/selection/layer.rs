@@ -1177,6 +1177,15 @@ impl Layer {
         }
     }
 
+    /// Shared handle to a page's text inventory, while it is placed or the
+    /// selection keeps it, for background workers.
+    pub fn resident_arc(&self, number: usize) -> Option<Arc<Inventory>> {
+        match self.pages.get(&number).map(|p| &p.state) {
+            Some(State::Ready(text)) => Some(Arc::clone(text)),
+            _ => self.retained.get(&number).cloned(),
+        }
+    }
+
     /// Selects the text of every page whose text is here, in order.
     pub fn select_all(&mut self) -> bool {
         let ready = || {

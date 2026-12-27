@@ -1415,6 +1415,19 @@ impl Viewer {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn bind_owner_for_test(
+        &mut self,
+        shared: Entity<SharedDocument>,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab._observe = None;
+        self.tab._scan_progress = None;
+        self.tab.shared = None;
+        self.tab.attached = false;
+        self.bind_owner(shared, cx);
+    }
+
     /// Joins the shared document with the pages this view has read. When the document moved on since,
     /// the view follows as every other view does.
     fn bind_owner(&mut self, shared: Entity<SharedDocument>, cx: &mut Context<Self>) {
