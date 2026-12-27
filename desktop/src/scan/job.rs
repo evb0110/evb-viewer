@@ -924,7 +924,7 @@ pub fn preview_raw(
             format!("scan preview: {what}"),
         ))
     };
-    let (raw, report) = supervisor.run(
+    let (raw, report) = supervisor.run_short(
         Spec {
             owner,
             job: preview_job(request.options, records, request.page, "raw"),
@@ -932,7 +932,6 @@ pub fn preview_raw(
             resumable: false,
         },
         stop,
-        &mut |_, _| {},
     )?;
     let raw = raw.ok_or_else(|| protocol("no original"))?;
     let length = report["preview"]["rawLength"]
@@ -964,7 +963,7 @@ pub fn preview_cleaned(
             format!("scan preview: {what}"),
         ))
     };
-    let (cleaned, report) = supervisor.run(
+    let (cleaned, report) = supervisor.run_short(
         Spec {
             owner,
             job: preview_job_with_detail(
@@ -978,7 +977,6 @@ pub fn preview_cleaned(
             resumable: false,
         },
         stop,
-        &mut |_, _| {},
     )?;
     let cleaned = cleaned.ok_or_else(|| protocol("no cleaned page"))?;
     let preview = &report["preview"];
