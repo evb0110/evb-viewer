@@ -4330,60 +4330,37 @@ mod loading_original_tests {
                 viewer.scan_refresh_preview(cx);
                 assert!(viewer.scan_current_preview(cx).is_none());
                 assert!(!stop.stopped());
+                let copy = job::Basis {
+                    input: dir.join("working.pdf"),
+                    file_revision: None,
+                    copy_of: Some("rev-2".into()),
+                    generation,
+                };
+                let mut result = picture(key);
+                Arc::get_mut(&mut result).unwrap().source = Some((copy, false));
                 assert!(viewer.scan.preview.land(
                     request,
                     ScanPreview {
-                        rendered: Some(picture(key)),
+                        rendered: Some(result),
                         error: None
                     }
                 ));
-                assert!(viewer.scan_current_preview(cx).is_some());
-            });
-        });
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[gpui::test]
-    fn detection_changes_the_editable_page_box_even_on_a_private_copy(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-page-box", cx);
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.toggle_scan(window, cx);
-                let records = settle_page1_detection(
-                    viewer,
-                    &dir,
-                    "rev-1",
-                    job::Layout::Spread,
-                    None,
-                    false,
-                    cx,
-                );
-                let mut copy = records.basis.clone();
-                copy.input = dir.join("working.pdf");
-                copy.copy_of = copy.file_revision.take();
-                let key = Key {
-                    page: 1,
-                    generation: copy.generation,
-                    settings: viewer.scan_options(cx).engine_settings().to_string(),
-                    records: 0,
-                };
-                let mut picture = Rendered::from_turned_parts(
-                    key,
-                    image_of(image::RgbaImage::new(8, 4), 0),
-                    0,
-                    &json!({}),
-                    Vec::new(),
-                    true,
-                );
-                picture.source = Some((copy, false));
-                viewer.scan.set_shown_rendered(Arc::new(picture));
                 let own = viewer.scan_options(cx).page(1);
-                assert!(viewer.scan_geometry_matches(&own, cx));
-                settle_page1_detection(viewer, &dir, "rev-1", job::Layout::Spread, None, true, cx);
-                assert!(viewer.scan_current_preview(cx).is_none());
-                assert!(!viewer.scan_geometry_matches(&own, cx));
+                // The new picture is usable on the original bytes, until detection
+                // changes the page box underneath it.
+                for alternate in [false, true] {
+                    settle_page1_detection(
+                        viewer,
+                        &dir,
+                        "rev-2",
+                        job::Layout::Spread,
+                        None,
+                        alternate,
+                        cx,
+                    );
+                    assert_eq!(viewer.scan_current_preview(cx).is_some(), !alternate);
+                    assert_eq!(viewer.scan_geometry_matches(&own, cx), !alternate);
+                }
             });
         });
         let _ = std::fs::remove_dir_all(dir);
