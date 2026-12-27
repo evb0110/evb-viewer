@@ -1024,13 +1024,8 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
     {
         return None;
     }
-    let g = p.geometry;
-    let unit = g.user_unit.unwrap_or(1.);
-    let (mut x, mut y) = (g.width_points * unit, g.height_points * unit);
+    let (mut x, y) = sheet_size(p);
     let rotation = i64::from(p.options.rotation.degrees());
-    if (g.rotation + rotation) % 180 != 0 {
-        std::mem::swap(&mut x, &mut y);
-    }
     let evidence = &record["pagePlanEvidence"];
     let evidence_compatible = evidence.is_object()
         && evidence["pageNumber"].as_u64() == Some((p.index + 1) as u64)
@@ -1052,7 +1047,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         let margins = p.options.margins_mm.unwrap_or_default();
         let dx = (margins.left_mm + margins.right_mm) * 72. / 25.4;
         let dy = (margins.top_mm + margins.bottom_mm) * 72. / 25.4;
-        let scale = placement_scale(sheet_width.max(y), g.source_dpi);
+        let scale = placement_scale(sheet_width.max(y), p.geometry.source_dpi);
         outputs.reserve(halves.len());
         for half in halves {
             if let Some((whole, printed)) = content_box_for_half(p, half, compatible_evidence) {
@@ -1096,7 +1091,18 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
 pub struct MatchedCanvas {
     pub canvas: DocumentCanvas,
     pub cropped_margin_scale: Option<f64>,
-    pub papers: [Option<(Cell, Size)>; 2],
+    pub papers: Papers,
+}
+
+fn sheet_size(p: &Page) -> Size {
+    let g = p.geometry;
+    let unit = g.user_unit.unwrap_or(1.);
+    let (mut x, mut y) = (g.width_points * unit, g.height_points * unit);
+    let rotation = i64::from(p.options.rotation.degrees());
+    if (g.rotation + rotation) % 180 != 0 {
+        std::mem::swap(&mut x, &mut y);
+    }
+    (x, y)
 }
 
 fn compatible_sheet(p: &Page, record: &V, settings: &V) -> bool {
@@ -1110,9 +1116,8 @@ fn compatible_sheet(p: &Page, record: &V, settings: &V) -> bool {
     let evidence = &record["pagePlanEvidence"];
     record["classification"] == "single-uncut-page"
         && evidence["pageNumber"] == p.index + 1
-        && evidence["rotationDegrees"] == 0
+        && evidence["rotationDegrees"] == p.options.rotation.degrees()
         && evidence["layoutClassification"] == record["classification"]
-        && p.options.rotation.degrees() == 0
         && p.options.manual_split_x.is_none()
         && !p.options.experimental.auto_dewarp
         && placement_scale(
@@ -1146,6 +1151,7 @@ fn crop_size(p: &Page, record: &V, (w, h): Size) -> Size {
 
 fn intact(p: &Page, record: &V) -> bool {
     automatic_border(p)
+        && p.options.rotation.degrees() == 0
         && p.options.manual_skew_degrees.is_none()
         && p.options.placement_overrides.full.is_none()
         && p.options.manual_content_boxes.full.is_none()
@@ -1156,29 +1162,46 @@ fn intact(p: &Page, record: &V) -> bool {
             .is_some_and(|g| g.vertical_ownership.is_empty() && g.leaf_boundaries.is_none())
 }
 
+fn paper_extent(p: &Page, record: &V, size: Size) -> Size {
+    let (mut w, mut h) = size;
+    if !automatic_border(p) {
+        let (cw, ch) = crop_size(p, record, size);
+        let m = p.options.margins_mm.unwrap_or_default();
+        w = w.max(cw + (m.left_mm + m.right_mm) * 72. / 25.4);
+        h = h.max(ch + (m.top_mm + m.bottom_mm) * 72. / 25.4);
+    }
+    (w, h)
+}
+
+type Papers = [Option<(Cell, Size)>; 2];
+
+fn paper_for(papers: &Papers, key: Cell) -> Option<usize> {
+    papers
+        .iter()
+        .position(|slot| slot.is_some_and(|(reference, _)| near(reference, key)))
+}
+
 impl MatchedCanvas {
+    pub fn fits(&self, p: &Page, record: &V, settings: &V) -> bool {
+        let size = sheet_size(p);
+        let Some((_, (w, h))) = paper_for(&self.papers, cell(size)).and_then(|i| self.papers[i])
+        else {
+            return true;
+        };
+        let (x, y) = paper_extent(p, record, size);
+        !compatible_sheet(p, record, settings) || (x <= w && y <= h)
+    }
+
     pub fn place(&self, p: &mut Page, record: &V, settings: &V) {
         p.options.cropped_margin_scale = self.cropped_margin_scale;
         if !compatible_sheet(p, record, settings) {
             return;
         }
-        let g = p.geometry;
-        let unit = g.user_unit.unwrap_or(1.);
-        let (mut w, mut h) = (g.width_points * unit, g.height_points * unit);
-        if g.rotation % 180 != 0 {
-            std::mem::swap(&mut w, &mut h);
-        }
-        let Some(&(_, (pw, ph))) = self
-            .papers
-            .iter()
-            .flatten()
-            .find(|&&(reference, _)| near(reference, cell((w, h))))
+        let (w, h) = sheet_size(p);
+        let Some((_, size)) = paper_for(&self.papers, cell((w, h))).and_then(|i| self.papers[i])
         else {
             return;
         };
-        // A slightly smaller sheet in the same format only needs paper
-        // below and to the right. Never fit a larger sheet down to it.
-        let size = (pw.max(w), ph.max(h));
         let dpi = bounded(size, p.options.dpi, p.options.max_pixels);
         let (width, height) = dimensions(size, dpi);
         p.options.original_paper = Some(DocumentCanvas {
@@ -1255,13 +1278,7 @@ impl CanvasAccumulator {
             // the full extent of every compatible sheet on both axes.
             let vote = full["straightConfirmed"] == true
                 && full["printLandmarks"]["bodyRows"].as_u64().unwrap_or(0) >= 4;
-            let (mut w, mut h) = page.size;
-            if !automatic_border(p) {
-                let (cw, ch) = crop_size(p, record, page.size);
-                let m = p.options.margins_mm.unwrap_or_default();
-                w = w.max(cw + (m.left_mm + m.right_mm) * 72. / 25.4);
-                h = h.max(ch + (m.top_mm + m.bottom_mm) * 72. / 25.4);
-            }
+            let (w, h) = paper_extent(p, record, page.size);
             let extent = self
                 .formats
                 .cohorts
@@ -1352,29 +1369,35 @@ impl CanvasAccumulator {
         let mut papers = [None; 2];
         // Group in cell order. The reference stays fixed even when another
         // sheet extends the paper or needs wider margins.
-        let mut groups: Vec<(Cell, usize, Size)> = Vec::new();
-        for (&key, &(votes, (w, h))) in &self.formats.cohorts {
-            if let Some((_, n, (x, y))) = groups
+        let mut groups: Vec<(Cell, usize)> = Vec::new();
+        for (&key, &(votes, _)) in &self.formats.cohorts {
+            if let Some((_, n)) = groups
                 .iter_mut()
-                .find(|(reference, _, _)| near(*reference, key))
+                .find(|(reference, _)| near(*reference, key))
             {
                 *n += votes;
-                *x = x.max(w);
-                *y = y.max(h);
             } else {
-                groups.push((key, votes, (w, h)));
+                groups.push((key, votes));
             }
         }
-        let uniform = self.compatible_count == self.votes.total && groups.len() == 1;
-        groups.retain(|(_, n, _)| *n >= 2);
+        groups.retain(|(_, n)| *n >= 2);
         if settled
             && self.compatible_count * 4 >= self.votes.total * 3
             && groups.len() <= papers.len()
         {
-            for (slot, (key, n, size)) in papers.iter_mut().zip(groups) {
-                if n >= 4 {
-                    *slot = Some((key, size));
-                }
+            groups.retain(|&(_, n)| n >= 4);
+            for (slot, (key, _)) in papers.iter_mut().zip(groups) {
+                *slot = Some((key, (0., 0.)));
+            }
+        }
+        // A rejected group's neighbour may now belong to a surviving format.
+        let mut uniform = self.compatible_count == self.votes.total;
+        for (&key, &(_, (w, h))) in &self.formats.cohorts {
+            let slot = paper_for(&papers, key);
+            uniform &= slot == Some(0);
+            if let Some((_, (x, y))) = slot.and_then(|i| papers[i].as_mut()) {
+                *x = x.max(w);
+                *y = y.max(h);
             }
         }
         let uniform = papers[0].filter(|_| uniform).map(|(_, size)| size);
@@ -1910,6 +1933,66 @@ mod tests {
             acc.add(&p, &r, &json!({"layoutMode":"auto","pageAlignment":"ink"}));
         }
         acc.finish_with_review(true).0.unwrap()
+    }
+
+    #[test]
+    fn automatic_paper_reassigns_extents_after_rejecting_a_group() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        let mut acc = CanvasAccumulator::new(false);
+        let mut pages = Vec::new();
+        for i in 0..10 {
+            let (mut p, r) = leaf(i, [590., 595., 600.][i.min(2)], if i == 1 { 0 } else { 20 });
+            p.geometry.height_points = if i == 1 { 850. } else { 840. };
+            if i == 1 {
+                let mut b = p.options.automatic_content_boxes.full.unwrap();
+                b.x = 0.;
+                b.y = 0.;
+                b.width = 0.99;
+                b.height = 0.99;
+                p.options.manual_content_boxes.full = Some(b);
+                p.options.margins_mm.as_mut().unwrap().left_mm = 10.;
+            }
+            acc.add(&p, &r, &settings);
+            pages.push((p, r));
+        }
+        let plan = acc.finish_with_review(true).0.unwrap();
+        let stale = book(|p| p.geometry.height_points = 840.);
+        assert!(!stale.fits(&pages[1].0, &pages[1].1, &settings));
+        for (mut p, r) in pages.into_iter().skip(1) {
+            assert!(plan.fits(&p, &r, &settings));
+            plan.place(&mut p, &r, &settings);
+            let paper = p.options.original_paper.unwrap();
+            assert_eq!(paper.width_points, 595. * 0.99 + 15. * 72. / 25.4);
+            assert_eq!(paper.height_points, 850. * 0.99 + 10. * 72. / 25.4);
+        }
+    }
+
+    #[test]
+    fn automatic_paper_turns_single_sheets_without_bypassing_processing() {
+        use evb_scan_cleanup::OrthogonalRotation::{Clockwise180, Clockwise90};
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        for turn in [Clockwise180, Clockwise90] {
+            let (mut p, mut r) = leaf(9, 600., 20);
+            p.geometry.height_points = 805.;
+            if turn == Clockwise90 {
+                std::mem::swap(&mut p.geometry.width_points, &mut p.geometry.height_points);
+            }
+            p.options.rotation = turn;
+            let mut acc = CanvasAccumulator::new(false);
+            for i in 0..9 {
+                let (mut q, s) = leaf(i, 600., 20);
+                q.geometry.height_points = 800.;
+                acc.add(&q, &s, &settings);
+            }
+            assert!(!compatible_sheet(&p, &r, &settings));
+            r["pagePlanEvidence"]["rotationDegrees"] = json!(turn.degrees());
+            acc.add(&p, &r, &settings);
+            let plan = acc.finish_with_review(true).0.unwrap();
+            plan.place(&mut p, &r, &settings);
+            assert_eq!(p.options.original_paper.unwrap().height_points, 805.);
+            assert!(p.options.crop_content);
+            assert_eq!(p.options.rotation, turn);
+        }
     }
 
     #[test]

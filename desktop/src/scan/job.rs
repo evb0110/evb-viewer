@@ -199,6 +199,17 @@ impl MatchedSizeReview {
                 .and_then(Value::as_f64)
                 .filter(|v| v.is_finite() && *v > 0.0)
         };
+        let original_papers: [Option<PaperFormat>; 2] = match obj.get("originalPapers") {
+            Some(value) => serde_json::from_value(value.clone()).ok()?,
+            None => Default::default(),
+        };
+        if !original_papers
+            .iter()
+            .flatten()
+            .all(|&(_, (w, h))| w.is_finite() && h.is_finite() && w > 0. && h > 0.)
+        {
+            return None;
+        }
         Some(Self {
             settled,
             entries,
@@ -213,8 +224,7 @@ impl MatchedSizeReview {
             height_driver: obj
                 .get("heightDriver")
                 .and_then(MatchedSizeDriver::from_value),
-            original_papers: serde_json::from_value(value["originalPapers"].clone())
-                .unwrap_or_default(),
+            original_papers,
             cropped_margin_scale: positive("croppedMarginScale"),
         })
     }
@@ -1207,6 +1217,25 @@ pub fn convert(
 mod tests {
     use super::*;
     use crate::store::drill::testing;
+
+    #[test]
+    fn automatic_paper_rejects_invalid_supplied_formats() {
+        use serde_json::json;
+        let accepts = |size: &Value| MatchedSizeReview::from_value(size).is_some();
+        let mut size = json!({"widthPoints":600,"heightPoints":840});
+        assert!(accepts(&size));
+        size["originalPapers"] = json!([[[642, 677], [595.2, 841.92]], null]);
+        assert!(accepts(&size));
+        for bad in [
+            json!([[595.2, 841.92], null]),
+            json!(null),
+            json!([[[642, 677], [0, 842]], null]),
+            json!([null, [[642, 677], [595, -1]]]),
+        ] {
+            size["originalPapers"] = bad;
+            assert!(!accepts(&size), "{size}");
+        }
+    }
 
     fn book(root: &Path) -> Basis {
         let input = root.join("scan.pdf");
