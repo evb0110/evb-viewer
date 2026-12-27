@@ -2172,7 +2172,7 @@ impl Viewer {
         let Some(document) = &self.document else {
             return true;
         };
-        if document.tiles.in_flight_len() == 0 {
+        if document.tiles.in_flight_len() == 0 || document.tiles.needs_plan() {
             return true;
         }
         let Some(key) = uploaded else {
