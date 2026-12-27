@@ -1487,11 +1487,7 @@ impl Viewer {
                             #[cfg(test)]
                             if !dropped_ptrs.is_empty() {
                                 entity.update(cx, |viewer, _| {
-                                    viewer
-                                        .scan
-                                        .preview_ui
-                                        .dropped_loading_ptrs
-                                        .extend(dropped_ptrs);
+                                    viewer.dropped_image_ptrs.extend(dropped_ptrs);
                                 });
                             }
                         }

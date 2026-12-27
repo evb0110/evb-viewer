@@ -1,26 +1,20 @@
 //! The words a text mark covers, read back from the page's text.
 use super::{Inventory, copy::collapse_paragraphs};
-use crate::{
-    layout::PageBox,
-    pilot_edit::geometry::{Rect, marker_point},
-};
+use crate::{layout::PageBox, pilot_edit::geometry::Rect};
 use std::ops::Range;
 
 impl Inventory {
     /// The text whose glyphs have their middle inside `marks`, in reading order and as one
     /// passage: line ends become spaces, and a word split at a line end is joined again.
     pub(crate) fn words_under(&self, page: PageBox, marks: &[Rect]) -> String {
-        let mut taken: Vec<Range<usize>> = self
-            .runs
+        let rects: Vec<_> = marks
             .iter()
-            .flat_map(|run| run.centres())
-            .filter(|(_, middle)| {
-                let middle = marker_point(page, *middle);
-                marks.iter().any(|mark| mark.contains(middle))
-            })
-            .map(|(bytes, _)| self.whole_graphemes(bytes))
+            .filter_map(|mark| mark.pdf(page).ok())
             .collect();
-        taken.sort_by_key(|bytes| (bytes.start, bytes.end));
+        let taken = self
+            .marked_bytes(&rects)
+            .into_iter()
+            .map(|bytes| self.whole_graphemes(bytes));
         let mut text = String::new();
         let mut end = None;
         for bytes in taken {
