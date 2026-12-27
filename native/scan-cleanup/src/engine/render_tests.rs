@@ -3397,6 +3397,50 @@ mod tests {
     }
 
     #[test]
+    fn soft_scanner_light_on_dusty_paper_stays_white() {
+        let mut failures = Vec::new();
+        for case in ["corner", "jpeg", "band", "strong band"] {
+            let mut page = GrayImage::new(300, 400, 230);
+            for y in 0..400 {
+                for x in 0..300 {
+                    let distance = if case.ends_with("band") {
+                        x as f64 / 32.
+                    } else {
+                        ((x as f64).hypot(y as f64) - 100.).max(0.) / 32.
+                    };
+                    let gain = if case == "strong band" { 10. } else { 8. };
+                    page.set(x, y, 230 + (gain * (1. - distance)).round() as u8);
+                }
+            }
+            for (x, y) in [(150, 200), (240, 310)] {
+                for dy in 0..3 {
+                    page.row_mut(y + dy)[x..x + 3].fill(224);
+                }
+            }
+            if case == "jpeg" {
+                page = jpeg_luma_roundtrip(&page, 60);
+            }
+            let out = clean_page_on_own_grid(
+                &page,
+                &CleanupOptions {
+                    dpi: 150.,
+                    output_mode: OutputMode::Bw,
+                    layout: crate::LayoutMode::Single,
+                    crop_content: false,
+                    match_page_size: false,
+                    ..CleanupOptions::default()
+                },
+            );
+            let gray = out.image.to_gray();
+            let nonwhite = gray.data().iter().filter(|&&v| v != 255).count();
+            if nonwhite != 0 {
+                failures.push((case, nonwhite, gray.get(0, 0), gray.get(150, 200)));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
     fn light_strokes_survive_large_coverage_and_nearby_dark_ink() {
         for (length, tone) in [(300, 240), (5, 240), (20, 237)] {
             let mut page = GrayImage::new(300, 400, 230);

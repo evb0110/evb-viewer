@@ -100,35 +100,40 @@ pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind 
         // edges can have bright spikes, but a sustained plateau is evidence
         // even beside dark ink. Require longer runs for weaker contrast.
         let bright = rank(data.len() * 9 / 10).max(paper.saturating_add(5));
-        if data.iter().enumerate().any(|(i, &v)| {
+        let stroke = |(i, &v): (usize, &u8)| {
             if v <= bright {
                 return false;
             }
             let (x, y) = (i % raw.width(), i / raw.width());
-            let strong = v - paper >= 10;
+            let sample = |dx, dy| {
+                let xx = x.wrapping_add_signed(dx);
+                let yy = y.wrapping_add_signed(dy);
+                (xx < raw.width() && yy < raw.height()).then(|| raw.get(xx, yy))
+            };
+            let (length, contrast) = if v - paper >= 10 { (3, 10) } else { (7, 6) };
             [(1, 0), (0, 1), (1, 1), (-1, 1)]
                 .into_iter()
                 .any(|(dx, dy)| {
-                    let (mut lo, mut hi) = (v, v);
-                    (1..if strong { 3 } else { 7 }).all(|k| {
-                        let xx = x.wrapping_add_signed(k * dx);
-                        let yy = y.wrapping_add_signed(k * dy);
-                        if xx >= raw.width() || yy >= raw.height() {
+                    let mut lo = v;
+                    let mut hi = v;
+                    (0..length).all(|k| {
+                        let Some(p) = sample(k * dx, k * dy) else {
                             return false;
-                        }
-                        let p = raw.get(xx, yy);
+                        };
                         lo = lo.min(p);
                         hi = hi.max(p);
-                        lo > bright && (!strong || lo - paper >= 10) && hi - lo <= 2
+                        // A soft scanner gradient can run along an entire edge.
+                        // Ink rises above the paper on both sides of the run.
+                        lo > bright
+                            && hi - lo <= 2
+                            && [-3, 3].into_iter().all(|offset| {
+                                sample(k * dx - offset * dy, k * dy + offset * dx)
+                                    .is_some_and(|side| p.saturating_sub(side) >= contrast)
+                            })
                     })
                 })
-                || (strong
-                    && (y.saturating_sub(7)..(y + 8).min(raw.height())).all(|row| {
-                        raw.row(row)[x.saturating_sub(7)..(x + 8).min(raw.width())]
-                            .iter()
-                            .all(|&p| paper.saturating_sub(p) <= 10)
-                    }))
-        }) {
+        };
+        if rank(data.len() - 1) > bright && data.iter().enumerate().any(stroke) {
             return LeafKind::Sparse(None);
         }
     }
