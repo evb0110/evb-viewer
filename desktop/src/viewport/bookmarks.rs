@@ -6985,6 +6985,53 @@ mod tests {
         });
     }
 
+    fn check_trailing_crop(cx: &mut gpui::TestAppContext, bounds: [f64; 4], rotation: u16) {
+        use crate::workspace::navigation::Step;
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.viewport = (600., 400.);
+            viewer.continuous = true;
+            viewer.view_mode = crate::layout::ViewMode::Facing;
+            viewer.zoom = crate::viewport::Zoom::Manual(8.);
+            viewer.jump(2);
+            let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+            viewer.scroll.left = rect.left + rect.width * 0.8;
+            viewer.scroll.top = rect.top + rect.height * 0.8;
+            viewer.explicit_jump(4, cx);
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages[1].view_box = bounds;
+            doc.pages[1].rotation = rotation;
+            doc.pages_generation += 1;
+            viewer.jump(4);
+            viewer.navigate(Step::Back, cx);
+            assert_eq!(viewer.page, 2);
+            let g = viewer.geometry.as_ref().unwrap();
+            let page = g.page_rects[1];
+            let left = viewer.scroll.left;
+            let top = viewer.scroll.top + g.physical_scroll_origin;
+            let width = (left + 600.).min(page.left + page.width) - left.max(page.left);
+            let height = (top + 400.).min(page.top + page.height) - top.max(page.top);
+            assert!(
+                width > 599. && height > 399.,
+                "page 2 visible: {width} x {height}"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn back_after_lower_crop(cx: &mut gpui::TestAppContext) {
+        check_trailing_crop(cx, [0., 400., 612., 792.], 0);
+    }
+
+    #[gpui::test]
+    fn back_after_right_crop(cx: &mut gpui::TestAppContext) {
+        check_trailing_crop(cx, [0., 0., 350., 792.], 0);
+    }
+
+    #[gpui::test]
+    fn back_after_rotated_crop(cx: &mut gpui::TestAppContext) {
+        check_trailing_crop(cx, [0., 0., 350., 792.], 90);
+    }
+
     #[gpui::test]
     fn back_projects_a_removed_point_onto_the_crop_edge(cx: &mut gpui::TestAppContext) {
         use crate::workspace::navigation::Step;

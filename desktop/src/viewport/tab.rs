@@ -2266,17 +2266,28 @@ impl Viewer {
         self.wheel.fence();
         let mut anchor = Anchor::page_start(target.sheet);
         if let (Some(point), Some(page)) = (target.point, self.displayed_box(target.sheet)) {
-            let point = [0, 1].map(|i| {
+            let clamped = [0, 1].map(|i| {
                 if target.inside[i] {
                     point[i].clamp(page.view_box[i], page.view_box[i + 2])
                 } else {
                     point[i]
                 }
             });
-            let [x, y] = crate::pilot_edit::geometry::marker_point(page, point);
+            let [x, y] = crate::pilot_edit::geometry::marker_point(page, clamped);
             anchor.page_x_fraction = x;
             anchor.page_y_fraction = y;
             anchor.viewport_x_fraction = 0.;
+            if clamped != point {
+                // Compare in display space so rotation picks the correct edge.
+                // A clipped trailing edge belongs at the far side of the viewport.
+                let [old_x, old_y] = crate::pilot_edit::geometry::marker_point(page, point);
+                if old_x > x {
+                    anchor.viewport_x_fraction = 1.;
+                }
+                if old_y > y {
+                    anchor.viewport_y_fraction = 1.;
+                }
+            }
             anchor.affinity = crate::layout::Affinity::Center;
         }
         self.position_anchor(
