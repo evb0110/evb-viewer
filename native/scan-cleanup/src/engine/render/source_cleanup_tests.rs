@@ -1213,3 +1213,163 @@ fn a_hand_set_divider_beside_a_shadowed_fold_cleans_gutter_and_keeps_bw_mode_and
         "gutter dirt survived beside retained margin print: {surviving_gutter_ink}"
     );
 }
+
+#[test]
+fn moving_the_divider_preserves_uncertain_ink_in_fold_band_and_replays_identical_pixels() {
+    let mut image = GrayImage::new(WIDTH, HEIGHT, 245);
+    let fill = |img: &mut GrayImage, x0: usize, y0: usize, w: usize, h: usize, value: u8| {
+        for y in y0..(y0 + h).min(HEIGHT) {
+            for x in x0..(x0 + w).min(WIDTH) {
+                img.set(x, y, value);
+            }
+        }
+    };
+    for row in 0..26 {
+        let y = 110 + row * 26;
+        for glyph in 0..40 {
+            fill(&mut image, 120 + glyph * 11, y, 6, 11, 10);
+            fill(&mut image, 840 + glyph * 11, y, 6, 11, 10);
+        }
+    }
+    // Wide gradual tonal fold shadow centered at x=700 (85 px wide, with a
+    // > 10 mm shaded body exceeding MAX_BINDING_RUN_MM so vertical_tracks does
+    // not own it). own_tonal_fold certifies the smooth shading for the cutter,
+    // so ProtectedSupport::clean passes even with uncertain marks inside the
+    // fold band; blanket band ownership previously erased both marks and
+    // diverged on SourceCleanupGeometry replay.
+    let fold_center = 700usize;
+    let half_w = 42usize;
+    for y in 0..HEIGHT {
+        for x in (fold_center - half_w)..=(fold_center + half_w) {
+            let d = x.abs_diff(fold_center);
+            let value = if d <= 20 {
+                160.0 + (d as f64) * 0.5
+            } else {
+                170.0 + ((d - 20) as f64 / (half_w - 20) as f64) * 75.0
+            };
+            image.set(x, y, value.round().clamp(160.0, 245.0) as u8);
+        }
+    }
+
+    // Place two marks inside the physical fold band [658..=742] that
+    // ProtectedSupport::measure omits as uncertain:
+    // 1. A faint noncompact diagonal pen stroke (spans 48 px > MAX_COMPACT_GLYPH_MM,
+    //    lighter than global threshold, not compact).
+    let mut pen_samples = Vec::new();
+    for step in 0..48usize {
+        let x = 716 + step / 4;
+        let y = 260 + step;
+        let bg = image.get(x, y);
+        let stroke = bg.saturating_sub(40);
+        for dx in 0..2 {
+            image.set(x + dx, y, stroke);
+        }
+        pen_samples.push((x, y));
+    }
+    // 2. An isolated small printed sign (2x1 dark mark: area <= speck_area and
+    //    smaller than glyph_floor, far from any compact glyph).
+    let sign_x = 720usize;
+    let sign_y = 520usize;
+    fill(&mut image, sign_x, sign_y, 2, 1, 10);
+
+    let moved_cut = 620.0;
+    let mut opts = options(None, Some(moved_cut));
+    opts.output_mode = OutputMode::Grayscale;
+    opts.crop_content = false;
+    opts.despeckle = false;
+    opts.manual_skew_degrees = Some(0.0);
+    opts.margins_mm = None;
+    opts.margins_pixels = Some([0.0; 4]);
+
+    let analysis = analyze_page(&image, &opts).unwrap();
+    let geometry = analysis
+        .source_cleanup_geometry
+        .clone()
+        .expect("measured source cleanup geometry");
+    let ownership =
+        crate::edge_artifacts::vertical_tracks::VerticalOwnership::from_ribbons(geometry.ribbons())
+            .mask(WIDTH, HEIGHT);
+    for &(x, y) in &pen_samples {
+        assert!(
+            !ownership.get(x, y),
+            "faint noncompact pen stroke at ({x},{y}) must not be owned by fold ribbons"
+        );
+    }
+    for dx in 0..2 {
+        assert!(
+            !ownership.get(sign_x + dx, sign_y),
+            "isolated small printed sign at ({},{sign_y}) must not be owned by fold ribbons",
+            sign_x + dx
+        );
+    }
+
+    let first = clean_page(&image, &opts, 0).unwrap();
+    let right = &first.outputs[1];
+    let right_gray = right.image.to_gray();
+    let right_gray_ref = right_gray.as_ref();
+    let rx = right.metadata.source_region.x as usize;
+    let darkest_pen = pen_samples
+        .iter()
+        .map(|&(x, y)| right_gray_ref.get(x - rx, y))
+        .min()
+        .unwrap();
+    assert!(
+        darkest_pen < 225,
+        "faint noncompact pen stroke inside fold band was erased (min gray={darkest_pen})"
+    );
+
+    // Replaying the serialized SourceCleanupGeometry must remove the exact same
+    // pixels as the measuring pass.
+    let mut replay_opts = opts.clone();
+    replay_opts.source_cleanup_geometry = Some(geometry.clone());
+    let replayed = clean_page(&image, &replay_opts, 0).unwrap();
+    assert_eq!(first.outputs.len(), replayed.outputs.len());
+    for (a, b) in first.outputs.iter().zip(&replayed.outputs) {
+        let ag = a.image.to_gray();
+        let bg = b.image.to_gray();
+        assert_eq!((ag.width(), ag.height()), (bg.width(), bg.height()));
+        for y in 0..ag.height() {
+            assert_eq!(
+                ag.row(y),
+                bg.row(y),
+                "sealed SourceCleanupGeometry replay diverged at row {y} for half {:?}",
+                a.metadata.half
+            );
+        }
+    }
+
+    // In B&W output without despeckle, the isolated 2x1 dark printed sign
+    // omitted by ProtectedSupport::measure also survives intact and replays
+    // identically (blanket band ownership previously whitened it).
+    let mut bw_opts = opts.clone();
+    bw_opts.output_mode = OutputMode::Bw;
+    let bw_first = clean_page(&image, &bw_opts, 0).unwrap();
+    let bw_right = &bw_first.outputs[1];
+    let bw_gray = bw_right.image.to_gray();
+    let bw_region = bw_right.metadata.source_region;
+    let bw_crop = bw_right.metadata.crop_rect;
+    let darkest_sign = (0..2)
+        .map(|dx| {
+            let u = ((sign_x + dx) as f64 + 0.5 - bw_region.x - bw_crop.x) * bw_gray.width() as f64
+                / bw_crop.width;
+            let v = (sign_y as f64 + 0.5 - bw_crop.y) * bw_gray.height() as f64 / bw_crop.height;
+            bw_gray.get(u as usize, v as usize)
+        })
+        .min()
+        .unwrap();
+    assert!(
+        darkest_sign < 128,
+        "isolated small printed sign inside fold band was erased in B&W (min gray={darkest_sign})"
+    );
+    let mut bw_replay_opts = bw_opts;
+    bw_replay_opts.source_cleanup_geometry = Some(geometry);
+    let bw_replayed = clean_page(&image, &bw_replay_opts, 0).unwrap();
+    for (a, b) in bw_first.outputs.iter().zip(&bw_replayed.outputs) {
+        let ag = a.image.to_gray();
+        let bg = b.image.to_gray();
+        assert_eq!((ag.width(), ag.height()), (bg.width(), bg.height()));
+        for y in 0..ag.height() {
+            assert_eq!(ag.row(y), bg.row(y));
+        }
+    }
+}

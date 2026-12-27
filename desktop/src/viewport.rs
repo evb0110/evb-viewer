@@ -1184,6 +1184,7 @@ impl Viewer {
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
             self.rail.cancel_drag();
+            let _ = self.scan_clear_loading_original();
             let _ = self.scan.clear_caches();
         }
         if visible && !self.rested {
@@ -1269,6 +1270,7 @@ impl Viewer {
             self.planned.clear();
             self.rested = false;
         }
+        freed = freed.saturating_add(self.scan_clear_loading_original());
         freed = freed.saturating_add(self.scan.clear_caches());
         self.controls.clear_caches();
         cx.notify();
@@ -2390,6 +2392,7 @@ impl Viewer {
         self.stretched.holds(image)
             || self.rail.stretched.holds(image)
             || self.scan.rail.stretched.holds(image)
+            || self.scan.holds_loading_original(image)
             || self.quiet.shown.holds(image)
     }
 

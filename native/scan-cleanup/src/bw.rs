@@ -169,6 +169,10 @@ const BARCODE_MIN_HEIGHT_TO_NARROW_WIDTH: f64 = 2.2;
 const BARCODE_MAX_WIDTH_TO_NARROW_RATIO: f64 = 5.2;
 const BARCODE_MAX_GAP_TO_NARROW_RATIO: f64 = 5.2;
 const BARCODE_MAX_MEDIAN_GAP_TO_NARROW_RATIO: f64 = 2.8;
+/// Upper bound on work-list steps spent splitting one stroke-budget line's
+/// barcode candidate runs on internal gaps. Over the bound, strokes in the
+/// over-budget run stay conservatively exempt so they are left unmodified.
+const BARCODE_PARTITION_MAX_STEPS: usize = 64;
 
 #[derive(Clone, Debug)]
 struct StrokeBudgetLine {
@@ -594,6 +598,7 @@ fn detect_barcode_runs_in_line(
     // Partition candidate bars into contiguous horizontal runs, breaking on
     // wide gaps, vertical misalignment, or an intervening non-bar glyph at the
     // same vertical band (while ignoring digits sitting purely below the bars).
+    let mut remaining_partition_steps = BARCODE_PARTITION_MAX_STEPS;
     let mut run_start = 0usize;
     for index in 1..=candidates.len() {
         let split_here = if index == candidates.len() {
@@ -631,6 +636,7 @@ fn detect_barcode_runs_in_line(
         if split_here {
             collect_valid_barcode_subruns(
                 &candidates[run_start..index],
+                &mut remaining_partition_steps,
                 &mut exempt,
                 &mut excluded_x_ranges,
             );
@@ -742,38 +748,69 @@ fn analyze_barcode_bar(
     })
 }
 
-fn collect_valid_barcode_subruns(
+fn mark_barcode_bars_exempt(
     run: &[BarcodeBar],
     exempt: &mut [bool],
     excluded_x_ranges: &mut Vec<(f64, f64)>,
 ) {
-    if run.len() < BARCODE_RUN_MINIMUM_BARS {
+    if run.is_empty() {
         return;
     }
-    let mut widths: Vec<f64> = run.iter().map(|bar| bar.median_row_width).collect();
-    widths.sort_by(f64::total_cmp);
-    let narrow_width = widths[widths.len() / 10];
-    let max_allowed_gap = BARCODE_MAX_GAP_TO_NARROW_RATIO * narrow_width + 2.5;
-    if let Some((split_idx, _)) = run
-        .windows(2)
-        .enumerate()
-        .filter_map(|(index, pair)| {
-            let gap = barcode_bar_gap(pair[0], pair[1]);
-            (gap > max_allowed_gap).then_some((index + 1, gap))
-        })
-        .max_by(|left, right| left.1.total_cmp(&right.1))
-    {
-        collect_valid_barcode_subruns(&run[..split_idx], exempt, excluded_x_ranges);
-        collect_valid_barcode_subruns(&run[split_idx..], exempt, excluded_x_ranges);
+    for bar in run {
+        exempt[bar.group_index] = true;
+    }
+    let min_left = run.iter().map(|bar| bar.left).min().unwrap() as f64;
+    let max_right = run.iter().map(|bar| bar.right).max().unwrap() as f64 + 1.0;
+    excluded_x_ranges.push((min_left, max_right));
+}
+
+fn collect_valid_barcode_subruns(
+    initial_run: &[BarcodeBar],
+    remaining_steps: &mut usize,
+    exempt: &mut [bool],
+    excluded_x_ranges: &mut Vec<(f64, f64)>,
+) {
+    if initial_run.len() < BARCODE_RUN_MINIMUM_BARS {
         return;
     }
-    if is_valid_barcode_run(run, narrow_width) {
-        for bar in run {
-            exempt[bar.group_index] = true;
+    let mut pending = vec![initial_run];
+    let mut widths = Vec::new();
+    while let Some(run) = pending.pop() {
+        if run.len() < BARCODE_RUN_MINIMUM_BARS {
+            continue;
         }
-        let min_left = run.iter().map(|bar| bar.left).min().unwrap() as f64;
-        let max_right = run.iter().map(|bar| bar.right).max().unwrap() as f64 + 1.0;
-        excluded_x_ranges.push((min_left, max_right));
+        if *remaining_steps == 0 {
+            // Over the step bound: leave every stroke in this candidate run
+            // untouched instead of spending quadratic work or risking erosion.
+            mark_barcode_bars_exempt(initial_run, exempt, excluded_x_ranges);
+            return;
+        }
+        *remaining_steps -= 1;
+        widths.clear();
+        widths.extend(run.iter().map(|bar| bar.median_row_width));
+        widths.sort_by(f64::total_cmp);
+        let narrow_width = widths[widths.len() / 10];
+        let max_allowed_gap = BARCODE_MAX_GAP_TO_NARROW_RATIO * narrow_width + 2.5;
+        if let Some((split_idx, _)) = run
+            .windows(2)
+            .enumerate()
+            .filter_map(|(index, pair)| {
+                let gap = barcode_bar_gap(pair[0], pair[1]);
+                (gap > max_allowed_gap).then_some((index + 1, gap))
+            })
+            .max_by(|left, right| left.1.total_cmp(&right.1))
+        {
+            if run.len() - split_idx >= BARCODE_RUN_MINIMUM_BARS {
+                pending.push(&run[split_idx..]);
+            }
+            if split_idx >= BARCODE_RUN_MINIMUM_BARS {
+                pending.push(&run[..split_idx]);
+            }
+            continue;
+        }
+        if is_valid_barcode_run(run, narrow_width) {
+            mark_barcode_bars_exempt(run, exempt, excluded_x_ranges);
+        }
     }
 }
 
@@ -9318,6 +9355,51 @@ mod tests {
         assert_eq!(
             runs, expected,
             "uniform-gap Pharmacode bar widths must stay intact in clean_page"
+        );
+    }
+
+    #[test]
+    fn barcode_partition_bounds_work_and_leaves_over_budget_strokes_unmodified() {
+        let make_tick_row = |bar_count: usize, wide_period: usize| {
+            let gap = 30usize;
+            let bar_height = 52usize;
+            let mut x = 32usize;
+            let mut bars = Vec::with_capacity(bar_count);
+            for index in 0..bar_count {
+                let width = if index % wide_period == 4 { 10 } else { 4 };
+                bars.push((x, width));
+                x += width + gap;
+            }
+            let mut image = BinaryImage::new(x + 32, 140);
+            for &(left, width) in &bars {
+                for y in 40..40 + bar_height {
+                    for px in left..left + width {
+                        image.set(px, y, true);
+                    }
+                }
+            }
+            image
+        };
+
+        // 160 equally-spaced wide-gap bars exceed BARCODE_PARTITION_MAX_STEPS
+        // (64), so partitioning stops early and leaves all strokes untouched.
+        let over_budget = make_tick_row(160, 15);
+        let (over_normalized, _, over_interventions) =
+            establish_line_stroke_budget_with_map(&over_budget, None, 300.0);
+        assert_eq!(
+            over_interventions.source_components_normalized, 0,
+            "over-budget barcode partition must leave strokes unmodified: {over_interventions:?}"
+        );
+        assert_binary_eq(&over_normalized, &over_budget);
+
+        // A small 20-bar tick row stays within the step bound, rejects the
+        // widely-spaced ticks as a barcode, and still normalizes oversized ticks.
+        let within_budget = make_tick_row(20, 10);
+        let (_, _, within_interventions) =
+            establish_line_stroke_budget_with_map(&within_budget, None, 300.0);
+        assert!(
+            within_interventions.source_components_normalized > 0,
+            "within-budget non-barcode oversized ticks should still normalize: {within_interventions:?}"
         );
     }
 
