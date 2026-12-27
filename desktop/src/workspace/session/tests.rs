@@ -9977,6 +9977,197 @@ fn next_completion_is_recorded_at_paint_and_only_offers_an_installed_app(
     });
 }
 
+#[gpui::test]
+fn next_removal_advice_adds_default_hint_and_settings_action_when_not_default(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::installed::next::Notice;
+    use evb_updater::successor::NextApp;
+
+    let dir = tempfile::tempdir().unwrap();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        crate::default_app::install_for_test(true, crate::default_app::Status::NotDefault, cx);
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(|cx| {
+        tell_about_next_app(
+            Notice::Complete {
+                advice: None,
+                marks: vec![],
+            },
+            cx,
+        );
+        tell_about_next_app(
+            Notice::Complete {
+                advice: Some(NextApp::Installed(dir.path().to_owned())),
+                marks: vec![],
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    // No OS query is issued when rendering the advice notice.
+    assert_eq!(
+        cx.read(crate::default_app::refresh_requests_for_test),
+        0,
+        "removal advice must reuse cached default-app status without querying the OS"
+    );
+
+    let open_settings = cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts();
+        let host = toasts.read(cx);
+        let moved = host.item_for_test("next-moved-notice").unwrap();
+        assert!(moved.description.is_none() && moved.actions.is_empty());
+
+        let item = host.item_for_test("next-app-notice").unwrap();
+        let message = item.description.as_deref().unwrap();
+        assert!(
+            message.contains(
+                "Before removing it, choose EVB Viewer for PDF files in Settings > General."
+            ),
+            "unexpected removal notice message: {message}"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            assert!(message.ends_with("\nsudo apt remove evb-viewer-next"));
+            assert_eq!(
+                item.copy_text.as_deref(),
+                Some("sudo apt remove evb-viewer-next")
+            );
+        }
+        let action = item
+            .actions
+            .iter()
+            .find(|action| action.id.as_ref() == "open-settings")
+            .expect("NotDefault removal notice must include Open Settings action");
+        assert_eq!(action.label.as_ref(), "Open Settings");
+        action.on_click.clone()
+    });
+
+    // Clicking Open Settings opens the existing Settings page and keeps the removal advice visible.
+    handle
+        .window()
+        .update(cx, |_, window, cx| {
+            open_settings(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let workspace = handle.read(cx).unwrap();
+        assert!(
+            workspace.toasts().read(cx).contains("next-app-notice"),
+            "removal advice stays visible after opening Settings"
+        );
+        assert!(
+            workspace
+                .agent_tabs()
+                .1
+                .iter()
+                .any(|(_, _, _, viewer)| viewer.read(cx).is_settings_page()),
+            "Open Settings action must open the Settings page"
+        );
+    });
+
+    // Every shipped language translates the extra sentence with EVB Viewer and PDF.
+    for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
+        let strings = crate::shell::catalog::Strings::new(index);
+        let text = strings.text("nextImport.chooseDefaultBeforeRemoving");
+        assert!(
+            text.contains("EVB Viewer") && text.contains("PDF"),
+            "{code}: unexpected translation {text:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn next_removal_advice_omits_default_hint_when_already_default(cx: &mut gpui::TestAppContext) {
+    use crate::store::installed::next::Notice;
+    use evb_updater::successor::NextApp;
+
+    let dir = tempfile::tempdir().unwrap();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        crate::default_app::install_for_test(true, crate::default_app::Status::Default, cx);
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(|cx| {
+        tell_about_next_app(
+            Notice::Complete {
+                advice: Some(NextApp::Installed(dir.path().to_owned())),
+                marks: vec![],
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    assert_eq!(cx.read(crate::default_app::refresh_requests_for_test), 0);
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts();
+        let item = toasts.read(cx).item_for_test("next-app-notice").unwrap();
+        let message = item.description.as_deref().unwrap();
+        assert!(!message.contains("Settings > General"));
+        assert!(
+            item.actions
+                .iter()
+                .all(|action| action.id.as_ref() != "open-settings")
+        );
+    });
+}
+
+#[gpui::test]
+fn next_removal_advice_omits_default_hint_when_status_unknown(cx: &mut gpui::TestAppContext) {
+    use crate::store::installed::next::Notice;
+    use evb_updater::successor::NextApp;
+
+    let dir = tempfile::tempdir().unwrap();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        crate::default_app::install_for_test(true, crate::default_app::Status::Unknown, cx);
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(|cx| {
+        tell_about_next_app(
+            Notice::Complete {
+                advice: Some(NextApp::Installed(dir.path().to_owned())),
+                marks: vec![],
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    assert_eq!(cx.read(crate::default_app::refresh_requests_for_test), 0);
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts();
+        let item = toasts.read(cx).item_for_test("next-app-notice").unwrap();
+        let message = item.description.as_deref().unwrap();
+        assert!(!message.contains("Settings > General"));
+        assert!(
+            item.actions
+                .iter()
+                .all(|action| action.id.as_ref() != "open-settings")
+        );
+    });
+}
+
 /// The same words as for an export of this app.
 #[gpui::test]
 fn a_start_says_what_became_of_the_exports_of_next(cx: &mut gpui::TestAppContext) {
@@ -10164,7 +10355,9 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
                     starts: 2,
                     dismissals: 0,
                     last_dismissed_at_ms: None,
+                    takeover_receipt: None,
                 },
+                false,
             ),
             cx,
         );

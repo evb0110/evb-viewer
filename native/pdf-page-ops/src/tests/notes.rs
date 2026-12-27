@@ -5668,3 +5668,187 @@ fn evb_affine_copy_refuses_mirror_singular_nonfinite_and_keeps_foreign_matrix() 
     assert_eq!(foreign.get(b"DA").unwrap(), &original_da);
     assert!(foreign.get(b"EVBTextGeometry").is_err());
 }
+
+#[test]
+fn zero_width_space_and_inner_bom_round_trip_in_notes_and_text_boxes() {
+    let (mut doc, _page_id) = create_test_document();
+    let sample = "first\u{200B}part\u{FEFF}second\u{200B}";
+    apply_native_mutations(
+        &mut doc,
+        &NativeMutationsFile {
+            text_boxes: vec![TextBoxMutation {
+                page_rotation: None,
+                source: None,
+                original_appearance: None,
+                page_index: 0,
+                stable_key: "zwsp-box".into(),
+                annotation_id: None,
+                text: sample.into(),
+                rect: [20., 30., 180., 60.],
+                rotation: 0,
+                font_size: 10.,
+                color: [0, 0, 0],
+                author: None,
+                created_at: None,
+                modified_at: None,
+            }],
+            notes: vec![TextNote {
+                recovery_data: None,
+                page_index: 0,
+                stable_key: "zwsp-note".into(),
+                text: sample.into(),
+                marker_rect: MarkerRect {
+                    left: 0.2,
+                    top: 0.3,
+                    width: 0.04,
+                    height: 0.04,
+                },
+                author: None,
+                color: Some("#f59e0b".into()),
+                created_at: None,
+                open: false,
+            }],
+            ..Default::default()
+        },
+        "D:20261010000000Z",
+    )
+    .unwrap();
+    let entries = collect_parsed_annotations(&doc, "D:20261010000000Z").unwrap();
+    let text_box = entries
+        .iter()
+        .find_map(|entry| match entry {
+            PdfAnnotationParseEntry::TextBox(box_entry) => Some(box_entry),
+            _ => None,
+        })
+        .expect("text box parsed");
+    let note = entries
+        .iter()
+        .find_map(|entry| match entry {
+            PdfAnnotationParseEntry::Note(note_entry) => Some(note_entry),
+            _ => None,
+        })
+        .expect("note parsed");
+    assert_eq!(text_box.text, sample);
+    assert_eq!(note.contents, sample);
+}
+
+#[test]
+fn reversed_annotation_rects_parse_as_editable_edit_ordered_and_leave_unedited_bytes_untouched() {
+    let legal_orders = [
+        [60.0_f32, 40.0, 84.0, 64.0],
+        [84.0, 64.0, 60.0, 40.0],
+        [84.0, 40.0, 60.0, 64.0],
+        [60.0, 64.0, 84.0, 40.0],
+    ];
+    let mut positions = Vec::new();
+    for corners in legal_orders {
+        let (mut doc, page_id) = create_test_document();
+        let note_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => Object::Array(corners.map(Object::Real).to_vec()),
+            "Contents" => Object::string_literal("Existing note"),
+            "NM" => Object::string_literal("note-one"),
+        });
+        doc.get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(note_id)]);
+        let entries = collect_parsed_annotations(&doc, "D:20261010000000Z").unwrap();
+        assert_eq!(entries.len(), 1, "corners {corners:?}");
+        let PdfAnnotationParseEntry::Note(note) = &entries[0] else {
+            panic!("legal /Rect order {corners:?} must parse as editable Note, got {entries:?}");
+        };
+        assert_eq!(note.contents, "Existing note");
+        positions.push(note.position);
+    }
+    for pos in &positions[1..] {
+        assert_eq!(pos, &positions[0]);
+    }
+
+    // Degenerate zero-area and non-finite rectangles remain refused (Foreign).
+    for bad in [
+        [60.0_f32, 40.0, 60.0, 64.0],
+        [60.0, 40.0, 84.0, 40.0],
+        [f32::NAN, 40.0, 84.0, 64.0],
+        [60.0, 40.0, f32::INFINITY, 64.0],
+    ] {
+        let (mut doc, page_id) = create_test_document();
+        let note_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => Object::Array(bad.map(Object::Real).to_vec()),
+            "Contents" => Object::string_literal("Bad rect"),
+        });
+        doc.get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Annots", vec![Object::Reference(note_id)]);
+        let entries = collect_parsed_annotations(&doc, "D:20261010000000Z").unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(
+            matches!(entries[0], PdfAnnotationParseEntry::Foreign(_)),
+            "bad /Rect {bad:?} must stay Foreign"
+        );
+    }
+
+    // Two notes with reversed /Rect: editing one writes an ordered /Rect while the unedited
+    // sibling keeps its original reversed /Rect bytes untouched.
+    let (mut doc, page_id) = create_test_document();
+    let edited_rect = Object::Array([84.0_f32, 64.0, 60.0, 40.0].map(Object::Real).to_vec());
+    let untouched_rect = Object::Array([144.0_f32, 94.0, 120.0, 70.0].map(Object::Real).to_vec());
+    let edited_id = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Text",
+        "Rect" => edited_rect,
+        "Contents" => Object::string_literal("Before"),
+        "NM" => Object::string_literal("edited-note"),
+    });
+    let untouched_id = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Text",
+        "Rect" => untouched_rect.clone(),
+        "Contents" => Object::string_literal("Untouched"),
+        "NM" => Object::string_literal("untouched-note"),
+    });
+    let untouched_before = doc.get_dictionary(untouched_id).unwrap().clone();
+    doc.get_dictionary_mut(page_id).unwrap().set(
+        "Annots",
+        vec![Object::Reference(edited_id), Object::Reference(untouched_id)],
+    );
+    apply_native_mutations(
+        &mut doc,
+        &NativeMutationsFile {
+            updates: vec![NoteTextUpdate {
+                object_number: edited_id.0,
+                generation_number: edited_id.1,
+                text: "After".into(),
+            }],
+            geometry_updates: vec![NoteGeometryUpdate {
+                object_number: edited_id.0,
+                generation_number: edited_id.1,
+                page_index: 0,
+                marker_rect: MarkerRect {
+                    left: 0.1,
+                    top: 0.2,
+                    width: 0.04,
+                    height: 0.04,
+                },
+                color: None,
+                open: None,
+            }],
+            ..Default::default()
+        },
+        "D:20261010000000Z",
+    )
+    .unwrap();
+    let written_rect = parse_rect(doc.get_dictionary(edited_id).unwrap().get(b"Rect").unwrap())
+        .expect("edited note /Rect must be written in ordered form");
+    assert!(written_rect.x1 < written_rect.x2 && written_rect.y1 < written_rect.y2);
+    assert_eq!(doc.get_dictionary(untouched_id).unwrap(), &untouched_before);
+    assert_eq!(
+        doc.get_dictionary(untouched_id)
+            .unwrap()
+            .get(b"Rect")
+            .unwrap(),
+        &untouched_rect
+    );
+}

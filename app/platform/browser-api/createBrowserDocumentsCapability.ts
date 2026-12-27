@@ -424,6 +424,8 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
         readFileRange: (path, offset, length) => browserDocumentStore.readRange(path, offset, length),
         getDocumentRevision: (path) => browserDocumentStore.getDocumentRevision(path),
         onDocumentRevisionChanged: (callback) => browserDocumentStore.onDocumentRevisionChanged(callback),
+        notifyDocumentFirstPageRendered: (paths) => browserDocumentStore.notifyFirstPageRendered(paths),
+        onDocumentBaselineCheckWaitChanged: (callback) => browserDocumentStore.onDocumentBaselineCheckWaitChanged(callback),
         savePdfAs: (workingCopyPath, saveOptions, revisionOptions) =>
             withFileCapability((capability) => capability.savePdfAs(workingCopyPath, saveOptions, revisionOptions)),
         savePdfDialog: (suggestedName) => pickOutputTarget(suggestedName, 'pdf'),

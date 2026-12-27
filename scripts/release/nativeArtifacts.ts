@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { copyFile, lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
+import { assertDesktopAssetSize } from './desktopReleaseFiles.mjs';
 
 export interface INativeTarget {
     readonly platform: 'linux' | 'win32' | 'darwin';
@@ -70,6 +71,7 @@ async function binding(target: INativeTarget, build: INativeBuild, directory: st
         if (!stat.isFile() || !stat.size) {
             throw new Error('Expected a regular native release asset ' + name);
         }
+        assertDesktopAssetSize(name, stat.size);
         const sha256 = createHash('sha256')
             .update(await readFile(file))
             .digest('hex');

@@ -1463,6 +1463,10 @@ export default {
         complete: 'OCR voltooid. De PDF is nu doorzoekbaar.',
         partialComplete: 'OCR voltooid met waarschuwingen',
         existingTextKept: 'Pagina’s die hun bestaande tekst hebben behouden: {count}',
+        noTextPagesOne: 'Geen tekst gevonden op pagina {page}.',
+        noTextPagesMany: 'Geen tekst gevonden op {count} pagina’s: {pages}.',
+        noTextPagesMore: 'Geen tekst gevonden op {count} pagina’s: {pages} en {more} meer.',
+        noTextPagesCount: 'Pagina’s zonder herkende tekst: {count}',
         noPagesToProcess: 'Geen pagina’s hadden OCR nodig',
         exportDocx: 'Word-document exporteren',
         start: 'OCR starten',
@@ -2347,6 +2351,7 @@ export default {
         saveOriginal: 'Opslaan in {name}',
         saveChanges: 'Wijzigingen opslaan',
         savingChanges: 'Bezig met opslaan',
+        checkingOriginalFile: 'Origineel bestand controleren…',
         fileSizeUnknown: 'Grootte: -',
         fileSizeValue: 'Grootte: {size}',
         zoomValue: 'Zoom: {zoom}%',
@@ -3413,6 +3418,7 @@ export default {
         completeTitle: 'Uw werk uit EVB Viewer Next staat nu in EVB Viewer.',
         completeDescription: 'U kunt EVB Viewer Next verwijderen.',
         checkPersonalFiles: 'Controleer voor het verwijderen of de app persoonlijke bestanden bevat.',
+        chooseDefaultBeforeRemoving: 'Kies voor het verwijderen EVB Viewer voor PDF-bestanden onder Instellingen > Algemeen.',
         checkFolder:
             'De map {path} bevat onderdelen die niet bij de app horen. Verplaats uw bestanden naar een andere map voordat u EVB Viewer Next verwijdert.',
         unreadable:

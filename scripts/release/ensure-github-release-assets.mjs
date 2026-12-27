@@ -6,6 +6,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { assertReleaseRecordSize } from './desktopReleaseFiles.mjs';
 import { hashFile } from './release-hash.mjs';
 import { isReleaseTagForChannel, parseReleaseChannel } from './releaseTag.mjs';
 
@@ -20,7 +21,7 @@ const ALREADY_EXISTS_UPLOAD_ERROR_PATTERN = /already_exists|asset (?:with|under)
 
 /** @typedef {(args: string[]) => string} TGitHubCliRunner */
 /** @typedef {(args: string[]) => Promise<string>} TAsyncGitHubCliRunner */
-/** @typedef {{assets?: Array<{digest?: unknown, name?: unknown, state?: unknown}>}} IReleasePayload */
+/** @typedef {{assets?: Array<{digest?: unknown, name?: unknown, state?: unknown}>, databaseId?: unknown}} IReleasePayload */
 
 /** @param {string[]} args @returns {string} */
 function runGh(args) {
@@ -94,11 +95,11 @@ export async function getReleaseAssetDigests(repo, tag, runAsync = runGhAsync) {
  * A draft that is used again may hold files of an earlier try. They would be
  * published with this release, so nothing goes on until a person removed them.
  * @param {string} repo @param {string} tag @param {string[]} localNames @param {TAsyncGitHubCliRunner} runAsync
- * @returns {Promise<Map<string, string | null>>}
+ * @returns {Promise<{digests: Map<string, string | null>, releaseId: number | null}>}
  */
 async function readOwnReleaseAssets(repo, tag, localNames, runAsync) {
     /** @type {IReleasePayload} */
-    const release = JSON.parse(await runAsync(['release', 'view', tag, '--repo', repo, '--json', 'assets']));
+    const release = JSON.parse(await runAsync(['release', 'view', tag, '--repo', repo, '--json', 'assets,databaseId']));
     const assets = (release.assets ?? []).flatMap(({ name, digest, state }) => (typeof name === 'string' ? [{ name, digest, state }] : []));
     const foreign = assets.filter(({ name }) => !localNames.includes(name)).map(({ name }) => name);
     if (foreign.length) {
@@ -114,7 +115,20 @@ async function readOwnReleaseAssets(repo, tag, localNames, runAsync) {
                 'Delete them from the draft, then run the failed job again.',
         );
     }
-    return new Map(assets.map(({ name, digest }) => [name, parseSha256Digest(digest)]));
+    const releaseId =
+        typeof release.databaseId === 'number' && Number.isSafeInteger(release.databaseId) && release.databaseId > 0
+            ? release.databaseId
+            : null;
+    return { digests: new Map(assets.map(({ name, digest }) => [name, parseSha256Digest(digest)])), releaseId };
+}
+
+/** @param {string} repo @param {string} tag @param {number | null} releaseId @param {TAsyncGitHubCliRunner} runAsync */
+async function assertGithubReleaseRecordWithinLimit(repo, tag, releaseId, runAsync) {
+    if (releaseId === null) {
+        throw new Error(`GitHub release ${tag} did not return a databaseId for release record size verification.`);
+    }
+    const raw = await runAsync(['api', `repos/${repo}/releases/${releaseId}`]);
+    assertReleaseRecordSize(`GitHub release ${tag} record`, raw);
 }
 
 /** @param {string} repo @param {string} tag @param {string} assetName @param {string} temporaryRoot @param {TAsyncGitHubCliRunner} runAsync @returns {Promise<string>} */
@@ -304,7 +318,9 @@ export async function ensureGithubReleaseAssets({
     }
 
     const localNames = normalizedAssetPaths.map((assetPath) => path.basename(assetPath));
-    const existingDigests = await readOwnReleaseAssets(repo, tag, localNames, runAsync);
+    const initialRelease = await readOwnReleaseAssets(repo, tag, localNames, runAsync);
+    const existingDigests = initialRelease.digests;
+    let releaseId = initialRelease.releaseId;
     const existingAssets = normalizedAssetPaths.filter((assetPath) => existingDigests.has(path.basename(assetPath)));
     // Dispatch largest installers first (LPT) so 156 MB / 146 MB assets never
     // wait behind small metadata files at the tail of the upload pool.
@@ -343,7 +359,9 @@ export async function ensureGithubReleaseAssets({
                     tag,
                 });
             });
-            const uploadedDigests = await readOwnReleaseAssets(repo, tag, localNames, runAsync);
+            const uploadedRelease = await readOwnReleaseAssets(repo, tag, localNames, runAsync);
+            const uploadedDigests = uploadedRelease.digests;
+            releaseId = uploadedRelease.releaseId ?? releaseId;
             await runWithConcurrency(newAssets, concurrency, async (assetPath) => {
                 const assetName = path.basename(assetPath);
                 if (!uploadedDigests.has(assetName)) {
@@ -352,6 +370,7 @@ export async function ensureGithubReleaseAssets({
                 await verifyAsset(assetPath, uploadedDigests.get(assetName), 'Uploaded and verified immutable release asset');
             });
         }
+        await assertGithubReleaseRecordWithinLimit(repo, tag, releaseId, runAsync);
     } finally {
         rmSync(temporaryRoot, {
             force: true,

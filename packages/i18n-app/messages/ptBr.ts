@@ -1463,6 +1463,10 @@ export default {
         complete: 'OCR concluído. O PDF agora é pesquisável.',
         partialComplete: 'OCR concluído com avisos',
         existingTextKept: 'Páginas que mantiveram o texto existente: {count}',
+        noTextPagesOne: 'Nenhum texto encontrado na página {page}.',
+        noTextPagesMany: 'Nenhum texto encontrado em {count} páginas: {pages}.',
+        noTextPagesMore: 'Nenhum texto encontrado em {count} páginas: {pages} e mais {more}.',
+        noTextPagesCount: 'Páginas sem texto reconhecido: {count}',
         noPagesToProcess: 'Nenhuma página precisava de OCR',
         exportDocx: 'Exportar documento do Word',
         start: 'Iniciar OCR',
@@ -2338,6 +2342,7 @@ export default {
         saveOriginal: 'Salvar em {name}',
         saveChanges: 'Salvar alterações',
         savingChanges: 'Salvando alterações',
+        checkingOriginalFile: 'Verificando o arquivo original…',
         fileSizeUnknown: 'Tamanho: -',
         fileSizeValue: 'Tamanho: {size}',
         zoomValue: 'Zoom: {zoom}%',
@@ -3400,6 +3405,7 @@ export default {
         completeTitle: 'Seu trabalho do EVB Viewer Next agora está no EVB Viewer.',
         completeDescription: 'Você pode excluir o EVB Viewer Next.',
         checkPersonalFiles: 'Antes de excluir o aplicativo, verifique se ele contém arquivos pessoais.',
+        chooseDefaultBeforeRemoving: 'Antes de removê-lo, escolha o EVB Viewer para arquivos PDF em Configurações > Geral.',
         checkFolder:
             'A pasta {path} contém itens que não fazem parte do aplicativo. Mova seus arquivos para outra pasta antes de desinstalar o EVB Viewer Next.',
         unreadable:
