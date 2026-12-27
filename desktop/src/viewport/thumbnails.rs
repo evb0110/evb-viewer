@@ -35,7 +35,7 @@ use std::{
 const RAIL_PADDING: f32 = 8.0;
 const RAIL_INSET_X: f32 = 14.0;
 /// Vertical gap between inline thumbnail rows (`DocumentThumbnailLayout.itemGap`).
-const ROW_GAP: f32 = 8.0;
+pub(super) const ROW_GAP: f32 = 8.0;
 /// Vertical padding inside each inline row (`--app-space-6xl: 0.625rem`, 10 px).
 const ROW_PAD_Y: f32 = 10.0;
 /// Horizontal padding inside each inline row (`--app-sidebar-content-padding: 0.5rem`, 8 px).
@@ -64,7 +64,7 @@ const CHECKBOX_BOX_SIZE: f32 = 16.0;
 const NARROW_LABEL_MAX_WIDTH: f32 = 72.0;
 /// Left active indicator width on the current page row (`--app-focus-ring-width`).
 /// Width reserved on the right edge for the rail scrollbar when overflowing (SB-T8).
-const SCROLLBAR_WIDTH: f32 = 10.0;
+pub(super) const SCROLLBAR_WIDTH: f32 = 14.0;
 const MIN_THUMB: f64 = 24.0;
 /// The page list keeps room for its smallest row, at 1x interface scale, however tall the
 /// footer below it wants to be.

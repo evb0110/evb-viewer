@@ -460,7 +460,9 @@ impl Sheet {
                 }
             }
         }
-        let options: evb_scan_cleanup::CleanupOptions = serde_json::from_value(effective(&input))?;
+        let mut options: evb_scan_cleanup::CleanupOptions =
+            serde_json::from_value(effective(&input))?;
+        options.measure_paper = detect;
         let alternate = self.media.as_ref().filter(|_| detect).map(|media| {
             let (w, h) = physical(media);
             let mut alt = options.clone();
@@ -1022,13 +1024,8 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
     {
         return None;
     }
-    let g = p.geometry;
-    let unit = g.user_unit.unwrap_or(1.);
-    let (mut x, mut y) = (g.width_points * unit, g.height_points * unit);
+    let (mut x, y) = sheet_size(p);
     let rotation = i64::from(p.options.rotation.degrees());
-    if (g.rotation + rotation) % 180 != 0 {
-        std::mem::swap(&mut x, &mut y);
-    }
     let evidence = &record["pagePlanEvidence"];
     let evidence_compatible = evidence.is_object()
         && evidence["pageNumber"].as_u64() == Some((p.index + 1) as u64)
@@ -1050,7 +1047,7 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         let margins = p.options.margins_mm.unwrap_or_default();
         let dx = (margins.left_mm + margins.right_mm) * 72. / 25.4;
         let dy = (margins.top_mm + margins.bottom_mm) * 72. / 25.4;
-        let scale = placement_scale(sheet_width.max(y), g.source_dpi);
+        let scale = placement_scale(sheet_width.max(y), p.geometry.source_dpi);
         outputs.reserve(halves.len());
         for half in halves {
             if let Some((whole, printed)) = content_box_for_half(p, half, compatible_evidence) {
@@ -1094,11 +1091,166 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
 pub struct MatchedCanvas {
     pub canvas: DocumentCanvas,
     pub cropped_margin_scale: Option<f64>,
+    pub papers: Papers,
+}
+
+fn sheet_size(p: &Page) -> Size {
+    let g = p.geometry;
+    let unit = g.user_unit.unwrap_or(1.);
+    let (mut x, mut y) = (g.width_points * unit, g.height_points * unit);
+    let rotation = i64::from(p.options.rotation.degrees());
+    if (g.rotation + rotation) % 180 != 0 {
+        std::mem::swap(&mut x, &mut y);
+    }
+    (x, y)
+}
+
+fn compatible_sheet(p: &Page, record: &V, settings: &V) -> bool {
+    if settings["layoutMode"] != "auto" || settings["pageAlignment"] != "ink" {
+        return false;
+    }
+    let choice = override_for(settings, p.index + 1);
+    if choice["layoutOverride"] != "auto" {
+        return false;
+    }
+    let evidence = &record["pagePlanEvidence"];
+    record["classification"] == "single-uncut-page"
+        && evidence["pageNumber"] == p.index + 1
+        && evidence["rotationDegrees"] == p.options.rotation.degrees()
+        && evidence["layoutClassification"] == record["classification"]
+        && p.options.manual_split_x.is_none()
+        && !p.options.experimental.auto_dewarp
+        && placement_scale(
+            p.geometry.width_points.max(p.geometry.height_points)
+                * p.geometry.user_unit.unwrap_or(1.),
+            p.geometry.source_dpi,
+        ) == 1.
+        && p.options.crop_content
+        && p.options.match_page_size
+}
+
+fn automatic_border(p: &Page) -> bool {
+    p.options
+        .margins_mm
+        .is_some_and(|m| [m.left_mm, m.top_mm, m.right_mm, m.bottom_mm] == [5.; 4])
+}
+
+fn crop_size(p: &Page, record: &V, (w, h): Size) -> Size {
+    let content = &record["pagePlanEvidence"]["outputs"]["full"]["contentBox"];
+    let (cw, ch) = p.options.manual_content_boxes.full.map_or_else(
+        || {
+            (
+                content["widthNormalized"].as_f64().unwrap_or(1.),
+                content["heightNormalized"].as_f64().unwrap_or(1.),
+            )
+        },
+        |b| (b.width, b.height),
+    );
+    (cw * w, ch * h)
+}
+
+fn intact(p: &Page, record: &V) -> bool {
+    automatic_border(p)
+        && p.options.rotation.degrees() == 0
+        && p.options.manual_skew_degrees.is_none()
+        && p.options.placement_overrides.full.is_none()
+        && p.options.manual_content_boxes.full.is_none()
+        && record["pagePlanEvidence"]["outputs"]["full"]["intactStraightFrame"] == true
+        && p.options
+            .source_cleanup_geometry
+            .as_ref()
+            .is_some_and(|g| g.vertical_ownership.is_empty() && g.leaf_boundaries.is_none())
+}
+
+fn paper_extent(p: &Page, record: &V, size: Size) -> Size {
+    let (mut w, mut h) = size;
+    if !automatic_border(p) {
+        // Detached ink stays in the rendered crop. Only the sizing box, including
+        // protected annotations or a manual crop, can enlarge the shared paper.
+        let (cw, ch) = content_box_for_half(p, CanvasHalf::Full, Some(&record["pagePlanEvidence"]))
+            .map_or_else(|| crop_size(p, record, size), |((x, y), _)| (x * w, y * h));
+        let m = p.options.margins_mm.unwrap_or_default();
+        w = w.max(cw + (m.left_mm + m.right_mm) * 72. / 25.4);
+        h = h.max(ch + (m.top_mm + m.bottom_mm) * 72. / 25.4);
+    }
+    (w, h)
+}
+
+type Papers = [Option<(Cell, Size)>; 2];
+
+fn paper_for(papers: &Papers, key: Cell) -> Option<usize> {
+    papers
+        .iter()
+        .position(|slot| slot.is_some_and(|(reference, _)| near(reference, key)))
+}
+
+impl MatchedCanvas {
+    pub fn fits(&self, p: &Page, record: &V, settings: &V) -> bool {
+        let size = sheet_size(p);
+        let Some((_, (w, h))) = paper_for(&self.papers, cell(size)).and_then(|i| self.papers[i])
+        else {
+            return true;
+        };
+        let (x, y) = paper_extent(p, record, size);
+        // A supplied preview size can round down on its JSON round trip.
+        const TOLERANCE_PT: f64 = 0.01;
+        !compatible_sheet(p, record, settings) || (x <= w + TOLERANCE_PT && y <= h + TOLERANCE_PT)
+    }
+
+    pub fn place(&self, p: &mut Page, record: &V, settings: &V) {
+        p.options.cropped_margin_scale = self.cropped_margin_scale;
+        if !compatible_sheet(p, record, settings) {
+            return;
+        }
+        let (w, h) = sheet_size(p);
+        let Some((_, size)) = paper_for(&self.papers, cell((w, h))).and_then(|i| self.papers[i])
+        else {
+            return;
+        };
+        let dpi = bounded(size, p.options.dpi, p.options.max_pixels);
+        let (width, height) = dimensions(size, dpi);
+        p.options.original_paper = Some(DocumentCanvas {
+            width_points: size.0,
+            height_points: size.1,
+            width_px: width as usize,
+            height_px: height as usize,
+        });
+        // All compatible sheets share paper, even when an edge still needs cleanup.
+        if !intact(p, record) {
+            if automatic_border(p) {
+                let (cw, ch) = crop_size(p, record, (w, h));
+                let spare = (size.0 - cw).min(size.1 - ch).max(0.);
+                p.options.cropped_margin_scale = Some((spare * 25.4 / 72. / 10.).min(1.));
+            } else {
+                p.options.cropped_margin_scale = Some(1.);
+            }
+            return;
+        }
+        let full = &record["pagePlanEvidence"]["outputs"]["full"];
+        let crop = p.options.automatic_content_boxes.full;
+        p.options.margins_mm = crop.filter(|_| full["trimMarginSpecks"] == true).map(|b| {
+            evb_scan_cleanup::MarginsMm {
+                left_mm: b.x * w * 25.4 / 72.,
+                top_mm: b.y * h * 25.4 / 72.,
+                right_mm: 0.,
+                bottom_mm: 0.,
+            }
+        });
+        p.options.crop_content = p.options.margins_mm.is_some();
+        p.options.cropped_margin_scale = Some(1.);
+        p.options.page_alignment = evb_scan_cleanup::PageAlignment::TopLeft;
+        if full["straightConfirmed"] == true {
+            p.options.automatic_skew_degrees.full = Some(0.);
+        }
+    }
 }
 
 pub struct CanvasAccumulator {
     w: f64,
     h: f64,
+    formats: PaperTally,
+    extents: std::collections::BTreeMap<Cell, Size>,
+    compatible_count: usize,
     votes: PaperTally,
     cropped_votes: PaperTally,
     cropped_cohorts: std::collections::BTreeMap<Option<Cell>, CroppedCohort>,
@@ -1114,6 +1266,9 @@ impl CanvasAccumulator {
         Self {
             w: 0.,
             h: 0.,
+            formats: PaperTally::default(),
+            extents: std::collections::BTreeMap::new(),
+            compatible_count: 0,
             votes: PaperTally::default(),
             cropped_votes: PaperTally::default(),
             cropped_cohorts: std::collections::BTreeMap::new(),
@@ -1128,11 +1283,25 @@ impl CanvasAccumulator {
             && classify_page(p, record, self.detection_open)
                 .is_some_and(|page| !page.outputs.is_empty())
     }
-    pub fn add(&mut self, p: &Page, record: &V) {
+    pub fn add(&mut self, p: &Page, record: &V, settings: &V) {
         let Some(page) = classify_page(p, record, self.detection_open) else {
             return;
         };
         self.votes.add(page.key, page.size, page.produced_count);
+        let full = &record["pagePlanEvidence"]["outputs"]["full"];
+        if compatible_sheet(p, record, settings) {
+            self.compatible_count += 1;
+            // Only body text establishes a format. Its paper must accommodate
+            // the full extent of every compatible sheet on both axes.
+            let vote = full["straightConfirmed"] == true
+                && full["printLandmarks"]["bodyRows"].as_u64().unwrap_or(0) >= 4;
+            self.formats.add(page.key, page.size, usize::from(vote));
+            // The bounded vote tally can discard a sparse sheet that still needs paper.
+            let (w, h) = paper_extent(p, record, page.size);
+            let (x, y) = self.extents.entry(page.key).or_default();
+            *x = x.max(w);
+            *y = y.max(h);
+        }
         if page.crop_vote_weight > 0 {
             self.cropped_votes
                 .add(page.key, page.size, page.crop_vote_weight);
@@ -1211,8 +1380,45 @@ impl CanvasAccumulator {
         if self.votes.total == 0 {
             return (None, None);
         }
+        // Three pages cannot establish a format. Abstain if several competing
+        // repeated sizes leave the physical scale ambiguous (e.g. mixed DPI).
+        let mut papers = [None; 2];
+        // Group in cell order. The reference stays fixed even when another
+        // sheet extends the paper or needs wider margins.
+        let mut groups: Vec<(Cell, usize)> = Vec::new();
+        for (&key, &(votes, _)) in &self.formats.cohorts {
+            if let Some((_, n)) = groups
+                .iter_mut()
+                .find(|(reference, _)| near(*reference, key))
+            {
+                *n += votes;
+            } else {
+                groups.push((key, votes));
+            }
+        }
+        groups.retain(|(_, n)| *n >= 2);
+        if settled
+            && self.compatible_count * 4 >= self.votes.total * 3
+            && groups.len() <= papers.len()
+        {
+            groups.retain(|&(_, n)| n >= 4);
+            for (slot, (key, _)) in papers.iter_mut().zip(groups) {
+                *slot = Some((key, (0., 0.)));
+            }
+        }
+        // A rejected group's neighbour may now belong to a surviving format.
+        let mut uniform = self.compatible_count == self.votes.total;
+        for (&key, &(w, h)) in &self.extents {
+            let slot = paper_for(&papers, key);
+            uniform &= slot == Some(0);
+            if let Some((_, (x, y))) = slot.and_then(|i| papers[i].as_mut()) {
+                *x = x.max(w);
+                *y = y.max(h);
+            }
+        }
+        let uniform = papers[0].filter(|_| uniform).map(|(_, size)| size);
         let (applied_policy, reference, named, total_count, width_driver, height_driver) =
-            if let Some(tracker) = self.review() {
+            if let Some(tracker) = uniform.is_none().then(|| self.review()).flatten() {
                 let ref_size = tracker.ref_size;
                 let (canvas_size, entries, count, width_driver, height_driver) = tracker.finish();
                 (self.w, self.h) = canvas_size;
@@ -1225,7 +1431,8 @@ impl CanvasAccumulator {
                     height_driver,
                 )
             } else {
-                if let Some((_, size)) = self.votes.dominant() {
+                if let Some(size) = uniform.or_else(|| self.votes.dominant().map(|(_, size)| size))
+                {
                     (self.w, self.h) = size;
                 }
                 ("paper-matched", None, Vec::new(), 0, None, None)
@@ -1247,6 +1454,7 @@ impl CanvasAccumulator {
             height_px: height as usize,
         };
         let mut review = json!({
+            "originalPapers":papers,
             "appliedPolicy": applied_policy,
             "settled": settled,
             "targetWidthPoints": canvas.width_points,
@@ -1286,6 +1494,7 @@ impl CanvasAccumulator {
         }
         (
             Some(MatchedCanvas {
+                papers,
                 canvas,
                 cropped_margin_scale,
             }),
@@ -1706,6 +1915,338 @@ mod tests {
         })
     }
 
+    fn leaf(i: usize, width: f64, rows: usize) -> (Page, V) {
+        let area = (0.1, 0.15, 0.7, 0.65);
+        let mut p = synthetic_page(i, (width, 720.), Some(area), None);
+        p.options.margins_mm = Some(evb_scan_cleanup::MarginsMm {
+            left_mm: 5.,
+            top_mm: 5.,
+            right_mm: 5.,
+            bottom_mm: 5.,
+        });
+        p.options.source_cleanup_geometry = Some(
+            serde_json::from_value(json!({
+                "schemaVersion":1,"rotationDegrees":0,"gridWidthPx":500,
+                "gridHeightPx":720,"verticalOwnership":[]
+            }))
+            .unwrap(),
+        );
+        let mut r = synthetic_record(i + 1, area, None);
+        r["pagePlanEvidence"]["layoutClassification"] = r["classification"].clone();
+        let full = &mut r["pagePlanEvidence"]["outputs"]["full"];
+        full["intactStraightFrame"] = json!(true);
+        full["straightConfirmed"] = json!(rows >= 4);
+        full["printLandmarks"]["bodyRows"] = json!(rows);
+        (p, r)
+    }
+
+    fn book(mut edit: impl FnMut(&mut Page)) -> MatchedCanvas {
+        let mut acc = CanvasAccumulator::new(false);
+        for i in 0..10 {
+            let (mut p, r) = leaf(i, 600., 20);
+            p.geometry.height_points = 800.;
+            edit(&mut p);
+            acc.add(&p, &r, &json!({"layoutMode":"auto","pageAlignment":"ink"}));
+        }
+        acc.finish_with_review(true).0.unwrap()
+    }
+
+    #[test]
+    fn automatic_paper_replaces_only_trimmed_speck_margins_at_the_same_origin() {
+        let (mut p, mut record) = leaf(0, 600., 20);
+        p.geometry.height_points = 800.;
+        record["pagePlanEvidence"]["outputs"]["full"]["trimMarginSpecks"] = json!(true);
+        book(|_| {}).place(
+            &mut p,
+            &record,
+            &json!({"layoutMode":"auto","pageAlignment":"ink"}),
+        );
+        let margins = p.options.margins_mm.unwrap();
+        assert!(p.options.crop_content);
+        assert_eq!(
+            p.options.page_alignment,
+            evb_scan_cleanup::PageAlignment::TopLeft
+        );
+        // The automatic box begins at (10%, 15%) of the 600 × 800 pt sheet.
+        assert_eq!(margins.left_mm, 60. * 25.4 / 72.);
+        assert_eq!(margins.top_mm, 120. * 25.4 / 72.);
+        assert_eq!((margins.right_mm, margins.bottom_mm), (0., 0.));
+    }
+
+    #[test]
+    fn automatic_paper_accepts_rounding_in_supplied_preview_size() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        let (mut p, r) = leaf(0, 600., 20);
+        p.geometry.height_points = 800.;
+        let mut plan = book(|_| {});
+        let (_, size) = plan.papers[0].as_mut().unwrap();
+        *size = (600_f64.next_down(), 800_f64.next_down());
+        assert!(plan.fits(&p, &r, &settings));
+        for size in [(599.98, 800.), (600., 799.98)] {
+            plan.papers[0].as_mut().unwrap().1 = size;
+            assert!(!plan.fits(&p, &r, &settings));
+        }
+    }
+
+    #[test]
+    fn automatic_paper_keeps_plate_extent_after_vote_eviction() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        let mut acc = CanvasAccumulator::new(false);
+        for i in 0..10 {
+            let (mut p, r) = leaf(i, 600., 20);
+            p.geometry.height_points = 840.;
+            acc.add(&p, &r, &settings);
+        }
+        let (mut plate, record) = leaf(10, 604., 0);
+        plate.geometry.height_points = 845.;
+        let mut crop = plate.options.automatic_content_boxes.full.unwrap();
+        crop.x = 0.;
+        crop.y = 0.;
+        crop.width = 0.99;
+        crop.height = 0.99;
+        plate.options.manual_content_boxes.full = Some(crop);
+        plate.options.margins_mm.as_mut().unwrap().left_mm = 10.;
+        acc.add(&plate, &record, &settings);
+        for i in 0..=MAX_COHORTS {
+            let (p, r) = leaf(i + 11, 150. + 5. * i as f64, 0);
+            acc.add(&p, &r, &settings);
+        }
+        let plan = acc.finish_with_review(true).0.unwrap();
+        assert!(plan.fits(&plate, &record, &settings));
+        plan.place(&mut plate, &record, &settings);
+        let paper = plate.options.original_paper.unwrap();
+        assert_eq!(paper.width_points, 604. * 0.99 + 15. * 72. / 25.4);
+        assert_eq!(paper.height_points, 845. * 0.99 + 10. * 72. / 25.4);
+    }
+
+    #[test]
+    fn automatic_paper_reassigns_extents_after_rejecting_a_group() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        let mut acc = CanvasAccumulator::new(false);
+        let mut pages = Vec::new();
+        for i in 0..10 {
+            let (mut p, r) = leaf(i, [590., 595., 600.][i.min(2)], if i == 1 { 0 } else { 20 });
+            p.geometry.height_points = if i == 1 { 850. } else { 840. };
+            if i == 1 {
+                let mut b = p.options.automatic_content_boxes.full.unwrap();
+                b.x = 0.;
+                b.y = 0.;
+                b.width = 0.99;
+                b.height = 0.99;
+                p.options.manual_content_boxes.full = Some(b);
+                p.options.margins_mm.as_mut().unwrap().left_mm = 10.;
+            }
+            acc.add(&p, &r, &settings);
+            pages.push((p, r));
+        }
+        let plan = acc.finish_with_review(true).0.unwrap();
+        let stale = book(|p| p.geometry.height_points = 840.);
+        assert!(!stale.fits(&pages[1].0, &pages[1].1, &settings));
+        for (mut p, r) in pages.into_iter().skip(1) {
+            assert!(plan.fits(&p, &r, &settings));
+            plan.place(&mut p, &r, &settings);
+            let paper = p.options.original_paper.unwrap();
+            assert_eq!(paper.width_points, 595. * 0.99 + 15. * 72. / 25.4);
+            assert_eq!(paper.height_points, 850. * 0.99 + 10. * 72. / 25.4);
+        }
+    }
+
+    #[test]
+    fn automatic_paper_turns_single_sheets_without_bypassing_processing() {
+        use evb_scan_cleanup::OrthogonalRotation::{Clockwise180, Clockwise90};
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        for turn in [Clockwise180, Clockwise90] {
+            let (mut p, mut r) = leaf(9, 600., 20);
+            p.geometry.height_points = 805.;
+            if turn == Clockwise90 {
+                std::mem::swap(&mut p.geometry.width_points, &mut p.geometry.height_points);
+            }
+            p.options.rotation = turn;
+            let mut acc = CanvasAccumulator::new(false);
+            for i in 0..9 {
+                let (mut q, s) = leaf(i, 600., 20);
+                q.geometry.height_points = 800.;
+                acc.add(&q, &s, &settings);
+            }
+            assert!(!compatible_sheet(&p, &r, &settings));
+            r["pagePlanEvidence"]["rotationDegrees"] = json!(turn.degrees());
+            acc.add(&p, &r, &settings);
+            let plan = acc.finish_with_review(true).0.unwrap();
+            plan.place(&mut p, &r, &settings);
+            assert_eq!(p.options.original_paper.unwrap().height_points, 805.);
+            assert!(p.options.crop_content);
+            assert_eq!(p.options.rotation, turn);
+        }
+    }
+
+    #[test]
+    fn automatic_paper_keeps_corrected_sheets() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        for placement in [false, true] {
+            let correct = |p: &mut Page| {
+                p.geometry.width_points = 595.;
+                p.geometry.height_points = 842.;
+                if p.index == 9 {
+                    if placement {
+                        p.options.placement_overrides.full =
+                            Some(evb_scan_cleanup::PageAlignment::TopLeft);
+                    } else {
+                        p.options.manual_skew_degrees = Some(0.5);
+                    }
+                }
+            };
+            let plan = book(correct);
+            for i in 0..10 {
+                let (mut p, r) = leaf(i, 600., 20);
+                correct(&mut p);
+                plan.place(&mut p, &r, &settings);
+                assert_eq!(
+                    p.options
+                        .original_paper
+                        .map(|c| (c.width_points, c.height_points)),
+                    Some((595., 842.))
+                );
+                assert_eq!(p.options.crop_content, i == 9);
+            }
+        }
+    }
+
+    #[test]
+    fn automatic_paper_fits_borders_to_manual_crop() {
+        let crop = |p: &mut Page| {
+            let mut b = p.options.automatic_content_boxes.full.unwrap();
+            b.x = 0.;
+            b.y = 0.;
+            b.width = 590. / 600.;
+            b.height = 790. / 800.;
+            p.options.manual_content_boxes.full = Some(b);
+        };
+        for explicit in [false, true] {
+            let edit = |p: &mut Page| {
+                if p.index == 9 {
+                    crop(p);
+                    if explicit {
+                        p.options.margins_mm.as_mut().unwrap().left_mm = 10.;
+                    }
+                }
+            };
+            let plan = book(edit);
+            for i in [0, 9] {
+                let (mut p, r) = leaf(i, 600., 20);
+                p.geometry.height_points = 800.;
+                edit(&mut p);
+                plan.place(
+                    &mut p,
+                    &r,
+                    &json!({"layoutMode":"auto","pageAlignment":"ink"}),
+                );
+                let c = p.options.original_paper.unwrap();
+                if explicit {
+                    assert!(
+                        c.width_points >= 590. + 15. * 72. / 25.4
+                            && c.height_points >= 790. + 10. * 72. / 25.4
+                    );
+                } else if i == 9 {
+                    assert!(
+                        p.options.cropped_margin_scale.unwrap_or(1.) * 10. * 72. / 25.4 <= 10.0001
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn automatic_paper_joins_adjacent_cells_without_chaining() {
+        let plan = book(|p| {
+            p.geometry.width_points = if p.index < 5 { 597. } else { 598. };
+            if p.index < 5 {
+                p.geometry.height_points = 801.;
+            }
+        });
+        for w in [597., 598., 605.] {
+            let (mut p, r) = leaf(0, w, 20);
+            p.geometry.height_points = 800.;
+            plan.place(
+                &mut p,
+                &r,
+                &json!({"layoutMode":"auto","pageAlignment":"ink"}),
+            );
+            assert_eq!(
+                p.options
+                    .original_paper
+                    .map(|c| (c.width_points, c.height_points)),
+                (w < 605.).then_some((598., 801.))
+            );
+        }
+    }
+
+    #[test]
+    fn automatic_paper_abstains_on_placeholder_dpi() {
+        let plan = book(|p| {
+            p.geometry.width_points = 3000.;
+            p.geometry.height_points = 4000.;
+            p.geometry.source_dpi = 72.;
+        });
+        assert!(plan.papers.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn automatic_paper_keeps_two_formats_and_sparse_marks_without_training_on_them() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        for count in [3, 4] {
+            let mut acc = CanvasAccumulator::new(false);
+            for width in [500., 600.] {
+                for i in 0..=count {
+                    let (p, mut r) = leaf(i, width, if i == count { 1 } else { 20 });
+                    // Excluded ink on one of four body sheets cannot change the book's paper.
+                    if i == 0 {
+                        r["pagePlanEvidence"]["outputs"]["full"]["intactStraightFrame"] =
+                            json!(false);
+                    }
+                    acc.add(&p, &r, &settings);
+                }
+            }
+            let plan = acc.finish_with_review(true).0.unwrap();
+            for width in [500., 600.] {
+                let (mut p, r) = leaf(count, width, 1);
+                plan.place(&mut p, &r, &settings);
+                assert_eq!(
+                    p.options.automatic_skew_degrees.full, None,
+                    "sparse evidence must allow final deskew"
+                );
+                assert_eq!(
+                    p.options.original_paper.map(|c| c.width_points),
+                    (count == 4).then_some(width)
+                );
+            }
+            let (mut p, mut r) = leaf(0, 500., 20);
+            plan.place(
+                &mut p,
+                &r,
+                &json!({"layoutMode":"auto","pageAlignment":"top-center"}),
+            );
+            assert!(p.options.original_paper.is_none());
+            let manual = p.options.automatic_content_boxes.full;
+            p.options.manual_content_boxes.full = manual;
+            plan.place(&mut p, &r, &settings);
+            assert_eq!(p.options.original_paper.is_some(), count == 4);
+            assert!(p.options.crop_content);
+            assert_eq!(
+                p.options.manual_content_boxes.full.unwrap().width,
+                manual.unwrap().width
+            );
+            p.options.manual_content_boxes.full = None;
+            r["pagePlanEvidence"]["outputs"]["full"]["intactStraightFrame"] = json!(false);
+            r["pagePlanEvidence"]["outputs"]["full"]["contentBox"]["widthNormalized"] = json!(0.98);
+            plan.place(&mut p, &r, &settings);
+            assert_eq!(p.options.original_paper.is_some(), count == 4);
+            if count == 4 {
+                assert!(p.options.cropped_margin_scale.unwrap() < 0.36);
+            }
+            assert!(p.options.crop_content);
+        }
+    }
+
     #[test]
     fn outlier_with_likely_edge_line_does_not_widen_book_and_keeps_full_crop() {
         let paper = (500.0, 700.0);
@@ -1721,7 +2262,7 @@ mod tests {
             let voting = is_edge_outlier.then_some((0.20, 0.1, 0.60, 0.75));
             let page = synthetic_page(i, paper, Some(content), None);
             let record = synthetic_record(i + 1, content, voting);
-            acc.add(&page, &record);
+            acc.add(&page, &record, &V::Null);
             pages.push(page);
         }
         let (matched, review) = acc.finish_with_review(true);
@@ -1748,7 +2289,7 @@ mod tests {
             };
             let page = synthetic_page(i, paper, Some(content), None);
             let record = synthetic_record(i + 1, content, None);
-            acc.add(&page, &record);
+            acc.add(&page, &record, &V::Null);
         }
         let (matched, review) = acc.finish_with_review(true);
         let matched = matched.expect("expected matched canvas");
@@ -1771,7 +2312,7 @@ mod tests {
             let voting = (i == 1).then_some((0.14, 0.1, 0.66, 0.75));
             let page = synthetic_page(i, paper, Some(content), None);
             let record = synthetic_record(i + 1, content, voting);
-            acc.add(&page, &record);
+            acc.add(&page, &record, &V::Null);
         }
         let (matched, review) = acc.finish_with_review(true);
         let matched = matched.expect("expected matched canvas");
@@ -1792,7 +2333,7 @@ mod tests {
             };
             let page = synthetic_page(i, paper, Some(content), None);
             let record = synthetic_record(i + 1, content, None);
-            acc.add(&page, &record);
+            acc.add(&page, &record, &V::Null);
         }
         let (matched, _review) = acc.finish_with_review(true);
         let matched = matched.expect("expected matched canvas");
@@ -1809,7 +2350,7 @@ mod tests {
             let content = (0.10, 0.10, w, 0.75);
             let page = synthetic_page(i, paper, Some(content), None);
             let record = synthetic_record(i + 1, content, None);
-            acc.add(&page, &record);
+            acc.add(&page, &record, &V::Null);
         }
         let (matched, _) = acc.finish_with_review(true);
         assert!((matched.unwrap().canvas.width_points - 425.0).abs() < 0.01);
@@ -1825,7 +2366,7 @@ mod tests {
             let voting = (i == 1).then_some((0.20, 0.10, 0.60, 0.75));
             let page = synthetic_page(i, paper, Some(content), None);
             let record = synthetic_record(i + 1, content, voting);
-            acc.add(&page, &record);
+            acc.add(&page, &record, &V::Null);
         }
         let (matched, _) = acc.finish_with_review(true);
         assert!((matched.unwrap().canvas.width_points - 300.0).abs() < 0.01);
@@ -1846,8 +2387,8 @@ mod tests {
             Some((0.08, 0.10, 0.82, 0.75)),
         );
         let r2 = synthetic_record(2, (0.05, 0.10, 0.85, 0.75), Some((0.20, 0.10, 0.60, 0.75)));
-        acc.add(&p1, &r1);
-        acc.add(&p2, &r2);
+        acc.add(&p1, &r1, &V::Null);
+        acc.add(&p2, &r2, &V::Null);
         let (matched, _) = acc.finish_with_review(true);
         let matched = matched.unwrap();
         assert!((matched.canvas.width_points - 410.0).abs() < 0.01);

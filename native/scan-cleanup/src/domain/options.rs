@@ -644,6 +644,12 @@ pub struct CleanupOptions {
     pub annotation_rects: Vec<NormalizedRect>,
     #[serde(default)]
     pub manual_zones: ManualZones,
+    /// Only the initial scan detection needs evidence for the book plan.
+    #[serde(skip)]
+    pub measure_paper: bool,
+    /// The book plan selected this physical paper and its original origin.
+    #[serde(skip)]
+    pub original_paper: Option<crate::protocol::manifest_v3::DocumentCanvas>,
     pub crop_content: bool,
     pub match_page_size: bool,
     pub page_alignment: PageAlignment,
@@ -745,6 +751,8 @@ impl Default for CleanupOptions {
             automatic_split: None,
             manual_skew_degrees: None,
             manual_content_boxes: ManualContentBoxes::default(),
+            measure_paper: false,
+            original_paper: None,
             automatic_skew_degrees: AutomaticSkewDegrees::default(),
             automatic_content_boxes: ManualContentBoxes::default(),
             size_voting_content_boxes: ManualContentBoxes::default(),

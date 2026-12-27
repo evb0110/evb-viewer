@@ -132,6 +132,9 @@ export default {
         zones: {
             toggle: 'Afbeeldings- en vulzones bewerken',
             toggleHint: 'Teken en bewerk afbeeldings- of achtergrondvulzones per pagina.',
+            areas: 'Afbeeldingsgebieden',
+            drawArea: 'Teken een rechthoek rond de afbeelding of het op te vullen gebied.',
+            switchPage: 'Deze pagina omzetten naar zwart-wittekst met kleurenafbeeldingen',
             controlsLabel: 'Gereedschap voor handmatige zones',
             editorLabel:
                 'Editor voor handmatige zones. Sleep over de pagina om een zone te tekenen, of druk op Enter om er een in het midden toe te voegen.',
@@ -375,6 +378,7 @@ export default {
             comparisonHint: 'Origineel en opgeschoonde pagina vergelijken (houd C ingedrukt)',
             original: 'Origineel',
             cleaned: 'Opgeschoond',
+            cropLegend: 'Grijs wordt weggesneden',
             zoomControls: 'Voorbeeldzoom',
             zoomIn: 'Inzoomen',
             zoomOut: 'Uitzoomen',

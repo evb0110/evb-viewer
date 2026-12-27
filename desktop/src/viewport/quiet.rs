@@ -124,7 +124,12 @@ impl Viewer {
     }
 
     /// Updates the independent page-number overlay without touching painted pages.
-    pub(super) fn quieten(&mut self, frame: &mut Frame, now: Instant, cx: &App) {
+    pub(super) fn quieten(
+        &mut self,
+        frame: &mut Frame,
+        now: Instant,
+        cx: &mut gpui::Context<Self>,
+    ) {
         // A real page-turn hold and the fast-scroll overlay are mutually exclusive:
         // never paint the moving page number over a held old page.
         if frame.held {
@@ -155,6 +160,7 @@ impl Viewer {
             self.quiet.edges = None;
         }
         if let Some(edges) = self.quiet.edges {
+            self.prepare_chapter(cx);
             let total = self.pages().len();
             let digits = "0".repeat(total.to_string().len());
             frame.strip = Some(Strip {
@@ -449,6 +455,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn first_badge_does_not_wait_for_a_large_outline(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("quiet-large", cx);
+        view.update(cx, |v, cx| {
+            book(v, 600, &mut 1000, cx);
+            v.tab.sidebar = None;
+            v.document
+                .as_mut()
+                .unwrap()
+                .edits
+                .as_mut()
+                .unwrap()
+                .import_metadata(crate::history::metadata::Metadata {
+                    bookmarks: Some(
+                        (0..20_000)
+                            .map(|i| serde_json::json!({"title":format!("Part {i}"),"pageIndex":0}))
+                            .collect(),
+                    ),
+                    ..Default::default()
+                });
+        });
+        let first = tick(&view, 2200., cx).strip.unwrap();
+        assert!(first.title.is_none());
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert_eq!(v.reading_title().as_deref(), Some("Part 19999"))
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn reading_place_crosses_chapters_both_ways_with_the_panel_closed(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("quiet-chapters", cx);
         let long = "פרק ארוך ".repeat(100);
@@ -469,7 +505,9 @@ mod tests {
                     ]),
                     ..Default::default()
                 });
+            viewer.prepare_chapter(cx);
         });
+        cx.run_until_parked();
         let mut chapters = Vec::new();
         for dy in [1100.; 12].into_iter().chain([-1100.; 12]).chain([0.; 40]) {
             let frame = tick(&view, dy, cx);

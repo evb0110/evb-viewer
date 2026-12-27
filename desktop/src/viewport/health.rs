@@ -204,7 +204,7 @@ pub(super) struct Health {
     rest_watch_task: Option<Task<()>>,
     rest_watch_deadline: Option<Instant>,
     stall_logged_input: Option<Instant>,
-    recovered: bool,
+    pub(super) recovered: bool,
     pub problem: Option<Problem>,
     paint_error: Option<String>,
     tile_error: Option<String>,
@@ -374,7 +374,7 @@ impl Viewer {
 
     /// The view came to rest: whatever was stuck is not any more.
     pub(super) fn healthy(&mut self) {
-        let keep_problem = self.failed_zoom.is_some();
+        let keep_problem = self.sync_failed_zoom() == Some(super::FailedZoomReason::Watchdog);
         let health = &mut self.health;
         health.unrested_since = None;
         health.starved_since = None;
@@ -674,9 +674,10 @@ impl Viewer {
                 "page {} render failed ({reason}): {detail}",
                 self.page
             ));
-            let failed_zoom = self.zoom_hold_before().map(|b| (self.zoom, b.focus));
-            if self.restore_zoom_hold(false, None) {
-                self.failed_zoom = failed_zoom;
+            if let Some((target, focus)) = self.zoom_hold_before().map(|b| (self.zoom, b.focus))
+                && self.restore_zoom_hold(false, None)
+            {
+                self.record_failed_zoom(target, focus, super::FailedZoomReason::Watchdog);
             } else {
                 self.clear_page_turn_hold();
             }
@@ -712,9 +713,9 @@ impl Viewer {
     /// The notice's Retry.
     pub(super) fn retry_render(&mut self, cx: &mut Context<Self>) {
         self.record(json!({"event": "render-retry", "page": self.page}));
-        self.health.problem = None;
-        self.health.recovered = false;
-        if let Some((zoom, focus)) = self.failed_zoom.take() {
+        let failed = self.take_failed_zoom(Some(super::FailedZoomReason::Watchdog));
+        (self.health.problem, self.health.recovered) = (None, false);
+        if let Some((zoom, focus)) = failed {
             self.zoom_to(zoom, focus);
         } else {
             self.renew_tiles();
@@ -1236,7 +1237,7 @@ mod tests {
 
             // Settle back at 1.0x with no active hold, then renew: saved complete frame
             // without live leases must be invalidated.
-            viewer.clear_memory_limited_notice();
+            viewer.clear_failed_zoom();
             let frame_back = viewer.prepare(bounds, 2.0, false, cx);
             let keys_back: Vec<_> = frame_back
                 .images
@@ -1316,6 +1317,277 @@ mod tests {
             // Explicit Retry clears the problem and retries the failed 2.0x zoom.
             viewer.retry_render(cx);
             assert!(viewer.health.problem.is_none());
+            assert_eq!(viewer.zoom, Zoom::Manual(2.0));
+            assert!(viewer.page_turn_hold.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn failed_zoom_next_page_clears_error_and_re_enables_recovery(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::{Zoom, tab, tests::deliver_tiles};
+        use gpui::point;
+
+        let mut generation = 1;
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.continuous = false;
+            viewer.zoom = Zoom::Manual(1.0);
+            viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let frame1 = viewer.prepare(bounds, 2.0, false, cx);
+            let keys1: Vec<_> = frame1
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            let _ = viewer.retire_painted_tiles(&keys1, cx);
+
+            // Fail a zoom on page 1 after two watchdog timeouts.
+            viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            for _ in 0..2 {
+                viewer.health.unrested_since =
+                    Some(Instant::now() - ENGINE_AFTER - Duration::from_secs(1));
+                viewer.health.last_paint = Some(Instant::now());
+                assert!(viewer.check_rest_health());
+            }
+            assert_eq!(viewer.page, 1);
+            assert_eq!(viewer.zoom, Zoom::Manual(1.0));
+            assert!(viewer.health.problem.is_some());
+            assert!(viewer.failed_zoom.is_some());
+
+            // Navigate Next to page 2 and paint sharply.
+            viewer.jump(2);
+            assert_eq!(viewer.page, 2);
+            viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let frame2 = viewer.prepare(bounds, 2.0, false, cx);
+            let keys2: Vec<_> = frame2
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            let _ = viewer.retire_painted_tiles(&keys2, cx);
+            viewer.rested = true;
+            viewer.healthy();
+
+            assert!(
+                viewer.health.problem.is_none(),
+                "page 1 failed-zoom error must be cleared after moving to page 2"
+            );
+            assert!(
+                viewer.failed_zoom.is_none(),
+                "page 1 failed-zoom record must be cleared after moving to page 2"
+            );
+
+            // Retry on page 2 must NOT apply page 1's failed 2.0x zoom.
+            viewer.retry_render(cx);
+            assert_eq!(viewer.zoom, Zoom::Manual(1.0));
+
+            // A new independent render stall on page 2 must still trigger automatic stage-1 recovery.
+            viewer.rested = false;
+            viewer.health.unrested_since =
+                Some(Instant::now() - ENGINE_AFTER - Duration::from_secs(1));
+            viewer.health.last_paint = Some(Instant::now());
+            assert!(
+                viewer.check_rest_health(),
+                "new independent render failure on page 2 must still recover automatically"
+            );
+            assert!(viewer.health.recovered);
+            assert!(viewer.health.problem.is_none());
+
+            // Changed geometry (viewport resize) and changed document edition must also clear a failed zoom.
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let frame2b = viewer.prepare(bounds, 2.0, false, cx);
+            let keys2b: Vec<_> = frame2b
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            let _ = viewer.retire_painted_tiles(&keys2b, cx);
+            viewer.rested = true;
+            viewer.healthy();
+
+            viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            for _ in 0..2 {
+                viewer.health.unrested_since =
+                    Some(Instant::now() - ENGINE_AFTER - Duration::from_secs(1));
+                viewer.health.last_paint = Some(Instant::now());
+                assert!(viewer.check_rest_health());
+            }
+            assert!(viewer.health.problem.is_some());
+            assert!(viewer.failed_zoom.is_some());
+
+            // Resize viewport -> geometry changed -> failed zoom & error cleared.
+            let resized = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(700.)));
+            let _ = viewer.prepare(resized, 2.0, false, cx);
+            assert!(
+                viewer.failed_zoom.is_none(),
+                "changed viewport geometry must clear failed_zoom"
+            );
+            assert!(
+                viewer.health.problem.is_none(),
+                "changed viewport geometry must clear associated health.problem"
+            );
+
+            // Re-settle, fail zoom again, then bump document edition -> cleared.
+            deliver_tiles(viewer, &mut generation);
+            let frame2c = viewer.prepare(resized, 2.0, false, cx);
+            let keys2c: Vec<_> = frame2c
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            let _ = viewer.retire_painted_tiles(&keys2c, cx);
+            viewer.rested = true;
+            viewer.healthy();
+
+            viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
+            let _ = viewer.prepare(resized, 2.0, false, cx);
+            for _ in 0..2 {
+                viewer.health.unrested_since =
+                    Some(Instant::now() - ENGINE_AFTER - Duration::from_secs(1));
+                viewer.health.last_paint = Some(Instant::now());
+                assert!(viewer.check_rest_health());
+            }
+            assert!(viewer.health.problem.is_some());
+            viewer.document.as_mut().unwrap().pages_generation += 1;
+            let _ = viewer.prepare(resized, 2.0, false, cx);
+            assert!(
+                viewer.failed_zoom.is_none(),
+                "changed document edition must clear failed_zoom"
+            );
+            assert!(
+                viewer.health.problem.is_none(),
+                "changed document edition must clear associated health.problem"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn watchdog_failure_followed_by_memory_refusal_never_keeps_unrelated_problem(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::catalog::NoticeText;
+        use crate::viewport::{Zoom, tab, tests::deliver_tiles};
+        use gpui::point;
+
+        let mut generation = 1;
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let pool = viewer.ledger.pool().clone();
+            let mut other = pool.join();
+
+            viewer.zoom = Zoom::Manual(1.0);
+            viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let frame1 = viewer.prepare(bounds, 2.0, false, cx);
+            let keys1: Vec<_> = frame1
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            let _ = viewer.retire_painted_tiles(&keys1, cx);
+
+            // 1. Watchdog failure on zoom to 2.0x.
+            viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            for _ in 0..2 {
+                viewer.health.unrested_since =
+                    Some(Instant::now() - ENGINE_AFTER - Duration::from_secs(1));
+                viewer.health.last_paint = Some(Instant::now());
+                assert!(viewer.check_rest_health());
+            }
+            assert!(viewer.health.problem.is_some());
+            assert!(viewer.failed_zoom.is_some());
+
+            // 2. Follow with a memory-limited zoom refusal to 4.0x.
+            let cap = pool.policy().pool_bytes();
+            let hog =
+                other.reserve_required(cap.saturating_sub(pool.total_used()).saturating_sub(1024));
+            viewer.zoom_to(Zoom::Manual(4.0), viewer.centre());
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(viewer.zoom, Zoom::Manual(1.0));
+            assert!(viewer.health.problem.is_none());
+            assert!(viewer.failed_zoom.is_some());
+            assert_eq!(
+                viewer.editor.feedback_state().map(|n| n.key()),
+                Some("zoom.memoryLimited")
+            );
+
+            // 3. An unrelated render problem must NEVER be kept by a memory-refusal retry.
+            viewer.health.problem = Some(Problem {
+                page: viewer.page,
+                reason: "engine-silent",
+                detail: "unrelated".into(),
+                notice: NoticeText::Key("errors.file.renderEngineSilent"),
+            });
+            viewer.rested = true;
+            viewer.healthy();
+            assert!(
+                viewer.health.problem.is_none(),
+                "memory retry must never keep an unrelated health.problem"
+            );
+            assert!(
+                viewer.failed_zoom.is_some(),
+                "memory retry remains available on the restored view"
+            );
+
+            // 4. Retry on the restored view still works once memory is free.
+            other.release(hog);
+            viewer.retry_failed_zoom(cx);
+            assert_eq!(viewer.zoom, Zoom::Manual(4.0));
+            assert!(viewer.failed_zoom.is_none());
+            assert_ne!(
+                viewer.editor.feedback_state().map(|n| n.key()),
+                Some("zoom.memoryLimited")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn retry_failed_zoom_clears_associated_problem_and_restored_retry_works(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::{Zoom, tab, tests::deliver_tiles};
+        use gpui::point;
+
+        let mut generation = 1;
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.zoom = Zoom::Manual(1.0);
+            viewer.prepare(bounds, 2.0, false, cx);
+            deliver_tiles(viewer, &mut generation);
+            let frame1 = viewer.prepare(bounds, 2.0, false, cx);
+            let keys1: Vec<_> = frame1
+                .images
+                .iter()
+                .filter_map(|(_, _, k)| k.clone())
+                .collect();
+            let _ = viewer.retire_painted_tiles(&keys1, cx);
+
+            viewer.zoom_to(Zoom::Manual(2.0), viewer.centre());
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            for _ in 0..2 {
+                viewer.health.unrested_since =
+                    Some(Instant::now() - ENGINE_AFTER - Duration::from_secs(1));
+                viewer.health.last_paint = Some(Instant::now());
+                assert!(viewer.check_rest_health());
+            }
+            let _ = viewer.prepare(bounds, 2.0, false, cx);
+            viewer.rested = true;
+            viewer.healthy();
+            assert!(viewer.health.problem.is_some());
+            assert!(viewer.failed_zoom.is_some());
+
+            // retry_failed_zoom must clear the associated health.problem before taking the record.
+            viewer.retry_failed_zoom(cx);
+            assert!(
+                viewer.health.problem.is_none(),
+                "retry_failed_zoom must clear the associated watchdog problem before zoom_to"
+            );
             assert_eq!(viewer.zoom, Zoom::Manual(2.0));
             assert!(viewer.page_turn_hold.is_some());
         });

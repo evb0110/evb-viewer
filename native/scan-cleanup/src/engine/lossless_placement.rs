@@ -650,7 +650,7 @@ pub(crate) fn plan_lossless_page(
         .map(|(output, crop)| {
             let fitted = frame_for(output);
             let (paper_width, paper_height) = paper(output.half);
-            let paper_scale = if options.crop_content {
+            let paper_scale = if options.crop_content || options.original_paper.is_some() {
                 1.0
             } else {
                 fit_scale(box_width, box_height, paper_width, paper_height)
@@ -1050,6 +1050,9 @@ mod tests {
             input_width: input.0,
             input_height: input.1,
             pdf_placement: None,
+            intact_straight_frame: false,
+            trim_margin_specks: false,
+            straight_confirmed: false,
             print_landmarks: None,
             blank_verdict: Default::default(),
         }
@@ -2020,6 +2023,9 @@ mod tests {
                 input_width: 800,
                 input_height: 600,
                 pdf_placement: None,
+                intact_straight_frame: false,
+                trim_margin_specks: false,
+                straight_confirmed: false,
                 print_landmarks: None,
                 blank_verdict: Default::default(),
             };

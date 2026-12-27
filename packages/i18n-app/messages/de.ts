@@ -133,6 +133,9 @@ export default {
         zones: {
             toggle: 'Bild- und Füllbereiche bearbeiten',
             toggleHint: 'Seitenspezifische Bild- oder Hintergrundfüllbereiche zeichnen und bearbeiten.',
+            areas: 'Bildbereiche',
+            drawArea: 'Ein Rechteck um das Bild oder die zu füllende Fläche ziehen.',
+            switchPage: 'Diese Seite auf Schwarzweißtext mit Farbbildern umstellen',
             controlsLabel: 'Werkzeuge für manuelle Bereiche',
             editorLabel:
                 'Editor für manuelle Bereiche. Ziehen Sie auf der Seite, um einen Bereich zu zeichnen, oder drücken Sie die Eingabetaste, um einen in der Mitte hinzuzufügen.',
@@ -376,6 +379,7 @@ export default {
             comparisonHint: 'Original und bereinigte Seite vergleichen (C gedrückt halten)',
             original: 'Original',
             cleaned: 'Bereinigt',
+            cropLegend: 'Grau wird abgeschnitten',
             zoomControls: 'Vorschaumaßstab',
             zoomIn: 'Vergrößern',
             zoomOut: 'Verkleinern',

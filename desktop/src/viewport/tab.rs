@@ -562,8 +562,8 @@ pub(super) struct Tab {
     lost_work: Option<LostWork>,
     silent: Option<Silent>,
     page_seen: usize,
-    /// The reading position the settle debounce last saw (document, page, scroll, zoom).
-    settle_mark: Option<(u64, usize, i64, i64, u64)>,
+    /// The reading position the settle debounce last saw (document, page, scroll, zoom, held).
+    settle_mark: Option<(u64, usize, i64, i64, u64, bool)>,
     /// One-shot debounce timer for the latest reading position change.
     settle_task: Option<Task<()>>,
 }
@@ -2163,15 +2163,29 @@ impl Viewer {
         Some(page)
     }
 
+    pub(super) fn displayed_page(&self) -> usize {
+        self.zoom_hold_before().map_or(self.page, |b| b.page)
+    }
+
     pub(super) fn history_anchor(&self) -> navigation::Position {
-        let sheet = self.live_anchor().page;
-        let point = self.reading_point(sheet, false);
+        let (page, sheet) = if let Some(b) = self.zoom_hold_before() {
+            let local = b.geometry.top_anchor(b.scroll).page;
+            let sheet = if b.continuous {
+                local
+            } else {
+                b.view_mode.row_bounds(b.page, self.pages().len()).0 + local - 1
+            };
+            (b.page, sheet)
+        } else {
+            (self.page, self.live_anchor().page)
+        };
+        let point = self.displayed_reading_point(sheet, false);
         let inside = point.map_or([false; 2], |p| {
             let bounds = self.pages()[sheet - 1].view_box;
             [0, 1].map(|i| (bounds[i]..=bounds[i + 2]).contains(&p[i]))
         });
         navigation::Position {
-            page: self.page,
+            page,
             sheet,
             point,
             inside,
@@ -2202,6 +2216,7 @@ impl Viewer {
             self.scroll.left.round() as i64,
             self.scroll.top.round() as i64,
             self.scale(self.viewport).to_bits(),
+            self.zoom_hold_before().is_some(),
         );
         if self.tab.settle_mark == Some(mark) {
             return;
@@ -2266,17 +2281,28 @@ impl Viewer {
         self.wheel.fence();
         let mut anchor = Anchor::page_start(target.sheet);
         if let (Some(point), Some(page)) = (target.point, self.displayed_box(target.sheet)) {
-            let point = [0, 1].map(|i| {
+            let clamped = [0, 1].map(|i| {
                 if target.inside[i] {
                     point[i].clamp(page.view_box[i], page.view_box[i + 2])
                 } else {
                     point[i]
                 }
             });
-            let [x, y] = crate::pilot_edit::geometry::marker_point(page, point);
+            let [x, y] = crate::pilot_edit::geometry::marker_point(page, clamped);
             anchor.page_x_fraction = x;
             anchor.page_y_fraction = y;
             anchor.viewport_x_fraction = 0.;
+            if clamped != point {
+                // Compare in display space so rotation picks the correct edge.
+                // A clipped trailing edge belongs at the far side of the viewport.
+                let [old_x, old_y] = crate::pilot_edit::geometry::marker_point(page, point);
+                if old_x > x {
+                    anchor.viewport_x_fraction = 1.;
+                }
+                if old_y > y {
+                    anchor.viewport_y_fraction = 1.;
+                }
+            }
             anchor.affinity = crate::layout::Affinity::Center;
         }
         self.position_anchor(
