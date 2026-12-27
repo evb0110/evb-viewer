@@ -87,3 +87,21 @@ at least one paragraph for the annotated second language, **not** correct
 selection of a second OCR model. Abstentions remain in the denominator.
 This isolates the probe baseline. It does not test the final application's
 automatic script routing, orientation, page targeting, or Undo behavior.
+
+## Native scorer parity
+
+From the repository root, with pipe failure propagation enabled, run
+
+```sh
+set -o pipefail
+node scripts/test-ocr-language-detection-corpus.mjs --parity | cargo run --locked --manifest-path native/Cargo.toml -p evb-ocr-policy --example language
+node scripts/test-ocr-language-detection-corpus.mjs --pages path/to/latin-text-pages
+```
+
+The first command compares the winner, early-print and plausibility flags,
+likelihood, margin and relative confidence on every complete 50- and 150-word
+window, with and without accents. Both implementations read the same generated
+`native/ocr-policy/src/profiles.tsv` (grams, words, marks, code in catalogue order).
+The second counts pilot winners and implausible readings for UTF-8 `.txt` files
+directly in the folder, one Latin OCR reading per file, ignoring accent bonuses.
+These are page scores only. They do not determine whether to suggest a language.
