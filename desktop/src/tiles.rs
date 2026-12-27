@@ -529,20 +529,21 @@ impl<I> Tiles<I> {
         ledger: &mut Ledger,
     ) -> HeldCoexistence {
         self.held_deferred = false;
-        if self.held.is_empty() || wanted.is_empty() || self.all_ready(wanted) {
+        if self.held.is_empty() || wanted.is_empty() {
             return HeldCoexistence::FitsNow;
         }
-        let need = |k: &TileKey| match self.entries.get(k) {
-            Some(e) if matches!(e.state, State::Retained(_)) => 0,
-            Some(e) if matches!(e.state, State::CpuReady) => {
-                k.bytes().saturating_sub(e.lease.gpu())
+        let mut seen = std::collections::HashSet::with_capacity(wanted.len());
+        let mut extra = 0u64;
+        for k in wanted {
+            if seen.insert(k) {
+                let (cpu, gpu) = self
+                    .entries
+                    .get(k)
+                    .map_or((0, 0), |e| (e.lease.cpu(), e.lease.gpu()));
+                extra = extra
+                    .saturating_add(k.bytes().saturating_sub(cpu) + k.bytes().saturating_sub(gpu));
             }
-            e => k
-                .bytes()
-                .saturating_mul(2)
-                .saturating_sub(e.map_or(0, |e| lease_bytes(&e.lease))),
-        };
-        let extra: u64 = wanted.iter().map(need).sum();
+        }
         let cap = ledger.policy().pool_bytes().max(ledger.share());
         let fits = |used: u64| used.saturating_add(extra) <= cap;
         if extra == 0 || fits(ledger.pool().total_used()) {
@@ -7468,6 +7469,88 @@ mod tests {
             HeldCoexistence::CannotCoexist
         );
         assert!(tiles.image(&old).is_some(), "held tile survives refusal");
+    }
+
+    #[test]
+    fn dot564_1_decoded_unpainted_target_with_zero_gpu_charge_respects_memory_limit() {
+        let old = key(1, 1, 1.0, 0);
+        let target = key(1, 1, 2.0, 0);
+        let tile = old.bytes();
+        // Pool holds 3.5 tile-halves: old (CPU+GPU = 2*tile) + target CPU (1*tile) = 3*tile,
+        // leaving only 0.5*tile free — NOT enough for target's uncharged GPU (1*tile).
+        let mut ledger = Ledger::new(Policy {
+            cpu_bytes: tile * 2,
+            gpu_bytes: tile * 3 / 2,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles = Tiles::<u32>::default();
+
+        // Paint `old` (charged CPU + GPU = 2*tile).
+        tiles.plan(vec![old.clone()], &mut ledger);
+        assert_eq!(tiles.next_request(1, &ledger), Some(old.clone()));
+        tiles.delivered(1, true, &mut ledger);
+        tiles.uploaded(&old, 1, &mut ledger);
+        tiles.painted(&old, &mut ledger);
+        tiles.set_held([old.clone()], &mut ledger);
+
+        // Decode `target` completely (UploadPending, then demote to Retained via plan(&[old]))
+        // WITHOUT ever painting it, so its GPU charge is still 0 while `all_ready` is true.
+        tiles.plan(vec![target.clone()], &mut ledger);
+        assert_eq!(tiles.next_request(2, &ledger), Some(target.clone()));
+        tiles.delivered(2, true, &mut ledger);
+        tiles.uploaded(&target, 2, &mut ledger);
+        assert!(tiles.all_ready(&[target.clone()]));
+        assert_eq!(
+            tiles.can_coexist_with_held(&[target.clone()], &mut ledger),
+            HeldCoexistence::CannotCoexist,
+            "UploadPending target with 0 GPU charge must not bypass pool limit via all_ready"
+        );
+
+        // Demote `target` to Retained (still 0 GPU charge) and re-check.
+        tiles.plan(vec![old.clone()], &mut ledger);
+        assert!(tiles.all_ready(&[target.clone()]));
+        assert_eq!(
+            tiles.can_coexist_with_held(&[target.clone()], &mut ledger),
+            HeldCoexistence::CannotCoexist,
+            "Retained target with 0 GPU charge must still count its missing GPU allocation"
+        );
+
+        // Now test draining allocation: pool holds 5*tile: old(2) + other(2) + target_cpu(1).
+        // Evicting painted `other` moves it to `draining` (still 5*tile used), so target's
+        // missing GPU (+1*tile) must wait until draining actually releases (WaitForRelease).
+        let other = key(1, 2, 1.0, 0);
+        let mut ledger3 = Ledger::new(Policy {
+            cpu_bytes: tile * 3,
+            gpu_bytes: tile * 2,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles3 = Tiles::<u32>::default();
+        tiles3.plan(vec![old.clone(), other.clone()], &mut ledger3);
+        for (seq, k, id) in [(1, &old, 1), (2, &other, 2)] {
+            assert_eq!(tiles3.next_request(seq, &ledger3), Some(k.clone()));
+            tiles3.delivered(seq, true, &mut ledger3);
+            tiles3.uploaded(k, id, &mut ledger3);
+            tiles3.painted(k, &mut ledger3);
+        }
+        tiles3.set_held([old.clone()], &mut ledger3);
+        tiles3.plan(vec![target.clone()], &mut ledger3);
+        assert_eq!(tiles3.next_request(3, &ledger3), Some(target.clone()));
+        tiles3.delivered(3, true, &mut ledger3);
+        tiles3.uploaded(&target, 3, &mut ledger3);
+        // Pool is 5*tile: old(2) + other(2) + target_cpu(1) = 5*tile; target_gpu(+1) > 5*tile.
+        // Evicting painted `other` moves it to `draining` (still 5*tile used), so we must wait!
+        assert_eq!(
+            tiles3.can_coexist_with_held(&[target.clone()], &mut ledger3),
+            HeldCoexistence::WaitForRelease,
+            "draining allocation must count until actually released"
+        );
+        tiles3.frame_painted(&mut ledger3);
+        tiles3.frame_painted(&mut ledger3);
+        assert!(tiles3.needs_plan());
+        assert_eq!(
+            tiles3.can_coexist_with_held(&[target.clone()], &mut ledger3),
+            HeldCoexistence::FitsNow
+        );
     }
 
     /// The setting is the process's, so the check starts this test alone in a second process.
