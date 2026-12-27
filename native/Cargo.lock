@@ -589,7 +589,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-reader"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=cf20b756dcf1b14a5e0105343fe3cc166e6b8088#cf20b756dcf1b14a5e0105343fe3cc166e6b8088"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=528a357c3d9f73e3ea272aadb1a15871112c3ecc#528a357c3d9f73e3ea272aadb1a15871112c3ecc"
 dependencies = [
  "evb-pdf-wasm-support",
  "hayro-ccitt",
@@ -624,7 +624,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-tile"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=cf20b756dcf1b14a5e0105343fe3cc166e6b8088#cf20b756dcf1b14a5e0105343fe3cc166e6b8088"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=528a357c3d9f73e3ea272aadb1a15871112c3ecc#528a357c3d9f73e3ea272aadb1a15871112c3ecc"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
@@ -645,7 +645,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-wasm-support"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=cf20b756dcf1b14a5e0105343fe3cc166e6b8088#cf20b756dcf1b14a5e0105343fe3cc166e6b8088"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=528a357c3d9f73e3ea272aadb1a15871112c3ecc#528a357c3d9f73e3ea272aadb1a15871112c3ecc"
 dependencies = [
  "serde",
  "serde_json",
@@ -891,7 +891,7 @@ dependencies = [
 [[package]]
 name = "hayro-interpret"
 version = "0.10.0"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=cf20b756dcf1b14a5e0105343fe3cc166e6b8088#cf20b756dcf1b14a5e0105343fe3cc166e6b8088"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=528a357c3d9f73e3ea272aadb1a15871112c3ecc#528a357c3d9f73e3ea272aadb1a15871112c3ecc"
 dependencies = [
  "bitflags",
  "hayro-ccitt",
@@ -1796,7 +1796,7 @@ dependencies = [
 [[package]]
 name = "vello_cpu"
 version = "0.4.0"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=cf20b756dcf1b14a5e0105343fe3cc166e6b8088#cf20b756dcf1b14a5e0105343fe3cc166e6b8088"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=528a357c3d9f73e3ea272aadb1a15871112c3ecc#528a357c3d9f73e3ea272aadb1a15871112c3ecc"
 dependencies = [
  "bytemuck",
  "fearless_simd",

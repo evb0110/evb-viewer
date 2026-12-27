@@ -19,7 +19,7 @@ optimization = ["dep:evb-pdf-tile", "dep:evb-pdf-image-combine"]
 [dependencies]
 getrandom = "0.4.3"
 evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
-evb-pdf-reader = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "cf20b756dcf1b14a5e0105343fe3cc166e6b8088" }
+evb-pdf-reader = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "528a357c3d9f73e3ea272aadb1a15871112c3ecc" }
 ts-rs = { version = "12.0.1", optional = true, features = ["no-serde-warnings"] }
 lopdf = { version = "0.47.0", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
@@ -44,12 +44,12 @@ evb-image-codecs = { version = "0.1.0", path = "../evb-image-codecs" }
 scan-primitives = { version = "0.1.0", path = "../scan-primitives" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-evb-pdf-tile = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "cf20b756dcf1b14a5e0105343fe3cc166e6b8088" }
+evb-pdf-tile = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "528a357c3d9f73e3ea272aadb1a15871112c3ecc" }
 evb-pdf-image-combine = { version = "0.1.0", path = "../pdf-image-combine", default-features = false }
 rayon.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-evb-pdf-tile = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "cf20b756dcf1b14a5e0105343fe3cc166e6b8088", optional = true }
+evb-pdf-tile = { version = "0.1.5", git = "https://github.com/evb0110/evb-pdf-rs", rev = "528a357c3d9f73e3ea272aadb1a15871112c3ecc", optional = true }
 evb-pdf-image-combine = { version = "0.1.0", path = "../pdf-image-combine", default-features = false, optional = true }
 
 [target.'cfg(unix)'.dependencies]

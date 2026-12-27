@@ -1538,6 +1538,12 @@ pub struct NativeSamples {
     media: bool,
     max_pixels: u64,
 }
+fn partial_slice_error() -> Box<dyn std::error::Error> {
+    Box::new(NativeError::new(
+        evb_native_support::NativeErrorCode::DamagedImage,
+        "A picture on the page lacks a part of its data",
+    ))
+}
 fn named_page_error(number: u32, error: Box<dyn std::error::Error>) -> NativeError {
     let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
     let prefix = format!("Page {number}: ");
@@ -1565,15 +1571,12 @@ impl PageRaster {
                 region,
                 native,
             } => {
+                if !region.complete {
+                    return Err(named_page_error(page_number, partial_slice_error()).into());
+                }
                 if let Some(native) = native {
                     if let Some(bytes) = ScanSource::open(&region.slice)
                         .and_then(|mut src| {
-                            if src.page_is_partial(1)? {
-                                return Err(Box::new(NativeError::new(
-                                    evb_native_support::NativeErrorCode::DamagedImage,
-                                    "A picture on the page lacks a part of its data",
-                                )));
-                            }
                             src.raster(1, native.dpi, native.media, native.max_pixels)
                         })
                         .map_err(|error| named_page_error(page_number, error))?
@@ -1612,6 +1615,7 @@ fn slice_region_for_full_page(
     let matrix = affine(|x, y| point(v, width as f64, height as f64, x, y));
     Ok(SliceRegion {
         slice,
+        complete: true,
         width: width as u32,
         height: height as u32,
         matrix,
@@ -1661,18 +1665,11 @@ pub fn raster_pair(
     let allows_native = source.allows_native_samples();
     let primary_native = (s.binary || dpi as f64 >= s.dpi) && allows_native;
     match source.slice_view(number, uncrop, MAX_PDF_BYTES) {
-        Ok(bytes) => {
-            if ScanSource::open(&bytes)
-                .and_then(|mut src| src.page_is_partial(1))
-                .map_err(named)?
-            {
-                return Err(named(Box::new(NativeError::new(
-                    evb_native_support::NativeErrorCode::DamagedImage,
-                    "A picture on the page lacks a part of its data",
-                )))
-                .into());
+        Ok(sliced) => {
+            if !sliced.complete {
+                return Err(named(partial_slice_error()).into());
             }
-            let shared = std::sync::Arc::new(bytes);
+            let shared = std::sync::Arc::new(sliced.bytes);
             let primary_region =
                 slice_region_for_full_page(shared.clone(), v, size, dpi, max_pixels)
                     .map_err(named)?;
@@ -1739,6 +1736,7 @@ pub fn raster_pair(
 /// One page cut out of the source, and the rectangle of it to draw.
 pub struct SliceRegion {
     slice: std::sync::Arc<Vec<u8>>,
+    complete: bool,
     width: u32,
     height: u32,
     matrix: [f64; 6],
@@ -1759,8 +1757,13 @@ pub fn region(
     let mut matrix = affine(|x, y| point(v, full_width as f64, full_height as f64, x, y));
     matrix[4] -= left as f64;
     matrix[5] -= top_px as f64;
+    let sliced = source.slice_view(number, media, MAX_PDF_BYTES)?;
+    if !sliced.complete {
+        return Err(partial_slice_error());
+    }
     Ok(SliceRegion {
-        slice: std::sync::Arc::new(source.slice_view(number, media, MAX_PDF_BYTES)?),
+        slice: std::sync::Arc::new(sliced.bytes),
+        complete: true,
         width: w as u32,
         height: h as u32,
         matrix,
@@ -1771,6 +1774,7 @@ impl SliceRegion {
     pub fn draw(self) -> Result<Vec<u8>> {
         let Self {
             slice,
+            complete: _,
             width,
             height,
             matrix,
@@ -2494,32 +2498,20 @@ mod tests {
         )
         .unwrap();
 
-        // Display slicing drops the cyclic second member and marks /EVBPartial true.
+        // Display slicing drops the cyclic second member and reports complete = false.
         let mut src = ScanSource::open(&pdf).unwrap();
-        let slice = src.slice_view(1, false, MAX_PDF_BYTES).unwrap();
+        let sliced = src.slice_view(1, false, MAX_PDF_BYTES).unwrap();
         assert!(
-            ScanSource::open(&slice)
-                .unwrap()
-                .page_is_partial(1)
-                .unwrap(),
-            "slice must carry /EVBPartial true"
+            !sliced.complete,
+            "partial slice must report complete = false"
         );
 
-        // 1. Direct native-sample shortcut refuses the partial slice.
-        let err = ScanSource::open(&slice)
-            .unwrap()
-            .raster(1, 64.0, false, 16_000_000)
-            .unwrap_err();
-        assert_eq!(
-            err.downcast_ref::<NativeError>().map(|e| e.code),
-            Some(evb_native_support::NativeErrorCode::DamagedImage)
-        );
-
-        // 2. PageRaster::Slice with native shortcut refuses before decoding samples.
+        // PageRaster::Slice with native shortcut refuses an incomplete slice before decoding samples.
         let raster = PageRaster::Slice {
             page_number: 1,
             region: SliceRegion {
-                slice: std::sync::Arc::new(slice),
+                slice: std::sync::Arc::new(sliced.bytes),
+                complete: sliced.complete,
                 width: 64,
                 height: 64,
                 matrix: [64.0 / 72.0, 0.0, 0.0, -64.0 / 72.0, 0.0, 64.0],

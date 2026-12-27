@@ -42,6 +42,7 @@ fn read_selected_page_slice<S: ByteSource>(
         prefix_len,
         &hooks,
     )
+    .map(|s| s.bytes)
 }
 
 fn read_stamp_slice_with_prefix<S: ByteSource>(
@@ -968,24 +969,54 @@ fn rejects_unsupported_unreadable_cyclic_and_oversized_payloads() {
         assert!(
             read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 3, 64 * 1024).is_err()
         );
-        // Cyclic /Contents member is omitted in display slices and flagged /EVBPartial true.
-        let p1_slice =
-            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).unwrap();
-        let p1_doc = load_slice(&p1_slice);
+        // Cyclic /Contents member is omitted in display slices and reported incomplete.
+        let mut s1 = ViewerSourceSession::request(bytes.as_slice(), bytes.len() as u64).unwrap();
+        let p1_slice = super::read_selected_page_slice(
+            &s1.source,
+            s1.len,
+            &mut s1.indexes,
+            1,
+            64 * 1024,
+            0,
+            &evb_pdf_reader::pdf_source::viewer::appearances::ReaderSliceOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            !p1_slice.complete,
+            "cyclic /Contents slice must be incomplete"
+        );
+        let p1_doc = load_slice(&p1_slice.bytes);
         assert_eq!(
             slice_page_dict(&p1_doc).get(b"EVBPartial").ok(),
             Some(&Object::Boolean(true)),
             "cyclic /Contents display slice must be marked EVBPartial"
         );
-        // Re-slicing an already-partial slice must preserve /EVBPartial true.
-        let p1_resliced =
-            read_viewer_page_slice(p1_slice.as_slice(), p1_slice.len() as u64, 1, 64 * 1024)
+        // Re-slicing an already-incomplete slice with its typed completeness preserves EVBPartial.
+        let mut s2 =
+            ViewerSourceSession::request(p1_slice.bytes.as_slice(), p1_slice.bytes.len() as u64)
                 .unwrap();
-        let p1_resliced_doc = load_slice(&p1_resliced);
+        let p1_resliced = super::read_selected_page_slice(
+            &s2.source,
+            s2.len,
+            &mut s2.indexes,
+            1,
+            64 * 1024,
+            0,
+            &evb_pdf_reader::pdf_source::viewer::appearances::ReaderSliceOptions {
+                prior_incomplete: !p1_slice.complete,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            !p1_resliced.complete,
+            "re-sliced incomplete slice stays incomplete"
+        );
+        let p1_resliced_doc = load_slice(&p1_resliced.bytes);
         assert_eq!(
             slice_page_dict(&p1_resliced_doc).get(b"EVBPartial").ok(),
             Some(&Object::Boolean(true)),
-            "re-slicing an EVBPartial slice must preserve EVBPartial"
+            "re-slicing an incomplete slice must preserve EVBPartial"
         );
 
         // Stream admission rejects before reading oversized stream body past the 4 KiB header window!

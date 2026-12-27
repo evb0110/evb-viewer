@@ -3,6 +3,7 @@
 //! it has annotations. Desktop reads the same facts from its page-size
 //! sidecar, pdfimages and the annotation index.
 
+use evb_pdf_reader::pdf_source::viewer::slice::PageSlice;
 use lopdf::{content::Operation, Dictionary, Document, Object, ObjectId, Stream};
 use scan_primitives::source_raster::PageGrid;
 use serde::{Deserialize, Serialize};
@@ -2498,16 +2499,6 @@ pub(crate) enum RenderScanCleanupRasterFileReport {
     },
 }
 
-fn page_is_partial(document: &Document, page_id: ObjectId) -> Result<bool> {
-    let dict = document.get_dictionary(page_id).map_err(|_| {
-        domain_error(
-            NativeErrorCode::InvalidRequest,
-            "Requested scan raster page was not found",
-        )
-    })?;
-    Ok(matches!(dict.get(b"EVBPartial"), Ok(Object::Boolean(true))))
-}
-
 /// Operation 48 over a reusable `ScanCleanupSourceSession`: reads only the
 /// requested page's objects and painted image streams by range and streams P6
 /// binary PPM rows directly into `output` in bounded chunks.
@@ -2529,12 +2520,6 @@ pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
     })?;
     let pdf = session.source();
     let document = &pdf.document;
-    if page_is_partial(document, page_id)? {
-        return Err(domain_error(
-            NativeErrorCode::DamagedImage,
-            "A picture on the page lacks a part of its data",
-        ));
-    }
     if (request.include_annotations
         || request.native_samples_only
         || request.render_box == ScanRasterBox::Viewport)
@@ -9979,19 +9964,7 @@ impl<'a> ScanSource<'a> {
     pub fn allows_native_samples(&self) -> bool {
         !catalog_has_non_device_output_intent(&self.session.source().document)
     }
-    /// Whether `page` carries `/EVBPartial true`, meaning the slice omitted
-    /// unreadable content or resources and must not feed write/analysis jobs.
-    pub fn page_is_partial(&mut self, page: u32) -> Result<bool> {
-        let resolved = self.session.ensure_pages_loaded(&[page])?;
-        let &(_, page_id, _) = resolved.first().ok_or_else(|| {
-            domain_error(
-                NativeErrorCode::InvalidRequest,
-                "Requested scan raster page was not found",
-            )
-        })?;
-        page_is_partial(&self.session.source().document, page_id)
-    }
-    pub fn slice(&mut self, page: u32, max: usize) -> Result<Vec<u8>> {
+    pub fn slice(&mut self, page: u32, max: usize) -> Result<PageSlice> {
         use evb_pdf_reader::pdf_source::{
             viewer::{appearances::ReaderSliceOptions, slice::read_selected_page_slice},
             ViewerSourceSession,
@@ -10012,25 +9985,25 @@ impl<'a> ScanSource<'a> {
         session.finish_request();
         slice
     }
-    pub fn slice_view(&mut self, page: u32, media: bool, max: usize) -> Result<Vec<u8>> {
-        let mut bytes = self.slice(page, max)?;
+    pub fn slice_view(&mut self, page: u32, media: bool, max: usize) -> Result<PageSlice> {
+        let mut slice = self.slice(page, max)?;
         if media {
             let mut revision = Vec::new();
             crate::page_geometry::remove_crop_from_pages_to_source(
-                bytes.as_slice(),
-                bytes.len() as u64,
+                slice.bytes.as_slice(),
+                slice.bytes.len() as u64,
                 &[1],
                 |appended| {
                     revision.extend_from_slice(appended);
                     Ok(revision.clone())
                 },
             )?;
-            bytes.extend_from_slice(&revision);
-            if bytes.len() > max {
+            slice.bytes.extend_from_slice(&revision);
+            if slice.bytes.len() > max {
                 return Err("Uncropped page slice exceeds admission limit".into());
             }
         }
-        Ok(bytes)
+        Ok(slice)
     }
     pub fn raster(
         &mut self,

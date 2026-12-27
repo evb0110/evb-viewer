@@ -105,6 +105,7 @@ pub fn page_slice<S: ByteSource>(
         0,
         &hooks,
     )
+    .map(|s| s.bytes)
 }
 
 pub(crate) fn read_selected_slice<S: ByteSource>(
@@ -181,6 +182,7 @@ pub(crate) fn read_selected_slice<S: ByteSource>(
         prefix_len,
         &hooks,
     )
+    .map(|s| s.bytes)
 }
 
 pub(super) struct EvbSliceHooks<'a, B: ByteSource + ?Sized> {
