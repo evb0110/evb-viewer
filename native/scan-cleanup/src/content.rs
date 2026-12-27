@@ -420,6 +420,13 @@ fn detect_content_at_analysis_scale(
     });
     let rail_source = rail_binary.as_ref().unwrap_or(&binary);
     let rail_map = ComponentMap::from_binary(rail_source);
+    // A rim belongs only to the raw ink object that actually met the
+    // certificate. Dilating across white paper cannot claim another glyph.
+    let certified_ink = certified_acquisition.as_ref().map(|mask| {
+        let seeds = mask.and(&binary);
+        let linked = scan_primitives::morphology::reconstruct_binary(&seeds, &binary);
+        (dilate(&seeds, 2, 2).and(&linked), linked)
+    });
     let (rails, side_rail_reach) = crate::edge_artifacts::side_edge_rails_with_map(
         rail_source.width(),
         rail_source.height(),
@@ -518,7 +525,18 @@ fn detect_content_at_analysis_scale(
             if let Some(body) =
                 crate::engine::edge_band::measured_rail_mask(&rail_map, &rails, &horizontal_rails)
             {
-                residual = residual.or(&rails.or(&horizontal_rails).subtract(&body));
+                // A short detached stroke can be grouped with a long rail.
+                // Group membership alone cannot certify that stroke for cropping.
+                let mut candidates = rails.or(&horizontal_rails).subtract(&body);
+                if let Some((_, linked)) = &certified_ink {
+                    let isolated = body.and(&binary).subtract(linked);
+                    let short = rail_map.retain(|c| {
+                        (c.bottom + 1 - c.top) * 40 < working.height()
+                            && (c.right + 1 - c.left) * 40 < working.width()
+                    });
+                    candidates = candidates.or(&isolated.and(&short));
+                }
+                residual = residual.or(&candidates);
                 if let Some(acq) = &effective_acquisition {
                     residual = residual.subtract(acq);
                 }
@@ -646,11 +664,7 @@ fn detect_content_at_analysis_scale(
             picture_mask_overlap_pixels,
         });
     }
-    // Only a complete rim of certified ink is explained. A nearby empty
-    // mask cannot turn an unrelated rule into scanner residue.
-    let certified_rim = certified_acquisition
-        .as_ref()
-        .map(|mask| dilate(&mask.and(rail_source), 2, 2));
+    let certified_rim = certified_ink.map(|(rim, _)| rim);
     let rim_labels = |components: &ComponentMap, rim: &BinaryImage| {
         let counts = components.mask_counts_by_component(rim);
         let minimum = (calibration.effective_dpi / 25.4).round() as usize;
@@ -5146,6 +5160,100 @@ mod tests {
             "the numeric margin was cropped with the rejected rail: {bounds:?}"
         );
         assert!(bounds.right() >= 335.0, "body text was cropped: {bounds:?}");
+    }
+
+    #[test]
+    fn a_white_gap_keeps_a_separate_stem_out_of_the_scanner_rim() {
+        for scale in [1, 2, 4] {
+            let n = 480 * scale;
+            let dpi = 150. * scale as f64;
+            let mut body = GrayImage::new(n, n, 246);
+            for row in 0..10 {
+                draw_glyph_line(
+                    &mut body,
+                    100 * scale,
+                    (60 + row * 34) * scale,
+                    16,
+                    7 * scale,
+                    18 * scale,
+                    14 * scale,
+                );
+            }
+            for side in 0..4 {
+                let point = |x, y| match side {
+                    0 => (x, y),
+                    1 => (n - 1 - x, y),
+                    2 => (y, x),
+                    _ => (y, n - 1 - x),
+                };
+                let mut page = body.clone();
+                let mut rail = BinaryImage::new(n, n);
+                for y in 0..n {
+                    for x in 0..4 * scale {
+                        let (u, v) = point(x, y);
+                        rail.set(u, v, true);
+                        page.set(u, v, 0);
+                    }
+                }
+                let measure = |image: &GrayImage| {
+                    let result = detect_content_and_margins_calibrated_with_crop_authority(
+                        image,
+                        None,
+                        None,
+                        [None, None],
+                        Some(&rail),
+                        dpi,
+                        None,
+                        Some([0.; 4]),
+                        PageCalibration {
+                            effective_dpi: dpi,
+                            stroke_width_px: 3. * scale as f64,
+                            x_height_px: 14. * scale as f64,
+                            valid: true,
+                            config: CalibrationConfig::default(),
+                        },
+                    );
+                    let d = result.diagnostics.unwrap();
+                    (
+                        result.content.unwrap(),
+                        d.size_voting_bounds.or(d.shipped_bounds),
+                    )
+                };
+                let (_, vote) = measure(&page);
+                for gap in [1, 2] {
+                    let mut marked = page.clone();
+                    let (x, y) = point(4 * scale + gap, n / 2);
+                    for i in 0..7 * scale {
+                        let (u, v) = point(4 * scale + gap, n / 2 + i);
+                        marked.set(u, v, 0);
+                    }
+                    let (crop, marked_vote) = measure(&marked);
+                    assert!(
+                        crop.x <= x as f64
+                            && crop.y <= y as f64
+                            && crop.right() > x as f64
+                            && crop.bottom() > y as f64,
+                        "{dpi} dpi side {side} gap {gap} stem ({x},{y}) crop {crop:?}"
+                    );
+                    // The original size voter already includes the 28px horizontal
+                    // rule at 600 dpi when two white rows separate it from the bar.
+                    let mut expected = vote.unwrap();
+                    if scale == 4 && gap == 2 && side >= 2 {
+                        if side == 2 {
+                            expected.height_px += expected.y_px - y;
+                            expected.y_px = y;
+                        } else {
+                            expected.height_px = y + 1 - expected.y_px;
+                        }
+                    }
+                    assert_eq!(
+                        marked_vote,
+                        Some(expected),
+                        "{dpi} dpi side {side} gap {gap}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
