@@ -662,6 +662,7 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
             item(
                 "scanCleanup.layout.readingOrder",
                 strings.text(match options.reading_order {
+                    ReadingOrder::Auto => "scanCleanup.settings.automatic",
                     ReadingOrder::Ltr => "scanCleanup.layout.leftToRight",
                     ReadingOrder::Rtl => "scanCleanup.layout.rightToLeft",
                 }),
@@ -3057,6 +3058,15 @@ impl Viewer {
         let wait = self.scan_geometry_wait(cx);
         let doc_rotation = options.page_override_defaults.rotation_degrees;
         let viewer_doc_rot = cx.entity();
+        let mut auto_order = t("scanCleanup.settings.automatic");
+        if let Some(records) = self.scan_preview_records(cx) {
+            let direction = if records.book_order == Some(ReadingOrder::Rtl) {
+                "scanCleanup.layout.rightToLeft"
+            } else {
+                "scanCleanup.layout.leftToRight"
+            };
+            auto_order = format!("{auto_order}: {}", t(direction));
+        }
         let viewer_ro = cx.entity();
         let viewer_blank = cx.entity();
         let doc_rotation_options = [0u16, 90, 180, 270]
@@ -3155,6 +3165,7 @@ impl Viewer {
                                 "scan-doc-reading-order",
                                 t("scanCleanup.layout.readingOrder"),
                                 vec![
+                                    SegmentOption::new(ReadingOrder::Auto, auto_order),
                                     SegmentOption::new(
                                         ReadingOrder::Ltr,
                                         t("scanCleanup.layout.leftToRight"),

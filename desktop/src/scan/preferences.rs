@@ -123,11 +123,7 @@ fn preferences(stored: &Value, pre_ink: bool) -> Options {
         preserve_original_quality: flag("preserveOriginalQuality", d.preserve_original_quality),
         binarization: choice::<Binarization>(&stored["binarization"], d.binarization),
         normalize_illumination: flag("normalizeIllumination", d.normalize_illumination),
-        reading_order: if stored["readingOrder"] == "rtl" {
-            ReadingOrder::Rtl
-        } else {
-            ReadingOrder::Ltr
-        },
+        reading_order: choice(&stored["readingOrder"], d.reading_order),
         thickness: stored["thickness"]
             .as_f64()
             .filter(|v| v.is_finite())
@@ -1274,6 +1270,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn reading_order_defaults_to_auto_but_preserves_both_saved_directions() {
+        assert_eq!(
+            preferences(&json!({}), false).reading_order,
+            ReadingOrder::Auto
+        );
+        for (wire, choice) in [
+            ("ltr", ReadingOrder::Ltr),
+            ("rtl", ReadingOrder::Rtl),
+            ("auto", ReadingOrder::Auto),
+        ] {
+            let loaded = preferences(&json!({"readingOrder":wire}), false);
+            assert_eq!(loaded.reading_order, choice);
+            assert_eq!(preferences_value(&loaded)["readingOrder"], wire);
+        }
     }
 
     #[test]

@@ -11,7 +11,7 @@
 //! Conversion takes a private copy when the input is still the file the reader opened.
 mod cache;
 
-use super::settings::{Half, Options, OutputMode, PageOverride, PerHalf, Rect};
+use super::settings::{Half, Options, OutputMode, PageOverride, PerHalf, ReadingOrder, Rect};
 use crate::{
     engine,
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
@@ -454,6 +454,7 @@ pub struct Records {
     /// The last settled `matchedSizeReview` of these records, under its matched-size signature:
     /// detection's, then that of a preview which measured other settings.
     matched_size: Mutex<Option<(String, MatchedSizeReview)>>,
+    pub book_order: Option<ReadingOrder>,
     pub pages: Vec<PageRecord>,
 }
 
@@ -504,6 +505,7 @@ impl Records {
             detection,
             calibration: String::new(),
             summary: Value::Null,
+            book_order: None,
             matched_size: Mutex::default(),
             pages,
         }
@@ -546,7 +548,10 @@ impl Records {
 }
 
 /// Reads every record of a detection's output file (`scanSession.ts` `range`).
-fn read_records(path: &Path, count: u32) -> Result<Vec<PageRecord>, engine::Error> {
+fn read_records(
+    path: &Path,
+    count: u32,
+) -> Result<(Vec<PageRecord>, Option<ReadingOrder>), engine::Error> {
     let invalid = |what: &str| engine::Error::new("protocol", format!("scan records: {what}"));
     let io = |error: std::io::Error| engine::Error::new("io", error.to_string());
     let mut file = File::open(path).map_err(io)?;
@@ -566,6 +571,7 @@ fn read_records(path: &Path, count: u32) -> Result<Vec<PageRecord>, engine::Erro
     if offsets[0] != table_len {
         return Err(invalid("table start"));
     }
+    let mut book_order = None;
     let mut pages = Vec::with_capacity(count as usize);
     for (index, pair) in offsets.windows(2).enumerate() {
         let (start, end) = (pair[0], pair[1]);
@@ -576,9 +582,16 @@ fn read_records(path: &Path, count: u32) -> Result<Vec<PageRecord>, engine::Erro
         let mut data = vec![0u8; (end - start) as usize];
         file.read_exact(&mut data).map_err(io)?;
         let value: Value = serde_json::from_slice(&data).map_err(|_| invalid("record JSON"))?;
+        if index == 0 {
+            book_order = match value["bookReadingOrder"].as_str() {
+                Some("ltr") => Some(ReadingOrder::Ltr),
+                Some("rtl") => Some(ReadingOrder::Rtl),
+                _ => None,
+            };
+        }
         pages.push(PageRecord::read(&value, index as u32 + 1)?);
     }
-    Ok(pages)
+    Ok((pages, book_order))
 }
 
 /// Only an unprotected, published file can back a persistent analysis.
@@ -638,7 +651,7 @@ pub fn detect(
         .as_u64()
         .and_then(|n| u32::try_from(n).ok())
         .ok_or_else(|| Some(engine::Error::new("protocol", "scan detection page count")))?;
-    let pages = read_records(&output.path, count).map_err(Some)?;
+    let (pages, book_order) = read_records(&output.path, count).map_err(Some)?;
     if stop.stopped() {
         return Err(None);
     }
@@ -646,6 +659,7 @@ pub fn detect(
     // the live size, but the saved report must keep its original signature.
     let size_signature = matched_size_signature(options);
     let records = Records {
+        book_order,
         output,
         basis,
         detection: options.detection_signature(),
@@ -1355,7 +1369,7 @@ mod tests {
             "good",
             &[record(1, "single-uncut-page"), record(2, "two-page-spread")],
         );
-        let pages = read_records(&good, 2).unwrap();
+        let (pages, _) = read_records(&good, 2).unwrap();
         assert_eq!(pages[1].layout, Layout::Spread);
         assert_eq!(pages[1].cut, Some(0.5));
         assert_eq!(pages[1].recommended, Some(OutputMode::Bw));

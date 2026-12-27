@@ -1872,6 +1872,10 @@ export function checkLetters(rows) {
 async function assess(book, root, settings, inspect) {
     const started = performance.now();
     const detection = await detectFile(book.path, settings, root, true);
+    if (book.seed) {
+        book.detectMs = Math.round(performance.now() - started);
+        book.order = (await readVerdict(detection.path, 1)).bookReadingOrder ?? 'abstain';
+    }
     if (!book.sheets) {
         book.sheets = Array.from({ length: detection.count }, () => ({}));
         for (let page = 1; page <= detection.count; page++) {
@@ -1947,11 +1951,17 @@ async function assess(book, root, settings, inspect) {
     }
 }
 
-async function reportQuality(args) {
+async function reportQuality(args, orderOnly = false) {
     const { DEFAULT_SCAN_CLEANUP_PREFERENCES } = await importTs('../../packages/contracts/scan-cleanup/scanCleanupSettings.ts');
-    const settings = { ...DEFAULT_SCAN_CLEANUP_PREFERENCES, layoutMode: 'auto', outputMode: 'auto', pageOverrides: {} };
+    const settings = {
+        ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
+        readingOrder: 'auto',
+        layoutMode: 'auto',
+        outputMode: 'auto',
+        pageOverrides: {},
+    };
     const [folder] = args;
-    if (args.length > 1 || folder === '') {
+    if (args.length > 1 || folder === '' || (orderOnly && folder)) {
         throw new Error('Expected one PDF directory');
     }
     const root = await mkdtemp(join(tmpdir(), 'scan-quality-'));
@@ -1961,7 +1971,11 @@ async function reportQuality(args) {
             ? (await readdir(folder, { withFileTypes: true }))
                   .filter((file) => file.isFile() && /\.pdf$/i.test(file.name))
                   .map((file) => ({ path: resolve(folder, file.name) }))
-            : [...(await generatedBooks(root, 3958)), ...(await generatedBooks(root, 7927)), ...(await publicBooks(root, labelSynthetic))];
+            : [
+                  ...(await generatedBooks(root, 3958, orderOnly)),
+                  ...(await generatedBooks(root, 7927, orderOnly)),
+                  ...(orderOnly ? [] : await publicBooks(root, labelSynthetic)),
+              ];
         if (!books.length) {
             throw new Error('No books');
         }
@@ -1983,6 +1997,24 @@ async function reportQuality(args) {
                 await rm(dir, { recursive: true, force: true });
             }
         }
+        if (orderOnly) {
+            const rows = books.map(({ name, seed, order, detectMs, leaves, sheets }) => {
+                const expected = sheets[0].rtl ? 'rtl' : 'ltr';
+                const status = order === 'abstain' ? 'abstained' : order === expected ? 'right' : 'wrong';
+                const outputErrors = leaves.filter((l) => l.faults.includes('readingOrder')).length;
+                const splitErrors = leaves.filter((l) => l.faults.includes('split')).length;
+                return { name, seed, order, expected, status, detectMs, outputErrors, splitErrors };
+            });
+            console.log(JSON.stringify(rows));
+            if (
+                rows.some(
+                    (r) => r.status === 'wrong' || r.splitErrors || (r.outputErrors && (r.status !== 'abstained' || r.expected === 'ltr')),
+                )
+            ) {
+                process.exitCode = 1;
+            }
+            return;
+        }
         const result = summarize(folder ? books : books.filter((b) => b.seed === 3958));
         if (!folder) {
             result.heldOut = summarize(books.filter((b) => b.seed === 7927));
@@ -1997,11 +2029,13 @@ async function reportQuality(args) {
                     })
                     .map((s) => s.id);
             });
-            result.details = books.map(({ name, seed, leaves, conversionMs, firstSeconds }) => ({
+            result.details = books.map(({ name, seed, leaves, conversionMs, firstSeconds, order, detectMs }) => ({
                 name,
                 seed,
                 leaves: leaves.map(({ status, faults, mode }) => ({ status, faults, mode })),
                 firstSeconds,
+                order,
+                detectMs,
                 seconds: conversionMs / 1000,
             }));
         }
@@ -2015,8 +2049,8 @@ async function reportQuality(args) {
 }
 
 async function main() {
-    if (process.argv[2] === '--quality') {
-        return reportQuality(process.argv.slice(3));
+    if (process.argv[2] === '--quality' || process.argv[2] === '--quality-order') {
+        return reportQuality(process.argv.slice(3), process.argv[2] === '--quality-order');
     }
     const args = parseArgs(process.argv.slice(2));
     resolveExternalPdfOracle('pdftoppm');

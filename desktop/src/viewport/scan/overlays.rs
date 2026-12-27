@@ -1200,7 +1200,8 @@ impl Viewer {
     /// Which way the cut moves on the source page when the Cleaned divider moves to the right:
     /// a right-to-left spread shows its halves in the opposite order.
     pub(super) fn scan_cleaned_cutter_sign(&self, cx: &App) -> f64 {
-        let mirrored = self.scan_options(cx).reading_order == ReadingOrder::Rtl
+        let mirrored = self.scan_display_order(self.scan_options(cx).reading_order, cx)
+            == ReadingOrder::Rtl
             && self
                 .scan_current_preview(cx)
                 .is_some_and(|shown| shown.outputs.len() > 1);
