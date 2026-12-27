@@ -4,16 +4,17 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-const { ink, scoreSheet, summarize } = await import(new URL('./scan-cleanup-corpus-verify.mjs', import.meta.url).href);
+const { ink, scoreSheet, summarize, checkLetters } = await import(new URL('./scan-cleanup-corpus-verify.mjs', import.meta.url).href);
 
 const before = ink({ width: 7, pixels: Uint8Array.from({ length: 42 }, (_, i) => ([2, 5].includes(i % 7) ? 0 : 255)) });
 const row = { before, after: before };
 const spread = { layout: 'two-page-spread' };
 
 test('losing just one of two folio digits fails the whole book even with ink left', () => {
-    const sheet = { id: 'synthetic-page-number-only' };
+    const sheet = { id: 'synthetic-page-number-only', leaves: [{ groups: [{}], kind: 'text' }] };
     const after = ink({ width: 7, pixels: Uint8Array.from({ length: 42 }, (_, i) => (i % 7 === 2 ? 0 : 255)) });
-    const leaves = [...scoreSheet(sheet, [row]), ...scoreSheet(sheet, [{ before, after }])];
+    const good = { ...row, semanticMode: 'bw', inspected: true };
+    const leaves = [...scoreSheet(sheet, [good]), ...scoreSheet(sheet, [{ ...good, after }])];
     const result = summarize([{ leaves }]);
     assert.equal(result.books.fail, 1);
     assert.equal(result.causes.erased, 1);
@@ -45,7 +46,19 @@ test('several reasons require one intervention and errors cannot pass', () => {
     const result = summarize([{ leaves }, { leaves: [], error: true }]);
     assert.equal(result.pages.fail, 1);
     assert.equal(result.books.unknown, 1);
-    assert.deepEqual(result.causes, { split: 0, crop: 0, tilt: 1, erased: 1, blank: 1, mode: 1, size: 1, readingOrder: 0 });
+    assert.deepEqual(result.causes, {
+        leftover: 0,
+        margins: 0,
+        letter: 0,
+        split: 0,
+        crop: 0,
+        tilt: 1,
+        erased: 1,
+        blank: 1,
+        mode: 1,
+        size: 1,
+        readingOrder: 0,
+    });
 });
 
 test('a failed private book reports counts without its path or engine diagnostics', async (t) => {
@@ -60,4 +73,112 @@ test('a failed private book reports counts without its path or engine diagnostic
     assert.equal(result.stderr, '');
     assert.doesNotMatch(result.stdout, /distinctive-title|scan-private|missing|details/);
     assert.equal(JSON.parse(result.stdout).books.unknown, 1);
+});
+
+const { inspect } = await import('./scan-cleanup-books.mjs');
+/** @param {{offset?:number,angle?:number,mode?:string,remove?:boolean,extra?:number,tone?:number,gray?:number,scale?:number,size?:number}} [options] */
+function sample({ offset = 0, angle = 0, mode = 'bw', remove = false, extra = 0, tone, gray = 0, scale = 1, size = 100 } = {}) {
+    const points = [30, 30, 31, 30, 30, 31, 31, 31];
+    const leaf = { groups: [{ points, tone }, { points: [70, 70] }], kind: tone == null ? 'text' : 'plate', offset: 0 };
+    const sheet = { rtl: false, dimensions: [100, 100], leaves: [leaf], layout: 'single-uncut-page', tilt: 0 };
+    const pixels = new Uint8Array(10000).fill(255);
+    if (!remove) {
+        for (let i = 0; i < points.length; i += 2) {
+            pixels[(points[i + 1] ?? 0) * 100 + (points[i] ?? 0) + offset] = gray;
+        }
+    }
+    pixels[7070 + offset] = 0;
+    pixels.fill(0, 5010, 5010 + extra);
+    const rendered = { width: 100, pixels };
+    const output = {
+        half: 'full',
+        before,
+        after: ink(rendered),
+        semanticMode: mode,
+        angle,
+        renderGeometry: {
+            inputWidthPx: 100,
+            inputHeightPx: 100,
+            outputWidthPx: 100,
+            outputHeightPx: 100,
+            canvasWidthPx: 100,
+            canvasHeightPx: 100,
+            placementOffsetXPx: offset,
+            placementOffsetYPx: 0,
+            forwardTransform: {
+                matrix: [
+                    [1, 0, 0],
+                    [0, scale, 0],
+                ],
+            },
+        },
+    };
+    inspect(sheet, leaf, output, rendered, [size, 100]);
+    checkLetters([{ letter: 1 }, { letter: 1 }, output]);
+    return { sheet, output };
+}
+
+for (const [cause, change] of Object.entries({
+    erased: { remove: true },
+    leftover: { extra: 12 },
+    crop: { offset: -32 },
+    margins: { offset: -25 },
+    tilt: { angle: 0.51 },
+    letter: { scale: 1.04 },
+    mode: { mode: 'grayscale' },
+})) {
+    test('generated page detects ' + cause, () => {
+        /** @param {Parameters<typeof sample>[0]} options */
+        const score = (options) => {
+            const { sheet, output } = sample(options);
+            return scoreSheet(sheet, [output])[0];
+        };
+        assert.equal(score({}).status, 'pass');
+        assert.ok(score(change).faults.includes(cause));
+    });
+}
+test('tone patches must survive even when the mode is correct', () => {
+    /** @param {number} gray */
+    const score = (gray) => {
+        const { sheet, output } = sample({ tone: 120, gray, mode: 'grayscale' });
+        return scoreSheet(sheet, [output])[0];
+    };
+    assert.equal(score(120).status, 'pass');
+    assert.deepEqual(score(30).faults, ['mode']);
+});
+
+test('a clean sheet must keep its physical size and a blank must stay empty', () => {
+    const { sheet, output } = sample();
+    const leaf = sheet.leaves[0];
+    assert.ok(leaf);
+    leaf.kind = 'clean';
+    const pixels = new Uint8Array(10000).fill(255);
+    for (const i of [3030, 3031, 3130, 3131, 7070]) {
+        pixels[i] = 0;
+    }
+    /** @param {number} size */
+    const score = (size) => {
+        inspect(sheet, leaf, output, { pixels, width: 100 }, [size, 48]);
+        return scoreSheet(sheet, [output])[0];
+    };
+    assert.equal(score(48).status, 'pass');
+    assert.deepEqual(score(60).faults, ['size']);
+    leaf.groups = [];
+    pixels.fill(255);
+    output.after = ink({ pixels, width: 100 });
+    assert.equal(score(48).status, 'pass');
+    pixels.fill(0, 4000, 4015);
+    output.after = ink({ pixels, width: 100 });
+    assert.ok(score(48).faults.includes('blank'));
+});
+test('right to left leaves must appear in reading order', () => {
+    const { sheet, output } = sample();
+    sheet.layout = spread.layout;
+    sheet.rtl = true;
+    assert.ok(sheet.leaves[0]);
+    sheet.leaves.push(sheet.leaves[0]);
+    const rows = ['right', 'left'].map((half) => ({ ...output, half }));
+    assert.equal(summarize([{ leaves: scoreSheet(sheet, rows) }]).pages.pass, 2);
+    assert.equal(summarize([{ leaves: scoreSheet(sheet, rows.reverse()) }]).causes.readingOrder, 2);
+    assert.equal(summarize([{ leaves: scoreSheet(sheet, rows.slice(1)) }]).causes.split, 2);
 });

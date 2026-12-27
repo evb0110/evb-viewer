@@ -1638,10 +1638,10 @@ async function writeFixtureAdmissionReport(fixture, admission, workRoot) {
 }
 
 const execute = promisify(execFile);
-const causes = ['split', 'crop', 'tilt', 'erased', 'blank', 'mode', 'size', 'readingOrder'];
+const causes = ['leftover', 'letter', 'margins', 'split', 'crop', 'tilt', 'erased', 'blank', 'mode', 'size', 'readingOrder'];
 
 // Keep entire fixture families together. These are constructed books, not editions.
-async function publicBooks(root) {
+async function publicBooks(root, labelSynthetic) {
     const { stdout } = await execute(process.env.SCAN_HARNESS ?? 'native/target/release/scan-cleanup-harness', [
         '--book-inputs',
         '--baseline',
@@ -1664,14 +1664,19 @@ async function publicBooks(root) {
     const books = [];
     for (const [name, sheets] of Object.entries(groups)) {
         const pdf = await PDFDocument.create();
-        for (const { id, dpi } of sheets) {
-            const image = await pdf.embedPng(await readFile(join(root, id + '.png')));
+        for (const sheet of sheets) {
+            const { id, dpi } = sheet;
+            const png = await readFile(join(root, id + '.png'));
+            if (id.startsWith('synthetic-')) {
+                await labelSynthetic(sheet, png);
+            }
+            const image = await pdf.embedPng(png);
             const { width, height } = image.scale(72 / dpi);
             pdf.addPage([width, height]).drawImage(image, { width, height });
         }
         const path = join(root, name + '.pdf');
         await writeFile(path, await pdf.save());
-        books.push({ name, path, sheets, heldOut: name === 'spread-polyglot' || name === 'plates' });
+        books.push({ name, path, sheets });
     }
     return books;
 }
@@ -1766,28 +1771,51 @@ function tilted({ pixels, width }) {
 export function scoreSheet(sheet, rows) {
     const spread = sheet.layout === 'two-page-spread';
     const halves = spread ? ['left', 'right'] : ['full'];
+    if (sheet.rtl) {
+        halves.reverse();
+    }
     const wrongSplit =
         (sheet.layout === 'single-uncut-page' && rows[0]?.half !== 'full') ||
         rows.length !== halves.length ||
         (spread && !halves.every((half) => rows.some((r) => r.half === half)));
     return halves.map((half, index) => {
         const row = spread ? rows.find((r) => r.half === half) : rows[0];
-        const blank = sheet.id === 'synthetic-blank-page';
-        const disappeared = row && !blank && row.before.dark > 10 && !row.after.dark;
+        const leaf = sheet.leaves?.[half === 'right' ? 1 : 0];
+        const blank = leaf ? !leaf.groups.length : sheet.id === 'synthetic-blank-page';
+        const disappeared = row && !blank && (leaf || row.before.dark > 10) && !row.after.dark;
         const flags = {
             split: wrongSplit,
+            leftover: row?.leftover,
+            margins: row?.margins,
+            letter: row?.letterOutlier,
             readingOrder: row?.reordered || (spread && !wrongSplit && rows[index] !== row),
-            size: row?.sizeOutlier,
-            mode: sheet.tone && row?.semanticMode === 'bw',
-            tilt: sheet.tilt != null && row?.angle != null ? Math.abs(sheet.tilt + row.angle) > 1 : row?.tilted,
-            crop: row?.clipped || (row?.after.edge > 3 && !row.before.edge),
+            size: row?.sizeOutlier || row?.resized,
+            mode: leaf
+                ? row && (row.toneLost || (leaf.kind === 'plate') === (row.semanticMode === 'bw'))
+                : sheet.tone && row?.semanticMode === 'bw',
+            tilt: sheet.tilt != null && row?.angle != null ? Math.abs(sheet.tilt + row.angle) > 0.5 : row?.tilted,
+            crop: row?.shifted || row?.clipped || (row?.after.edge > 3 && !row.before.edge),
             blank: blank ? row?.after.dark > 10 : disappeared,
             erased: row?.erased || disappeared || (sheet.id === 'synthetic-page-number-only' && row?.after.runs < 2),
         };
         const faults = causes.filter((cause) => flags[cause]);
-        // Only the isolated blank and folio have a complete expected ink pattern.
-        const known = ['synthetic-blank-page', 'synthetic-page-number-only'].includes(sheet.id);
-        return { status: faults.length ? 'fail' : known ? 'pass' : 'unknown', faults };
+        const known = leaf && row?.inspected;
+        const settings = leaf
+            ? [
+                  'split',
+                  ...(wrongSplit
+                      ? []
+                      : [
+                            'mode',
+                            'size',
+                            'crop',
+                            ...(spread ? ['readingOrder'] : []),
+                            ...(leaf.groups.length ? ['margins'] : []),
+                            ...(row.letter ? ['tilt', 'letter'] : []),
+                        ]),
+              ]
+            : undefined;
+        return { status: faults.length ? 'fail' : known ? 'pass' : 'unknown', faults, settings, mode: row?.semanticMode };
     });
 }
 
@@ -1804,6 +1832,14 @@ export function summarize(books) {
     const pages = counts(leaves);
     return {
         pages,
+        settings: leaves.some((l) => l.settings)
+            ? Object.fromEntries(
+                  ['split', 'readingOrder', 'mode', 'margins', 'size', 'tilt', 'letter', 'crop'].map((key) => {
+                      const checked = leaves.filter((l) => l.settings?.includes(key));
+                      return [key, { wrong: checked.filter((l) => l.faults.includes(key)).length, checked: checked.length }];
+                  }),
+              )
+            : undefined,
         sheets: books.reduce((total, book) => total + (book.sheets?.length ?? 0), 0),
         books: counts(
             books.map(({ leaves, error }) => ({
@@ -1819,7 +1855,18 @@ export function summarize(books) {
     };
 }
 
-async function assess(book, root, settings) {
+export function checkLetters(rows) {
+    const letters = rows
+        .map((r) => r.letter)
+        .filter(Boolean)
+        .sort((a, b) => a - b);
+    const typical = letters[Math.floor(letters.length / 2)];
+    for (const row of rows) {
+        row.letterOutlier = !!row.letter && Math.abs(row.letter / typical - 1) > 0.03 + Number.EPSILON;
+    }
+}
+
+async function assess(book, root, settings, inspect) {
     const started = performance.now();
     const detection = await detectFile(book.path, settings, root, true);
     if (!book.sheets) {
@@ -1842,7 +1889,14 @@ async function assess(book, root, settings) {
             options: { settings, detection: true, diagnostics: true },
         },
         [book.path, detection.path],
-        { outputPath: join(root, 'clean.pdf') },
+        {
+            outputPath: join(root, 'clean.pdf'),
+            onProgress(completed) {
+                if (completed > 0) {
+                    book.firstSeconds ??= Math.round(performance.now() - started) / 1000;
+                }
+            },
+        },
     );
     book.conversionMs = Math.round(performance.now() - started);
     const rows = requireFinalPerPageRows(report).sort((a, b) => a.outputPageNumber - b.outputPageNumber);
@@ -1864,16 +1918,29 @@ async function assess(book, root, settings) {
         row.sizeOutlier = boxes.length >= 3 && boxes[i].some((side, axis) => Math.abs(side / median[axis] - 1) > 0.1);
     }
     for (const [i, sheet] of book.sheets.entries()) {
-        const source = await raster(book.path, i + 1);
+        const source = sheet.leaves ? null : await raster(book.path, i + 1);
         const outputs = byPage[i + 1] ?? [];
         for (const row of outputs) {
-            row.before = ink(source, row.half);
+            row.before = source ? ink(source, row.half) : { dark: 0, edge: 0 };
             const rendered = await raster(output, row.outputPageNumber);
             row.after = ink(rendered);
+            if (sheet.leaves) {
+                if (row.half === 'full' && sheet.leaves.length === 2) {
+                    continue;
+                }
+                const leaf = sheet.leaves[row.half === 'right' ? 1 : 0];
+                if (leaf) {
+                    inspect(sheet, leaf, row, rendered, boxes[row.outputPageNumber - 1]);
+                }
+                continue;
+            }
             row.tilted = tilted(rendered);
             checkMarkers(sheet, row, rendered);
         }
-        book.leaves.push(...scoreSheet(sheet, outputs));
+    }
+    checkLetters(rows);
+    for (const [i, sheet] of book.sheets.entries()) {
+        book.leaves.push(...scoreSheet(sheet, byPage[i + 1] ?? []));
     }
 }
 
@@ -1886,11 +1953,12 @@ async function reportQuality(args) {
     }
     const root = await mkdtemp(join(tmpdir(), 'scan-quality-'));
     try {
+        const { generatedBooks, inspect, labelSynthetic } = await import('./scan-cleanup-books.mjs');
         const books = folder
             ? (await readdir(folder, { withFileTypes: true }))
                   .filter((file) => file.isFile() && /\.pdf$/i.test(file.name))
                   .map((file) => ({ path: resolve(folder, file.name) }))
-            : await publicBooks(root);
+            : [...(await generatedBooks(root, 3958)), ...(await generatedBooks(root, 7927)), ...(await publicBooks(root, labelSynthetic))];
         if (!books.length) {
             throw new Error('No books');
         }
@@ -1898,7 +1966,7 @@ async function reportQuality(args) {
             book.leaves = [];
             const dir = await mkdtemp(join(root, 'book-'));
             try {
-                await assess(book, dir, settings);
+                await assess(book, dir, settings, inspect);
             } catch (error) {
                 if (!folder) {
                     throw error;
@@ -1912,13 +1980,30 @@ async function reportQuality(args) {
                 await rm(dir, { recursive: true, force: true });
             }
         }
-        const result = summarize(books);
+        const result = summarize(folder ? books : books.filter((b) => b.seed === 3958));
         if (!folder) {
-            result.heldOut = summarize(books.filter((b) => b.heldOut));
-            result.details = books.map(({ name, leaves, conversionMs }) => ({ name, leaves, conversionMs }));
+            result.heldOut = summarize(books.filter((b) => b.seed === 7927));
+            result.baseline = summarize(books.filter((b) => !b.seed));
+            result.unknownFixtures = books.flatMap((b) => {
+                let i = 0;
+                return b.sheets
+                    .filter((sheet) => {
+                        const start = i;
+                        i += sheet.layout === 'two-page-spread' ? 2 : 1;
+                        return b.leaves.slice(start, i).some((l) => l.status === 'unknown');
+                    })
+                    .map((s) => s.id);
+            });
+            result.details = books.map(({ name, seed, leaves, conversionMs, firstSeconds }) => ({
+                name,
+                seed,
+                leaves: leaves.map(({ status, faults, mode }) => ({ status, faults, mode })),
+                firstSeconds,
+                seconds: conversionMs / 1000,
+            }));
         }
         console.log(JSON.stringify(result));
-        if (result.errors || result.pages.fail) {
+        if (result.errors || result.pages.fail || result.heldOut?.pages.fail || result.baseline?.pages.fail) {
             process.exitCode = 1;
         }
     } finally {
