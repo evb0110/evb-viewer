@@ -2674,8 +2674,14 @@ impl Viewer {
                 if page_scrolls {
                     main.child(bands)
                 } else {
-                    // The bar sits beside the scroll area: as its child it would scroll away.
-                    main.child(bands.vertical_scrollbar(&page.scroll))
+                    // The bar sits beside the scroll area: as its child it would scroll away. The
+                    // frame takes over the bleed, so the bar keeps the area's right edge.
+                    let bleed = ui::focus_ring_bleed(scale);
+                    let frame = div().relative().flex().flex_col().flex_1().min_h_0();
+                    main.child(ui::vertical_scrollbar(
+                        frame.mx(-bleed).child(bands.mx_0()),
+                        &page.scroll,
+                    ))
                 }
             })
             .into_any_element();
