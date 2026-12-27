@@ -17,7 +17,7 @@ use std::{
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub(super) fn image_budget(
     memory_mb: Option<usize>,
-    cancelled: impl Fn() -> bool + 'static,
+    cancelled: impl Fn() -> bool + Send + Sync + 'static,
 ) -> evb_pdf_tile::ImageBudget {
     // One eighth of the host's allowance. Keep ordinary 24 MP RGBA pictures
     // usable on small hosts and bound replay even on very large hosts.
