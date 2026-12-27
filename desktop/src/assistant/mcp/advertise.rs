@@ -73,6 +73,7 @@ pub(super) fn line(cap: &Value) -> String {
         "page_labels.preview" | "page_labels.apply_plan" => {
             "ranges replace ALL numbering; segments change only named inclusive spans by default"
         }
+        "page_labels.set_ranges" => "Replace ALL page-label ranges",
         "bookmarks.apply_plan" | "bookmarks.set_tree" => "Replace ALL bookmarks",
         "bookmarks.add" | "bookmarks.add_batch" | "bookmarks.update" => "Keep other bookmarks",
         "document.read_pages" => "Max 50; continue with every returned continuation field",

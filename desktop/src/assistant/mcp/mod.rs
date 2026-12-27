@@ -637,7 +637,7 @@ impl Context<'_> {
             params.as_object().unwrap_or(&Map::new()),
             tab.current_page.or(tab.total_pages.map(|_| 1)),
             tab.total_pages,
-        );
+        )?;
         let max = params
             .get("maxCharsPerPage")
             .and_then(Value::as_f64)
@@ -1391,6 +1391,16 @@ fn action_hint(name: &str, arguments: &Value, error: String) -> String {
     )
 }
 
+fn merge_alias(input: &mut Map<String, Value>, key: &str, other: &str) -> Result<(), String> {
+    if let Some(value) = input.remove(other) {
+        if input.get(key).is_some_and(|v| *v != value) {
+            return Err(format!("{other} conflicts with {key}."));
+        }
+        input.insert(key.into(), value);
+    }
+    Ok(())
+}
+
 fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
     let tool = contract()
         .tools
@@ -1433,6 +1443,13 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
             ));
         };
         let id = capability["id"].as_str().unwrap();
+        if let (Some(outer), Some(inner)) = (
+            fields.get("tabId"),
+            fields.get("input").and_then(|i| i.get("tabId")),
+        ) && outer != inner
+        {
+            return Err("input.tabId conflicts with tabId.".into());
+        }
         if let Some(input) = fields.get_mut("input") {
             if matches!(
                 id,
@@ -1446,6 +1463,33 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
             }
             if id == "annotation.create_text_markup" {
                 normalize_position(input, "occurrence")?;
+            }
+            if let Some(input) = input.as_object_mut() {
+                if let (Some(a), Some(b)) = (input.get("page"), input.get("pageNumber"))
+                    && a != b
+                    && !(a.is_number() && b.is_number() && a.as_f64() == b.as_f64())
+                {
+                    return Err("pageNumber conflicts with page.".into());
+                }
+                match id {
+                    "annotation.create_text_markup" => {
+                        merge_alias(input, "text", "selectionText")?;
+                        merge_alias(input, "text", "query")?;
+                        merge_alias(input, "markup", "kind")?;
+                        merge_alias(input, "markup", "tool")?;
+                        merge_alias(input, "matchCase", "caseSensitive")?;
+                        merge_alias(input, "withNote", "openNote")?;
+                    }
+                    "annotation.create_shape" => {
+                        merge_alias(input, "shape", "kind")?;
+                        merge_alias(input, "shape", "tool")?;
+                    }
+                    "annotation.update_note" => {
+                        merge_alias(input, "text", "note")?;
+                        merge_alias(input, "text", "noteText")?;
+                    }
+                    _ => {}
+                }
             }
         }
         let mut canonical = arguments.clone();
