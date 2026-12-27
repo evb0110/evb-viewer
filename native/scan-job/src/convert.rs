@@ -5,7 +5,7 @@ use crate::{
 use evb_native_support::{
     batch::{decoded_batch_budget, run_ordered_stream, BatchOutput, BatchStep},
     job::Host,
-    NativeError,
+    page_error, NativeError,
 };
 use evb_pdf_page_ops::ScanSource;
 use evb_scan_cleanup::{
@@ -157,6 +157,76 @@ fn fetch_page_rasters(
     })
 }
 
+const ANNOTATED_DEWARP_SKIPPED_WARNING: &str =
+    "Page flattening was skipped to keep this page's annotations";
+static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn append_warning(metadata: &mut V, message: &str) {
+    match metadata.get_mut("warnings") {
+        Some(V::Array(warnings)) => warnings.push(json!(message)),
+        _ => metadata["warnings"] = json!([message]),
+    }
+}
+
+/// Renders one page and, when automatic page flattening reshaped a page that
+/// carries annotations, re-renders that page without flattening and attaches a
+/// per-page warning so annotations stay placed while the rest of the file can
+/// still be flattened.
+#[allow(clippy::too_many_arguments)]
+fn render_page_for_annotations(
+    page: &Page,
+    annotated: bool,
+    rasters: &Rasters<'_>,
+    analysis_dpi: Option<f64>,
+    canvas: Option<DocumentCanvas>,
+    ink: Option<PageInkConsistencyContext>,
+    destination: job::Destination,
+    is_canceled: &std::sync::atomic::AtomicBool,
+) -> Result<(V, Vec<evb_scan_cleanup::job::Output>, Option<Page>)> {
+    let borrowed = || Rasters {
+        input: rasters.input,
+        analysis: rasters.analysis,
+        mask: rasters.mask,
+        background: rasters.background,
+    };
+    let (meta, outputs) = job::render_cancellable(
+        page,
+        borrowed(),
+        analysis_dpi,
+        canvas,
+        ink,
+        destination,
+        is_canceled,
+    )?;
+    if annotated
+        && page.options.experimental.auto_dewarp
+        && outputs
+            .iter()
+            .any(|output| !output.metadata["dewarpMapping"].is_null())
+    {
+        drop((meta, outputs));
+        let mut options = page.options.clone();
+        options.experimental.auto_dewarp = false;
+        let flat = Page {
+            index: page.index,
+            geometry: page.geometry,
+            options,
+            alternate: page.alternate.clone(),
+            document_prior: page.document_prior,
+        };
+        let (meta, outputs) = job::render_cancellable(
+            &flat,
+            borrowed(),
+            analysis_dpi,
+            canvas,
+            ink,
+            destination,
+            is_canceled,
+        )?;
+        return Ok((meta, outputs, Some(flat)));
+    }
+    Ok((meta, outputs, None))
+}
 /// Whether the user chose to leave one half of the sheet out. Every other cut is
 /// automatic or keeps both halves, so it may lose no comment.
 fn keeps_one_half(layout: &LayoutMode) -> bool {
@@ -170,7 +240,6 @@ fn render_and_export_page(
     export_workers: usize,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> std::result::Result<RenderedPageOutput, NativeError> {
-    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let PreparedPage {
         page: p,
         sheet: s,
@@ -187,29 +256,31 @@ fn render_and_export_page(
     } = work;
     let index = p.index;
     let n = index + 1;
+    let on_page = |error| page_error(n, error);
     let key = format!("page-{n}");
     let settings = &options.settings;
-    let input = input.pixels_cancellable(cancel).map_err(sendable)?;
+    let input = input.pixels_cancellable(cancel).map_err(on_page)?;
     let canonical = canonical
         .map(|r| r.pixels_cancellable(cancel))
         .transpose()
-        .map_err(sendable)?;
+        .map_err(on_page)?;
     let rasters = Rasters {
         input: &input,
         analysis: Some(canonical.as_deref().unwrap_or(&input)),
         mask: layers.as_ref().map(|l| l.0.as_slice()),
         background: layers.as_ref().map(|l| l.1.as_slice()),
     };
-    let (page, mut outputs) = job::render_cancellable(
+    let (page, mut outputs, effective_page) = render_page_for_annotations(
         p,
-        rasters,
+        s.annotated,
+        &rasters,
         Some(analysis_dpi as f64),
         canvas,
         ink,
         job::Destination::Pdf,
         cancel.unwrap_or(&RUNNING),
     )
-    .map_err(sendable)?;
+    .map_err(on_page)?;
     // Release full-resolution source rasters immediately before PDF encoding.
     drop(input);
     drop(canonical);
@@ -324,11 +395,15 @@ fn render_and_export_page(
             }
         }
         leaf["warnings"] = m["warnings"].clone();
+        if ordinal == 0 && effective_page.is_some() {
+            leaf["flatteningSkipped"] = json!(true);
+            append_warning(&mut leaf, ANNOTATED_DEWARP_SKIPPED_WARNING);
+        }
         leaf["warningEvents"] = m["warningEvents"].clone();
         if keep {
             let placement = &m["sourcePdfPlacement"];
             leaf["split"] = export::split(index, &m["half"], &m["rotationDegrees"], placement)
-                .map_err(sendable)?;
+                .map_err(on_page)?;
             leaf["overlay"] = export::link(index, placement);
         } else {
             if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -336,9 +411,9 @@ fn render_and_export_page(
                     std::io::Error::from(std::io::ErrorKind::Interrupted).into(),
                 ));
             }
-            let (pdf, size) = export::write(&o, export_workers).map_err(sendable)?;
+            let (pdf, size) = export::write(&o, export_workers).map_err(on_page)?;
             leaf["overlay"] =
-                export::overlay(index, view, s.annotated, m, &size).map_err(sendable)?;
+                export::overlay(index, view, s.annotated, m, &size).map_err(on_page)?;
             if sole_output && !leaf["overlay"]["sourceRegion"].is_null() {
                 leaf["overlay"]["sourceRegion"]["soleOutput"] = json!(true);
             }
@@ -422,14 +497,18 @@ impl<H: Host> Conversion<'_, '_, H> {
             mask: layers.as_ref().map(|l| l.0.as_slice()),
             background: layers.as_ref().map(|l| l.1.as_slice()),
         };
-        let (page, mut outputs) = job::render(
+        let cancel = self.host.cancel_flag();
+        let (page, mut outputs, effective_page) = render_page_for_annotations(
             p,
-            rasters,
+            s.annotated,
+            &rasters,
             Some(a as f64),
             self.canvas,
             ink,
             job::Destination::Preview,
+            cancel.as_deref().unwrap_or(&RUNNING),
         )?;
+        let p = effective_page.as_ref().unwrap_or(p);
         drop(canonical);
         drop(layers);
         let detail = &self.options.review.as_ref().unwrap_or(&V::Null)["detail"];
@@ -469,6 +548,9 @@ impl<H: Host> Conversion<'_, '_, H> {
                     *base = tile;
                 }
             }
+        }
+        if let Some(first) = outputs.first_mut().filter(|_| effective_page.is_some()) {
+            append_warning(&mut first.metadata, ANNOTATED_DEWARP_SKIPPED_WARNING);
         }
         let raw = decode_image_bytes(&input, ANALYSIS, EDGE as u32)?;
         let mut file = self.host.create("output")?;
@@ -644,6 +726,144 @@ impl<H: Host> Conversion<'_, '_, H> {
         }
         Ok(())
     }
+}
+
+/// The source pages, out of `kept`, with an annotation that the output pages
+/// made from it do not show in full.
+fn annotations_outside_crop(
+    sheets: &[Sheet],
+    alternate_views: &[bool],
+    kept: impl Iterator<Item = usize>,
+    leaves: &[V],
+    host: &impl Host,
+    staged_output: &str,
+) -> Result<Option<V>> {
+    let annotated: Vec<_> = kept
+        .filter(|&index| !sheets[index].annotations.is_empty())
+        .collect();
+    if annotated.is_empty() {
+        return Ok(None);
+    }
+    let views = ScanSource::scratch_outline(host, staged_output)?;
+    let page_box = |view: &V| {
+        let [x, y, w, h] =
+            ["xPoints", "yPoints", "widthPoints", "heightPoints"].map(|key| num(&view[key]));
+        [x, y, x + w, y + h]
+    };
+    let mut by_source = std::collections::HashMap::<usize, Vec<(&V, [f64; 4])>>::new();
+    for (leaf, view) in leaves.iter().zip(&views) {
+        // An annotation may touch the edge by less than a rendered pixel.
+        let [x1, y1, x2, y2] = page_box(view);
+        let shown = [x1 - 1., y1 - 1., x2 + 1., y2 + 1.];
+        by_source
+            .entry(num(&leaf["overlay"]["sourcePageIndex"]) as usize)
+            .or_default()
+            .push((leaf, shown));
+    }
+    let mut pages = Vec::new();
+    for index in annotated {
+        let view =
+            page_box(sheets[index].view(alternate_views.get(index).copied().unwrap_or(false)));
+        let outputs = by_source.get(&index).map(Vec::as_slice).unwrap_or_default();
+        let outside = sheets[index].annotations.iter().any(|rect| {
+            // Off the source page it was never visible.
+            let Some(rect) = overlap(*rect, view) else {
+                return false;
+            };
+            let shown: f64 = (outputs.iter())
+                .map(|(leaf, page)| shown_share(leaf, rect, *page))
+                .sum();
+            shown < 0.95
+        });
+        if outside {
+            pages.push(index + 1);
+        }
+    }
+    Ok((!pages.is_empty())
+        .then(|| json!({"count":pages.len(),"pages":pages.iter().take(20).collect::<Vec<_>>()})))
+}
+
+/// How much of a source annotation `rect` one output shows on its `page`.
+fn shown_share(leaf: &V, rect: [f64; 4], page: [f64; 4]) -> f64 {
+    let overlay = &leaf["overlay"];
+    let mapped = |m: [f64; 6]| {
+        let corners = [(0, 1), (2, 1), (2, 3), (0, 3)].map(|(x, y)| {
+            let (x, y) = (rect[x], rect[y]);
+            (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+        });
+        corners.iter().fold(
+            [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            |b, &(x, y)| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)],
+        )
+    };
+    let array_matrix = |matrix: &V| -> [f64; 6] { std::array::from_fn(|i| num(&matrix[i])) };
+    let sized = |r: &V| {
+        let [x, y, w, h] = ["x", "y", "width", "height"].map(|key| num(&r[key]));
+        [x, y, x + w, y + h]
+    };
+    let share = |rect: [f64; 4], within: [f64; 4]| {
+        let area = |r: [f64; 4]| (r[2] - r[0]) * (r[3] - r[1]);
+        overlap(rect, within).map_or(0., |shared| area(shared) / area(rect))
+    };
+    // Lossless split leaves keep unrotated PDF user space for MediaBox, CropBox,
+    // sourceClipRect and annotation rects (applying page rotation via /Rotate),
+    // and transform paint and annotations by split `contentTransform` (or
+    // identity). Raster leaves map source user space directly into the rendered
+    // (already rotated) page box via `overlay["matrix"]`.
+    let matrix = if let Some(split) = leaf.get("split") {
+        let t = &split["outputs"][0]["contentTransform"];
+        let scale = t["scale"].as_f64().unwrap_or(1.);
+        [
+            scale,
+            0.,
+            0.,
+            scale,
+            num(&t["translateX"]),
+            num(&t["translateY"]),
+        ]
+    } else {
+        array_matrix(&overlay["matrix"])
+    };
+    let mut shown = share(mapped(matrix), page);
+    // Matched-size or padded lossless leaves clip paint and annotations to
+    // `sourceClipRect` even when `half == "full"`.
+    let clip = &leaf["split"]["outputs"][0]["sourceClipRect"];
+    if !clip.is_null() {
+        shown = shown.min(share(rect, sized(clip)));
+    }
+    if leaf["half"] == "full" {
+        return shown;
+    }
+    // A half shows only its own side of the cut: raster leaves store it in
+    // `overlay["sourceRegion"]`, while lossless kept-half leaves store it in
+    // `split["keptRegion"]` (which already applies source and cleanup rotation).
+    let region = if !overlay["sourceRegion"].is_null() {
+        &overlay["sourceRegion"]
+    } else {
+        &leaf["split"]["keptRegion"]
+    };
+    if !region.is_null() {
+        shown = shown.min(share(
+            mapped(array_matrix(&region["matrix"])),
+            sized(&region["rect"]),
+        ));
+    }
+    shown
+}
+
+fn overlap(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
+    let shared = [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].min(b[2]),
+        a[3].min(b[3]),
+    ];
+    (shared[2] > shared[0] && shared[3] > shared[1]).then_some(shared)
 }
 
 fn whole_page_detail(p: &Page, detail: &V) -> bool {
@@ -870,7 +1090,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                 );
             }
         }
-        let page = s.counted_page(&mut source, index, &options.settings, &record, &canvas_acc)?;
+        let page = s
+            .counted_page(&mut source, index, &options.settings, &record, &canvas_acc)
+            .map_err(|error| page_error(index + 1, error))?;
         if keep
             && !page.options.excluded
             && options.preview.is_none()
@@ -879,7 +1101,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             && !s.complete
             && options.settings["preserveOriginalQuality"] != true
         {
-            return Err(format!("Page {n} has incomplete source raster inventory").into());
+            return Err(format!("Page {n} has pictures that could not be read").into());
         }
         if !own_page_only && supplied_canvas.is_none() {
             canvas_acc.add(&page, &record);
@@ -1019,6 +1241,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         let mut cached_masks: Vec<Option<TrustedMask>> = Vec::with_capacity(window.len());
         let mut cached_mask_bytes = 0usize;
         for p in window {
+            let on_page = |error| page_error(p.index + 1, error);
             let (sample, cached_mask) = if !lossless
                 && !raw_only
                 && matches!(
@@ -1032,9 +1255,12 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     &conversion.sheets[p.index],
                     p,
                     &options.settings,
-                )?;
+                )
+                .map_err(on_page)?;
                 let sample = match &fetched {
-                    Some((mask, width)) => job::sample(&p.options, mask, *width)?,
+                    Some((mask, width)) => {
+                        job::sample(&p.options, mask, *width).map_err(on_page)?
+                    }
                     None => None,
                 };
                 let mask_len = fetched.as_ref().map_or(0, |(mask, _)| mask.len());
@@ -1153,7 +1379,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     }
                     json!({"layout":plan["layoutClassification"],"excluded":p.options.excluded,"outputs":outputs})
                 } else {
-                    conversion.preview(p, ink)?
+                    conversion
+                        .preview(p, ink)
+                        .map_err(|error| page_error(p.index + 1, error))?
                 };
                 if options.preview.is_some() {
                     host.progress(1, 1)?;
@@ -1213,14 +1441,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                         ph,
                         p.options.dewarp.is_some() || p.options.experimental.auto_dewarp,
                     );
-                    let rasters = fetch_page_rasters(
-                        source_ref,
-                        s,
-                        p,
-                        &options.settings,
-                        media,
-                        cached_mask,
-                    )?;
+                    let rasters =
+                        fetch_page_rasters(source_ref, s, p, &options.settings, media, cached_mask)
+                            .map_err(|error| page_error(index + 1, error))?;
                     let solo_workers = host.workers().max(1);
                     Ok(BatchStep::Work {
                         input: (
@@ -1295,6 +1518,11 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     summary.output_pages = leaves.len() as u32;
     let (stamp, digest) =
         crate::stamp::build(host, options, &pages, &conversion.records, &mappings)?;
+    let alternate_views: Vec<bool> = conversion
+        .records
+        .iter()
+        .map(|record| record["alternateView"] == true)
+        .collect();
     drop(pages);
     conversion.records.clear();
     conversion.records.shrink_to_fit();
@@ -1307,6 +1535,24 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         let _ = host.remove(staged_output);
         return Err("Scan PDF page count mismatch".into());
     }
+    let kept = numbers
+        .iter()
+        .filter(|&&n| override_for(&options.settings, n as usize)["excluded"] != true)
+        .map(|&n| n as usize - 1);
+    summary.annotations_outside_crop = match annotations_outside_crop(
+        &conversion.sheets,
+        &alternate_views,
+        kept,
+        &leaves,
+        host,
+        staged_output,
+    ) {
+        Ok(omission) => omission,
+        Err(err) => {
+            let _ = host.remove(staged_output);
+            return Err(err);
+        }
+    };
     // A job stopped while the file was assembled writes nothing.
     if let Err(err) = host.progress_detail(done, included_total, Some("converting"), None) {
         let _ = host.remove(staged_output);

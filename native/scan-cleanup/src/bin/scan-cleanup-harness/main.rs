@@ -1,5 +1,6 @@
 mod corpus;
 mod evaluate;
+mod geometry;
 mod report;
 
 use evaluate::{compare_catastrophes, evaluate_corpus};
@@ -13,6 +14,7 @@ struct Arguments {
     out: PathBuf,
     baseline: Option<PathBuf>,
     calibration: CalibrationConfig,
+    geometry_only: bool,
 }
 
 fn main() -> ExitCode {
@@ -47,6 +49,12 @@ fn run(arguments: Arguments) -> Result<Vec<String>, String> {
         .num_threads(threads)
         .build()
         .map_err(|error| format!("failed to build fixed-size thread pool: {error}"))?;
+    if arguments.geometry_only {
+        let sheets = pool.install(|| geometry::measure(&corpus))?;
+        let path = report::write_geometry(&arguments.out, &sheets)?;
+        println!("wrote {}", path.display());
+        return Ok(Vec::new());
+    }
     let report = pool.install(|| evaluate_corpus(&corpus, threads, arguments.calibration))?;
     write_reports(&arguments.out, &report)?;
 
@@ -71,6 +79,7 @@ fn parse_arguments() -> Result<Option<Arguments>, String> {
     let mut out = default_output_directory();
     let mut baseline = None;
     let mut calibration = CalibrationConfig::default();
+    let mut geometry_only = false;
     let mut arguments = env::args().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -89,9 +98,11 @@ fn parse_arguments() -> Result<Option<Arguments>, String> {
                     })?));
             }
             "--legacy-calibration" => calibration = CalibrationConfig::legacy(),
+            "--geometry" => geometry_only = true,
             "--help" | "-h" => {
                 println!(
-                    "Usage: scan-cleanup-harness [--out <directory>] [--baseline <report.json>] [--legacy-calibration]\n\
+                    "Usage: scan-cleanup-harness [--out <directory>] [--baseline <report.json>] [--legacy-calibration] [--geometry]\n\
+                     --geometry only writes geometry.json: every sheet's cut and content boxes\n\
                      Default output: <repository>/.devkit/scratch/scan-cleanup-harness/"
                 );
                 return Ok(None);
@@ -103,6 +114,7 @@ fn parse_arguments() -> Result<Option<Arguments>, String> {
         out,
         baseline,
         calibration,
+        geometry_only,
     }))
 }
 

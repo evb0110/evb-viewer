@@ -295,6 +295,72 @@ fn cleanup_overlay_snaps_only_editable_text_box_geometry_and_can_save_and_clean_
         }
     }
 }
+
+/// A text box the editor can no longer follow is copied like any other text
+/// annotation and does not stop the file.
+#[test]
+fn cleanup_overlay_keeps_a_text_box_the_editor_cannot_follow() {
+    let blank = path("ordinary-blank", "pdf");
+    let source = path("ordinary-source", "pdf");
+    let output = path("ordinary-output", "pdf");
+    let instructions = path("ordinary-instructions", "json");
+    let mutations = path("ordinary-mutations", "json");
+    blank_page(&blank, 0);
+    write(
+        &mutations,
+        serde_json::to_vec(&serde_json::json!({"textBoxes":[{
+            "pageIndex":0,"stableKey":"ordinary-box","text":"Box","rect":[50.,40.,110.,80.],
+            "rotation":0,"fontSize":8,"color":[0,0,0]
+        }]}))
+        .unwrap(),
+    )
+    .unwrap();
+    // Another program moved the box; the scale takes its font above 512 pt.
+    for (moved, scale) in [(30., 1.), (30., 2.), (0., 65.)] {
+        run_text_box_command(&blank, &source, Some(&mutations));
+        let mut document = Document::load(&source).unwrap();
+        let page = document.get_pages()[&1];
+        let annots = document.get_dictionary(page).unwrap().get(b"Annots");
+        let id = annots.unwrap().as_array().unwrap()[0]
+            .as_reference()
+            .unwrap();
+        let rect: [f32; 4] = [50. + moved, 40., 110. + moved, 80.];
+        document
+            .get_dictionary_mut(id)
+            .unwrap()
+            .set("Rect", rect.map(Object::from).to_vec());
+        document.save(&source).unwrap();
+        write(&instructions,serde_json::to_vec(&serde_json::json!({"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[scale,0.,0.,scale,5.,7.]}]})).unwrap()).unwrap();
+        let result = run_overlay_text(&blank, &source, &output, &instructions);
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+        let document = Document::load(&output).unwrap();
+        let page = document.get_dictionary(document.get_pages()[&1]).unwrap();
+        let annots = page.get(b"Annots").unwrap().as_array().unwrap();
+        let annotation = document
+            .get_dictionary(annots[0].as_reference().unwrap())
+            .unwrap();
+        let expected = [
+            f64::from(rect[0]) * scale + 5.,
+            f64::from(rect[1]) * scale + 7.,
+            f64::from(rect[2]) * scale + 5.,
+            f64::from(rect[3]) * scale + 7.,
+        ];
+        let actual = real_numbers(annotation.get(b"Rect").unwrap());
+        for (actual, expected) in actual.iter().zip(expected) {
+            assert!((actual - expected).abs() < 0.01, "{actual} vs {expected}");
+        }
+        assert_eq!(
+            lopdf::decode_text_string(annotation.get(b"Contents").unwrap()).unwrap(),
+            "Box"
+        );
+        assert!(!annotation.has(b"EVBTextGeometry"));
+        assert!(annotation.has(b"AP"));
+    }
+    for file in [blank, source, output, instructions, mutations] {
+        remove_file(file).unwrap();
+    }
+}
+
 #[test]
 fn cleanup_overlay_exact_similarity_receipts() {
     use sha2::{Digest, Sha256};

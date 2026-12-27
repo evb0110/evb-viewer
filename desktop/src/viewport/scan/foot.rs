@@ -66,6 +66,14 @@ impl FailureToken {
             Self::Refused { key, .. } | Self::Run { key, .. } => key,
         }
     }
+
+    fn message(self, strings: &Strings, detail: Option<&str>) -> String {
+        let reason = strings.text(self.key()).to_owned();
+        match detail {
+            Some(detail) => format!("{reason} ({detail})"),
+            None => reason,
+        }
+    }
 }
 
 /// Focus handles owned by one pane's scan toolbar so wide <-> compact transitions keep keyboard
@@ -110,8 +118,8 @@ enum TopBarState {
         findings: usize,
     },
     CheckFailed,
-    /// A cleanup was refused or failed: the exact failure instance shown to the user.
-    Failed(FailureToken),
+    /// A cleanup was refused or failed: the exact failure instance shown to the user and any page detail.
+    Failed(FailureToken, Option<String>),
     Running {
         serial: u64,
         filled: f32,
@@ -1016,16 +1024,22 @@ impl Viewer {
         let failed = self
             .scan
             .refused
-            .map(|key| FailureToken::Refused {
-                serial: self.scan.refused_serial,
-                key,
+            .map(|key| {
+                (
+                    FailureToken::Refused {
+                        serial: self.scan.refused_serial,
+                        key,
+                    },
+                    None,
+                )
             })
             .or_else(|| {
-                scan.ran_failure()
-                    .map(|(serial, key)| FailureToken::Run { serial, key })
+                scan.ran_failure().map(|(serial, key, detail)| {
+                    (FailureToken::Run { serial, key }, detail.map(str::to_owned))
+                })
             });
-        if let Some(failure) = failed {
-            TopBarState::Failed(failure)
+        if let Some((failure, detail)) = failed {
+            TopBarState::Failed(failure, detail)
         } else if let Some((done, total)) = checking {
             TopBarState::Checking { done, total }
         } else if summary.check_failed {
@@ -1067,7 +1081,7 @@ impl Viewer {
         let strings = cx.global::<Settings>().active.strings.clone();
         let (summary, _, _) = self.scan_toolbar_summary(cx);
         match self.scan_top_bar_state(&summary, &strings, cx) {
-            TopBarState::Failed(token) => Some(token),
+            TopBarState::Failed(token, _) => Some(token),
             _ => None,
         }
     }
@@ -1175,7 +1189,7 @@ impl Viewer {
         let scope = scope_summary.scope;
         let state = self.scan_top_bar_state(&summary, &strings, cx);
         let loading = self.scan_loading(cx);
-        let has_error = matches!(state, TopBarState::Failed(_) | TopBarState::CheckFailed);
+        let has_error = matches!(state, TopBarState::Failed(..) | TopBarState::CheckFailed);
 
         // Measure exact localized widths once per (language, scale, DPI, font, scope) so repeated
         // frames and window resizes never call `shape_line` again.
@@ -1243,7 +1257,7 @@ impl Viewer {
             if had_error_focus {
                 if show_middle && matches!(state, TopBarState::CheckFailed) {
                     window.focus(&toolbar_focus.inline_retry, cx);
-                } else if show_middle && matches!(state, TopBarState::Failed(_)) {
+                } else if show_middle && matches!(state, TopBarState::Failed(..)) {
                     window.focus(&toolbar_focus.inline_dismiss, cx);
                 } else if let Some(focus) = &self.scan.focus {
                     window.focus(focus, cx);
@@ -1335,9 +1349,9 @@ impl Viewer {
         let (compact_error_trigger, compact_error_alert): (Option<AnyElement>, Option<AnyElement>) =
             if show_compact_error {
                 let (alert_id, error_text, failure_token) = match &state {
-                    TopBarState::Failed(token) => (
+                    TopBarState::Failed(token, detail) => (
                         "scan-run-failed",
-                        strings.text(token.key()).to_owned(),
+                        token.message(&strings, detail.as_deref()),
                         Some(*token),
                     ),
                     TopBarState::CheckFailed => (
@@ -1589,7 +1603,7 @@ impl Viewer {
             )
         } else {
             match &state {
-                TopBarState::Failed(token) => {
+                TopBarState::Failed(token, detail) => {
                     let token = *token;
                     Some(
                         div()
@@ -1603,7 +1617,7 @@ impl Viewer {
                                 "scan-run-failed",
                                 Voice::Alert,
                                 theme.error,
-                                strings.text(token.key()).to_owned(),
+                                token.message(&strings, detail.as_deref()),
                             ))
                             .child(
                                 div()
