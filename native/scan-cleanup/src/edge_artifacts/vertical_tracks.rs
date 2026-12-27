@@ -583,6 +583,18 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
     let color_model = search
         .color
         .map(|color| PaperColorModel::estimate(search.raw, color));
+    let mut ribbons: Vec<(f64, Vec<Knot>)> = Vec::new();
+    let mut track_support = Vec::new();
+    let divider = divider_core(search, &components, x_height);
+    let divider_x = divider.as_ref().map(|(x, _)| *x);
+    if let Some((x, knots)) = divider {
+        accepted.retain(|t| {
+            t.track.kind != TrackKind::Binding
+                || (t.track.runs[t.track.runs.len() / 2].center() - x).abs()
+                    > binding_reach(width, search.dpi)
+        });
+        ribbons.push((f64::INFINITY, knots));
+    }
     // Ink an accepted track stands on is acquisition ink, never authored ink
     // beside another track: a scan's bottom bar joined to its side rail is one
     // component whose box spans the sheet.
@@ -593,8 +605,6 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
         }
     }
     acquisition_labels[0] = false;
-    let mut ribbons: Vec<(f64, Vec<Knot>)> = Vec::new();
-    let mut track_support = Vec::new();
     for track in &accepted {
         let Protection {
             rows,
@@ -673,58 +683,102 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
     VerticalOwnership {
         ribbons,
         track_support,
-        divider_x: accepted
-            .iter()
-            .find_map(|owned| divider_x(search, &owned.track, &components, x_height)),
+        divider_x,
     }
 }
 
-/// Only a qualified acquisition track can supply a cut. Its protected
-/// ribbons remain the sole authority for what gets painted away.
-fn divider_x(
+/// Fit the binding on unbundled ink. Near letters can widen a run, but
+/// cannot steer the line or increase the width of its removal ribbon.
+fn divider_core(
     search: &TrackSearch<'_>,
-    track: &Track,
     map: &ComponentMap,
     x_height: f64,
-) -> Option<f64> {
+) -> Option<(f64, Vec<Knot>)> {
     use crate::calibration::{
         DIVIDER_END_MARGIN, DIVIDER_MAX_WIDTH, DIVIDER_MIN_COVERAGE, DIVIDER_MIN_WIDTH,
     };
-    let (w, h) = (search.raw.width() as f64, search.raw.height() as f64);
-    if track.kind != TrackKind::Binding
-        || w < 1.15 * h
-        || track.top() as f64 > h * DIVIDER_END_MARGIN
-        || ((track.bottom() + 1) as f64) < h * (1.0 - DIVIDER_END_MARGIN)
+    let (width, height) = (search.raw.width(), search.raw.height());
+    let (w, h) = (width as f64, height as f64);
+    if w < 1.15 * h || search.binding_hints.is_empty() {
+        return None;
+    }
+    let ink = &search.ink.ink;
+    let reach = binding_reach(width, search.dpi) as usize;
+    let min = (w * DIVIDER_MIN_WIDTH).round().max(4.0) as usize;
+    let max = (w * DIVIDER_MAX_WIDTH) as usize;
+    let edge = |y| {
+        narrow_runs(
+            ink,
+            y,
+            (width / 2).saturating_sub(reach),
+            (width / 2 + reach).min(width),
+            max,
+        )
+        .into_iter()
+        .filter(|r| r.width() >= min)
+        .min_by_key(|r| r.left.abs_diff(width / 2))
+    };
+    let margin = (h * DIVIDER_END_MARGIN) as usize;
+    let first = (0..=margin).find_map(edge)?;
+    let last = (height - 1 - margin..height).rev().find_map(edge)?;
+    let slope = (last.center() - first.center()) / (last.y - first.y) as f64;
+    if slope.abs() > 0.03 {
+        return None;
+    }
+    let center = |y: usize| first.center() + slope * (y as f64 - first.y as f64);
+
+    let runs: Vec<_> = (first.y..=last.y)
+        .filter_map(|y| run_at(ink, y, center(y).round() as usize))
+        .collect();
+    let mut widths: Vec<_> = runs.iter().map(|r| r.width()).collect();
+    let typical = *widths.select_nth_unstable(runs.len() / 2).1;
+    if !(min..=max).contains(&typical)
+        || (typical < 2 * min && (first.y != 0 || last.y + 1 != height))
     {
         return None;
     }
-    let first = track.runs.first()?;
-    let last = track.runs.last()?;
-    let x = (first.center() + last.center() + 1.0) * 0.5;
-    if (x - w * 0.5).abs() > binding_reach(w as usize, search.dpi) {
+    // Refit from ordinary rows only. Ragged endpoints should not bias
+    // every line, and a joined letter has no vote in the fit.
+    let mut joined = Vec::new();
+    let mut sums = [0.0; 5];
+    for r in &runs {
+        let y = r.y;
+        let c = center(y).round() as usize;
+        if r.width() > typical + 2 {
+            if r.width() > typical + 2 * x_height.ceil() as usize {
+                return None;
+            }
+            joined.push(y);
+        }
+        if search
+            .manual_protected
+            .is_some_and(|m| (r.left..=r.right).any(|i| m.get(i, y)))
+            || search
+                .color
+                .is_some_and(|im| is_raw_chromatic(im.get(c, y)))
+        {
+            return None;
+        }
+        if r.width().abs_diff(typical) <= 1
+            && (r.center() - center(y)).abs() <= 2.0
+            && search.raw.get(c, y) <= HARD_INK_SEED
+        {
+            let y = y as f64;
+            for (sum, value) in sums
+                .iter_mut()
+                .zip([1.0, y, r.center(), y * y, y * r.center()])
+            {
+                *sum += value;
+            }
+        }
+    }
+    let [n, sy, sx, syy, syx] = sums;
+    if n < h * DIVIDER_MIN_COVERAGE {
         return None;
     }
-    let slope = (last.center() - first.center()) / (last.y - first.y) as f64;
-    let dark = track
-        .runs
-        .iter()
-        .filter(|r| {
-            let width = r.width() as f64;
-            let predicted = first.center() + slope * (r.y - first.y) as f64;
-            width >= DIVIDER_MIN_WIDTH * w
-                && width <= DIVIDER_MAX_WIDTH * w
-                && (r.center() - predicted).abs() <= width * 0.5
-                && search.raw.row(r.y)[r.left..=r.right]
-                    .iter()
-                    .filter(|&&v| v <= HARD_INK_SEED)
-                    .count()
-                    * 4
-                    >= 3 * r.width()
-        })
-        .count();
-    if (dark as f64) < h * DIVIDER_MIN_COVERAGE {
-        return None;
-    }
+    let slope = (n * syx - sy * sx) / (n * syy - sy * sy);
+    let center = |y: usize| sx / n + slope * (y as f64 - sy / n);
+    let x = center(height / 2) + 0.5;
     let mut glyphs = [0; 2];
     let mut plate = [false; 2];
     for c in map.components() {
@@ -735,7 +789,35 @@ fn divider_x(
         glyphs[side] += usize::from(crate::content::is_glyph_sized(c, x_height));
         plate[side] |= (c.right - c.left) as f64 > w * 0.2 && (c.bottom - c.top) as f64 > h * 0.3;
     }
-    ((glyphs[0] >= 8 && (glyphs[1] >= 8 || plate[1])) || (glyphs[1] >= 8 && plate[0])).then_some(x)
+    if !((glyphs[0] >= 8 && (glyphs[1] >= 8 || plate[1])) || (glyphs[1] >= 8 && plate[0])) {
+        return None;
+    }
+    // Narrow only where a letter joins the bar. Keep its outer pixels
+    // even at the expense of leaving part of the binding on those rows.
+    let knot = |y, inset: f64| {
+        let mid = center(y) + 0.5;
+        let half = typical as f64 * 0.5 - inset;
+        Knot {
+            y: quantize_row(y, height),
+            left: ((mid - half) / w * f64::from(u16::MAX)).round() as u16,
+            right: ((mid + half) / w * f64::from(u16::MAX)).round() as u16,
+        }
+    };
+    let mut knots = vec![knot(first.y, -0.6)];
+    for (a, b) in row_groups(&joined, 3) {
+        if a <= first.y + 1 || b + 2 >= last.y || knots.len() + 5 > MAX_RIBBON_KNOTS {
+            return None;
+        }
+        knots.extend([
+            knot(a - 1, -0.6),
+            knot(a, 1.65),
+            knot(b, 1.65),
+            knot(b + 1, -0.6),
+        ]);
+    }
+    knots.push(knot(last.y, -0.6));
+    knots.dedup_by_key(|k| k.y);
+    Some((x, knots))
 }
 
 /// The outer acquisition zone of each side as one ribbon: the outer sides of
