@@ -1203,9 +1203,13 @@ impl MatchedCanvas {
             return;
         }
         let (w, h) = sheet_size(p);
-        let Some((_, size)) = paper_for(&self.papers, cell((w, h))).and_then(|i| self.papers[i])
-        else {
-            return;
+        // A format vote can establish shared paper, but a straight intact sheet
+        // needs no other voters to keep its own frame.
+        let keep_frame = intact(p, record);
+        let size = match paper_for(&self.papers, cell((w, h))).and_then(|i| self.papers[i]) {
+            Some((_, size)) => size,
+            None if keep_frame => (w, h),
+            None => return,
         };
         let dpi = bounded(size, p.options.dpi, p.options.max_pixels);
         let (width, height) = dimensions(size, dpi);
@@ -1216,7 +1220,7 @@ impl MatchedCanvas {
             height_px: height as usize,
         });
         // All compatible sheets share paper, even when an edge still needs cleanup.
-        if !intact(p, record) {
+        if !keep_frame {
             if automatic_border(p) {
                 let (cw, ch) = crop_size(p, record, (w, h));
                 let spare = (size.0 - cw).min(size.1 - ch).max(0.);
@@ -2156,6 +2160,37 @@ mod tests {
     }
 
     #[test]
+    fn automatic_paper_keeps_single_sheets_without_a_winning_format() {
+        let settings = json!({"layoutMode":"auto","pageAlignment":"ink"});
+        for count in [1, 2, 3, 12] {
+            let mut acc = CanvasAccumulator::new(false);
+            let mut pages = Vec::new();
+            for i in 0..count {
+                let (p, r) = leaf(i, [420., 500., 600.][i % 3], 20);
+                acc.add(&p, &r, &settings);
+                pages.push((p, r));
+            }
+            let plan = acc.finish_with_review(true).0.unwrap();
+            assert!(plan.papers.iter().all(Option::is_none));
+            for (mut p, r) in pages {
+                let width = p.geometry.width_points;
+                plan.place(&mut p, &r, &settings);
+                assert_eq!(
+                    p.options
+                        .original_paper
+                        .map(|c| (c.width_points, c.height_points)),
+                    Some((width, 720.))
+                );
+                assert_eq!(
+                    p.options.page_alignment,
+                    evb_scan_cleanup::PageAlignment::TopLeft
+                );
+                assert!(!p.options.crop_content);
+            }
+        }
+    }
+
+    #[test]
     fn automatic_paper_joins_adjacent_cells_without_chaining() {
         let plan = book(|p| {
             p.geometry.width_points = if p.index < 5 { 597. } else { 598. };
@@ -2175,7 +2210,7 @@ mod tests {
                 p.options
                     .original_paper
                     .map(|c| (c.width_points, c.height_points)),
-                (w < 605.).then_some((598., 801.))
+                Some(if w < 605. { (598., 801.) } else { (605., 800.) })
             );
         }
     }
@@ -2216,7 +2251,7 @@ mod tests {
                 );
                 assert_eq!(
                     p.options.original_paper.map(|c| c.width_points),
-                    (count == 4).then_some(width)
+                    Some(width)
                 );
             }
             let (mut p, mut r) = leaf(0, 500., 20);
