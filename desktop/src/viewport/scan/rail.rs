@@ -689,8 +689,7 @@ impl Viewer {
         if page != self.scan.page {
             self.scan.page = page;
             let _ = self.scan_clear_loading_original();
-            self.scan.drag = None;
-            self.scan.cutter_drag = None;
+            let _ = self.scan_clear_drags();
             self.scan.zone_drag = None;
             self.scan.selected_zone = None;
             self.scan.placement_drag = None;
@@ -1492,11 +1491,7 @@ impl Viewer {
                             #[cfg(test)]
                             if !dropped_ptrs.is_empty() {
                                 entity.update(cx, |viewer, _| {
-                                    viewer
-                                        .scan
-                                        .preview_ui
-                                        .dropped_loading_ptrs
-                                        .extend(dropped_ptrs);
+                                    viewer.dropped_image_ptrs.extend(dropped_ptrs);
                                 });
                             }
                         }
