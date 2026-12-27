@@ -415,6 +415,7 @@ pub mod double {
         pub interleave: Interleave,
         pub after_page_read: Interleave,
         pub applied: Mutex<Vec<Command>>,
+        pub bookmarks: Mutex<Vec<Value>>,
         /// The text layer every page reads as.
         pub page_data: Mutex<Option<Value>>,
         pub indexed_hits: Mutex<Option<Vec<crate::search::Hit>>>,
@@ -450,6 +451,9 @@ pub mod double {
         /// The capabilities the double treats as document edits.
         const WRITES: &[&str] = &[
             "bookmarks.update",
+            "bookmarks.delete_batch",
+            "bookmarks.set_style",
+            "annotation.create_text_markup",
             "annotation.create_note_at_point",
             "history.undo",
         ];
@@ -471,6 +475,7 @@ pub mod double {
                 interleave: Mutex::new(None),
                 after_page_read: Mutex::new(None),
                 applied: Mutex::new(Vec::new()),
+                bookmarks: Mutex::default(),
                 page_data: Mutex::new(None),
                 indexed_hits: Mutex::new(None),
                 page_texts: Mutex::new(std::collections::HashMap::new()),
@@ -537,8 +542,28 @@ pub mod double {
                     }
                 }
                 // A write changes the content as an edit does; a read or a dry run does not.
-                Command::Action { id, dry_run, .. } => {
+                Command::Action {
+                    id, input, dry_run, ..
+                } => {
                     let writes = !dry_run && Fake::WRITES.contains(&id.as_str());
+                    if writes
+                        && matches!(
+                            id.as_str(),
+                            "bookmarks.delete_batch" | "bookmarks.set_style"
+                        )
+                    {
+                        use crate::assistant::mcp::bookmarks::{Outline, write};
+                        let mut items = self.bookmarks.lock().unwrap();
+                        let outline = Outline {
+                            items: &items,
+                            total: tab.total_pages.unwrap(),
+                            dirty: tab.dirty,
+                            untitled: "Untitled",
+                        };
+                        if let Some(next) = write(&outline, &id, input.as_object().unwrap())?.next {
+                            *items = next;
+                        }
+                    }
                     if writes {
                         let next = format!("{}+{id}", tab.content.clone().unwrap_or_default());
                         tab.content = Some(next);
