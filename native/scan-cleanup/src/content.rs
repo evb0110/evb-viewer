@@ -651,19 +651,48 @@ fn detect_content_at_analysis_scale(
     let certified_rim = certified_acquisition
         .as_ref()
         .map(|mask| dilate(&mask.and(rail_source), 2, 2));
-    let acquisition_owned = certified_rim.as_ref().map(|rim| {
-        let counts = map.mask_counts_by_component(rim);
+    let rim_labels = |components: &ComponentMap, rim: &BinaryImage| {
+        let counts = components.mask_counts_by_component(rim);
+        let minimum = (calibration.effective_dpi / 25.4).round() as usize;
+        let explained = |c: &Component| {
+            let covered = counts[c.label as usize];
+            if covered == c.area {
+                return true;
+            }
+            if covered == 0 || c.area - covered >= minimum * minimum {
+                return false;
+            }
+            // Apply the same speck rule to what protrudes beyond a certified rim.
+            let mut tip = Component {
+                left: c.right,
+                right: c.left,
+                top: c.bottom,
+                bottom: c.top,
+                area: c.area - covered,
+                label: c.label,
+            };
+            for y in c.top..=c.bottom {
+                for x in c.left..=c.right {
+                    if components.label_at(x, y) == c.label && !rim.get(x, y) {
+                        tip.left = tip.left.min(x);
+                        tip.right = tip.right.max(x);
+                        tip.top = tip.top.min(y);
+                        tip.bottom = tip.bottom.max(y);
+                    }
+                }
+            }
+            tip.right + 1 - tip.left < minimum
+                && tip.bottom + 1 - tip.top < minimum
+                && filled_spot(&tip)
+        };
         std::iter::once(false)
-            .chain(
-                map.components()
-                    .iter()
-                    .map(|c| counts[c.label as usize] == c.area),
-            )
+            .chain(components.components().iter().map(explained))
             .collect::<Vec<_>>()
-    });
+    };
+    let acquisition_owned = certified_rim.as_ref().map(|rim| rim_labels(&map, rim));
     if let Some(rim) = &certified_rim {
-        let counts = rail_map.mask_counts_by_component(rim);
-        detached.retain(|&(_, label, area)| counts[label as usize] < area);
+        let owned = rim_labels(&rail_map, rim);
+        detached.retain(|&(_, label, _)| !owned[label as usize]);
     }
     let clustered = cluster_content_blocks(
         &map,
@@ -6389,6 +6418,35 @@ mod tests {
             }
         }
         mask
+    }
+
+    #[test]
+    fn a_speck_joined_to_a_certified_rim_changes_neither_crop_nor_size_vote() {
+        let acquisition = acquisition_bordering((1240, 1650), &[(1146, 700, 3, 9)]);
+        let measure = |marks: &[(usize, usize, usize, usize)]| {
+            let page = two_column_page(marks);
+            let result = detect_content_and_margins_calibrated_with_crop_authority(
+                &page,
+                None,
+                None,
+                [None, None],
+                Some(&acquisition),
+                150.0,
+                None,
+                Some([0.; 4]),
+                PageCalibration::estimate(&page, 150.0, CalibrationConfig::default()),
+            );
+            let diagnostics = result.diagnostics.unwrap();
+            (
+                result.content.unwrap(),
+                diagnostics
+                    .size_voting_bounds
+                    .or(diagnostics.shipped_bounds),
+            )
+        };
+        let body = measure(&[]);
+        assert_eq!(measure(&[(1144, 700, 5, 9)]), body);
+        assert_eq!(measure(&[(1144, 700, 5, 9), (1143, 704, 1, 1)]), body);
     }
 
     #[test]
