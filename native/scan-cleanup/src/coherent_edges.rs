@@ -2,7 +2,7 @@
 //! standalone glyphs, short aligned text, and not a column of crease fragments.
 
 use crate::edge_artifacts::{horizontal_edge_rails_with_map, side_edge_rails_with_map};
-use crate::engine::edge_band::mark_rail_body;
+use crate::engine::edge_band::measured_rail_mask;
 use crate::mode_select::{BLANK_EDGE_BAND_FRACTION, BLANK_EDGE_DIFFERENCE};
 use scan_primitives::{BinaryImage, Component, ComponentMap, GrayImage};
 
@@ -13,15 +13,7 @@ fn without_rails(ink: &BinaryImage) -> ComponentMap {
     let map = ComponentMap::from_binary(ink);
     let sides = side_edge_rails_with_map(w, h, &map, None).0;
     let ends = horizontal_edge_rails_with_map(w, h, &map).0;
-    let mut body = None;
-    for c in map.components() {
-        let Some(x) = (c.left..=c.right).find(|&x| map.label_at(x, c.top) == c.label) else {
-            continue;
-        };
-        if sides.get(x, c.top) || ends.get(x, c.top) {
-            mark_rail_body(&map, c, body.get_or_insert_with(|| BinaryImage::new(w, h)));
-        }
-    }
+    let body = measured_rail_mask(&map, &sides, &ends);
     match body {
         Some(mask) => ComponentMap::from_binary(&ink.subtract(&mask)),
         None => map,
