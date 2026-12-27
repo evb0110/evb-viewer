@@ -78,6 +78,7 @@ pub(crate) fn address(url: &url::Url) -> String {
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(crate) struct Destination {
+    xyz: bool,
     left: Option<f64>,
     top: Option<f64>,
     /// FitR's opposite corner: right, bottom.
@@ -86,46 +87,47 @@ pub(crate) struct Destination {
 
 impl Destination {
     fn parse(dest: &Value) -> Self {
-        let Some(values) = dest.as_array().and_then(|a| a.get(2..)) else {
-            return Self::default();
-        };
-        Self::coordinates(dest[1]["name"].as_str(), values)
+        Self::coordinates(dest[1]["name"].as_str(), dest, 2)
     }
 
     pub fn bookmark(dest: &Value) -> Self {
-        dest["coordinates"]
-            .as_array()
-            .map_or_else(Self::default, |values| {
-                Self::coordinates(dest["kind"].as_str(), values)
-            })
+        Self::coordinates(dest["kind"].as_str(), &dest["coordinates"], 0)
     }
 
-    fn coordinates(kind: Option<&str>, values: &[Value]) -> Self {
-        let number = |index: usize| values.get(index).and_then(Value::as_f64);
+    fn coordinates(kind: Option<&str>, values: &Value, offset: usize) -> Self {
+        let number = |i: usize| values[offset + i].as_f64();
+        let mut dest = Self::default();
         match kind {
-            Some("XYZ") => Self {
-                left: number(0),
-                top: number(1),
-                far: None,
-            },
-            Some("FitH" | "FitBH") => Self {
-                top: number(0),
-                ..Self::default()
-            },
-            Some("FitV" | "FitBV") => Self {
-                left: number(0),
-                ..Self::default()
-            },
-            Some("FitR") => match (number(2), number(1)) {
-                (Some(right), Some(bottom)) => Self {
-                    left: number(0),
-                    top: number(3),
-                    far: Some([right, bottom]),
-                },
-                _ => Self::default(),
-            },
-            _ => Self::default(),
+            Some("XYZ") => {
+                dest.xyz = true;
+                dest.left = number(0);
+                dest.top = number(1);
+            }
+            Some("FitH" | "FitBH") => dest.top = number(0),
+            Some("FitV" | "FitBV") => dest.left = number(0),
+            Some("FitR") => {
+                dest.left = number(0);
+                dest.top = number(3);
+                dest.far = number(2).zip(number(1)).map(|(x, y)| [x, y]);
+            }
+            _ => {}
         }
+        dest
+    }
+
+    pub fn centred(self) -> bool {
+        self.far.is_some()
+    }
+
+    pub fn retaining(mut self, current: impl FnOnce() -> Option<[f64; 2]>) -> Self {
+        if self.xyz
+            && (self.left.is_none() || self.top.is_none())
+            && let Some([x, y]) = current()
+        {
+            self.left.get_or_insert(x);
+            self.top.get_or_insert(y);
+        }
+        self
     }
 
     /// Each displayed axis depends on just one PDF axis, even on a quarter turn.

@@ -13,7 +13,6 @@ use super::{
     tab::Panel,
 };
 use crate::{
-    layout::{Affinity, Anchor},
     search::{self, Event, Hit, Offset, Query, Request, Search},
     selection::layer::Mark,
     shell::{
@@ -25,7 +24,7 @@ use crate::{
     ui::{
         self, ControlStates as _, SegmentOption, SegmentedControl, tokens, tooltip::TooltipExt as _,
     },
-    workspace::{document::SharedDocument, navigation::History, session},
+    workspace::{document::SharedDocument, session},
 };
 use futures::StreamExt;
 use gpui::{
@@ -1783,11 +1782,8 @@ impl Viewer {
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.all_reveal = true;
         }
-        self.wheel.fence();
         self.rested = false;
-        if page != self.page || !self.continuous || self.zoom == super::Zoom::FitHeight {
-            self.jump_from_sidebar(page, History::search_jump, cx);
-        }
+        self.search_jump(page, cx);
         self.reveal_current_all_row(cx);
         cx.notify();
     }
@@ -2397,38 +2393,7 @@ impl Viewer {
         let Some((page, located)) = located_or_wait else {
             return false;
         };
-        let mut moved = false;
-        if let Some((fraction, [x0, top, x1, bottom])) = located {
-            let (area_left, area_top) = (f64::from(self.origin.0), f64::from(self.origin.1));
-            let number = self.geometry_page(page);
-            let geometry = self.layout(self.viewport, self.scale_factor);
-            let mut scroll = self.scroll;
-            if !(self.continuous && self.zoom == super::Zoom::FitHeight)
-                && (top < area_top || bottom > area_top + self.viewport.1)
-            {
-                let anchor = Anchor {
-                    page: number,
-                    page_x_fraction: 0.5,
-                    page_y_fraction: fraction,
-                    viewport_x_fraction: 0.5,
-                    viewport_y_fraction: 0.4,
-                    affinity: Affinity::Center,
-                    row_gap_fraction: None,
-                    pointer_y: None,
-                };
-                scroll.top = geometry.scroll_for_anchor(&anchor, None).top;
-                scroll.slack.y = 0.0;
-            }
-            let across = [x0, x1].map(|x| x - area_left + self.scroll.left);
-            scroll = geometry.reveal_across(scroll, number, across);
-            if scroll != self.scroll {
-                moved = true;
-                self.hold_for_jump(page);
-                self.scroll = scroll;
-                self.geometry = Some(geometry);
-                self.finish_landing();
-            }
-        }
+        let moved = located.is_some_and(|hit| self.reveal_hit(page, hit));
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.all_reveal = false;
         }

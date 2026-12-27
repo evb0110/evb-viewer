@@ -2140,6 +2140,24 @@ impl Viewer {
         self.shared().map(|shared| shared.read(cx).key)
     }
 
+    pub(super) fn history_anchor(&self) -> Anchor {
+        let mut anchor = self.live_anchor();
+        // The reading edge may belong to the other leaf of a spread.
+        if anchor.page != self.page
+            && self.navigation_rows().same(anchor.page, self.page)
+            && let Some(g) = &self.geometry
+        {
+            let index = self.geometry_page(self.page).saturating_sub(1);
+            let Some(sheet) = g.page_rects.get(index) else {
+                return anchor;
+            };
+            anchor.page = self.page;
+            anchor.page_x_fraction =
+                (self.scroll.left + self.viewport.0 / 2. - sheet.left) / sheet.width.max(1.);
+        }
+        anchor
+    }
+
     /// After each frame: the first resting place of an open, and a settle one second after the reader
     /// stops moving (`VIEW_NAVIGATION_HISTORY_SETTLE_MS`).
     pub(super) fn navigation_tick(&mut self, cx: &mut Context<Self>) {
@@ -2151,7 +2169,7 @@ impl Viewer {
             return;
         }
         if self.tab.history.needs_rest(key) {
-            let live = self.live_anchor();
+            let live = self.history_anchor();
             self.tab.history.initial(key, live);
         }
         if self.page != self.tab.page_seen {
@@ -2178,7 +2196,7 @@ impl Viewer {
                 if let Some(key) = viewer.history_key(cx)
                     && viewer.geometry.is_some()
                 {
-                    let live = viewer.live_anchor();
+                    let live = viewer.history_anchor();
                     let rows = viewer.navigation_rows();
                     viewer.tab.history.settle(key, live, rows, Distance::Far);
                     viewer.remember(cx);
@@ -2192,7 +2210,7 @@ impl Viewer {
         self.tab.history.can(
             self.history_key(cx),
             step,
-            self.live_anchor().page,
+            self.history_anchor(),
             self.navigation_rows(),
         )
     }
@@ -2202,7 +2220,7 @@ impl Viewer {
         self.tab.history.target(
             self.history_key(cx),
             Step::Back,
-            self.live_anchor().page,
+            self.history_anchor(),
             self.navigation_rows(),
         )
     }
@@ -2219,13 +2237,13 @@ impl Viewer {
         let Some(key) = self.history_key(cx) else {
             return;
         };
-        let live = self.live_anchor();
+        let live = self.history_anchor();
         let rows = self.navigation_rows();
         let Some(target) = self.tab.history.step(key, step, live, rows) else {
             return;
         };
         self.wheel.fence();
-        self.position_anchor(target);
+        self.position_anchor(target, None);
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
             "pageY": target.page_y_fraction}),
@@ -2273,25 +2291,30 @@ impl Viewer {
     }
 
     pub(super) fn sidebar_jump(&mut self, page: usize, cx: &mut Context<Self>) {
-        self.jump_from_sidebar(page, History::explicit_jump, cx);
-    }
-
-    pub(super) fn jump_from_sidebar(
-        &mut self,
-        page: usize,
-        record: fn(&mut History, u64, Anchor, navigation::Rows),
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(key) = self.history_key(cx) {
-            let live = self.live_anchor();
-            let rows = self.navigation_rows();
-            record(&mut self.tab.history, key, live, rows);
-        }
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.selected = page;
         }
         self.input("sidebar", json!({"page": page}));
-        self.jump(page);
+        self.explicit_jump(page, cx);
+        cx.notify();
+    }
+
+    pub(super) fn search_jump(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.wheel.fence();
+        if let Some(key) = self.history_key(cx) {
+            let live = self.history_anchor();
+            self.tab
+                .history
+                .search_jump(key, live, self.navigation_rows());
+        }
+        if let Some(sidebar) = &mut self.tab.sidebar {
+            sidebar.selected = page;
+        }
+        // Only unplaced pages need a first layout to request the hit's text.
+        let placed = self.document.as_ref().and_then(|d| d.text.placement(page));
+        if placed.is_none() {
+            self.position_page(page);
+        }
         cx.notify();
     }
 
@@ -2305,7 +2328,7 @@ impl Viewer {
     pub(super) fn explicit_jump(&mut self, page: usize, cx: &gpui::App) {
         let count = self.pages().len();
         if count > 0 {
-            self.explicit_anchor(Anchor::page_start(page.clamp(1, count)), cx);
+            self.explicit_anchor(Anchor::page_start(page.clamp(1, count)), None, cx);
         }
     }
 

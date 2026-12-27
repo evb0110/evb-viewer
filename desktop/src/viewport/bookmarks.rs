@@ -1926,42 +1926,64 @@ impl Viewer {
         }
     }
 
-    /// Save the reading edge in PDF coordinates. The legacy ratio is always
-    /// relative to the intrinsic page, independent of the temporary view turn.
-    fn current_bookmark(&self, title: &str) -> Value {
-        use crate::pilot_edit::geometry::{marker_point, pdf_point};
-        let index = self.page.saturating_sub(1);
-        let mut entry = new_entry_at(title, index as u32, 0.);
-        let Some(&page) = self.pages().get(index) else {
-            return entry;
-        };
-        let Some(g) = &self.geometry else {
-            return entry;
-        };
-        let local = self.geometry_page(self.page).saturating_sub(1);
-        if self.page_of(local) != self.page {
-            return entry;
-        }
-        let Some(rect) = g.page_rects.get(local) else {
-            return entry;
-        };
-        if rect.width <= 0. || rect.height <= 0. {
-            return entry;
-        }
-        let x = ((self.scroll.left + self.viewport.0 / 2. - rect.left) / rect.width).clamp(0., 1.);
+    /// PDF XYZ names the left and top edges of the window, even after a view turn.
+    fn reading_point(&self) -> Option<[f64; 2]> {
+        let g = self.geometry.as_ref()?;
+        let page = *self.pages().get(self.page.checked_sub(1)?)?;
+        let local = self.geometry_page(self.page).checked_sub(1)?;
+        let rect = g.page_rects.get(local)?;
+        let x = ((self.scroll.left - rect.left) / rect.width).clamp(0., 1.);
         let y =
             ((self.scroll.top + g.physical_scroll_origin - rect.top) / rect.height).clamp(0., 1.);
         let turned = crate::layout::PageBox {
             rotation: (page.rotation + self.rotation) % 360,
             ..page
         };
-        let point = pdf_point(turned, [x, y]);
-        let [_, ratio] = marker_point(page, point);
-        entry["pageYRatio"] = json!(ratio.clamp(0., 1.));
+        Some(crate::pilot_edit::geometry::pdf_point(turned, [x, y]))
+    }
+
+    fn current_bookmark(&self, title: &str) -> Value {
+        let index = self.page.saturating_sub(1);
+        let Some([x, y]) = self.reading_point() else {
+            return new_entry_at(title, index as u32, 0.);
+        };
+        let [_, ratio] = crate::pilot_edit::geometry::marker_point(self.pages()[index], [x, y]);
+        let mut entry = new_entry_at(title, index as u32, ratio);
         entry["originalDestination"] = json!({
-            "sourceTarget": index, "kind": "XYZ", "coordinates": [point[0], point[1], null]
+            "sourceTarget": index, "kind": "XYZ", "coordinates": [x, y, null]
         });
         entry
+    }
+
+    pub(super) fn pdf_anchor(
+        &self,
+        number: usize,
+        dest: Destination,
+        ratio: Option<f64>,
+    ) -> Option<crate::layout::Anchor> {
+        let page = *self.pages().get(number.checked_sub(1)?)?;
+        let point = dest.retaining(|| self.reading_point());
+        let [mut x, mut y] = point.fractions(page, self.rotation);
+        if x.is_none()
+            && y.is_none()
+            && let Some(v) = ratio.filter(|v| *v > 0.)
+        {
+            match self.rotation {
+                90 => x = Some(1. - v),
+                180 => y = Some(1. - v),
+                270 => x = Some(v),
+                _ => y = Some(v),
+            }
+        }
+        let mut anchor = y.map_or_else(
+            || crate::layout::Anchor::page_start(number),
+            |v| self.destination_anchor(number, v, 0.),
+        );
+        if let Some(x) = x {
+            anchor.page_x_fraction = x;
+            anchor.viewport_x_fraction = if dest.centred() { 0.5 } else { 0. };
+        }
+        Some(anchor)
     }
 
     fn default_bookmark_title(&self, page_one_based: usize, cx: &gpui::App) -> String {
@@ -3269,25 +3291,15 @@ impl Viewer {
             if let Some(outline) = self.outline() {
                 outline.active = Some(row.path.clone());
             }
-            let Some(&sheet) = self.pages().get(page as usize) else {
+            let Some(anchor) =
+                self.pdf_anchor(page as usize + 1, row.destination, row.page_y_ratio)
+            else {
                 return;
             };
-            let number = page as usize + 1;
-            let mut axes = row.destination.fractions(sheet, self.rotation);
-            if axes == [None, None]
-                && let Some(y) = row.page_y_ratio.filter(|y| *y > 0.)
-            {
-                axes = match self.rotation {
-                    90 => [Some(1. - y), None],
-                    180 => [None, Some(1. - y)],
-                    270 => [Some(y), None],
-                    _ => [None, Some(y)],
-                };
-            }
             if let Some(sidebar) = &mut self.tab.sidebar {
-                sidebar.selected = number;
+                sidebar.selected = anchor.page;
             }
-            self.explicit_anchor(self.destination_anchor(number, axes), cx);
+            self.explicit_anchor(anchor, None, cx);
             self.record(json!({
                 "event": "bookmark-followed",
                 "page": page + 1,
@@ -6697,19 +6709,43 @@ mod tests {
     }
 
     #[gpui::test]
+    #[ignore = "requires evb-engine, qpdf and the page process test directories"]
+    fn qpdf_reads_the_turned_bookmarks_window_edges(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages[0].view_box = [0., 0., 300., 200.];
+            doc.pages_generation += 1;
+            viewer.rotation = 90;
+            viewer.zoom = crate::viewport::Zoom::Manual(20.);
+            viewer.jump(1);
+            let sheet = viewer.geometry.as_ref().unwrap().page_rects[0];
+            viewer.scroll.left = sheet.left + sheet.width * 0.4;
+            viewer.scroll.top = sheet.top + sheet.height * 0.25;
+            let entry = viewer.current_bookmark("Edges");
+            let reopened = crate::pilot_edit::page_process_tests::saved_outline(entry);
+            viewer.rotation = 0;
+            viewer.jump(2);
+            viewer.go_to_bookmark(&rows(&[reopened], &BTreeSet::new())[0], cx);
+            let rect = viewer.geometry.as_ref().unwrap().page_rects[0];
+            assert!((viewer.scroll.left - rect.left - rect.width * 0.25).abs() < 1.);
+            assert!((viewer.scroll.top - rect.top - rect.height * 0.6).abs() < 1.);
+        });
+    }
+
+    #[gpui::test]
     fn a_turned_bookmark_keeps_its_pdf_point_after_the_view_turns(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = outline_tab("turned-bookmark", Vec::new(), cx);
         cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(500.)));
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             view.update(cx, |viewer, cx| {
-                viewer.zoom = crate::viewport::Zoom::Manual(3.);
+                viewer.zoom = crate::viewport::Zoom::Manual(6.);
                 viewer.continuous = true;
                 viewer.rotation = 90;
                 viewer.jump(2);
                 let g = viewer.geometry.as_ref().unwrap();
                 let rect = g.page_rects[1];
-                viewer.scroll.left = rect.left + rect.width * 0.5 - viewer.viewport.0 / 2.;
+                viewer.scroll.left = rect.left + rect.width * 0.5;
                 viewer.scroll.top = rect.top + rect.height * 0.25 - g.physical_scroll_origin;
                 viewer.add_bookmark_from_toolbar(window, cx);
             });
@@ -6734,10 +6770,7 @@ mod tests {
                 let left = rect.left + x * rect.width - viewer.scroll.left;
                 let top = rect.top + y * rect.height - g.physical_scroll_origin - viewer.scroll.top;
                 assert_eq!(viewer.page, 2);
-                assert!(
-                    (0.0..viewer.viewport.0).contains(&left),
-                    "{rotation}: {left}"
-                );
+                assert!(left.abs() < 1., "{rotation}: {left}");
                 assert!(top.abs() < 1., "{rotation}: {top}");
             });
         }

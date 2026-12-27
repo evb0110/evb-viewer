@@ -17,7 +17,7 @@ A save can change the bytes both panes read while the user continues editing.
 
 For native profile sessions, an empty file named `.evb-viewer-interactions` in the current user's home directory enables recording at launch. Remove it and relaunch to stop recording. This applies across updates and to development builds. `app_log::interactions` owns the typed events and a separate bounded queue. Only the writer formats them. Keep document paths, text, key values, search terms and diagnostic payloads out of this stream.
 
-Read `interactions/events.ndjson` under the platform app log directory, with up to three older files of 4 MiB each and a 4 MiB current file. The history stays local and outside Save Log. Use the start row and PID to separate sessions, then follow view, document and engine IDs in timestamp order. A dispatch says the command was admitted. A frame describes GPUI canvas paint, including an opening overlay, without proving screen presentation. Engine times include pipeline waits. A full queue drops events, and failed writes or abrupt exits may leave gaps.
+The writer retains a 4 MiB current file and up to three 4 MiB backups. See [native interaction triage](../docs/native-interaction-triage.md) for locations, event correlation and evidence limits.
 
 ## Opening, moving and closing
 

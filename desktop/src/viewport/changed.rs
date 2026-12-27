@@ -39,36 +39,25 @@ impl Viewer {
             return;
         };
         let page = place.page as usize + 1;
-        self.reveal_place(place, cx);
+        self.focus_place(place, cx);
         self.record(json!({"event": "change-shown", "page": page}));
     }
 
     pub(super) fn focus_place(&mut self, place: &Place, cx: &gpui::App) {
-        if self
-            .geometry
-            .as_ref()
-            .is_some_and(|geometry| self.sees(geometry, place))
-        {
-            self.page = place.page as usize + 1;
-            self.finish_landing();
-        } else {
-            self.reveal_place(place, cx);
-        }
-    }
-
-    fn reveal_place(&mut self, place: &Place, cx: &gpui::App) {
         let page = place.page as usize + 1;
+        if let Some(g) = &self.geometry
+            && self.sees(g, place)
+        {
+            self.wheel.fence();
+            self.commit_landing(page, g.clone(), self.scroll);
+            return;
+        }
         if let Some(part) = self.turned(place) {
-            self.reveal_at(page, part.top, cx);
-            let geometry = self.layout(self.viewport, self.scale_factor);
-            if let Some(rect) = self.placed(&geometry, place) {
-                self.scroll = geometry.reveal_across(
-                    self.scroll,
-                    self.geometry_page(page),
-                    [rect.left, rect.left + rect.width],
-                );
-                self.finish_landing();
-            }
+            self.explicit_anchor(
+                self.destination_anchor(page, part.top, 0.3),
+                Some([part.left, part.left + part.width]),
+                cx,
+            );
         } else {
             self.explicit_jump(page, cx);
         }

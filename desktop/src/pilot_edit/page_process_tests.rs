@@ -1628,6 +1628,28 @@ fn title(pdf: &Path) -> String {
         .unwrap_or_default()
 }
 
+pub(crate) fn saved_outline(entry: serde_json::Value) -> serde_json::Value {
+    let mut doc = check("turned-xyz", 1);
+    doc.edits
+        .import_metadata(super::metadata::read(&doc.source, 1).unwrap());
+    let mut next = doc.edits.metadata().clone();
+    next.bookmarks = Some(vec![entry]);
+    assert!(doc.edits.set_metadata(next).unwrap());
+    doc.edits.save(None, &doc.revision, &boxes(&doc)).unwrap();
+    let result = Command::new("qpdf")
+        .args(["--json=2", "--json-key=outlines", "--"])
+        .arg(&doc.source)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let pdf: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let dest = &pdf["outlines"][0]["dest"];
+    assert_eq!(dest[1], "/XYZ");
+    assert_eq!(dest[2].as_f64(), Some(75.));
+    assert_eq!(dest[3].as_f64(), Some(80.));
+    catalog(&doc.source)["bookmarks"][0].take()
+}
+
 fn catalog(pdf: &Path) -> serde_json::Value {
     let scratch = engine::Scratch::create().unwrap();
     let job = serde_json::json!({"kind": "pdf-operation", "options": {"operation": "readCatalog"}});

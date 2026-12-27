@@ -3,7 +3,7 @@
 //! it shows, so no step leaks into another tab, and a new document starts empty.
 //!
 //! The reader settles its live anchor a second after it stops moving. A settle
-//! that lands at least three rows from the previous resting place (any row after
+//! that lands at least three rows from the previous resting place (any new point after
 //! an explicit jump) pushes that place onto Back and clears Forward: a new
 //! navigation branches. A two-page view counts its spreads.
 use crate::layout::{Anchor, ViewMode};
@@ -23,8 +23,8 @@ pub enum Distance {
 pub struct History {
     /// The document this history belongs to (`sessionKey`).
     key: Option<u64>,
-    back: Vec<Anchor>,
-    forward: Vec<Anchor>,
+    back: Vec<(Anchor, Distance)>,
+    forward: Vec<(Anchor, Distance)>,
     rest: Option<Anchor>,
     min_distance: Distance,
 }
@@ -61,31 +61,39 @@ impl Rows {
         self.index(a) == self.index(b)
     }
 
-    fn records(self, from: usize, to: usize, distance: Distance) -> bool {
-        let rows = self.index(from).abs_diff(self.index(to));
-        rows >= if distance == Distance::Any {
-            1
-        } else {
-            FAR_ROWS
+    fn records(self, from: Anchor, to: Anchor, distance: Distance) -> bool {
+        match distance {
+            Distance::Far => self.index(from.page).abs_diff(self.index(to.page)) >= FAR_ROWS,
+            Distance::Any => {
+                self.clamp(from.page) != self.clamp(to.page)
+                    || (from.page_x_fraction - to.page_x_fraction).abs() > 1e-9
+                    || (from.page_y_fraction - to.page_y_fraction).abs() > 1e-9
+                    || from.pointer_y != to.pointer_y
+                    || from.affinity != to.affinity
+            }
         }
     }
 }
 
-fn push(stack: &mut Vec<Anchor>, anchor: Anchor, rows: Rows) {
-    if let Some(top) = stack.last_mut()
-        && rows.same(top.page, anchor.page)
+fn push(stack: &mut Vec<(Anchor, Distance)>, anchor: Anchor, distance: Distance, rows: Rows) {
+    if distance == Distance::Far
+        && let Some((last, Distance::Far)) = stack.last_mut()
+        && rows.same(last.page, anchor.page)
     {
-        *top = anchor;
+        *last = anchor;
         return;
     }
-    stack.push(anchor);
+    stack.push((anchor, distance));
     if stack.len() > MAX_ENTRIES {
-        stack.drain(..stack.len() - MAX_ENTRIES);
+        stack.remove(0);
     }
 }
 
-fn top_other_row(stack: &[Anchor], here: usize, rows: Rows) -> Option<usize> {
-    stack.iter().rposition(|entry| !rows.same(entry.page, here))
+fn prior(stack: &[(Anchor, Distance)], here: Anchor, rows: Rows) -> Option<usize> {
+    stack.iter().rposition(|&(entry, distance)| match distance {
+        Distance::Far => !rows.same(entry.page, here.page),
+        Distance::Any => rows.records(entry, here, distance),
+    })
 }
 
 impl Default for History {
@@ -111,6 +119,7 @@ impl History {
             .back
             .iter_mut()
             .chain(self.forward.iter_mut())
+            .map(|(anchor, _)| anchor)
             .chain(self.rest.iter_mut())
         {
             anchor.page = place(anchor.page);
@@ -128,9 +137,9 @@ impl History {
     pub fn settle(&mut self, key: u64, live: Anchor, rows: Rows, next: Distance) {
         self.resolve(key);
         if let Some(rest) = self.rest.take()
-            && rows.records(rest.page, live.page, self.min_distance)
+            && rows.records(rest, live, self.min_distance)
         {
-            push(&mut self.back, rest, rows);
+            push(&mut self.back, rest, self.min_distance, rows);
             self.forward.clear();
         }
         self.rest = Some(live);
@@ -151,7 +160,7 @@ impl History {
         }
     }
 
-    /// An explicit jump (bookmark, thumbnail, annotation) records from any distance: the place
+    /// An explicit jump (bookmark, thumbnail, annotation) records the exact position: the place
     /// left settles now.
     pub fn explicit_jump(&mut self, key: u64, live: Anchor, rows: Rows) {
         self.settle(key, live, rows, Distance::Any);
@@ -164,37 +173,36 @@ impl History {
         }
     }
 
-    fn peek(&self, step: Step, here: usize, rows: Rows) -> Option<(bool, usize)> {
+    fn peek(&self, step: Step, here: Anchor, rows: Rows) -> Option<(bool, usize)> {
         if rows.total < 1 {
             return None;
         }
-        let here = rows.clamp(here);
         let pending = self
             .rest
             .as_ref()
-            .is_some_and(|rest| rows.records(rest.page, here, self.min_distance));
+            .is_some_and(|rest| rows.records(*rest, here, self.min_distance));
         match step {
             Step::Back if pending => Some((true, 0)),
-            Step::Back => top_other_row(&self.back, here, rows).map(|i| (false, i)),
+            Step::Back => prior(&self.back, here, rows).map(|i| (false, i)),
             Step::Forward if pending => None,
-            Step::Forward => top_other_row(&self.forward, here, rows).map(|i| (false, i)),
+            Step::Forward => prior(&self.forward, here, rows).map(|i| (false, i)),
         }
     }
 
-    pub fn can(&self, key: Option<u64>, step: Step, here: usize, rows: Rows) -> bool {
+    pub fn can(&self, key: Option<u64>, step: Step, here: Anchor, rows: Rows) -> bool {
         self.target(key, step, here, rows).is_some()
     }
 
     /// The page a step from `here` leads to.
-    pub fn target(&self, key: Option<u64>, step: Step, here: usize, rows: Rows) -> Option<usize> {
+    pub fn target(&self, key: Option<u64>, step: Step, here: Anchor, rows: Rows) -> Option<usize> {
         if key.is_none() || self.key != key {
             return None;
         }
         let (rest, index) = self.peek(step, here, rows)?;
         let anchor = match step {
             Step::Back if rest => self.rest.as_ref()?,
-            Step::Back => &self.back[index],
-            Step::Forward => &self.forward[index],
+            Step::Back => &self.back[index].0,
+            Step::Forward => &self.forward[index].0,
         };
         Some(rows.clamp(anchor.page))
     }
@@ -202,22 +210,22 @@ impl History {
     /// Moves one entry back or forward from `live`; returns where to go, clamped into the document.
     pub fn step(&mut self, key: u64, step: Step, live: Anchor, rows: Rows) -> Option<Anchor> {
         self.resolve(key);
-        let (rest, index) = self.peek(step, live.page, rows)?;
+        let (rest, index) = self.peek(step, live, rows)?;
         let target = match (step, rest) {
             (Step::Back, true) => {
-                self.forward = vec![live];
+                self.forward = vec![(live, self.min_distance)];
                 self.rest?
             }
             (Step::Back, false) => {
-                let target = self.back[index];
+                let (target, distance) = self.back[index];
                 self.back.truncate(index);
-                push(&mut self.forward, live, rows);
+                push(&mut self.forward, live, distance, rows);
                 target
             }
             (Step::Forward, _) => {
-                let target = self.forward[index];
+                let (target, distance) = self.forward[index];
                 self.forward.truncate(index);
-                push(&mut self.back, live, rows);
+                push(&mut self.back, live, distance, rows);
                 target
             }
         };
@@ -252,15 +260,15 @@ mod tests {
                 let mut history = History::default();
                 history.initial(1, at(from));
                 history.explicit_jump(1, at(from), rows);
-                history.can(Some(1), Step::Back, to, rows)
+                history.can(Some(1), Step::Back, at(to), rows)
             };
             let scroll = |(from, to): (usize, usize)| {
                 let mut history = History::default();
                 history.initial(1, at(from));
                 history.settle(1, at(to), rows, Distance::Far);
-                history.can(Some(1), Step::Back, to, rows)
+                history.can(Some(1), Step::Back, at(to), rows)
             };
-            assert!(!jump(same), "{mode:?}: the other page of the same spread");
+            assert!(jump(same), "{mode:?}: the other page of the same spread");
             assert!(jump(near) && !scroll(near), "{mode:?}");
             assert!(scroll(far), "{mode:?}");
         }
@@ -287,7 +295,7 @@ mod tests {
         }
         assert_eq!(other.step(1, Step::Back, at(6), single(8)), Some(at(4)));
         assert_eq!(hits.step(1, Step::Back, at(6), single(8)), Some(at(1)));
-        assert!(!hits.can(Some(1), Step::Back, 1, single(8)));
+        assert!(!hits.can(Some(1), Step::Back, at(1), single(8)));
         assert_eq!(hits.step(1, Step::Forward, at(1), single(8)), Some(at(6)));
     }
 
@@ -297,12 +305,12 @@ mod tests {
         history.initial(1, at(2));
         // A nearby scroll is not a navigation.
         history.settle(1, at(3), single(80), Distance::Far);
-        assert!(!history.can(Some(1), Step::Back, 3, single(80)));
+        assert!(!history.can(Some(1), Step::Back, at(3), single(80)));
         history.settle(1, at(40), single(80), Distance::Far);
-        assert!(history.can(Some(1), Step::Back, 40, single(80)));
+        assert!(history.can(Some(1), Step::Back, at(40), single(80)));
         let back = history.step(1, Step::Back, at(40), single(80)).unwrap();
         assert_eq!(back, at(3));
-        assert!(history.can(Some(1), Step::Forward, 3, single(80)));
+        assert!(history.can(Some(1), Step::Forward, at(3), single(80)));
         history.initial(1, at(3));
         let forward = history.step(1, Step::Forward, at(3), single(80)).unwrap();
         assert_eq!(forward.page, 40);
@@ -311,7 +319,7 @@ mod tests {
         history.step(1, Step::Back, at(40), single(80)).unwrap();
         history.initial(1, at(3));
         history.settle(1, at(70), single(80), Distance::Far);
-        assert!(!history.can(Some(1), Step::Forward, 70, single(80)));
+        assert!(!history.can(Some(1), Step::Forward, at(70), single(80)));
         assert_eq!(
             history
                 .step(1, Step::Back, at(70), single(80))
@@ -330,9 +338,9 @@ mod tests {
         assert_eq!(history.step(1, Step::Back, at(9), single(12)), Some(at(1)));
         assert!(history.needs_rest(1));
         history.initial(1, at(1));
-        assert!(history.can(Some(1), Step::Forward, 1, single(12)));
+        assert!(history.can(Some(1), Step::Forward, at(1), single(12)));
         // No settle timer has run yet.
-        assert!(!history.can(Some(1), Step::Forward, 6, single(12)));
+        assert!(!history.can(Some(1), Step::Forward, at(6), single(12)));
         assert!(history.step(1, Step::Forward, at(6), single(12)).is_none());
         assert_eq!(history.step(1, Step::Back, at(6), single(12)), Some(at(1)));
         assert!(history.needs_rest(2));
@@ -344,19 +352,22 @@ mod tests {
         history.initial(1, at(10));
         history.explicit_jump(1, at(10), single(80));
         history.settle(1, at(11), single(80), Distance::Far);
-        assert!(history.can(Some(1), Step::Back, 11, single(80)));
-        assert!(!history.can(Some(2), Step::Back, 11, single(80)));
-        assert_eq!(history.target(Some(2), Step::Back, 11, single(80)), None);
+        assert!(history.can(Some(1), Step::Back, at(11), single(80)));
+        assert!(!history.can(Some(2), Step::Back, at(11), single(80)));
+        assert_eq!(
+            history.target(Some(2), Step::Back, at(11), single(80)),
+            None
+        );
         assert!(history.step(2, Step::Back, at(11), single(80)).is_none());
         assert!(
-            !history.can(Some(1), Step::Back, 11, single(80)),
+            !history.can(Some(1), Step::Back, at(11), single(80)),
             "a new document starts empty"
         );
         // Clamped into a shorter document.
         let mut short = History::default();
         short.initial(3, at(70));
         short.settle(3, at(1), single(80), Distance::Far);
-        assert_eq!(short.target(Some(3), Step::Back, 1, single(5)), Some(5));
+        assert_eq!(short.target(Some(3), Step::Back, at(1), single(5)), Some(5));
         assert_eq!(short.step(3, Step::Back, at(1), single(5)).unwrap().page, 5);
         let mut long = History::default();
         long.initial(4, at(1));

@@ -22,7 +22,6 @@ const ZOOM_STEP: f64 = 0.25;
 const ZOOM_MULTIPLICATIVE_HIGH: f64 = 10.0;
 /// Maximum width-equalization scale factor (`PAGE_WIDTH_EQUALIZATION_MAX_FACTOR` in Stable).
 pub const EQUALIZE_MAX_FACTOR: f64 = 8.0;
-pub const EQUALIZE_MIN_FACTOR: f64 = 1.0 / EQUALIZE_MAX_FACTOR;
 
 /// `Math.min(Math.max(value, low), high)`: unlike `f64::clamp` it never
 /// panics when `low > high`, and then yields `high`, as the TypeScript does.
@@ -384,15 +383,12 @@ pub fn equalization_scale(width: f64, reference_width: f64) -> f64 {
     {
         return 1.0;
     }
-    clamp(
-        reference_width / width,
-        EQUALIZE_MIN_FACTOR,
-        EQUALIZE_MAX_FACTOR,
-    )
+    // A page that stays wider than the rest makes Fit Width leave a margin beside all others.
+    (reference_width / width).min(EQUALIZE_MAX_FACTOR)
 }
 
 /// Returns equalized `(width, height)` page dimensions and per-page scale factors
-/// using the lower median of known positive widths, clamped to `[1/8, 8]` (L06).
+/// using the lower median of known positive widths, at most `8` (L06).
 pub fn equalize_page_sizes(pages: &[(f64, f64)]) -> (Vec<(f64, f64)>, Vec<f64>) {
     let widths: Vec<f64> = pages.iter().map(|page| page.0).collect();
     let reference = equalization_reference_width(&widths);
@@ -2556,7 +2552,7 @@ mod tests {
     }
 
     #[test]
-    fn equalize_page_sizes_uses_lower_median_and_clamps_to_one_eighth_through_eight() {
+    fn equalize_page_sizes_uses_lower_median_and_enlarges_at_most_eight_times() {
         // Mixed-size fixture: 2 standard US Letter pages (612x792), 1 narrow slip (306x792),
         // 1 oversized scan (6120x7920 = 10x), and 1 tiny label (50x50 = 12.24x smaller).
         // Sorted widths: [50, 306, 612, 612, 6120] -> lower median index (5-1)/2 = 2 -> 612.
@@ -2571,17 +2567,13 @@ mod tests {
         close(scales[0], 1.0, "standard page keeps 1.0");
         close(scales[1], 2.0, "half-width page scales 2x to match median");
         close(scales[2], 1.0, "second standard page keeps 1.0");
-        close(
-            scales[3],
-            EQUALIZE_MIN_FACTOR,
-            "10x oversized scan clamps at 1/8",
-        );
+        close(scales[3], 0.1, "10x oversized scan takes the common width");
         close(scales[4], EQUALIZE_MAX_FACTOR, "tiny page clamps at 8x");
 
         close(sizes[0].0, 612.0, "p1 width");
         close(sizes[1].0, 612.0, "p2 equalized width");
         close(sizes[1].1, 1584.0, "p2 preserves aspect ratio");
-        close(sizes[3].0, 765.0, "p4 clamped 6120 * 1/8");
+        close(sizes[3].0, 612.0, "p4 equalized width");
         close(sizes[4].0, 400.0, "p5 clamped 50 * 8");
 
         // Even count picks lower median (index (4-1)/2 = 1), matching normalizePageMetrics.ts.
@@ -2896,11 +2888,11 @@ mod tests {
             "paged Fit Width still fits current outlier page",
         );
 
-        // Equalize on keeps existing behavior (reference 500, 4435 clamped by 1/8 -> 554.375).
+        // Equalize on: the 8.87x scan takes the common width too, and every page fills the view.
         close(
             cache.fit_width_scale(2, 1, &just_over, 0, true, 1, raw_w, true, ViewMode::Single),
-            1000.0 / (4435.0 / 8.0),
-            "equalize on stays unchanged",
+            1000.0 / 500.0,
+            "equalize on leaves no margin for an oversized page",
         );
 
         // 3. Majority wide: median is wide, so wide pages fit.

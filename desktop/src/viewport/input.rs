@@ -91,7 +91,7 @@ impl Viewer {
             return;
         };
         self.input("link", json!({"page":anchor.page, (source):true}));
-        self.explicit_anchor(anchor, cx);
+        self.explicit_anchor(anchor, None, cx);
         cx.notify();
     }
 
@@ -99,10 +99,7 @@ impl Viewer {
         use LinkTarget::*;
         let number = match target {
             External(_) => return None,
-            Page(number, dest) => {
-                let page = self.pages().get(number.checked_sub(1)?)?;
-                return Some(self.destination_anchor(number, dest.fractions(*page, self.rotation)));
-            }
+            Page(number, dest) => return self.pdf_anchor(number, dest, None),
             NextPage => self.page + 1,
             PrevPage => self.page.checked_sub(1)?,
             FirstPage => 1,
@@ -1465,30 +1462,41 @@ mod link_tests {
     use crate::selection::tests::linked_page;
 
     #[gpui::test]
-    fn a_link_to_the_far_column_keeps_the_right_leaf(cx: &mut gpui::TestAppContext) {
+    fn xyz_keeps_null_axes_and_back_replays_columns(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::navigation::Step;
         super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
-            let text = linked_page(json!([
-                {"subtype":"Link","id":"column","rect":[100,680,150,720],
-                 "dest":[1,{"name":"XYZ"},580,594,null]}
-            ]));
             viewer.view_mode = layout::ViewMode::Facing;
-            viewer.zoom = crate::viewport::Zoom::Manual(3.);
+            viewer.zoom = Zoom::Manual(5.);
             let bounds = gpui::Bounds::new(point(px(0.), px(0.)), gpui::size(px(700.), px(400.)));
+            let go = |viewer: &mut Viewer, page, coords, cx: &mut Context<Viewer>| {
+                let item = json!({"kind":"XYZ","coordinates":coords});
+                let dest = crate::selection::layer::Destination::bookmark(&item);
+                viewer.activate_link(LinkTarget::Page(page, dest), "keyboard", cx);
+                viewer.prepare(bounds, 1., false, cx);
+            };
+            let check = |v: &Viewer, page: usize, x: f64, y: f64| {
+                assert_eq!(v.page, page);
+                let rect = v.geometry.as_ref().unwrap().page_rects[page - 1];
+                assert!((v.scroll.left - rect.left - x * 5.).abs() < 0.01);
+                assert!((v.scroll.top - rect.top - (792. - y) * 5.).abs() < 0.01);
+            };
             for continuous in [true, false] {
                 viewer.continuous = continuous;
                 viewer.prepare(bounds, 1., false, cx);
                 viewer.jump(1);
-                let target = text.target_at(point(px(120.), px(92.))).unwrap();
-                viewer.activate_link(target, "pointer", cx);
-                viewer.prepare(bounds, 1., false, cx);
-                assert_eq!(viewer.page, 2);
-                let g = viewer.geometry.as_ref().unwrap();
-                let sheet = g.page_rects[1];
-                let x = sheet.left + sheet.width * (580. / 612.) - viewer.scroll.left;
-                assert!((0.0..viewer.viewport.0).contains(&x), "x={x}");
-                let y =
-                    sheet.top + sheet.height * 0.25 - g.physical_scroll_origin - viewer.scroll.top;
-                assert!(y.abs() < 1., "y={y}");
+                go(viewer, 1, json!([40, 700, null]), cx);
+                go(viewer, 1, json!([230, null, null]), cx);
+                check(viewer, 1, 230., 700.);
+                go(viewer, 2, json!([null, 520, null]), cx);
+                check(viewer, 2, 230., 520.);
+                viewer.navigate(Step::Back, cx);
+                check(viewer, 1, 230., 700.);
+                viewer.navigate(Step::Back, cx);
+                check(viewer, 1, 40., 700.);
+                viewer.navigate(Step::Forward, cx);
+                check(viewer, 1, 230., 700.);
+                viewer.navigate(Step::Forward, cx);
+                check(viewer, 2, 230., 520.);
             }
         });
     }
