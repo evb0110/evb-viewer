@@ -3862,6 +3862,47 @@ fn rotated_lossless_annotations_outside_crop_tracks_assembled_transform() -> Che
     Ok(())
 }
 
+#[test]
+fn a_small_clip_below_five_percent_is_still_reported() -> Checked<()> {
+    // Source page is 612x792; manual crop `x=0.25..0.75` keeps `x=153..459`.
+    // A 300 pt highlight at `[140 400 440 420]` loses 13 pt (4.3%, leaving
+    // 95.7% shown), which the old `< 0.95` scalar sum silently missed.
+    let clipped_highlight =
+        "<< /Type /Annot /Subtype /Highlight /Rect [140 400 440 420] /C [1 1 0] /F 4 >>";
+    let inside_highlight =
+        "<< /Type /Annot /Subtype /Highlight /Rect [155 400 440 420] /C [1 1 0] /F 4 >>";
+    for lossless in [false, true] {
+        let settings = serde_json::json!({
+            "preserveOriginalQuality": lossless,
+            "pageOverrides": {"1": {"manualContentBoxes": {"full": {
+                "xNormalized": 0.25, "yNormalized": 0.25,
+                "widthNormalized": 0.5, "heightNormalized": 0.5,
+                "rotationDegrees": 0,
+            }}}},
+        });
+        let (_, cut_summary) = cleaned_sizes(
+            &format!("small-clip-cut-{lossless}"),
+            &[clipped_highlight],
+            settings.clone(),
+        )?;
+        assert_eq!(
+            cut_summary.annotations_outside_crop,
+            Some(serde_json::json!({"count": 1, "pages": [1]})),
+            "lossless {lossless}"
+        );
+        let (_, kept_summary) = cleaned_sizes(
+            &format!("small-clip-kept-{lossless}"),
+            &[inside_highlight],
+            settings,
+        )?;
+        assert_eq!(
+            kept_summary.annotations_outside_crop, None,
+            "lossless {lossless}"
+        );
+    }
+    Ok(())
+}
+
 /// 150 dpi synthetic pages (`720x960` px, `345.6x460.8` pt), each either
 /// cylindrically bowed (amplitude 34 px, matching the harness curl fixture) or
 /// flat, with the given raw PDF `/Annots` entries.
