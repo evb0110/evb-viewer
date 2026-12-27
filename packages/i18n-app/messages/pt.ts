@@ -2919,9 +2919,13 @@ export default {
             fileReadOnly:
                 'Este PDF é só de leitura ou está bloqueado, por isso o EVB Viewer não o conseguiu guardar. Desative a opção só de leitura ou o bloqueio do ficheiro e guarde novamente, ou escolha «Guardar como» para guardar as alterações num novo ficheiro.',
             takesLong:
-                'Guardar {fileName} está a demorar. A unidade pode não estar a responder. Até lá, este separador não pode guardar, nem com outro nome. Para continuar, saia da aplicação e inicie-a de novo: as suas alterações estão guardadas neste computador e voltam a aparecer.',
+                'Guardar {fileName} está a demorar mais do que o esperado. As suas alterações ainda não estão protegidas neste computador e a aplicação continua a tentar.',
+            takesLongKept:
+                'Guardar {fileName} está a demorar mais do que o esperado. Até terminar, este separador não pode guardar, nem com outro nome. As suas alterações estão guardadas neste computador, por isso pode sair da aplicação e iniciá-la de novo que elas voltam a aparecer.',
             driveSilent:
                 'A unidade deste ficheiro não responde, por isso nada foi escrito. As suas alterações continuam abertas. Tente novamente quando ela responder ou use «Guardar como» noutro disco.',
+            choiceTimedOut:
+                'A verificação não terminou a tempo, por isso nada foi escrito. As suas alterações continuam abertas. Tente novamente ou use «Guardar como» noutro disco.',
             fileBusy:
                 'O ficheiro está em uso por outro programa, por isso não foi possível escrevê-lo. Feche esse programa e tente novamente, ou escolha «Guardar como» para guardar as alterações noutro local.',
             diskFull: 'O disco está cheio. Liberte espaço ou use «Guardar como» noutro disco.',

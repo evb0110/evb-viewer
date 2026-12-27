@@ -4246,23 +4246,26 @@ fn a_second_step_waits_for_a_copy_that_gets_on() {
 #[test]
 fn a_failed_flush_within_a_copy_is_never_a_good_save() {
     let fixture = Fixture::new("lost-writeback");
-    let original = vec![b'x'; 512 << 10];
+    let original = vec![b'x'; 9 << 20];
     let book = fixture.file("Book.pdf", &original);
     let mut doc = fixture.open_from(&book);
     append(&mut doc, EDIT_A);
-    let is_copying = std::rc::Rc::new(std::cell::Cell::new(false));
-    let copies = is_copying.clone();
+    let pieces = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let copies = pieces.clone();
     fsio::NO_CLONE.set(true);
     hooks::on("piece-copied", move || {
-        copies.set(true);
+        copies.set(copies.get() + 1);
         Ok(())
     });
-    let fails = is_copying.clone();
-    let failed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = pieces.clone();
+    let failed = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let failed_at = std::rc::Rc::new(std::cell::Cell::new(0usize));
     let counts = failed.clone();
+    let recorded_at = failed_at.clone();
     hooks::on("full-sync", move || {
-        if fails.get() && counts.get() == 0 {
+        if seen.get() > 0 && counts.get() == 0 {
             counts.set(1);
+            recorded_at.set(seen.get());
             return Err(io::Error::other("bytes lost"));
         }
         Ok(())
@@ -4271,6 +4274,8 @@ fn a_failed_flush_within_a_copy_is_never_a_good_save() {
     hooks::clear();
     fsio::NO_CLONE.set(false);
     assert_eq!(failed.get(), 1);
+    assert_eq!(failed_at.get(), (8 << 20) / (64 << 10));
+    assert!(pieces.get() < (9 << 20) / (64 << 10));
     assert!(doc.state().dirty);
     assert_eq!(fs::read(&book).unwrap(), original);
     assert_eq!(fixture.beside(), ["Book.pdf"]);

@@ -2937,9 +2937,13 @@ export default {
             fileReadOnly:
                 'Ce PDF est en lecture seule ou verrouillé, EVB Viewer n’a donc pas pu l’enregistrer. Retirez au fichier l’attribut lecture seule ou le verrouillage et enregistrez de nouveau, ou choisissez « Enregistrer sous » pour enregistrer vos modifications dans un nouveau fichier.',
             takesLong:
-                'L’enregistrement de {fileName} prend du temps. Son lecteur ne répond peut-être pas. En attendant, cet onglet ne peut rien enregistrer, même sous un autre nom. Pour continuer, quittez l’application et relancez-la : vos modifications sont conservées sur cet ordinateur et reviendront.',
+                'L’enregistrement de {fileName} prend plus de temps que prévu. Vos modifications ne sont pas encore protégées sur cet ordinateur et l’application continue d’essayer.',
+            takesLongKept:
+                'L’enregistrement de {fileName} prend plus de temps que prévu. En attendant, cet onglet ne peut rien enregistrer, même sous un autre nom. Vos modifications sont conservées sur cet ordinateur : vous pouvez quitter l’application et la relancer, et elles reviendront.',
             driveSilent:
                 'Le lecteur de ce fichier ne répond pas ; rien n’a été écrit. Vos modifications sont toujours ouvertes. Réessayez lorsqu’il répondra, ou utilisez « Enregistrer sous » sur un autre disque.',
+            choiceTimedOut:
+                'La vérification n’a pas pu se terminer à temps ; rien n’a été écrit. Vos modifications sont toujours ouvertes. Réessayez ou utilisez « Enregistrer sous » sur un autre disque.',
             fileBusy:
                 'Le fichier est utilisé par un autre programme, il n’a donc pas pu être écrit. Fermez ce programme et réessayez, ou choisissez « Enregistrer sous » pour enregistrer vos modifications ailleurs.',
             diskFull: 'Le disque est plein. Libérez de l’espace ou utilisez « Enregistrer sous » sur un autre disque.',

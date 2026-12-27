@@ -276,8 +276,17 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
 
 /// So little is copied at once that others see soon that the copy goes on (`lease::beat`), also on a slow drive.
 const PIECE: usize = 64 << 10;
-/// Bytes that wait for one flush. A flush shows no progress, so a slow drive gets fewer of them.
-const FLUSHED: std::ops::RangeInclusive<usize> = PIECE..=32 << 20;
+/// Bytes that wait for one flush, separate from `PIECE` progress beats: first flush at 8 MiB,
+/// growing to 32 MiB on fast disks and never dropping below 8 MiB when a flush is slow.
+const FLUSHED: std::ops::RangeInclusive<usize> = (8 << 20)..=(32 << 20);
+
+fn next_flush_size(at_once: usize, elapsed: Duration) -> usize {
+    match elapsed.as_millis() {
+        ..50 => (at_once * 2).min(*FLUSHED.end()),
+        250.. => (at_once / 2).max(*FLUSHED.start()),
+        _ => at_once,
+    }
+}
 
 fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
     let mut from = File::open(source)?;
@@ -315,11 +324,7 @@ fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
             sync_file(&to)?;
             super::lease::beat();
             unflushed = 0;
-            at_once = match since.elapsed().as_millis() {
-                ..50 => (at_once * 2).min(*FLUSHED.end()),
-                250.. => (at_once / 2).max(*FLUSHED.start()),
-                _ => at_once,
-            };
+            at_once = next_flush_size(at_once, since.elapsed());
         }
     }
     to.set_permissions(permissions)
@@ -861,4 +866,95 @@ fn plain(path: PathBuf) -> PathBuf {
         }
     }
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::drill::testing as hooks;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    #[test]
+    fn copy_new_beats_every_64_kib_and_flushes_first_at_8_mib() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.bin");
+        let target = dir.path().join("copy.bin");
+        let failed_target = dir.path().join("failed.bin");
+        let bytes = vec![0x5a; 9 << 20];
+        fs::write(&source, &bytes).unwrap();
+
+        let pieces = Rc::new(Cell::new(0usize));
+        let flushes_at = Rc::new(RefCell::new(Vec::new()));
+        let piece_counter = pieces.clone();
+        let flush_pieces = pieces.clone();
+        let flush_log = flushes_at.clone();
+
+        NO_CLONE.set(true);
+        hooks::on("piece-copied", move || {
+            piece_counter.set(piece_counter.get() + 1);
+            Ok(())
+        });
+        hooks::on("full-sync", move || {
+            flush_log.borrow_mut().push(flush_pieces.get());
+            Ok(())
+        });
+        let copied = copy_new(&source, &target);
+        hooks::clear();
+        NO_CLONE.set(false);
+        copied.unwrap();
+
+        assert_eq!(pieces.get(), (9 << 20) / PIECE);
+        assert_eq!(*flushes_at.borrow(), vec![(8 << 20) / PIECE]);
+        assert_eq!(fs::read(&target).unwrap().len(), bytes.len());
+
+        // A flush error during copy fails the copy and removes the partial file.
+        NO_CLONE.set(true);
+        hooks::on("full-sync", || Err(io::Error::other("writeback lost")));
+        let failed = copy_new(&source, &failed_target);
+        hooks::clear();
+        NO_CLONE.set(false);
+        assert!(failed.is_err());
+        assert!(!failed_target.exists());
+    }
+
+    #[test]
+    fn copy_flush_schedule_starts_at_8_mib_grows_to_32_mib_and_never_drops_below_8_mib() {
+        let mib = |n: usize| n << 20;
+        assert_eq!(*FLUSHED.start(), mib(8));
+        assert_eq!(*FLUSHED.end(), mib(32));
+
+        let fast = Duration::from_millis(5);
+        assert_eq!(next_flush_size(mib(8), fast), mib(16));
+        assert_eq!(next_flush_size(mib(16), fast), mib(32));
+        assert_eq!(next_flush_size(mib(32), fast), mib(32));
+
+        let medium = Duration::from_millis(100);
+        assert_eq!(next_flush_size(mib(8), medium), mib(8));
+        assert_eq!(next_flush_size(mib(16), medium), mib(16));
+
+        let slow = Duration::from_secs(5);
+        assert_eq!(next_flush_size(mib(32), slow), mib(16));
+        assert_eq!(next_flush_size(mib(16), slow), mib(8));
+        assert_eq!(next_flush_size(mib(8), slow), mib(8));
+
+        let flushes_for_300_mib = |elapsed: Duration| {
+            let (mut remaining, mut unflushed, mut at_once, mut flushes) =
+                (mib(300), 0usize, *FLUSHED.start(), 0usize);
+            while remaining > 0 {
+                let read = remaining.min(PIECE);
+                remaining -= read;
+                unflushed += read;
+                if unflushed >= at_once {
+                    flushes += 1;
+                    unflushed = 0;
+                    at_once = next_flush_size(at_once, elapsed);
+                }
+            }
+            flushes
+        };
+        assert_eq!(flushes_for_300_mib(fast), 10);
+        assert_eq!(flushes_for_300_mib(medium), 37);
+        assert_eq!(flushes_for_300_mib(slow), 37);
+    }
 }

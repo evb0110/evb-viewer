@@ -111,6 +111,16 @@ pub(crate) fn is_cloud_error_message(message: &str) -> bool {
     cfg!(windows) && is_windows_cloud_error_message(message)
 }
 
+/// Checks whether `path` is marked online-only directly on the current thread without opening or
+/// downloading it. For callers already running inside a bounded `reach` probe thread.
+pub(crate) fn is_online_only_direct(path: &Path) -> bool {
+    #[cfg(test)]
+    if test_marked_online(path) {
+        return true;
+    }
+    metadata_online_only(path)
+}
+
 /// Queries file metadata without opening or downloading `path`, returning `true`
 /// when the filesystem marks the file as online-only.
 pub(crate) fn is_online_only(path: &Path) -> bool {

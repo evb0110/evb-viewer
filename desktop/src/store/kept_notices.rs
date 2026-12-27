@@ -530,6 +530,7 @@ pub fn remember_noted(profile: &Path, notice: &KeptOriginal, noted: &Noted) -> i
 }
 
 /// Remembers a copy a save kept, beside those remembered before.
+#[cfg(test)]
 pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
     remember_instead(profile, notice, None)
 }
