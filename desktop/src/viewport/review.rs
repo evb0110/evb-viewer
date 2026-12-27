@@ -576,10 +576,12 @@ impl Viewer {
             let width = self.review.width;
             let toast = self.review.toast.take();
             let toast_seq = self.review.toast_seq;
+            let applying = self.review.applying;
             self.review = Review {
                 width,
                 toast,
                 toast_seq,
+                applying,
                 ..Review::default()
             };
             window.focus(&self.focus, cx);
@@ -5329,10 +5331,24 @@ pub(super) mod tests {
             assert_eq!(guard.waiting_count(), 1);
         });
 
-        // Deliver `left`'s cancelled answer while `right`'s Apply #2 is still queued and
-        // `shared.correcting` is true.
-        cx.run_until_parked();
-        assert!(cx.read(|cx| shared.read(cx).correcting));
+        // Wait explicitly for `left`'s cancelled answer to arrive and clear its attempt while
+        // `right`'s Apply #2 is still queued and `shared.correcting` is true.
+        let cancelled_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < cancelled_deadline {
+            cx.run_until_parked();
+            if cx.read(|cx| left.read(cx).review.applying.is_none()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cx.read(|cx| {
+            assert!(
+                left.read(cx).review.applying.is_none(),
+                "first pane's cancelled answer must settle before the second Apply's lane releases"
+            );
+            assert!(right.read(cx).review.applying.is_some());
+            assert!(shared.read(cx).correcting);
+        });
         assert_eq!(guard.waiting_count(), 1);
 
         // Release the folder lane so `right`'s Apply #2 runs and settles normally.
@@ -5400,6 +5416,109 @@ pub(super) mod tests {
                 right.read(cx).review.toast.is_some(),
                 "second Apply must have completed and reported its outcome"
             );
+        });
+
+        drop(guard);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn closing_review_panel_during_apply_still_reports_failure_and_success_notices(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::ui::ToastTone;
+
+        cx.executor().allow_parking();
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("review-close-panel-toast", cx);
+        let page = seeded_paragraphs_page(&["Helo Wold"]);
+        let shared = view.read_with(cx, |viewer, _| viewer.shared().unwrap().clone());
+
+        view.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx);
+            viewer.review_edit(&page, cx, |draft| {
+                draft.edit(0, "Help Wold".into(), Choice::Auto);
+            });
+        });
+        cx.run_until_parked();
+
+        let folder = cx
+            .read(|cx| shared.read(cx).destination())
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let mut guard =
+            crate::jobs::files::testing::Guard::new(4, std::time::Duration::from_secs(3600));
+        for n in 1..=3 {
+            guard.hold(folder.join(format!("{n}.pdf")));
+        }
+
+        // 1. Failure: start a real Apply, close only the review panel while Apply is in flight,
+        // then let Apply settle and fail on the inert PDF without an OCR layer.
+        view.update(cx, |viewer, cx| {
+            viewer.review_apply(Arc::new(page.clone()), cx);
+            assert!(viewer.review.open);
+            assert!(viewer.review.applying.is_some());
+        });
+        assert_eq!(guard.waiting_count(), 1);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.toggle_review(window, cx));
+        });
+        view.read_with(cx, |viewer, _| {
+            assert!(!viewer.review.open);
+        });
+
+        guard.release();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            cx.run_until_parked();
+            let done = cx.read(|cx| !shared.read(cx).correcting && guard.waiting_count() == 0);
+            if done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert!(viewer.review.applying.is_none());
+            let toast = viewer
+                .review
+                .toast
+                .as_ref()
+                .expect("failure notice must arrive even after closing the review panel");
+            assert_eq!((toast.key, toast.error), ("textReview.failed", true));
+            let emitted = viewer.collect_toasts("tab-1", &view, cx);
+            assert!(
+                emitted.iter().any(|t| t.tone == ToastTone::Error
+                    && t.title.as_ref() == text(cx, "textReview.failed"))
+            );
+        });
+
+        // 2. Success: start Apply, close only the review panel, then finish with Ok(()).
+        view.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx);
+            viewer.review.toast = None;
+            viewer.begin_review_apply(0, cx);
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.toggle_review(window, cx));
+        });
+        view.update(cx, |viewer, cx| {
+            assert!(!viewer.review.open);
+            viewer.finish_review_apply(0, Ok(()), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, cx| {
+            assert!(viewer.review.applying.is_none());
+            let toast = viewer
+                .review
+                .toast
+                .as_ref()
+                .expect("applied notice must arrive even after closing the review panel");
+            assert_eq!((toast.key, toast.error), ("textReview.applied", false));
+            let emitted = viewer.collect_toasts("tab-1", &view, cx);
+            assert!(emitted.iter().any(|t| t.tone == ToastTone::Success
+                && t.title.as_ref() == text(cx, "textReview.applied")));
         });
 
         drop(guard);
