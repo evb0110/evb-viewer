@@ -464,6 +464,7 @@ export default {
         singlePage: 'Одна страница',
         facingPages: 'Развороты',
         facingWithFirstSingle: 'Развороты (первая отдельно)',
+        rightToLeftPages: 'Страницы справа налево',
         handTool: 'Инструмент «Рука»',
         textSelect: 'Выделение текста',
         zoomOut: 'Уменьшить',

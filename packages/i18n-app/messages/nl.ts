@@ -1095,6 +1095,7 @@ export default {
         singlePage: 'Enkele pagina',
         facingPages: 'Tegenoverliggende pagina’s',
         facingWithFirstSingle: 'Tegenoverliggend (eerste pagina los)',
+        rightToLeftPages: 'Pagina’s van rechts naar links',
         continuousScroll: 'Doorlopend scrollen',
         handTool: 'Handje',
         textSelect: 'Tekst selecteren',
