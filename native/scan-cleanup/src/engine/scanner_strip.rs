@@ -9,7 +9,7 @@ pub(super) fn mark_tracks(
     removed: &mut BinaryImage,
     gray: &GrayImage,
     c: &Component,
-    runs: &[(u32, u32, u32)],
+    pixels: impl Iterator<Item = (usize, usize)> + Clone,
     vertical: bool,
     thickness: std::ops::RangeInclusive<usize>,
     allow_dark: bool,
@@ -37,9 +37,6 @@ pub(super) fn mark_tracks(
     let mut rows = vec![(0usize, 0usize); length];
     let mut broken = vec![false; length];
     let mut tracks = vec![[(0usize, 0usize); 2]; depth];
-    let pixels = runs
-        .iter()
-        .flat_map(|&(y, l, r)| (l..r).map(move |x| (x as usize, y as usize)));
     for (x, y) in pixels.clone() {
         let (along, across) = coordinates(x, y);
         let tone = usize::from(gray.get(x, y) <= 96);
@@ -152,14 +149,13 @@ pub(super) fn mark_tracks(
 pub(crate) fn scanner_strip(marks: &BinaryImage, gray: &GrayImage, stroke: f64) -> BinaryImage {
     let mut strip = BinaryImage::new(marks.width(), marks.height());
     let rails = ComponentMap::from_binary(&side_edge_rails(marks, None).0);
-    let runs = rails.runs_by_component();
     for c in rails.components() {
         if (c.bottom + 1 - c.top) * 10 >= marks.height() * 9 {
             mark_tracks(
                 &mut strip,
                 gray,
                 c,
-                runs.runs_for(c.label),
+                rails.pixels_for(c.label),
                 true,
                 ((2. * stroke) as usize + 1)..=marks.width(),
                 true,

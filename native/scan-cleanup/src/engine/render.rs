@@ -4085,7 +4085,20 @@ fn suppress_scanner_edge_bands(
     let (w, h) = (source.width(), source.height());
     let mut removed = BinaryImage::new(w, h);
     let components = ComponentMap::from_binary(source);
-    let runs = components.runs_by_component();
+    let mm = dpi / 25.4;
+    let boundary_depth = (mm * 32.).round() as usize;
+    let text = |x, y| text_vicinity_mask.is_some_and(|mask| mask.get(x, y));
+    // Only solid pieces flush with the same physical side and of the
+    // same width share coverage. Their ownership and cuts stay separate.
+    let mut coverage = vec![[0usize; 2]; w + 1];
+    for c in components.components() {
+        let width = c.right + 1 - c.left;
+        let height = c.bottom + 1 - c.top;
+        if (c.left == 0 || c.right + 1 == w) && c.area == width * height && height >= edge_distance
+        {
+            coverage[width][usize::from(c.left != 0)] += height;
+        }
+    }
     for c in components.components() {
         let width = c.right + 1 - c.left;
         let height = c.bottom + 1 - c.top;
@@ -4116,38 +4129,60 @@ fn suppress_scanner_edge_bands(
             if !vertical && !dense && gap > boundary_contact {
                 continue;
             }
-            let allow_dark =
-                !corner && !wide && (dense || (length >= depth * 8 && c.area * 2 < length * depth));
+            let pixels = components.pixels_for(c.label);
+            let (mut pictures, mut owned, mut dark, mut sum) = (0usize, 0usize, 0usize, 0usize);
+            for (x, y) in pixels.clone() {
+                let picture = picture_mask.get(x, y);
+                pictures += usize::from(picture);
+                owned += usize::from(picture || text(x, y));
+                dark += usize::from(gray.get(x, y) <= 96);
+                sum += usize::from(gray.get(x, y));
+            }
+            let rule = length >= (mm * 15.).round().max(24.) as usize
+                && depth <= (mm * 2.5).round().max(3.) as usize
+                && length >= depth * 8
+                && c.area as f64 <= length as f64 * mm.max(2.5)
+                && dark * 4 >= c.area;
+            let shadow = vertical
+                && !rule
+                && gap + depth <= boundary_depth
+                && c.area >= (mm * mm * 12.).round().max(16.) as usize
+                && sum >= c.area * 72;
+            if (rule && gap > boundary_contact)
+                || pictures * 4 >= c.area
+                || (owned * 4 >= c.area && !shadow)
+            {
+                continue;
+            }
+            let grouped = vertical
+                && gap == 0
+                && c.area == width * height
+                && coverage[width][usize::from(c.left != 0)] * 4 >= h * 3;
+            let allow_dark = !corner
+                && !wide
+                && (dense || grouped || (length >= depth * 8 && c.area * 2 < length * depth));
             let max_width = if corner {
                 (if vertical { w } else { h }) * 2 / 5
             } else {
-                (dpi * 32. / 25.4).round() as usize
+                boundary_depth
             };
             crate::engine::scanner_strip::mark_tracks(
                 &mut removed,
                 gray,
                 c,
-                runs.runs_for(c.label),
+                pixels.clone(),
                 vertical,
                 minimum_thickness..=max_width,
                 allow_dark,
             );
-        }
-    }
-    // A picture claim always wins. A pale scanner rail can be mistaken
-    // for text, but dark text must never be whitened with that rail.
-    removed = removed.into_subtract(picture_mask);
-    if let Some(text) = text_vicinity_mask {
-        let stride = removed.words_per_line();
-        for (i, word) in removed.words_mut().iter_mut().enumerate() {
-            let mut overlap = *word & text.words()[i];
-            while overlap != 0 {
-                let bit = overlap.leading_zeros() as usize;
-                let mask = 1u32 << (31 - bit);
-                overlap &= !mask;
-                let x = i % stride * 32 + bit;
-                if gray.get(x, i / stride) <= 96 || x.min(w - 1 - x) > edge_distance {
-                    *word &= !mask;
+            if owned > 0 {
+                for (x, y) in pixels {
+                    if removed.get(x, y)
+                        && (picture_mask.get(x, y)
+                            || (text(x, y) && (!shadow || gray.get(x, y) <= 96)))
+                    {
+                        removed.set(x, y, false);
+                    }
                 }
             }
         }

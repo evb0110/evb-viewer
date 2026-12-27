@@ -263,3 +263,86 @@ fn pinholes_borrow_only_the_shared_rail_and_never_relay_support() {
     assert!((12..18).all(|x| clean.get(x, 100)));
     assert!((300..=303).all(|y| clean.get(3, y) && clean.get(11, y)));
 }
+
+fn inset_rule(lean: bool) {
+    for scale in [1, 2, 4] {
+        let (w, h) = (800 * scale, 600 * scale);
+        let ink = BinaryImage::from_fn_parallel(w, h, |x, y| {
+            let y = y / scale;
+            let left = 30 + if lean { y.saturating_sub(50) / 100 } else { 0 };
+            (50..550).contains(&y) && (left..left + 4).contains(&(x / scale))
+        });
+        let (clean, removed) = suppress_scanner_edge_bands(
+            &ink,
+            &GrayImage::new(w, h, 20),
+            &BinaryImage::new(w, h),
+            None,
+            150. * scale as f64,
+        );
+        assert_authored_pixels(&ink, |x, y| clean.get(x, y) && !removed.get(x, y));
+    }
+}
+#[test]
+fn straight_inset_rule_survives_at_all_resolutions() {
+    inset_rule(false);
+}
+#[test]
+fn slanted_inset_rule_survives_at_all_resolutions() {
+    inset_rule(true);
+}
+
+fn claimed_stripe(w: usize, picture: bool) {
+    let h = 600;
+    let (width, height) = if picture { (10, 350) } else { (4, 70) };
+    let ink =
+        BinaryImage::from_fn_parallel(w, h, |x, y| x < width && (100..100 + height).contains(&y));
+    let claim =
+        BinaryImage::from_fn_parallel(w, h, |x, y| ink.get(x, y) && y >= 100 + height * 2 / 3);
+    let empty = BinaryImage::new(w, h);
+    let (clean, removed) = suppress_scanner_edge_bands(
+        &ink,
+        &GrayImage::new(w, h, 140),
+        if picture { &claim } else { &empty },
+        (!picture).then_some(&claim),
+        150.,
+    );
+    assert_authored_pixels(&ink, |x, y| clean.get(x, y) && !removed.get(x, y));
+}
+
+#[test]
+fn picture_owns_the_rest_of_its_band() {
+    claimed_stripe(800, true);
+}
+
+#[test]
+fn text_owns_a_short_pale_stripe() {
+    claimed_stripe(800, false);
+}
+
+#[test]
+fn text_owns_a_pale_heading_on_a_narrow_page() {
+    let ink = BinaryImage::from_fn_parallel(120, 600, |x, y| (10..110).contains(&x) && y < 10);
+    let text = BinaryImage::from_fn_parallel(120, 600, |x, y| ink.get(x, y) && x < 45);
+    let (clean, removed) = suppress_scanner_edge_bands(
+        &ink,
+        &GrayImage::new(120, 600, 140),
+        &BinaryImage::new(120, 600),
+        Some(&text),
+        150.,
+    );
+    assert_authored_pixels(&ink, |x, y| clean.get(x, y) && !removed.get(x, y));
+}
+
+#[test]
+fn black_rail_pieces_share_coverage_but_not_pixels() {
+    let ink = BinaryImage::from_fn_parallel(800, 600, |x, y| x < 8 && !(230..370).contains(&y));
+    let (clean, removed) = suppress_scanner_edge_bands(
+        &ink,
+        &GrayImage::new(800, 600, 0),
+        &BinaryImage::new(800, 600),
+        None,
+        150.,
+    );
+    assert_eq!(clean.count_black(), 0);
+    assert_eq!(removed.count_black(), 460 * 8);
+}
