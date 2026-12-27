@@ -60,7 +60,10 @@ pub fn page_number(value: Option<f64>, total: u64, id: &str) -> Result<u64, Stri
     let Some(value) = value else {
         return Err(format!("{id} requires a valid one-based page number."));
     };
-    let page = value.trunc();
+    if value.fract() != 0.0 {
+        return Err(format!("{id} page must be a positive whole number."));
+    }
+    let page = value;
     if page < 1.0 || page > count as f64 {
         return Err(format!(
             "{id} page {} is outside the document.",
@@ -94,7 +97,7 @@ mod tests {
         assert_eq!(nullable_string(input, "z"), Some(None));
         assert_eq!(number_array(input, "a"), Some(vec![1.0, 2.5]));
         assert_eq!(number_array(input, "b"), None);
-        assert_eq!(page_number(Some(2.9), 4, "x.y"), Ok(2));
+        assert!(page_number(Some(2.9), 4, "x.y").is_err());
         assert_eq!(
             page_number(Some(5.0), 4, "x.y").unwrap_err(),
             "x.y page 5 is outside the document."

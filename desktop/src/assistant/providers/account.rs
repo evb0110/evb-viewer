@@ -29,12 +29,25 @@ pub enum Auth {
 pub struct Status {
     pub version: Option<String>,
     pub auth: Auth,
+    /// Account email reported by the CLI, when known.
+    pub email: Option<String>,
     /// The account directory the CLI was started with, if not its own default.
     pub home: Option<String>,
     pub checked: Instant,
 }
 
 impl Status {
+    /// Known account email for disambiguating providers that share a maker and name.
+    pub fn account_email(&self) -> Option<&str> {
+        self.email
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| match &self.auth {
+                Auth::SignedIn(Some(login)) if login.contains('@') => Some(login.as_str()),
+                _ => None,
+            })
+    }
+
     /// How to sign in: with the CLI and the account directory this instance uses.
     pub fn sign_in_message(&self, instance: &Instance, strings: &Strings) -> String {
         let home = self.home.as_deref();
@@ -121,6 +134,11 @@ fn is_endpoint(address: &str, own: &[&str]) -> bool {
         matches!(url.scheme(), "http" | "https")
             && url.host_str().is_some_and(|host| !own.contains(&host))
     })
+}
+
+/// Account email from a Codex `account/read` response, when known.
+pub fn codex_email(account: &Value) -> Option<String> {
+    text(&account["account"], "email").map(str::to_owned)
 }
 
 /// `account/read` and `config/read` of a Codex `app-server`.

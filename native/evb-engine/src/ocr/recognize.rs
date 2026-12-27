@@ -300,6 +300,7 @@ pub(crate) struct PageRecognizeConfig {
 }
 
 pub(crate) struct EarlyPrintResume {
+    blank: bool,
     pub(crate) active_raster: OcrRaster,
     pub(crate) pages: Vec<Page>,
     pub(crate) dpi: f64,
@@ -332,6 +333,8 @@ pub(crate) fn recognize_page_cpu(
     let page_number = request.page_number;
     let plan = recognition::plan(&request.languages)?;
     let (raw_w, raw_h, raw_rgb) = prepared.into_rgb().map_err(|e| e.to_string())?;
+    let (raw_rgb, blank) = evb_scan_cleanup::ocr::classify_ocr_paper(raw_w, raw_h, raw_rgb)
+        .map_err(|e| e.to_string())?;
     let raw = OcrRaster::from_rgb(raw_w, raw_h, raw_rgb);
 
     let mut rendered_raster = match config.preprocessing_mode {
@@ -449,6 +452,7 @@ pub(crate) fn recognize_page_cpu(
             if !models.early_print_ready(&pass.languages) {
                 return Ok(PageCpuOutcome::NeedsEarlyPrint(Box::new(
                     EarlyPrintResume {
+                        blank,
                         active_raster,
                         pages,
                         dpi,
@@ -507,6 +511,7 @@ pub(crate) fn recognize_page_cpu(
 
     finalize_page_checkpoint(
         request,
+        blank,
         &active_raster,
         &plan,
         dpi,
@@ -558,6 +563,7 @@ pub(crate) fn resume_early_print_page(
     }
     finalize_page_checkpoint(
         request,
+        resume.blank,
         &resume.active_raster,
         &plan,
         resume.dpi,
@@ -573,6 +579,7 @@ pub(crate) fn resume_early_print_page(
 #[allow(clippy::too_many_arguments)]
 fn finalize_page_checkpoint(
     request: &selection::Request,
+    blank: bool,
     active_raster: &OcrRaster,
     plan: &recognition::Plan,
     dpi: f64,
@@ -714,7 +721,11 @@ fn finalize_page_checkpoint(
     let Some(final_layer) = built_layer.into_replacement() else {
         page_diagnostics.push(OcrDiagnostic {
             code: OcrDiagnosticCode::NoTextRecognized,
-            severity: OcrDiagnosticSeverity::Warning,
+            severity: if blank {
+                OcrDiagnosticSeverity::Info
+            } else {
+                OcrDiagnosticSeverity::Warning
+            },
             page_number: Some(page_number),
             message: "No text was recognized on the page; it keeps its existing text layer".into(),
         });
@@ -959,6 +970,7 @@ fn a_failed_optional_read_can_finish_an_empty_page_unless_cancelled() {
         let models = ModelStore::new(HashMap::new(), Some(Arc::new(AtomicBool::new(cancelled))));
         finalize_page_checkpoint(
             &request,
+            false,
             &raster,
             &plan,
             240.,

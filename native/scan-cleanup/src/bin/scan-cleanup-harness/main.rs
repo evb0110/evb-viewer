@@ -15,6 +15,7 @@ struct Arguments {
     baseline: Option<PathBuf>,
     calibration: CalibrationConfig,
     geometry_only: bool,
+    book_inputs: bool,
 }
 
 fn main() -> ExitCode {
@@ -44,6 +45,35 @@ fn main() -> ExitCode {
 
 fn run(arguments: Arguments) -> Result<Vec<String>, String> {
     let corpus = corpus::build_corpus()?;
+    if arguments.book_inputs {
+        let baseline = read_baseline(
+            &arguments
+                .baseline
+                .ok_or("--book-inputs requires --baseline")?,
+        )?;
+        if !corpus
+            .iter()
+            .map(|entry| &entry.identity)
+            .eq(&baseline.corpus.fixture_identities)
+        {
+            return Err("book inputs differ from the harness baseline".into());
+        }
+        std::fs::create_dir_all(&arguments.out).map_err(|e| e.to_string())?;
+        let mut sheets = Vec::new();
+        for entry in corpus {
+            let png = evb_scan_cleanup::io::png::encode_gray(&entry.image)?;
+            std::fs::write(arguments.out.join(format!("{}.png", entry.id)), png)
+                .map_err(|e| e.to_string())?;
+            sheets.push(serde_json::json!({
+                "id": entry.id, "dpi": entry.dpi, "layout": entry.truth.layout,
+                "tilt": entry.truth.skew_degrees, "tone": entry.truth.requires_tonal_preservation,
+                "dimensions": [entry.image.width(), entry.image.height()],
+                "markers": entry.truth.punctuation.iter().map(|m| [m.x, m.y, m.radius]).collect::<Vec<_>>(),
+            }));
+        }
+        println!("{}", serde_json::Value::Array(sheets));
+        return Ok(Vec::new());
+    }
     let threads = thread::available_parallelism().map_or(1, |count| count.get());
     let pool = ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -79,6 +109,7 @@ fn parse_arguments() -> Result<Option<Arguments>, String> {
     let mut out = default_output_directory();
     let mut baseline = None;
     let mut calibration = CalibrationConfig::default();
+    let mut book_inputs = false;
     let mut geometry_only = false;
     let mut arguments = env::args().skip(1);
     while let Some(argument) = arguments.next() {
@@ -98,10 +129,11 @@ fn parse_arguments() -> Result<Option<Arguments>, String> {
                     })?));
             }
             "--legacy-calibration" => calibration = CalibrationConfig::legacy(),
+            "--book-inputs" => book_inputs = true,
             "--geometry" => geometry_only = true,
             "--help" | "-h" => {
                 println!(
-                    "Usage: scan-cleanup-harness [--out <directory>] [--baseline <report.json>] [--legacy-calibration] [--geometry]\n\
+                    "Usage: scan-cleanup-harness [--out <directory>] [--baseline <report.json>] [--legacy-calibration] [--geometry | --book-inputs]\n\
                      --geometry only writes geometry.json: every sheet's cut and content boxes\n\
                      Default output: <repository>/.devkit/scratch/scan-cleanup-harness/"
                 );
@@ -115,6 +147,7 @@ fn parse_arguments() -> Result<Option<Arguments>, String> {
         baseline,
         calibration,
         geometry_only,
+        book_inputs,
     }))
 }
 

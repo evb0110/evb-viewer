@@ -117,6 +117,47 @@ mod tests {
     }
 
     #[test]
+    fn external_search_occurrence_marks_the_third_word() {
+        use super::super::{
+            Caller, Cancel, Context,
+            tests::{applied_actions, identity, tool},
+        };
+        use crate::assistant::workspace::double::{Fake, tab};
+        let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
+        let text = "oak oak oak";
+        let data = synthetic_page(vec![ltr_item(text, 40., 700., 110., false)]);
+        let inventory = Inventory::from_data(data.clone()).unwrap();
+        *fake.page_data.lock().unwrap() = Some(data);
+        fake.page_texts.lock().unwrap().insert(1, text.into());
+        let cx = Context {
+            identity: &identity(),
+            caller: Caller::External,
+            workspace: &fake,
+            cancel: &Cancel::default(),
+        };
+        let search = tool(
+            &cx,
+            "evb_search_document",
+            json!({"query":"oak","pages":[1],"matchCase":true,"wholeWord":true}),
+        );
+        let hit = &search["structuredContent"]["results"][2];
+        assert_eq!(hit["pageMatchIndex"], 2);
+        assert_eq!(hit["occurrence"], 3);
+        tool(
+            &cx,
+            "evb_run_action",
+            json!({"id":"annotation.create_text_markup","input":{
+                "text":"oak", "page":hit["pageNumber"], "occurrence":hit["occurrence"],
+                "matchCase":true, "wholeWord":true, "markup":"highlight"
+            }}),
+        );
+        assert_eq!(
+            applied_actions(&fake)[0].1["quads"],
+            json!(inventory.select(8, 11).unwrap().quads)
+        );
+    }
+
+    #[test]
     fn permanent_marks_follow_the_index_even_when_a_later_spelling_is_literal() {
         for (data, first, second, ranges) in [
             (

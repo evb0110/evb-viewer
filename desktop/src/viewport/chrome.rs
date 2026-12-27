@@ -130,6 +130,7 @@ struct ToolbarKey {
     keeping_start: bool,
     start_tool: bool,
     dialog_more_tools: bool,
+    workspace_context: super::tab::WorkspaceContext,
     focus: Focus,
 }
 
@@ -278,6 +279,7 @@ impl Viewer {
             || key.keeping_start != self.keeping_start_while_opening(cx)
             || key.start_tool != start_tool
             || key.dialog_more_tools != (self.controls.dialog_kind() == Some("more-tools"))
+            || key.workspace_context != self.tab.context
             || key.focus != self.visual_chrome_focus(page, cx)
         {
             return false;
@@ -328,6 +330,7 @@ impl Viewer {
                 || self.is_combine_page()
                 || self.is_task_manager_page(),
             dialog_more_tools: self.controls.dialog_kind() == Some("more-tools"),
+            workspace_context: self.tab.context,
             focus: self.visual_chrome_focus(page, cx),
         })
     }
