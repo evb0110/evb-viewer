@@ -1,6 +1,21 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { AVAILABLE_OCR_LANGUAGES, type TOcrLanguageCode, type TOcrLanguageScript } from '@contracts/ocrLanguages';
 import { foldOcrLanguageText, ocrLanguageWords } from '@scripts/lib/ocrLanguageFeatures';
-import { OCR_LANGUAGE_PROFILES } from '@scripts/lib/ocrLanguageProfiles.generated';
+import { OCR_PROFILE_SHA256 } from '@scripts/lib/ocrLanguageProfiles.generated';
+
+const data = readFileSync(new URL('../../native/ocr-policy/src/profiles.tsv', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+if (createHash('sha256').update(data).digest('hex') !== OCR_PROFILE_SHA256) {
+    throw new Error('OCR profile digest mismatch');
+}
+const rows = new Map<string, readonly [string, string, string]>();
+for (const line of data.trimEnd().split('\n')) {
+    const [grams, words, marks, code] = line.split('\t');
+    if (!code || !grams || !words || marks === undefined) {
+        throw new Error('Malformed OCR language profile');
+    }
+    rows.set(code, [grams, words, marks]);
+}
 
 const SIGNATURE_MIN_LETTERS = 30;
 const SIGNATURE_MIN_F_SHARE = 0.45;
@@ -58,7 +73,11 @@ function profileGroup(script: TOcrLanguageScript) {
     let group = profiles.get(script);
     if (!group) {
         group = AVAILABLE_OCR_LANGUAGES.filter((language) => language.script === script).map(({ code }) => {
-            const [grams, words, marks] = OCR_LANGUAGE_PROFILES[code];
+            const row = rows.get(code);
+            if (!row) {
+                throw new Error('Missing language profile ' + code);
+            }
+            const [grams, words, marks] = row;
             const counts = unpack(grams);
             let letters = 0;
             for (const [gram, count] of counts) {

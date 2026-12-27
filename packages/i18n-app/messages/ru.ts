@@ -2234,6 +2234,8 @@ export default {
         wrappedToFirst: 'Продолжено с первого результата',
         wrappedToLast: 'Продолжено с последнего результата',
         page: 'Страница {page}',
+        collapseAll: 'Свернуть все',
+        expandAll: 'Развернуть все',
         pageWithCount: plural({
             one: 'Страница {page} ({count} совпадение)',
             few: 'Страница {page} ({count} совпадения)',

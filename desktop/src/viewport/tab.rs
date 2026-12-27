@@ -2288,19 +2288,13 @@ impl Viewer {
             sidebar.selected = page;
         }
         // Text can still be placed on the held picture from the previous jump.
-        let visible = if self.continuous {
-            self.geometry.as_ref().is_some_and(|g| {
-                let top = self.scroll.top + g.physical_scroll_origin;
-                g.page_rects.get(page.saturating_sub(1)).is_some_and(|r| {
-                    r.bottom() > top
-                        && r.top < top + self.viewport.1
-                        && r.left + r.width > self.scroll.left
-                        && r.left < self.scroll.left + self.viewport.0
-                })
-            })
-        } else {
-            self.navigation_rows().same(self.page, page)
-        };
+        let visible = (self.continuous || self.navigation_rows().same(self.page, page))
+            && self.geometry.as_ref().is_some_and(|g| {
+                let local = self.geometry_page(page).saturating_sub(1);
+                g.page_rects
+                    .get(local)
+                    .is_some_and(|r| g.visible_area(r, self.scroll, 0.) > 0.)
+            });
         if !visible {
             self.position_page(page);
         }
@@ -3333,7 +3327,14 @@ pub(super) mod tests {
                 reused: false,
                 pixels: vec![200; (width * height * 4) as usize],
             };
-            viewer.reply(id, None, Ok(crate::engine::Reply::Tile(tile)), None, cx);
+            viewer.reply(
+                id,
+                crate::viewport::reader::RequestKind::Tile,
+                None,
+                Ok(crate::engine::Reply::Tile(tile)),
+                None,
+                cx,
+            );
         });
         cx.run_until_parked();
         view.update_in(cx, |viewer, _, cx| {

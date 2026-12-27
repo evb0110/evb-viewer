@@ -372,6 +372,7 @@ impl Session {
         &mut self,
         document: &Document,
         request: &RenderRequest,
+        cancelled: impl Fn() -> bool + 'static,
     ) -> Result<(Tile, Vec<u8>)> {
         let [x, y, width, height] = request.rect;
         if width > MAX_TILE_SIDE
@@ -413,9 +414,13 @@ impl Session {
             current: &self.current,
         };
         let (source, inputs) = (&mut self.source, &self.inputs);
-        let tile = self.tiles.tile(key, request.rotation, rect, || {
-            source.page(&sources, inputs, key.page)
-        })?;
+        let tile = self.tiles.tile_cancellable(
+            key,
+            request.rotation,
+            rect,
+            || source.page(&sources, inputs, key.page),
+            cancelled,
+        )?;
         let reply = Tile {
             x,
             y,

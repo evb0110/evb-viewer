@@ -3774,6 +3774,19 @@ mod actual_size_tests {
 mod loading_original_tests {
     use super::*;
 
+    impl Viewer {
+        pub(crate) fn open_scan_with_loading_original_for_test(
+            &mut self,
+            cx: &gpui::App,
+        ) -> Arc<RenderImage> {
+            let image = seed_whole_page_tile(self, 1, 1600, 2000, false, u64::MAX);
+            self.scan.open = true;
+            self.scan.page = 1;
+            self.scan_sync_loading_original(cx);
+            image
+        }
+    }
+
     fn seed_whole_page_tile(
         viewer: &mut Viewer,
         page: u32,

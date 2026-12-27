@@ -1773,9 +1773,6 @@ impl Geometry {
     pub fn visibility(&self, scroll: Scroll, top_inset: f64) -> Visibility {
         let viewport_top = scroll.top + top_inset;
         let viewport_bottom = scroll.top + self.viewport_height;
-        let (left, right) = (scroll.left, scroll.left + self.viewport_width);
-        let overlap =
-            |start: f64, end: f64, low: f64, high: f64| (end.min(high) - start.max(low)).max(0.0);
         let mut visible = Visibility::default();
         let mut largest = 0.0;
         let first = self
@@ -1786,11 +1783,7 @@ impl Geometry {
             if rect.top > viewport_bottom {
                 break;
             }
-            let vertical = overlap(rect.top, rect.bottom(), viewport_top, viewport_bottom);
-            if vertical <= 0.0 {
-                continue;
-            }
-            let area = vertical * overlap(rect.left, rect.left + rect.width, left, right);
+            let area = self.visible_area(rect, scroll, top_inset);
             if area > 0.0 {
                 let page = index + 1;
                 visible.range = Some((visible.range.map_or(page, |range| range.0), page));
@@ -1801,6 +1794,14 @@ impl Geometry {
             }
         }
         visible
+    }
+
+    pub fn visible_area(&self, rect: &Rect, scroll: Scroll, inset: f64) -> f64 {
+        let height =
+            rect.bottom().min(scroll.top + self.viewport_height) - rect.top.max(scroll.top + inset);
+        let width = (rect.left + rect.width).min(scroll.left + self.viewport_width)
+            - rect.left.max(scroll.left);
+        height.max(0.) * width.max(0.)
     }
 }
 
