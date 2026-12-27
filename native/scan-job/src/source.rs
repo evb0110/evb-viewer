@@ -1836,6 +1836,10 @@ mod tests {
                 let (mut p, r) = leaf(count, width, 1);
                 plan.place(&mut p, &r, &settings);
                 assert_eq!(
+                    p.options.automatic_skew_degrees.full, None,
+                    "sparse evidence must allow final deskew"
+                );
+                assert_eq!(
                     p.options.original_paper.map(|c| c.width_points),
                     (count == 4).then_some(width)
                 );

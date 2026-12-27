@@ -1302,6 +1302,38 @@ mod tests {
     }
 
     #[test]
+    fn automatic_paper_survives_undo_redo_and_delayed_writes() {
+        let mut review = crate::scan::review::Review::default();
+        let mut saved = Saved::default();
+        assert!(review.edit(|o| o.crop = false));
+        assert!(review.undo());
+        for step in 0..3 {
+            saved.apply_patch(&std::mem::take(&mut review.pending_prefs_patch));
+            let loaded = decode(&serde_json::to_vec(&saved.file()).unwrap()).unwrap();
+            assert_eq!(loaded.preferences.automatic_geometry, step != 1);
+            if step == 0 {
+                assert!(review.redo());
+            }
+            if step == 1 {
+                assert!(review.undo());
+            }
+        }
+    }
+
+    #[test]
+    fn automatic_paper_document_choice_survives_other_books() {
+        let mut saved = saved_with(json!({"lastUsedAtMs":5,"automaticGeometry":true}));
+        saved.preferences.automatic_geometry = false;
+        assert!(saved.document_options(BOOK).unwrap().automatic_geometry);
+        assert!(
+            !saved_with(json!({"lastUsedAtMs":5}))
+                .document_options(BOOK)
+                .unwrap()
+                .automatic_geometry
+        );
+    }
+
+    #[test]
     fn old_saved_geometry_is_never_inferred_from_default_values() {
         let fresh = Options::default();
         let mut stored = preferences_value(&fresh);
