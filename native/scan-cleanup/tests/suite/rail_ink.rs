@@ -55,7 +55,6 @@ fn digit_at_rail(scale: usize, side: usize, text: bool) -> (Vec<u8>, BinaryImage
 }
 
 #[test]
-#[ignore = "diagnostic matrix for connected scanner ink until all rendering paths preserve it"]
 fn digit_at_rail_survives_preview_and_export() {
     let mut failed = Vec::new();
     for scale in [1, 2, 4] {
