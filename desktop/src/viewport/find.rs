@@ -3136,7 +3136,9 @@ impl Viewer {
             let number = self.geometry_page(page);
             let geometry = self.layout(self.viewport, self.scale_factor);
             let mut scroll = self.scroll;
-            if top < area_top || bottom > area_top + self.viewport.1 {
+            if !(self.continuous && self.zoom == super::Zoom::FitHeight)
+                && (top < area_top || bottom > area_top + self.viewport.1)
+            {
                 let anchor = Anchor {
                     page: number,
                     page_x_fraction: 0.5,
@@ -3158,7 +3160,7 @@ impl Viewer {
                 self.hold_for_jump(page);
                 self.scroll = scroll;
                 self.geometry = Some(geometry);
-                self.rested = false;
+                self.finish_landing();
             }
         }
         self.record(json!({"event": "search-revealed", "page": page,

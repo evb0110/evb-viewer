@@ -418,7 +418,7 @@ fn run(
         Command::GoToPage { page, .. } => {
             let moved = viewer.update(cx, |v, cx| v.agent_go_to_page(page, cx));
             if !moved {
-                return Err(format!("Page {page} is not in tab {id}.").into());
+                return Err(format!("Cannot show page {page} in tab {id}. Check the page number and close Scan Cleanup.").into());
             }
             Ok((
                 Outcome {

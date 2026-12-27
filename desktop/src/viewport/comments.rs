@@ -913,12 +913,12 @@ impl Viewer {
             return false;
         };
         let page = entity.page_index as usize + 1;
-        // Marker space is the page as it shows without a view rotation.
-        let y = kinds::bounds(entity)
-            .filter(|_| self.rotation == 0)
-            .map_or(0., |bounds| bounds.top);
+        let place = crate::pilot_edit::Place {
+            page: entity.page_index,
+            bounds: kinds::bounds(entity),
+        };
         self.input("annotation-row", json!({"page": page}));
-        self.reveal_at(page, y, cx);
+        self.focus_place(&place, cx);
         // Opening the tools here would move the row between the two clicks.
         self.editor.select(Some(id.to_owned()));
         // The keys that act on a selection (Delete, the arrows) go to the document.
@@ -2235,6 +2235,47 @@ mod tests {
         delete_in_other_view(&second, cx);
         assert_eq!(press(&second, cx), None);
         let dir = cx.read(|cx| views.read(cx).dir.clone());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_comment_click_reveals_the_turned_marker_on_both_axes(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("turned-comment", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let note = entity(
+                    "corner",
+                    0,
+                    Kind::Note,
+                    json!({
+                        "contents": "Corner",
+                        "position": {"left":0.91,"top":0.05,"width":0.04,"height":0.04}
+                    }),
+                );
+                edits.import(vec![note], "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.rotation = 90;
+                viewer.zoom = crate::viewport::Zoom::Manual(4.);
+                viewer.jump(1);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let point = cx.read(|cx| view.read(cx).note_bounds["corner"].0.center());
+        cx.simulate_click(point, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let g = viewer.geometry.as_ref().unwrap();
+            let sheet = g.page_rects[0];
+            let x = sheet.left + 0.93 * sheet.width - viewer.scroll.left;
+            let y = sheet.top + 0.93 * sheet.height - g.physical_scroll_origin - viewer.scroll.top;
+            assert!((0.0..viewer.viewport.0).contains(&x), "x={x}");
+            assert!((0.0..viewer.viewport.1).contains(&y), "y={y}");
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

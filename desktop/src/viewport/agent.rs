@@ -246,10 +246,10 @@ impl Viewer {
     /// Shows a one-based page; false when there is no document or no such page.
     pub fn agent_go_to_page(&mut self, page: u64, cx: &mut Context<Self>) -> bool {
         let count = self.pages().len() as u64;
-        if self.document.is_none() || page == 0 || page > count {
+        if self.scan_open() || self.document.is_none() || page == 0 || page > count {
             return false;
         }
-        self.jump(page as usize);
+        self.explicit_jump(page as usize, cx);
         cx.notify();
         true
     }

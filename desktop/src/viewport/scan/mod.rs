@@ -2371,6 +2371,9 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
                 assert!(viewer.scan_scope(cx).pages > 0);
+                let before = viewer.page;
+                assert!(!viewer.agent_go_to_page(2, cx));
+                assert_eq!(viewer.page, before);
                 let total = viewer.scan_page_count();
                 viewer.scan_edit(
                     |options| {

@@ -2466,6 +2466,10 @@ impl Viewer {
                 self.scroll = before.zoomed(self.scroll, &geometry, focus);
                 self.show_relayout(geometry);
             }
+            (Zoom::FitHeight, _) if self.continuous => {
+                self.zoom = zoom;
+                self.jump(self.page);
+            }
             // A fit has a place of its own.
             _ => self.relayout_around(focus, |viewer| viewer.zoom = zoom),
         }
@@ -2494,6 +2498,10 @@ impl Viewer {
         self.hold_for_jump(anchor.page);
         self.page = anchor.page;
         self.land(&anchor);
+        self.finish_landing();
+    }
+
+    fn finish_landing(&mut self) {
         self.spread_landing =
             (self.continuous && self.view_mode != layout::ViewMode::Single).then_some(self.scroll);
         self.resize_anchor = None;
@@ -2513,6 +2521,10 @@ impl Viewer {
             self.tab
                 .history
                 .explicit_jump(key, live, self.navigation_rows());
+        }
+        if self.continuous && self.zoom == Zoom::FitHeight {
+            self.position_page(page);
+            return;
         }
         self.position_anchor(Anchor {
             page: page.clamp(1, count),
@@ -2544,28 +2556,12 @@ impl Viewer {
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.selected = target;
         }
-        self.hold_for_jump(target);
-        self.page = target;
-        let fraction = fraction.clamp(0., 1.);
-        let anchor = if fraction > 0.0 {
-            Anchor {
-                page: self.geometry_page(self.page),
-                page_x_fraction: 0.5,
-                page_y_fraction: fraction,
-                viewport_x_fraction: 0.5,
-                viewport_y_fraction: 0.0,
-                affinity: layout::Affinity::Center,
-                row_gap_fraction: None,
-                pointer_y: None,
-            }
-        } else {
-            Anchor::page_start(self.geometry_page(self.page))
-        };
-        let geometry = self.layout(self.viewport, self.scale_factor);
-        self.scroll = geometry.scroll_for_anchor(&anchor, None);
-        self.geometry = Some(geometry);
-        self.resize_anchor = None;
-        self.rested = false;
+        let mut anchor = Anchor::page_start(target);
+        if fraction > 0.0 && !(self.continuous && self.zoom == Zoom::FitHeight) {
+            anchor.page_y_fraction = fraction.clamp(0., 1.);
+            anchor.affinity = layout::Affinity::Center;
+        }
+        self.position_anchor(anchor);
     }
 
     fn rotate(&mut self, quarter_turns: u16) {
@@ -2722,9 +2718,14 @@ impl Viewer {
         let height = self.viewport.1;
         let page = self.geometry_page(self.page);
         let whole = self.geometry.as_ref().is_some_and(|geometry| {
-            let row = geometry.rows.iter().find(|row| row.end_page >= page);
+            let row = geometry.row_for_page(page);
             row.is_some_and(|row| {
-                let shown = row.rect.height <= height + 1.0;
+                let top = row.rect.top - geometry.physical_scroll_origin - self.scroll.top;
+                let shown = if forward {
+                    top + row.rect.height <= height + 0.5
+                } else {
+                    top >= -0.5
+                } && row.rect.height <= height + 1.0;
                 // Rows several to a screen go by the screen too.
                 shown && (!self.continuous || row.rect.height * 2.0 > height)
             })
@@ -3240,6 +3241,7 @@ impl Viewer {
             // A restored, moved or linked view starts at its semantic anchor.
             if let Some(anchor) = self.tab.anchor.take() {
                 self.land(&anchor);
+                self.finish_landing();
                 // This size may not show all of it: the next one starts from it again.
                 self.resize_anchor = Some(anchor);
                 if let Some(scroll) = self.tab.reopen_at.take().filter(|_| same_area) {
@@ -6298,6 +6300,73 @@ mod tests {
         assert_eq!((r270.size(0).width.0, r270.size(0).height.0), (3, 2));
         let b270 = r270.as_bytes(0).unwrap();
         assert_eq!(&b270[3 * 4..4 * 4], &[10, 20, 30, 255]);
+    }
+
+    #[gpui::test]
+    fn a_fractional_jump_keeps_the_chosen_leaf(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(400.)));
+            for continuous in [true, false] {
+                for (mode, page) in [
+                    (layout::ViewMode::Single, 2),
+                    (layout::ViewMode::Facing, 2),
+                    (layout::ViewMode::FacingFirstSingle, 3),
+                ] {
+                    viewer.continuous = continuous;
+                    viewer.view_mode = mode;
+                    viewer.zoom = Zoom::Manual(1.);
+                    viewer.prepare(bounds, 1., false, cx);
+                    viewer.jump(1);
+                    viewer.jump_to_page_fraction(page, 0.25, cx);
+                    viewer.prepare(bounds, 1., false, cx);
+                    assert_eq!(viewer.page, page, "{mode:?}, continuous={continuous}");
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn fit_height_centres_whole_pages_but_leaves_hand_scrolling_free(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![doc.pages[0]; 316];
+            doc.pages_generation += 1;
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Single;
+            for scale in [1., 1.5, 2.] {
+                for height in [601., 764., 913.] {
+                    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1100.), px(height)));
+                    viewer.prepare(bounds, scale, false, cx);
+                    viewer.zoom_to(Zoom::Manual(2.), viewer.centre());
+                    viewer.jump(152);
+                    viewer.scroll_by(0., 103.);
+                    viewer.zoom_to(Zoom::FitHeight, viewer.centre());
+                    for (step, page) in [152, 153, 152, 201].into_iter().enumerate() {
+                        viewer.prepare(bounds, scale, false, cx);
+                        assert_eq!(viewer.page, page);
+                        let g = viewer.geometry.as_ref().unwrap();
+                        let top = viewer.scroll.top + g.physical_scroll_origin;
+                        let bottom = top + viewer.viewport.1;
+                        let rect = g.page_rects[page - 1];
+                        assert!(((rect.top - top) - (bottom - rect.bottom())).abs() < 0.001);
+                        assert!(g.page_rects[page - 2].bottom() <= top + 0.001);
+                        assert!(g.page_rects[page].top >= bottom - 0.001);
+                        match step {
+                            2 => viewer.jump_to_page_fraction(201, 0.6, cx),
+                            0 => viewer.turn(true),
+                            1 => viewer.turn(false),
+                            _ => {}
+                        }
+                    }
+                    let start = viewer.scroll.top;
+                    viewer.scroll_by(0., 73.);
+                    viewer.prepare(bounds, scale, false, cx);
+                    assert!((viewer.scroll.top - start - 73.).abs() < 0.001);
+                }
+            }
+        });
     }
 
     #[gpui::test]

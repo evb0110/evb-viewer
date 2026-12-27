@@ -1120,6 +1120,11 @@ impl Geometry {
         } else {
             gap
         };
+        // A fitted height rounds down to a device pixel. Split the remainder
+        // between the edges and leave enough gap to hide the adjacent row.
+        let spare = per_row_target.map_or(0., |h| (h - snap(h, step)).max(0.) / 2.);
+        let padding = padding + spare;
+        let row_gap = row_gap + spare;
         let count = heights.len();
         let bounds = input.view_mode.rows(count);
         let row_heights: Vec<f64> = bounds

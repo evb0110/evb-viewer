@@ -39,10 +39,25 @@ impl Viewer {
             return;
         };
         let page = place.page as usize + 1;
-        // Back skips the entire row of the live anchor, including the other half of a spread.
-        if self.navigation_rows().same(self.live_anchor().page, page) {
-            return;
+        self.reveal_place(place, cx);
+        self.record(json!({"event": "change-shown", "page": page}));
+    }
+
+    pub(super) fn focus_place(&mut self, place: &Place, cx: &gpui::App) {
+        if self
+            .geometry
+            .as_ref()
+            .is_some_and(|geometry| self.sees(geometry, place))
+        {
+            self.page = place.page as usize + 1;
+            self.finish_landing();
+        } else {
+            self.reveal_place(place, cx);
         }
+    }
+
+    fn reveal_place(&mut self, place: &Place, cx: &gpui::App) {
+        let page = place.page as usize + 1;
         if let Some(part) = self.turned(place) {
             self.reveal_at(page, part.top, cx);
             let geometry = self.layout(self.viewport, self.scale_factor);
@@ -52,11 +67,11 @@ impl Viewer {
                     self.geometry_page(page),
                     [rect.left, rect.left + rect.width],
                 );
+                self.finish_landing();
             }
         } else {
             self.explicit_jump(page, cx);
         }
-        self.record(json!({"event": "change-shown", "page": page}));
     }
 
     /// The changed part of the page as the view shows it, turned with the view.
@@ -167,7 +182,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn undo_and_redo_keep_the_pan_within_a_zoomed_page_or_spread(cx: &mut TestAppContext) {
+    fn undo_reveals_a_hidden_change_and_redo_keeps_it_in_view(cx: &mut TestAppContext) {
         use crate::layout::ViewMode;
         for mode in [ViewMode::Single, ViewMode::Facing] {
             let (dir, view, cx) = editable_tab("undo-within-row", cx);
@@ -198,7 +213,7 @@ mod tests {
                 cx.notify();
             });
             place(&view, cx);
-            let start = cx.read(|cx| view.read(cx).scroll);
+            let mut start = cx.read(|cx| view.read(cx).scroll);
             for redo in [false, true] {
                 step(&view, redo, Origin::Keyboard, cx);
                 place(&view, cx);
@@ -208,7 +223,15 @@ mod tests {
                         viewer.edit_snapshot().unwrap().1.live().count(),
                         usize::from(redo)
                     );
-                    assert_eq!(viewer.scroll, start, "{mode:?}, redo={redo}");
+                    if redo {
+                        assert_eq!(viewer.scroll, start, "{mode:?}");
+                    } else {
+                        assert_ne!(viewer.scroll, start, "{mode:?}");
+                        let (_, edits) = viewer.edit_snapshot().unwrap();
+                        let places = edits.next_places(crate::history::ledger::Direction::Redo);
+                        assert!(viewer.sees(viewer.geometry.as_ref().unwrap(), &places[0]));
+                        start = viewer.scroll;
+                    }
                 });
             }
             let _ = std::fs::remove_dir_all(dir);

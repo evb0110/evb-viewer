@@ -45,7 +45,7 @@ impl Viewer {
                 let page = self.entry.digits.parse();
                 self.entry.clear();
                 if let Ok(page) = page {
-                    self.jump(page);
+                    self.explicit_jump(page, cx);
                 }
             }
             b"escape" => self.entry.clear(),
@@ -134,6 +134,60 @@ impl Viewer {
 mod tests {
     use super::super::tab::tests::editable_tab;
     use super::*;
+
+    #[gpui::test]
+    fn nearby_explicit_jumps_return_to_the_reading_page(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::navigation::Step;
+        let (dir, view, cx) = editable_tab("nearby-jump", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&view.read(cx).focus.clone(), cx);
+        });
+        for assistant in [false, true] {
+            if assistant {
+                view.update(cx, |viewer, cx| assert!(viewer.agent_go_to_page(2, cx)));
+            } else {
+                cx.simulate_keystrokes("2 enter");
+            }
+            cx.run_until_parked();
+            view.update(cx, |viewer, cx| {
+                assert_eq!(viewer.page, 2);
+                viewer.navigate(Step::Back, cx);
+                assert_eq!(viewer.page, 1);
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn space_keeps_the_unread_edge_on_screen(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("partial-page", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&view.read(cx).focus.clone(), cx);
+        });
+        for forward in [true, false] {
+            view.update(cx, |viewer, cx| {
+                viewer.continuous = true;
+                viewer.zoom_to(crate::viewport::Zoom::FitHeight, viewer.centre());
+                viewer.jump(2);
+                let delta = viewer.viewport.1 * 0.25;
+                viewer.scroll_by(0., if forward { -delta } else { delta });
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let before = cx.read(|cx| view.read(cx).scroll.top);
+            cx.simulate_keystrokes(if forward { "space" } else { "shift-space" });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let delta = viewer.scroll.top - before;
+                assert!(if forward { delta > 0. } else { delta < 0. });
+                assert!(delta.abs() < viewer.viewport.1);
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[gpui::test]
     fn leaving_the_reader_cancels_a_pending_jump(cx: &mut gpui::TestAppContext) {

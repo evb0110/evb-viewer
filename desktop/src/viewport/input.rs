@@ -98,7 +98,10 @@ impl Viewer {
                 page_y_fraction: fraction,
                 ..Anchor::page_start(self.geometry_page(number))
             };
-            self.scroll = geometry.scroll_for_anchor(&anchor, None);
+            if !self.continuous || self.zoom != super::Zoom::FitHeight {
+                self.scroll = geometry.scroll_for_anchor(&anchor, None);
+                self.finish_landing();
+            }
         }
     }
 
