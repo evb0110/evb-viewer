@@ -220,6 +220,34 @@ impl PdfCatalog {
     }
 }
 
+#[derive(Deserialize)]
+struct OpeningMetadata {
+    sizes: PageSizes,
+    catalog: Option<Value>,
+}
+
+impl OpeningMetadata {
+    fn checked(self) -> Result<(PageSizes, Option<PdfCatalog>), Error> {
+        // A missing or unreadable optional catalog must not invalidate geometry.
+        let catalog = self.catalog.and_then(|v| serde_json::from_value(v).ok());
+        Ok((validate_page_sizes(self.sizes)?, catalog))
+    }
+}
+
+pub fn read_opening_metadata(pdf: &Path) -> Result<(PageSizes, Option<PdfCatalog>), Error> {
+    #[derive(Deserialize)]
+    struct Report {
+        data: OpeningMetadata,
+    }
+    let scratch = Scratch::create()?;
+    let job = json!({ "kind": "pdf-operation", "options": { "operation": "readOpeningMetadata" } });
+    run_typed::<Report>(&[pdf], &scratch, job)?
+        .report
+        .data
+        .checked()
+}
+
+#[cfg(test)]
 /// What the first page needs, without the bookmarks: a long outline must not
 /// delay it. The document's import reads the complete catalog.
 pub fn read_pdf_catalog(pdf: &Path) -> Result<PdfCatalog, Error> {
@@ -1708,6 +1736,29 @@ mod tests {
         r#"{"pageNumber":4,"xPoints":0.0,"yPoints":0.0,"widthPoints":672.0,"heightPoints":1008.0,"rotation":0,"userUnit":1.0}]}}}}"#,
         "\n",
     );
+
+    #[test]
+    fn opening_metadata_requires_consistent_sizes_but_not_a_catalog() {
+        let mut data = json!({"sizes":{"pageCount":1,"pages":[{
+            "pageNumber":1,"xPoints":-10,"yPoints":20,"widthPoints":500,
+            "heightPoints":700,"rotation":90,"userUnit":2
+        }]}});
+        let decode = |value| {
+            serde_json::from_value::<OpeningMetadata>(value)
+                .unwrap()
+                .checked()
+        };
+        assert!(decode(data.clone()).unwrap().1.is_none());
+        data["catalog"] = json!({"openingPageIndex":"broken"});
+        assert!(decode(data.clone()).unwrap().1.is_none());
+        data["catalog"] = json!({"openingPageIndex":0});
+        assert_eq!(
+            decode(data.clone()).unwrap().1.unwrap().opening_page(1),
+            Some(1)
+        );
+        data["sizes"]["pageCount"] = json!(2);
+        assert!(decode(data).is_err());
+    }
 
     #[test]
     fn opening_destination_uses_the_admitted_page_count_and_ignores_other_catalog_errors() {

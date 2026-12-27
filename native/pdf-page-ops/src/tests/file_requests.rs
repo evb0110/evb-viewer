@@ -1465,11 +1465,18 @@ fn opening_metadata_preserves_geometry_when_the_optional_catalog_is_broken() {
         })
     };
     let mut doc = Document::load_mem(&test_pdf_bytes()).unwrap();
+    let names = doc.add_object(dictionary! {"Dests" => "BrokenDestination"});
     let catalog = doc.catalog_mut().unwrap();
     catalog.set("OpenAction", Object::string_literal("chapter"));
-    catalog.set("Names", Object::Reference((9999, 0)));
+    catalog.set("Names", names);
     let mut bytes = Vec::new();
     doc.save_to(&mut bytes).unwrap();
+    let marker = b"/BrokenDestination";
+    let offset = bytes
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap();
+    bytes[offset] = b'!';
     assert!(run(FileOperation::ReadOpeningCatalog, &bytes).is_err());
     let sizes: serde_json::Value =
         serde_json::from_slice(&run(FileOperation::ReadPageSizes, &bytes).unwrap().data).unwrap();
