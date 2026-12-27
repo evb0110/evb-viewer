@@ -186,8 +186,8 @@ pub(super) fn describe_work_item(item: &WorkItem) -> WorkPresentation {
     present(work_kind(item), work_state(item.status))
 }
 
-/// The group's summary row: the live action while one runs, else its failure,
-/// else its highest-priority completed or interrupted action.
+/// A retry can recover a failed step. Only another action can recover a failed
+/// action: a read after a failed write may just be checking what happened.
 pub(super) fn summarize_work<T: std::borrow::Borrow<WorkItem>>(items: &[T]) -> WorkPresentation {
     if let Some(running) = items
         .iter()
@@ -196,12 +196,17 @@ pub(super) fn summarize_work<T: std::borrow::Borrow<WorkItem>>(items: &[T]) -> W
     {
         return present(work_kind(running), WorkState::Running);
     }
-    if let Some(failed) = items
-        .iter()
-        .map(std::borrow::Borrow::borrow)
-        .find(|item| item.status == WorkItemStatus::Failed)
-    {
-        return present(work_kind(failed), WorkState::Failed);
+    let mut succeeded = false;
+    for item in items.iter().rev().map(std::borrow::Borrow::borrow) {
+        let kind = work_kind(item);
+        match item.status {
+            WorkItemStatus::Completed if kind == WorkKind::Action => break,
+            WorkItemStatus::Completed => succeeded = true,
+            WorkItemStatus::Failed if !succeeded || kind == WorkKind::Action => {
+                return present(kind, WorkState::Failed);
+            }
+            _ => {}
+        }
     }
     let kind = SUMMARY_PRIORITY
         .iter()
@@ -210,7 +215,7 @@ pub(super) fn summarize_work<T: std::borrow::Borrow<WorkItem>>(items: &[T]) -> W
             items
                 .iter()
                 .map(std::borrow::Borrow::borrow)
-                .any(|item| work_kind(item) == *candidate)
+                .any(|item| item.status != WorkItemStatus::Failed && work_kind(item) == *candidate)
         })
         .unwrap_or(WorkKind::Tool);
     let state = if items
@@ -625,6 +630,22 @@ mod tests {
                 status_key: Some("assistant.interrupted"),
             }
         );
+    }
+
+    #[test]
+    fn recovered_steps_keep_their_own_failure_without_marking_the_group() {
+        let mut steps = [
+            tool_item(1, "evb_read_action", WorkItemStatus::Failed),
+            tool_item(2, "evb_read_document_pages", WorkItemStatus::Completed),
+        ];
+        let summary = summarize_work(&steps);
+        assert_eq!(summary.state, WorkState::Completed);
+        assert_eq!(summary.label_key, "assistant.work.readDone");
+        assert_eq!(describe_work_item(&steps[0]).state, WorkState::Failed);
+        steps[0] = tool_item(1, "mcp__evb__evb_run_action", WorkItemStatus::Failed);
+        assert_eq!(summarize_work(&steps).state, WorkState::Failed);
+        steps[1] = tool_item(2, "evb_run_action", WorkItemStatus::Completed);
+        assert_eq!(summarize_work(&steps).state, WorkState::Completed);
     }
 
     #[test]

@@ -138,6 +138,11 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
                 }
             }
             "evb_read_action" | "evb_run_action" => {
+                let description = tool["description"].as_str().unwrap_or_default();
+                tool["description"] = format!(
+                    r#"Call {name} with {{"id":"<capability id>","input":{{}}}}. {description}"#
+                )
+                .into();
                 if let Some(branches) = tool
                     .get_mut("inputSchema")
                     .and_then(|s| s.get_mut("oneOf"))
@@ -1265,6 +1270,7 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
             let target = target_id.as_deref().and_then(|id| view.tab(id));
             let mut result = json!({"activeTabId": view.active_tab,
                 "targetTabId": target.map(|t| t.tab_id.clone()),
+                "example": action_example(id),
                 "capability": descriptor(template, target, true)});
             if requested != id {
                 result["requestedId"] = requested.into();
@@ -1303,6 +1309,25 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
     Ok(tool_result(data))
 }
 
+fn action_example(id: &str) -> Value {
+    let input = match id {
+        "document.search" => json!({"query": "example"}),
+        "view.go_to_page" => json!({"page": 1}),
+        "view.set_mode" => json!({"mode": "single"}),
+        "ui.open_sidebar_tab" => json!({"tab": "bookmarks"}),
+        "annotation.select_tool" => json!({"tool": "highlight"}),
+        "bookmarks.update" => json!({"path": [0], "title": "Example"}),
+        "bookmarks.delete" => json!({"path": [0], "revision": 1}),
+        "page_labels.set_ranges" => json!({"ranges": [{"startPage": 1}]}),
+        "page_ops.crop" => {
+            json!({"pages": [1], "margins": {"top": 1, "bottom": 0, "left": 0, "right": 0}})
+        }
+        "page_ops.remove_crop" => json!({"pages": [1]}),
+        _ => json!({}),
+    };
+    json!({"id": id, "input": input})
+}
+
 fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
     let tool = contract()
         .tools
@@ -1315,16 +1340,27 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
     }
     let label = format!("{name} arguments");
     if matches!(name, "evb_run_action" | "evb_read_action") {
-        let requested = arguments
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or_default();
-        if !arguments.is_object() {
+        let Some(fields) = arguments.as_object_mut() else {
             return Err(format!(
                 "{label} did not match its advertised schema: / Expected object"
             ));
+        };
+        // Rename only an unambiguous object. Leave every other key for strict validation.
+        if !fields.contains_key("input") {
+            let mut aliases = ["params", "args", "arguments"]
+                .into_iter()
+                .filter(|key| fields.contains_key(*key));
+            if let Some(key) = aliases.next()
+                && aliases.next().is_none()
+                && fields[key].is_object()
+            {
+                let input = fields.remove(key).unwrap();
+                fields.insert("input".into(), input);
+            }
         }
+        let requested = arguments.get("id").and_then(Value::as_str).map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| format!("{label} did not match its advertised schema: /id Expected a capability id string"))?;
         if template(alias(requested)).is_none() {
             return Err(format!(
                 "{label} did not match its advertised schema: /id Unknown capability id"
@@ -1369,7 +1405,10 @@ fn tools_for(caller: &Caller) -> Vec<Value> {
             ) {
                 (Caller::Internal { .. }, Some(over)) => {
                     let mut tool = tool.clone();
-                    tool["description"] = over["description"].clone();
+                    // The run action already has the shared calling convention above.
+                    if tool["name"] != "evb_run_action" {
+                        tool["description"] = over["description"].clone();
+                    }
                     tool["annotations"] = over["annotations"].clone();
                     tool
                 }
@@ -1536,3 +1575,77 @@ pub fn process_body(body: &[u8], cx: &Context) -> (u16, Option<Value>) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+
+    #[test]
+    fn action_input_aliases_preserve_and_validate_the_payload() {
+        for key in ["params", "args", "arguments"] {
+            for name in ["evb_read_action", "evb_run_action"] {
+                let args = json!({"id":"document.search", (key): {"query":"example"}});
+                assert_eq!(
+                    validate_tool(name, &args).unwrap(),
+                    json!({"id":"document.search", "input":{"query":"example"}})
+                );
+                let bad = json!({"id":"document.search", (key): {"query": 42}});
+                let error = validate_tool(name, &bad).unwrap_err();
+                assert!(
+                    error.contains("/input/query") && error.contains("Expected string"),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ambiguous_or_extra_fields_are_reported() {
+        for args in [
+            json!({"params":{}, "args":{}}),
+            json!({"input":{}, "arguments":{}}),
+            json!({"params":false}),
+            json!({"args":{}, "foo":1}),
+        ] {
+            let mut call = args;
+            call["id"] = "document.read_pages".into();
+            let error = validate_tool("evb_read_action", &call).unwrap_err();
+            assert!(
+                error.contains("Unknown field")
+                    && error.contains("Allowed:")
+                    && error.contains("input"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn advertised_action_examples_match_their_schemas() {
+        let cx = Context {
+            identity: &tests::identity(),
+            caller: Caller::External,
+            workspace: &crate::assistant::workspace::double::Fake::new(vec![]),
+            cancel: &Cancel::default(),
+        };
+        for tool in &contract().tools {
+            let name = tool["name"].as_str().unwrap();
+            if matches!(name, "evb_read_action" | "evb_run_action") {
+                let first = tool["description"]
+                    .as_str()
+                    .unwrap()
+                    .split('.')
+                    .next()
+                    .unwrap();
+                assert!(first.contains("\"id\"") && first.contains("\"input\""));
+                for option in tool["inputSchema"]["oneOf"].as_array().unwrap() {
+                    let id = option["properties"]["id"]["const"].as_str().unwrap();
+                    let result = tests::tool(&cx, "evb_describe_capability", json!({"id":id}));
+                    let example = &result["structuredContent"]["example"];
+                    assert_eq!(example["id"], id);
+                    assert!(example["input"].is_object());
+                    schema::validate(id, example, option).unwrap();
+                }
+            }
+        }
+    }
+}
