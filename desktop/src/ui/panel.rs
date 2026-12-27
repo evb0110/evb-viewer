@@ -5,13 +5,50 @@ use gpui::{AnyElement, Div, div, prelude::*, px};
 
 const COLUMN_WIDTH: f32 = 400.0;
 
-pub(crate) fn column(scale: f32) -> Div {
-    div()
-        .w_full()
-        .max_w(px(COLUMN_WIDTH * scale))
-        .px(px(tokens::SPACE_12XL * scale))
-        .min_w_0()
+#[derive(Clone, Copy)]
+pub(crate) struct Column {
+    inset: f32,
+    inner: f32,
+    scale: f32,
 }
+
+impl Column {
+    pub(crate) fn new(width: f32, scale: f32) -> Self {
+        let width = width.min(COLUMN_WIDTH * scale);
+        let inset = if width < 220. * scale {
+            tokens::SPACE_5XL
+        } else {
+            tokens::SPACE_12XL
+        } * scale;
+        Self {
+            inset,
+            inner: (width - 2. * inset).max(0.),
+            scale,
+        }
+    }
+
+    pub(crate) fn element(self) -> Div {
+        div()
+            .w_full()
+            .max_w(px(COLUMN_WIDTH * self.scale))
+            .px(px(self.inset))
+            .min_w_0()
+    }
+
+    pub(crate) fn stacked(self) -> bool {
+        self.inner < 272. * self.scale
+    }
+
+    pub(crate) fn number(
+        self,
+        field: super::number_field::NumberFieldElement,
+    ) -> super::number_field::NumberFieldElement {
+        field.tight_steppers(self.inner < NUMBER_WIDTH * self.scale)
+    }
+}
+
+/// Space for two steppers, a three-digit number and its unit.
+pub(crate) const NUMBER_WIDTH: f32 = 116.;
 
 /// Size a field or action to its contents, retaining wrapping at the column edge.
 pub(crate) fn control(child: impl IntoElement) -> Div {
