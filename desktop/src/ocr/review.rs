@@ -1260,6 +1260,58 @@ Per"
     }
 
     #[test]
+    fn line_copy_edits_the_same_reordered_cell_as_apply() {
+        let cell = |col, text| {
+            let x = 20.0 + f64::from(col) * 180.0;
+            let mut line = ocr_line(1 - col, text, x, x + 120.0, 200.0);
+            line.role = Some(layout::Role::Table);
+            line.table_cell = Some(layout::TableCell {
+                table_id: 0,
+                row: 0,
+                col,
+                row_span: None,
+                col_span: None,
+            });
+            line
+        };
+        for right in ["Unit  12", "Unit  13"] {
+            let page = ocr_page(&[cell(1, right), cell(0, "Unit 12")]);
+            let mut draft = Draft::new(&page);
+            draft.edit(0, "Unit 14".into(), Choice::Auto);
+            assert_eq!(
+                correction(&page, &draft.paragraphs),
+                Some(json!({
+                    "pageIndex": 0, "words": [{"index": 3, "before": "12", "after": "14"}]
+                }))
+            );
+            assert_eq!(lines(&page, &draft.paragraphs), format!("{right}\nUnit 14"));
+        }
+    }
+
+    #[test]
+    fn word_export_keeps_corrected_years_and_skips_untouched_folios() {
+        for header in [true, false] {
+            let mut top = ocr_line(0, if header { "2O26" } else { "iv" }, 20., 120., 260.);
+            top.role = Some(layout::Role::Header);
+            let mut bottom = ocr_line(2, if header { "iv" } else { "2O26" }, 20., 120., 40.);
+            bottom.role = Some(layout::Role::Footer);
+            let page = ocr_page(&[top, ocr_line(1, "Body text.", 20., 240., 160.), bottom]);
+            let mut draft = Draft::new(&page);
+            let year = draft
+                .paragraphs
+                .iter()
+                .position(|p| p.source == "2O26")
+                .unwrap();
+            draft.edit(year, "2026".into(), Choice::Auto);
+            let mut xml = crate::ocr::docx::DocumentXml::new(false);
+            let body = xml.page(&reviewed_page(&page, &draft.paragraphs)) + &xml.end();
+            assert!(body.contains("Body text."));
+            assert!(!body.contains(">iv<"));
+            assert_eq!(body.matches("2026").count(), 1, "{body}");
+        }
+    }
+
+    #[test]
     fn correction_uses_original_stored_word_indices_across_line_end_hyphens() {
         // 1. Two equal neighbours after a line-end hyphen: editing only the second `12` must
         // target stored word 7 (not 6).
