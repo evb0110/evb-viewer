@@ -2213,13 +2213,17 @@ impl Viewer {
     /// current row alone (one page, or a facing pair) in paged mode.
     /// Reuses a cached `Arc<Geometry>` whenever inputs are unchanged (V-R12).
     fn layout(&self, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
+        self.layout_for(self.page, viewport, scale_factor)
+    }
+
+    fn layout_for(&self, page: usize, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
         let pages = self.pages();
         let (doc_id, pages_gen) = self.layout_identity();
         let target_row_height = self.per_row_fit_height(viewport);
         let scale = if target_row_height.is_some() {
             1.0
         } else {
-            self.scale(viewport)
+            self.scale_for_target(page, viewport)
         };
         self.layout_cache.borrow_mut().geometry(
             doc_id,
@@ -2229,7 +2233,7 @@ impl Viewer {
             self.equalize_widths,
             self.view_mode,
             self.continuous,
-            self.page,
+            page,
             scale,
             target_row_height,
             viewport,
@@ -2499,13 +2503,39 @@ impl Viewer {
         if count == 0 {
             return;
         }
-        self.position_anchor(Anchor::page_start(page.clamp(1, count)));
+        self.position_anchor(Anchor::page_start(page.clamp(1, count)), None);
     }
 
-    fn position_anchor(&mut self, anchor: Anchor) {
-        self.hold_for_jump(anchor.page);
-        self.page = anchor.page;
-        self.land(&anchor);
+    fn position_anchor(&mut self, anchor: Anchor, across: Option<[f64; 2]>) {
+        let page = anchor.page;
+        let geometry = self.layout_for(page, self.viewport, self.scale_factor);
+        let number = if self.continuous {
+            page
+        } else {
+            page - self.view_mode.row_bounds(page, self.pages().len()).0 + 1
+        };
+        let mut local = anchor;
+        local.page = number;
+        let mut scroll = geometry.scroll_for_anchor(&local, None);
+        if let Some(span) = across {
+            let sheet = geometry.page_rects[number - 1];
+            scroll =
+                geometry.reveal_across(scroll, number, span.map(|x| sheet.left + sheet.width * x));
+        }
+        self.commit_landing(page, geometry, scroll);
+    }
+
+    fn commit_landing(&mut self, page: usize, geometry: Arc<Geometry>, scroll: Scroll) {
+        let same = self
+            .geometry
+            .as_ref()
+            .is_some_and(|g| Arc::ptr_eq(g, &geometry));
+        if self.scroll != scroll || !same {
+            self.hold_for_jump(page);
+        }
+        self.page = page;
+        self.scroll = scroll;
+        self.geometry = Some(geometry);
         self.finish_landing();
     }
 
@@ -2516,60 +2546,69 @@ impl Viewer {
         self.rested = false;
     }
 
-    /// An explicit jump to `fraction` down page `page` (an annotation's top), placed a third of the way down
-    /// the view; Back returns from it.
-    fn reveal_at(&mut self, page: usize, fraction: f64, cx: &gpui::App) {
-        self.wheel.fence();
-        let count = self.pages().len();
-        if count == 0 {
-            return;
-        }
-        if let Some(key) = self.history_key(cx) {
-            let live = self.live_anchor();
-            self.tab
-                .history
-                .explicit_jump(key, live, self.navigation_rows());
-        }
-        if self.continuous && self.zoom == Zoom::FitHeight {
-            self.position_page(page);
-            return;
-        }
-        self.position_anchor(Anchor {
-            page: page.clamp(1, count),
-            page_x_fraction: 0.5,
-            page_y_fraction: fraction.clamp(0., 1.),
-            viewport_x_fraction: 0.5,
-            viewport_y_fraction: 0.3,
-            affinity: layout::Affinity::Center,
-            row_gap_fraction: None,
-            pointer_y: None,
-        });
+    // The minimum scale can leave even a fitted strip taller than the window.
+    fn fits_height(&self, page: usize) -> bool {
+        self.continuous
+            && self.zoom == Zoom::FitHeight
+            && self
+                .layout(self.viewport, self.scale_factor)
+                .page_rects
+                .get(page - 1)
+                .is_some_and(|r| r.height <= self.viewport.1)
     }
 
-    /// An explicit jump to `fraction` down `page`, placed at the top edge of the view without
-    /// changing zoom; Back returns from it.
-    fn jump_to_page_fraction(&mut self, page: usize, fraction: f64, cx: &gpui::App) {
+    fn explicit_anchor(&mut self, anchor: Anchor, across: Option<[f64; 2]>, cx: &gpui::App) {
         self.wheel.fence();
-        let count = self.pages().len();
-        if count == 0 {
-            return;
-        }
         if let Some(key) = self.history_key(cx) {
             let live = self.live_anchor();
             self.tab
                 .history
                 .explicit_jump(key, live, self.navigation_rows());
         }
-        let target = page.clamp(1, count);
+        self.position_anchor(anchor, across);
+    }
+
+    fn destination_anchor(&self, page: usize, fraction: f64, offset: f64) -> Anchor {
+        let mut anchor = Anchor::page_start(page);
+        if !self.fits_height(page) {
+            anchor.page_y_fraction = fraction.clamp(0., 1.);
+            anchor.viewport_y_fraction = offset;
+            anchor.affinity = layout::Affinity::Center;
+        }
+        anchor
+    }
+
+    fn jump_to_page_fraction(&mut self, page: usize, fraction: f64, cx: &gpui::App) {
+        if self.pages().is_empty() {
+            return;
+        }
+        let target = page.clamp(1, self.pages().len());
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.selected = target;
         }
-        let mut anchor = Anchor::page_start(target);
-        if fraction > 0.0 && !(self.continuous && self.zoom == Zoom::FitHeight) {
-            anchor.page_y_fraction = fraction.clamp(0., 1.);
-            anchor.affinity = layout::Affinity::Center;
+        self.explicit_anchor(self.destination_anchor(target, fraction, 0.), None, cx);
+    }
+
+    fn reveal_hit(
+        &mut self,
+        page: usize,
+        (fraction, [x0, top, x1, bottom]): (f64, [f64; 4]),
+    ) -> bool {
+        let (left, y) = (f64::from(self.origin.0), f64::from(self.origin.1));
+        let number = self.geometry_page(page);
+        let geometry = self.layout_for(page, self.viewport, self.scale_factor);
+        let mut scroll = self.scroll;
+        if top < y || bottom > y + self.viewport.1 {
+            let mut local = self.destination_anchor(page, fraction, 0.4);
+            local.page = number;
+            scroll.top = geometry.scroll_for_anchor(&local, None).top;
+            scroll.slack.y = 0.;
         }
-        self.position_anchor(anchor);
+        let across = [x0, x1].map(|x| x - left + self.scroll.left);
+        scroll = geometry.reveal_across(scroll, number, across);
+        let moved = self.scroll != scroll;
+        self.commit_landing(page, geometry, scroll);
+        moved
     }
 
     fn rotate(&mut self, quarter_turns: u16) {
@@ -6329,24 +6368,49 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_fractional_jump_keeps_the_chosen_leaf(cx: &mut gpui::TestAppContext) {
+    fn fit_height_reveals_a_destination_on_a_strip_at_minimum_scale(cx: &mut gpui::TestAppContext) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
-            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(400.)));
-            for continuous in [true, false] {
-                for (mode, page) in [
-                    (layout::ViewMode::Single, 2),
-                    (layout::ViewMode::Facing, 2),
-                    (layout::ViewMode::FacingFirstSingle, 3),
-                ] {
-                    viewer.continuous = continuous;
-                    viewer.view_mode = mode;
-                    viewer.zoom = Zoom::Manual(1.);
-                    viewer.prepare(bounds, 1., false, cx);
-                    viewer.jump(1);
-                    viewer.jump_to_page_fraction(page, 0.25, cx);
-                    viewer.prepare(bounds, 1., false, cx);
-                    assert_eq!(viewer.page, page, "{mode:?}, continuous={continuous}");
-                }
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages[1].view_box[3] = 40000.;
+            doc.pages_generation += 1;
+            viewer.continuous = true;
+            viewer.zoom = Zoom::FitHeight;
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(600.)));
+            viewer.prepare(bounds, 1., false, cx);
+            viewer.jump_to_page_fraction(2, 0.93, cx);
+            viewer.prepare(bounds, 1., false, cx);
+            let g = viewer.geometry.as_ref().unwrap();
+            let rect = g.page_rects[1];
+            let y = rect.top + 0.93 * rect.height - g.physical_scroll_origin - viewer.scroll.top;
+            assert!(rect.height > viewer.viewport.1);
+            assert!((0.0..viewer.viewport.1).contains(&y), "{y}");
+        });
+    }
+
+    #[gpui::test]
+    fn visible_matches_on_either_leaf_leave_both_axes_still(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.toggle_sidebar(window, cx);
+            viewer.run_search("", cx);
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Facing;
+            viewer.zoom = Zoom::FitHeight;
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(700.), px(800.)));
+            viewer.prepare(bounds, 1., false, cx);
+            viewer.jump(1);
+            viewer.scroll_by(180., 0.);
+            viewer.prepare(bounds, 1., false, cx);
+            let before = viewer.scroll;
+            for page in [2, 1] {
+                let sheet = viewer.geometry.as_ref().unwrap().page_rects[page - 1];
+                let x = sheet.left + if page == 1 { sheet.width - 50. } else { 30. } - before.left;
+                assert!((0.0..viewer.viewport.0 - 10.).contains(&x));
+                let hit = find::tests::hit(page as u32, 0, 0, "A");
+                viewer.found_mut().unwrap().results.push(hit);
+                viewer.select_match(2 - page, cx);
+                viewer.reveal_hit(page, (0.5, [x, 395., x + 10., 405.]));
+                assert_eq!(viewer.scroll, before);
+                assert_eq!(viewer.page, page);
             }
         });
     }
@@ -6398,6 +6462,23 @@ mod tests {
     #[gpui::test]
     fn a_facing_jump_keeps_its_page_until_scroll(cx: &mut gpui::TestAppContext) {
         tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(400.)));
+            for continuous in [true, false] {
+                for (mode, page) in [
+                    (layout::ViewMode::Single, 2),
+                    (layout::ViewMode::Facing, 2),
+                    (layout::ViewMode::FacingFirstSingle, 3),
+                ] {
+                    viewer.continuous = continuous;
+                    viewer.view_mode = mode;
+                    viewer.zoom = Zoom::Manual(1.);
+                    viewer.prepare(bounds, 1., false, cx);
+                    viewer.jump(1);
+                    viewer.jump_to_page_fraction(page, 0.25, cx);
+                    viewer.prepare(bounds, 1., false, cx);
+                    assert_eq!(viewer.page, page, "{mode:?}, continuous={continuous}");
+                }
+            }
             viewer.continuous = true;
             viewer.view_mode = layout::ViewMode::Facing;
             viewer.zoom = Zoom::Manual(1.);
@@ -8786,7 +8867,9 @@ mod tests {
     ) {
         type Jump = fn(&mut Viewer, &mut Context<Viewer>);
         let jumps: [(&str, Jump); 2] = [
-            ("destination", |viewer, cx| viewer.reveal_at(1, 0.9, cx)),
+            ("destination", |viewer, cx| {
+                viewer.jump_to_page_fraction(1, 0.9, cx)
+            }),
             ("search match", |viewer, cx| viewer.select_match(0, cx)),
         ];
         for (name, jump) in jumps {
@@ -8806,7 +8889,7 @@ mod tests {
                     let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
                     let mut generation = 1;
                     viewer.prepare(bounds, 2.0, false, cx);
-                    viewer.reveal_at(1, 0.6, cx);
+                    viewer.jump_to_page_fraction(1, 0.6, cx);
                     viewer.prepare(bounds, 2.0, false, cx);
                     deliver_tiles(viewer, &mut generation);
                     let old = shown(&viewer.prepare(bounds, 2.0, false, cx));
@@ -10160,7 +10243,7 @@ mod tests {
     ) {
         use crate::workspace::navigation::Step;
         cx.executor().allow_parking();
-        // 1. reveal_at and Back/Forward navigate must hold the complete frame in single-page mode.
+        // 1. jump_to_page_fraction and Back/Forward navigate must hold the complete frame in single-page mode.
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
             viewer.continuous = false;
@@ -10175,11 +10258,11 @@ mod tests {
                 pages: key_frame.pages.clone(),
                 images: Vec::new(),
             });
-            viewer.reveal_at(3, 0.25, cx);
+            viewer.jump_to_page_fraction(3, 0.25, cx);
             assert_eq!(viewer.page, 3);
             assert!(
                 viewer.page_turn_hold.is_some(),
-                "reveal_at to another page must hold the prior picture instead of flashing white"
+                "jump_to_page_fraction to another page must hold the prior picture instead of flashing white"
             );
             // Settle page 3 and navigate Back to page 1.
             viewer.clear_page_turn_hold();

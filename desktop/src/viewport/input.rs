@@ -91,17 +91,11 @@ impl Viewer {
             return;
         };
         self.input("link", json!({"page":number, (source):true}));
-        self.follow_link(number, cx);
-        if let (Some(fraction), Some(geometry)) = (at, &self.geometry) {
-            let anchor = Anchor {
-                affinity: layout::Affinity::Center,
-                page_y_fraction: fraction,
-                ..Anchor::page_start(self.geometry_page(number))
-            };
-            if !self.continuous || self.zoom != super::Zoom::FitHeight {
-                self.scroll = geometry.scroll_for_anchor(&anchor, None);
-                self.finish_landing();
-            }
+        if let Some(fraction) = at {
+            self.explicit_anchor(self.destination_anchor(number, fraction, 0.), None, cx);
+            cx.notify();
+        } else {
+            self.follow_link(number, cx);
         }
     }
 
@@ -143,11 +137,10 @@ impl Viewer {
         };
         let path = self.document.as_ref().map(|doc| doc.grant.path.clone());
         let mut view = self.capture_view(false);
-        view.go_to(Anchor {
-            affinity: layout::Affinity::Center,
-            page_y_fraction: at.unwrap_or(0.),
-            ..Anchor::page_start(number)
-        });
+        view.go_to(at.map_or_else(
+            || Anchor::page_start(number),
+            |y| self.destination_anchor(number, y, 0.),
+        ));
         self.input("link", json!({"page": number, "newTab": true}));
         cx.emit(super::TabEvent::OpenView {
             document: self.shared().cloned(),
