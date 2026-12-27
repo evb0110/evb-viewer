@@ -1102,6 +1102,7 @@ export default {
         singleShort: 'Enkel',
         facingShort: 'Dubbel',
         facingFirstShort: '1e',
+        memoryLimited: 'Onvoldoende geheugen voor dit zoomniveau. De huidige weergave blijft behouden.',
     },
     textReview: {
         title: 'Tekstcontrole',

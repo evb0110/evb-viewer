@@ -464,6 +464,7 @@ export default {
         singleShort: 'Single',
         facingShort: 'Facing',
         facingFirstShort: '1st',
+        memoryLimited: 'Not enough memory for this zoom level. Keeping the current view.',
     },
     textReview: {
         title: 'Text Review',

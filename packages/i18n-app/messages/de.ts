@@ -1108,6 +1108,7 @@ export default {
         singleShort: 'Einzel',
         facingShort: 'Doppel',
         facingFirstShort: '1.',
+        memoryLimited: 'Nicht genügend Arbeitsspeicher für diese Zoomstufe. Die aktuelle Ansicht bleibt erhalten.',
     },
     textReview: {
         title: 'Textprüfung',

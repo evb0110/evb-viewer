@@ -474,6 +474,7 @@ export default {
         singleShort: 'Одна',
         facingShort: 'Разворот',
         facingFirstShort: '1-я',
+        memoryLimited: 'Недостаточно памяти для этого масштаба. Оставлен текущий вид.',
     },
     textReview: {
         title: 'Проверка текста',
