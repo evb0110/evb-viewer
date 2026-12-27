@@ -5043,14 +5043,10 @@ fn automatic_paper_keeps_the_print_origin_in_preview_and_in_both_pdfs(
     let dir = std::env::temp_dir().join(format!("scan-original-paper-{}", std::process::id()));
     fs::create_dir_all(&dir)?;
     let src = dir.join("source.pdf");
-    let mut body = String::new();
-    for y in (50..300).step_by(12) {
-        body.push_str(&format!(
-            "BT /F1 8 Tf 17 {y} Td (paper morning summer book lines paper) Tj ET\n"
-        ));
-    }
-    let mut pages = vec![(240., 336., body); 4];
-    pages.push((240., 336., "BT /F1 8 Tf 135 15 Td (35) Tj ET".to_owned()));
+    let body: String = (60..780).step_by(20).map(|y| format!("BT /F1 12 Tf 55 {y} Td (summer book morning lines paper summer book morning lines paper) Tj ET\n")).collect();
+    let mut pages = vec![(595., 842., body.clone()); 7];
+    pages.push((595., 842., "BT /F1 12 Tf 335 25 Td (35) Tj ET".to_owned()));
+    pages.extend(vec![(595., 842., format!("0 0 9 842 re f\n{body}")); 2]);
     fs::write(&src, build_vector_pages_pdf(&pages))?;
     for lossless in [false, true] {
         let host = Files {
@@ -5074,7 +5070,7 @@ fn automatic_paper_keeps_the_print_origin_in_preview_and_in_both_pdfs(
             detection: Some(true),
             ..Default::default()
         };
-        let preview=convert(&host,&ConvertOptions{preview:Some(5),review:Some(json!({
+        let preview=convert(&host,&ConvertOptions{preview:Some(8),review:Some(json!({
             "layoutDetectionComplete":true,"matchedPageSize":{"widthPoints":size["targetWidthPoints"],
             "heightPoints":size["targetHeightPoints"],"originalPapers":size["originalPapers"]}})),
             ..options.clone()})?.preview.unwrap();
@@ -5087,60 +5083,15 @@ fn automatic_paper_keeps_the_print_origin_in_preview_and_in_both_pdfs(
         convert(&host, &options)?;
         let bytes = fs::read(host.dir.join("output"))?;
         let mut pdf = evb_pdf_page_ops::ScanSource::open(&bytes)?;
-        let info: serde_json::Value = serde_json::from_slice(&pdf.inspect(1, 5)?)?;
+        let info: serde_json::Value = serde_json::from_slice(&pdf.inspect(1, 10)?)?;
+        assert_eq!(info["pages"].as_array().unwrap().len(), 10);
         for page in info["pages"].as_array().unwrap() {
-            assert_eq!(page["widthPoints"].as_f64(), Some(240.));
-            assert_eq!(page["heightPoints"].as_f64(), Some(336.));
+            assert!((page["widthPoints"].as_f64().unwrap() - 595.).abs() < 0.001);
+            assert!((page["heightPoints"].as_f64().unwrap() - 842.).abs() < 0.001);
         }
-        assert!(render_pdf_page_dark_pixels(&bytes, 5, 150)?.dark > 0);
+        assert!(render_pdf_page_dark_pixels(&bytes, 8, 150)?.dark > 0);
     }
     fs::remove_dir_all(dir)?;
-    Ok(())
-}
-
-#[test]
-fn automatic_paper_unifies_clean_and_shadowed_a4() -> Result<(), Box<dyn std::error::Error>> {
-    use serde_json::json;
-    let dir = std::env::temp_dir().join(format!("scan-paper-shadow-{}", std::process::id()));
-    fs::create_dir_all(&dir)?;
-    let src = dir.join("input.pdf");
-    let body: String = (60..780).step_by(20).map(|y| format!("BT /F1 12 Tf 55 {y} Td (summer book morning lines paper summer book morning lines paper) Tj ET\n")).collect();
-    let mut pages = vec![(595., 842., body.clone()); 8];
-    pages.extend(vec![(595., 842., format!("0 0 9 842 re f\n{body}")); 2]);
-    fs::write(&src, build_vector_pages_pdf(&pages))?;
-    let host = Files { dir, src };
-    let settings = json!({"automaticGeometry":true,"layoutMode":"auto","outputMode":"auto",
-        "crop":true,"matchPageSize":true,"pageAlignment":"ink","preserveOriginalQuality":true,
-        "marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
-    detect(
-        &host,
-        &DetectOptions {
-            settings: settings.clone(),
-        },
-    )?;
-    host.rename("output", "records")?;
-    convert(
-        &host,
-        &ConvertOptions {
-            settings,
-            detection: Some(true),
-            ..Default::default()
-        },
-    )?;
-    let bytes = fs::read(host.dir.join("output"))?;
-    let mut pdf = evb_pdf_page_ops::ScanSource::open(&bytes)?;
-    let info: serde_json::Value = serde_json::from_slice(&pdf.inspect(1, 10)?)?;
-    let pages = info["pages"].as_array().unwrap();
-    assert_eq!(pages.len(), 10);
-    for (i, page) in pages.iter().enumerate() {
-        assert_eq!(
-            (page["widthPoints"].as_f64(), page["heightPoints"].as_f64()),
-            (Some(595.), Some(842.)),
-            "sheet {}",
-            i + 1
-        );
-    }
-    fs::remove_dir_all(host.dir)?;
     Ok(())
 }
 

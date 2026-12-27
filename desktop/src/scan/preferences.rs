@@ -304,25 +304,13 @@ pub fn merge_edits_with_uncertain(
             }
         };
     }
-    merge_field!(preserve_original_quality);
+    GeneralPatch::reconcile(base, uncertain, edited, &mut merged);
     merge_field!(layout_mode);
     merge_field!(output_mode);
-    merge_field!(binarization);
-    merge_field!(normalize_illumination);
-    merge_field!(thickness);
-    merge_field!(automatic_geometry);
-    merge_field!(crop);
-    merge_field!(match_page_size);
-    merge_field!(page_alignment);
     merge_field!(margins_mm.left_mm);
     merge_field!(margins_mm.top_mm);
     merge_field!(margins_mm.right_mm);
     merge_field!(margins_mm.bottom_mm);
-    merge_field!(despeckle_level);
-    merge_field!(auto_dewarp);
-    merge_field!(auto_dewarp_depth);
-    merge_field!(reading_order);
-    merge_field!(skip_blank_pages);
     let default_uncertain: Vec<PageOverride> = uncertain
         .iter()
         .map(|pending| pending.page_override_defaults.clone())
@@ -462,93 +450,51 @@ fn merge_page_override_with_uncertain(
     target
 }
 
-/// Only the document-wide preference fields changed by an edit, merged over what is stored on disk
-/// so untouched preferences from another open document are never overwritten.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct GeneralPatch {
-    pub preserve_original_quality: Option<bool>,
-    pub binarization: Option<Binarization>,
-    pub normalize_illumination: Option<bool>,
-    pub reading_order: Option<ReadingOrder>,
-    pub thickness: Option<i8>,
-    pub crop: Option<bool>,
-    pub match_page_size: Option<bool>,
-    pub page_alignment: Option<Alignment>,
-    pub despeckle_level: Option<Despeckle>,
-    pub auto_dewarp: Option<bool>,
-    pub auto_dewarp_depth: Option<Option<f64>>,
-    pub skip_blank_pages: Option<bool>,
+// One list for diffing, coalescing edits from a window, and applying them under
+// WRITE. An absent field must never replace a newer choice from another window.
+macro_rules! general_patch {
+    ($($field:ident: $ty:ty),+ $(,)?) => {
+        #[derive(Clone, Debug, Default, PartialEq)]
+        pub struct GeneralPatch { $(pub $field: Option<$ty>,)+ }
+
+        impl GeneralPatch {
+            pub fn diff(before: &Options, after: &Options) -> Self {
+                Self { $($field: (before.$field != after.$field).then_some(after.$field),)+ }
+            }
+
+            fn reconcile(base: &Options, uncertain: &[Options], edited: &Options, merged: &mut Options) {
+                $(if edited.$field != base.$field || uncertain.iter().any(|p| p.$field != base.$field) {
+                    merged.$field = edited.$field;
+                })+
+            }
+
+            pub fn is_empty(&self) -> bool { *self == Self::default() }
+
+            pub fn merge_from(&mut self, newer: &Self) {
+                $(self.$field = newer.$field.or(self.$field);)+
+            }
+
+            fn apply(&self, options: &mut Options) {
+                $(if let Some(value) = self.$field { options.$field = value; })+
+            }
+        }
+    };
 }
 
-impl GeneralPatch {
-    pub fn diff(before: &Options, after: &Options) -> Self {
-        Self {
-            preserve_original_quality: (before.preserve_original_quality
-                != after.preserve_original_quality)
-                .then_some(after.preserve_original_quality),
-            binarization: (before.binarization != after.binarization).then_some(after.binarization),
-            normalize_illumination: (before.normalize_illumination != after.normalize_illumination)
-                .then_some(after.normalize_illumination),
-            reading_order: (before.reading_order != after.reading_order)
-                .then_some(after.reading_order),
-            thickness: (before.thickness != after.thickness).then_some(after.thickness),
-            crop: (before.crop != after.crop).then_some(after.crop),
-            match_page_size: (before.match_page_size != after.match_page_size)
-                .then_some(after.match_page_size),
-            page_alignment: (before.page_alignment != after.page_alignment)
-                .then_some(after.page_alignment),
-            despeckle_level: (before.despeckle_level != after.despeckle_level)
-                .then_some(after.despeckle_level),
-            auto_dewarp: (before.auto_dewarp != after.auto_dewarp).then_some(after.auto_dewarp),
-            auto_dewarp_depth: (before.auto_dewarp_depth != after.auto_dewarp_depth)
-                .then_some(after.auto_dewarp_depth),
-            skip_blank_pages: (before.skip_blank_pages != after.skip_blank_pages)
-                .then_some(after.skip_blank_pages),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-
-    pub fn merge_from(&mut self, newer: &Self) {
-        if let Some(v) = newer.preserve_original_quality {
-            self.preserve_original_quality = Some(v);
-        }
-        if let Some(v) = newer.binarization {
-            self.binarization = Some(v);
-        }
-        if let Some(v) = newer.normalize_illumination {
-            self.normalize_illumination = Some(v);
-        }
-        if let Some(v) = newer.reading_order {
-            self.reading_order = Some(v);
-        }
-        if let Some(v) = newer.thickness {
-            self.thickness = Some(v);
-        }
-        if let Some(v) = newer.crop {
-            self.crop = Some(v);
-        }
-        if let Some(v) = newer.match_page_size {
-            self.match_page_size = Some(v);
-        }
-        if let Some(v) = newer.page_alignment {
-            self.page_alignment = Some(v);
-        }
-        if let Some(v) = newer.despeckle_level {
-            self.despeckle_level = Some(v);
-        }
-        if let Some(v) = newer.auto_dewarp {
-            self.auto_dewarp = Some(v);
-        }
-        if let Some(v) = newer.auto_dewarp_depth {
-            self.auto_dewarp_depth = Some(v);
-        }
-        if let Some(v) = newer.skip_blank_pages {
-            self.skip_blank_pages = Some(v);
-        }
-    }
+general_patch! {
+    preserve_original_quality: bool,
+    binarization: Binarization,
+    normalize_illumination: bool,
+    reading_order: ReadingOrder,
+    thickness: i8,
+    automatic_geometry: bool,
+    crop: bool,
+    match_page_size: bool,
+    page_alignment: Alignment,
+    despeckle_level: Despeckle,
+    auto_dewarp: bool,
+    auto_dewarp_depth: Option<f64>,
+    skip_blank_pages: bool,
 }
 
 fn within(value: f64, low: f64, high: f64) -> bool {
@@ -947,8 +893,7 @@ impl Saved {
         }
         entry["lastUsedAtMs"].as_f64().filter(|used| *used >= 0.0)?;
         let mut options = self.preferences.clone();
-        options.automatic_geometry =
-            entry["automaticGeometry"] == true && self.preferences.automatic_geometry;
+        options.automatic_geometry = entry["automaticGeometry"] == true;
         if entry["marginsMm"].is_object() {
             options.margins_mm = margins(&entry["marginsMm"], Margins::default());
         }
@@ -987,46 +932,7 @@ impl Saved {
 
     /// Applies only the changed general preference fields in `patch` over the stored preferences.
     pub fn apply_patch(&mut self, patch: &GeneralPatch) {
-        if let Some(v) = patch.preserve_original_quality {
-            self.preferences.preserve_original_quality = v;
-        }
-        if let Some(v) = patch.binarization {
-            self.preferences.binarization = v;
-        }
-        if let Some(v) = patch.normalize_illumination {
-            self.preferences.normalize_illumination = v;
-        }
-        if let Some(v) = patch.reading_order {
-            self.preferences.reading_order = v;
-        }
-        if let Some(v) = patch.thickness {
-            self.preferences.thickness = v;
-        }
-        if patch.crop.is_some() || patch.match_page_size.is_some() || patch.page_alignment.is_some()
-        {
-            self.preferences.automatic_geometry = false;
-        }
-        if let Some(v) = patch.crop {
-            self.preferences.crop = v;
-        }
-        if let Some(v) = patch.match_page_size {
-            self.preferences.match_page_size = v;
-        }
-        if let Some(v) = patch.page_alignment {
-            self.preferences.page_alignment = v;
-        }
-        if let Some(v) = patch.despeckle_level {
-            self.preferences.despeckle_level = v;
-        }
-        if let Some(v) = patch.auto_dewarp {
-            self.preferences.auto_dewarp = v;
-        }
-        if let Some(v) = patch.auto_dewarp_depth {
-            self.preferences.auto_dewarp_depth = v;
-        }
-        if let Some(v) = patch.skip_blank_pages {
-            self.preferences.skip_blank_pages = v;
-        }
+        patch.apply(&mut self.preferences);
     }
 
     fn file(&self) -> File<'_> {

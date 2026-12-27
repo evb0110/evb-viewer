@@ -1149,6 +1149,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             _ => s.dpi.min(display * 2.).floor().max(display),
         };
         let detail = !review["detail"].is_null() && whole_page_detail(&page, &review["detail"]);
+        let preview_canvas = page.options.original_paper.as_mut().or(canvas.as_mut());
         let mut dpi = bounded(
             size,
             options.preview_dpi.map(f64::from).unwrap_or(desired),
@@ -1163,7 +1164,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             }
             w += (margins.left_mm + margins.right_mm) * 72. / 25.4;
             h += (margins.top_mm + margins.bottom_mm) * 72. / 25.4;
-            if let Some(c) = canvas {
+            if let Some(c) = preview_canvas.as_deref() {
                 w = w.max(c.width_points);
                 h = h.max(c.height_points);
             }
@@ -1171,7 +1172,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         }
         page.options.dpi = f64::from(dpi);
         page.options.requested_render_dpi = Some(page.options.dpi);
-        if let Some(c) = &mut canvas {
+        if let Some(c) = preview_canvas {
             let size = (c.width_points, c.height_points);
             let (w, h) = dimensions(
                 size,

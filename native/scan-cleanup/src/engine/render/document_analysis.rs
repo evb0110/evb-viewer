@@ -287,7 +287,7 @@ pub(crate) fn analyze_page(
         // the perimeter on the original samples, including marks outside it.
         let w = source.width();
         let h = source.height();
-        let intact_straight_frame = options.measure_paper
+        let clear_frame = options.measure_paper
             && half == PageHalf::Full
             && options.rotation == OrthogonalRotation::None
             && options.crop_content
@@ -299,16 +299,19 @@ pub(crate) fn analyze_page(
             })
             && acquisition_edge_mask
                 .as_ref()
-                .is_none_or(|mask| mask.count_black() == 0)
-            && crate::deskew::detect_skew_excluding(
+                .is_none_or(|mask| mask.count_black() == 0);
+        let skew = clear_frame.then(|| {
+            crate::deskew::detect_skew_excluding(
                 &working,
                 prepared.calibration.effective_dpi,
                 content_picture_mask.as_ref(),
             )
-            .angle_degrees
-                == 0.;
+        });
+        // Abstention permits keeping the paper but must not suppress final deskew.
+        let intact_straight_frame = skew.is_some_and(|s| s.angle_degrees == 0.);
         Ok(AnalysisOutputMetadata {
             intact_straight_frame,
+            straight_confirmed: intact_straight_frame && skew.is_some_and(|s| s.accepted),
             half,
             source_region: region,
             content_box: content.content,

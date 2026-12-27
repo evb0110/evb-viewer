@@ -1052,6 +1052,8 @@ pub struct AnalysisOutputMetadata {
     /// Measured on the untrimmed sheet, before any paper is removed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub intact_straight_frame: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub straight_confirmed: bool,
     pub half: PageHalf,
     #[serde(with = "pixel_rect_serde")]
     pub source_region: Rect,

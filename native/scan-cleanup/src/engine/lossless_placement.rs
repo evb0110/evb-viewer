@@ -1053,6 +1053,7 @@ mod tests {
             input_height: input.1,
             pdf_placement: None,
             intact_straight_frame: false,
+            straight_confirmed: false,
             print_landmarks: None,
         }
     }
@@ -2017,6 +2018,7 @@ mod tests {
                 input_height: 600,
                 pdf_placement: None,
                 intact_straight_frame: false,
+                straight_confirmed: false,
                 print_landmarks: None,
             };
         // Left half overflows (360 > 300 pt) because of likely surplus; right half fits (280 <= 300 pt).
