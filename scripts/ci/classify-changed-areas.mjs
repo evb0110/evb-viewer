@@ -95,6 +95,13 @@ export const ALL_GATED_JOBS = Object.freeze([
 
 const CANONICAL_JOB_ORDER = Object.freeze(['publication_policy', ...ALL_GATED_JOBS]);
 
+export const DESKTOP_LINUX_GATE_JOBS = Object.freeze([
+    'desktop_native_linux_build',
+    'desktop_native_linux_tests',
+    'desktop_native_linux_layout',
+    'desktop_native_linux_roundtrip',
+]);
+
 // Renderer-only changes keep the desktop and browser gates.
 const APP_JOBS = Object.freeze(['build_wasm', 'strict_build', 'electron_e2e', 'browser_integration']);
 
@@ -264,10 +271,12 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     '.github/workflows/store-appx.yml',
     '.github/workflows/warm-ci-caches.yml',
     '.github/actions/setup-cargo-deny/**',
+    '.github/actions/setup-desktop-linux-libs/**',
     '.github/actions/setup-release-env/**',
     'scripts/release/**',
     'scripts/run-all-gates.mjs',
     'scripts/ci/ci-health.mjs',
+    'scripts/ci/desktop-test-shards.mjs',
     'scripts/ci/eval-history.mjs',
     'scripts/ci/ghaOffload.ts',
     'scripts/ci/prune-main-caches.mjs',
@@ -993,6 +1002,12 @@ export function requireWorkflowGates(needs, event) {
             const nativeResult = needs.desktop_native?.result ?? 'missing';
             if (!(nativeResult === 'success' || (nativeResult === 'skipped' && !jobs.has('desktop_native')))) {
                 failures.push(`desktop_native: ${nativeResult}`);
+            }
+            for (const companion of DESKTOP_LINUX_GATE_JOBS) {
+                const companionResult = needs[companion]?.result ?? 'missing';
+                if (!(companionResult === 'success' || (companionResult === 'skipped' && !jobs.has('desktop_native')))) {
+                    failures.push(`${companion}: ${companionResult}`);
+                }
             }
             for (const companion of ['desktop_native_windows_exe', 'desktop_engine_tests']) {
                 const companionResult = needs[companion]?.result ?? 'missing';

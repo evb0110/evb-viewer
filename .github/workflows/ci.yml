@@ -1253,13 +1253,6 @@ jobs:
             install -y -q --no-download --no-install-recommends "${pkgs[@]}"
           pin_fontconfig_dir_mtime
 
-      - name: Save desktop Linux build libraries on main
-        if: ${{ runner.os == 'Linux' && (matrix.mode == 'tests' || matrix.mode == 'full') && github.ref == 'refs/heads/main' && steps.desktop_apt_cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/apt-desktop-debs
-          key: ${{ steps.desktop_apt_cache.outputs.cache-primary-key }}
-
       - name: Disable Windows Defender real-time scanning on ephemeral runner
         if: ${{ runner.os == 'Windows' }}
         shell: pwsh
@@ -1294,7 +1287,7 @@ jobs:
         id: desktop_cache
         uses: ./.github/actions/setup-desktop-cargo-cache
         with:
-          cache-name: ${{ matrix.mode == 'tests' && 'desktop-test' || matrix.mode == 'clippy' && 'desktop-clippy' || (matrix.mode == 'check' || runner.os == 'Windows') && 'desktop-check' || 'desktop-debug' }}
+          cache-name: ${{ matrix.mode == 'clippy' && 'desktop-clippy' || (matrix.mode == 'check' || runner.os == 'Windows') && 'desktop-check' || 'desktop-debug' }}
           target: ${{ matrix.target }}
           profile: debug
 
@@ -1340,7 +1333,7 @@ jobs:
           cargo clippy --no-deps --locked --offline --target "$TARGET" "${pkg_args[@]}" --all-targets -- -D warnings
 
       - name: Tests
-        if: ${{ matrix.mode == 'tests' || matrix.mode == 'full' }}
+        if: ${{ matrix.mode == 'full' }}
         env:
           DESKTOP_CRATES: ${{ needs.changed_areas.outputs.desktop_crates }}
         run: |
@@ -1389,17 +1382,20 @@ jobs:
           fi
           exit "$failed"
 
-      - name: Find the test program for the engine tests
-        if: ${{ !cancelled() && needs.changed_areas.outputs.complete_set == 'true' && (matrix.mode == 'tests' || matrix.mode == 'full') && runner.os != 'macOS' }}
+      - name: Find the test program for round trip and engine tests
+        if: ${{ !cancelled() && matrix.mode == 'full' }}
         id: test_program
         run: |
           program="$(cargo test --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next --no-run --message-format=json |
             jq -r 'select(.reason == "compiler-artifact" and .target.name == "evb-viewer-next" and .profile.test) | .executable // empty' | tr -d '\r')"
           mkdir -p "$RUNNER_TEMP/test-program"
           cp "$program" "$RUNNER_TEMP/test-program/desktop-tests"
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then
+            cp "$program" "$RUNNER_TEMP/test-program/desktop-tests.exe"
+          fi
 
       - name: Share the test program with the engine tests
-        if: ${{ !cancelled() && steps.test_program.outcome == 'success' }}
+        if: ${{ !cancelled() && needs.changed_areas.outputs.complete_set == 'true' && steps.test_program.outcome == 'success' && runner.os == 'Windows' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: desktop-test-program-${{ runner.os }}
@@ -1424,9 +1420,9 @@ jobs:
           profile: debug
 
       # The released Electron app and this one read each other's interrupted work.
-      # The harness needs the repository's own scripts and packages; the build stays.
+      # The harness needs the repository's own scripts and packages; the compiled test binary is reused as-is.
       - name: Check out the release round trip
-        if: ${{ matrix.mode == 'tests' || matrix.mode == 'full' }}
+        if: ${{ matrix.mode == 'full' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -1438,17 +1434,19 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Install the round trip's dependencies
-        if: ${{ matrix.mode == 'tests' || matrix.mode == 'full' }}
+        if: ${{ matrix.mode == 'full' }}
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
 
       - name: Exchange unsaved work with the released Electron app
-        if: ${{ matrix.mode == 'tests' || matrix.mode == 'full' }}
+        if: ${{ matrix.mode == 'full' }}
         run: |
-          binary="$(cargo test --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next --no-run --message-format=json |
-            jq -r 'select(.reason == "compiler-artifact" and .target.name == "evb-viewer-next" and .profile.test) | .executable // empty' | tr -d '\r')"
+          binary="$RUNNER_TEMP/test-program/desktop-tests"
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then
+            binary="$RUNNER_TEMP/test-program/desktop-tests.exe"
+          fi
           cd ..
           node --import tsx scripts/release/roundtrip/roundtrip.ts --work .devkit/roundtrip --native-store-tests "$binary"
 
@@ -1457,6 +1455,507 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: roundtrip-${{ env.TARGET }}
+          path: .devkit/roundtrip/report.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 3
+
+  # Compiles the Linux desktop test binaries once, emits the time-balanced
+  # shard manifest, and shares the exact compiled program with the 4 normal
+  # test shards, the full layout matrix lane, the Electron round-trip lane,
+  # and (on complete runs) desktop_engine_tests.
+  desktop_native_linux_build:
+    name: Desktop Native Build (x86_64-unknown-linux-gnu)
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') }}
+    needs: changed_areas
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    outputs:
+      test_binary_sha256: ${{ steps.discover.outputs.test_binary_sha256 }}
+      manifest_sha256: ${{ steps.discover.outputs.manifest_sha256 }}
+      has_extras: ${{ steps.discover.outputs.has_extras }}
+      setup_seconds: ${{ steps.timing_setup.outputs.seconds }}
+      compile_seconds: ${{ steps.compile.outputs.seconds }}
+      upload_seconds: ${{ steps.timing_upload.outputs.seconds }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+      CARGO_PROFILE_DEV_DEBUG: '0'
+
+    steps:
+      - name: Record job start time
+        id: start_time
+        working-directory: .
+        run: echo "t0=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/*/
+            /.github/actions/setup-desktop-linux-libs/
+            /.github/actions/setup-desktop-cargo-cache/
+            /.github/actions/save-desktop-cargo-cache/
+            /desktop/
+            /build/shipped-names.nsh
+            /public/fonts/annotation/
+            /packages/i18n-app/
+            /packages/i18n-core/
+            /packages/contracts/
+            /scripts/checkDesktopLocales.ts
+            /scripts/ci/desktop-cargo-cache.mjs
+            /scripts/ci/desktop-test-shards.mjs
+            /scripts/win-system-dll-pattern.sh
+            /scripts/release/windows-pe-dependencies.mjs
+            /scripts/lib/cli-error.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Check preinstalled Node for desktop scripts
+        id: node_check
+        working-directory: .
+        run: |
+          if command -v node >/dev/null 2>&1 && node -e 'import("node:module").then((m) => process.exit(typeof m.registerHooks === "function" && Boolean(process.features?.typescript) ? 0 : 1))' 2>/dev/null; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "Using preinstalled Node $(node -v)"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Node for the native locale export
+        if: ${{ steps.node_check.outputs.ready != 'true' }}
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Setup desktop Linux build libraries
+        uses: ./.github/actions/setup-desktop-linux-libs
+        with:
+          save-on-main: 'true'
+
+      - name: Install the desktop toolchain
+        run: rustup toolchain install --profile minimal
+
+      - name: Enable fast linker (lld)
+        run: |
+          if command -v ld.lld >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+          fi
+
+      - name: Restore desktop Cargo dependency cache
+        id: desktop_cache
+        uses: ./.github/actions/setup-desktop-cargo-cache
+        with:
+          cache-name: desktop-test
+          target: x86_64-unknown-linux-gnu
+          profile: debug
+
+      - name: Resolve locked dependencies offline
+        if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
+        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+
+      - name: Record setup time
+        id: timing_setup
+        working-directory: .
+        env:
+          T0: ${{ steps.start_time.outputs.t0 }}
+        run: |
+          now="$(date +%s)"
+          echo "seconds=$((now - T0))" >> "$GITHUB_OUTPUT"
+
+      - name: Compile desktop tests once
+        id: compile
+        env:
+          DESKTOP_CRATES: ${{ needs.changed_areas.outputs.desktop_crates }}
+        run: |
+          set -euo pipefail
+          t0="$(date +%s)"
+          pkg_args=()
+          while IFS= read -r crate; do
+            [ -n "$crate" ] && pkg_args+=(-p "$crate")
+          done < <(jq -er '.[]' <<< "${DESKTOP_CRATES:-[]}" 2>/dev/null | tr -d '\r' || true)
+          if ((${#pkg_args[@]} == 0)); then
+            pkg_args=(--workspace)
+          fi
+          cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples --message-format=json > "$RUNNER_TEMP/build-examples.jsonl"
+          cargo test --no-run --locked --offline --target "$TARGET" "${pkg_args[@]}" --message-format=json > "$RUNNER_TEMP/build-tests.jsonl"
+          t1="$(date +%s)"
+          compile_s="$((t1 - t0))"
+          echo "seconds=$compile_s" >> "$GITHUB_OUTPUT"
+          echo "TIMING lane=build setup=${{ steps.timing_setup.outputs.seconds }}s compile=${compile_s}s"
+
+      - name: Discover tests and plan time-balanced shards
+        id: discover
+        working-directory: .
+        env:
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          DESKTOP_CRATES: ${{ needs.changed_areas.outputs.desktop_crates }}
+        run: |
+          set -euo pipefail
+          node scripts/ci/desktop-test-shards.mjs --discover \
+            --desktop-dir desktop \
+            --build-json "$RUNNER_TEMP/build-examples.jsonl" \
+            --build-json "$RUNNER_TEMP/build-tests.jsonl" \
+            --head-sha "$HEAD_SHA" \
+            --target "$TARGET" \
+            --desktop-crates "$DESKTOP_CRATES" \
+            --manifest-out "$RUNNER_TEMP/stage/manifest.json" \
+            --stage-dir "$RUNNER_TEMP/stage" \
+            --github-output "$GITHUB_OUTPUT"
+          echo "upload_t0=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Share the test program
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop-test-program-Linux
+          path: ${{ runner.temp }}/stage/program/desktop-tests
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Share the test shard manifest
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop-test-manifest-Linux
+          path: ${{ runner.temp }}/stage/manifest/manifest.json
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Share the fake-provider helper
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop-test-fake-provider-Linux
+          path: ${{ runner.temp }}/stage/fake-provider
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Share extra test binaries
+        if: ${{ steps.discover.outputs.has_extras == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop-test-extras-Linux
+          path: ${{ runner.temp }}/stage/extras
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Record upload time
+        id: timing_upload
+        working-directory: .
+        env:
+          UPLOAD_T0: ${{ steps.discover.outputs.upload_t0 }}
+        run: |
+          now="$(date +%s)"
+          upload_s="$((now - UPLOAD_T0))"
+          echo "seconds=$upload_s" >> "$GITHUB_OUTPUT"
+          echo "TIMING lane=build upload=${upload_s}s"
+
+      - name: Save desktop Cargo dependency cache on main
+        if: ${{ github.ref == 'refs/heads/main' && (steps.desktop_cache.outputs.target-hit != 'true' || steps.desktop_cache.outputs.registry-hit != 'true') }}
+        uses: ./.github/actions/save-desktop-cargo-cache
+        with:
+          cache-key: ${{ steps.desktop_cache.outputs.cache-key }}
+          save-target: ${{ steps.desktop_cache.outputs.target-hit != 'true' }}
+          registry-key: ${{ steps.desktop_cache.outputs.registry-key }}
+          save-registry: ${{ steps.desktop_cache.outputs.registry-hit != 'true' }}
+          target: x86_64-unknown-linux-gnu
+          profile: debug
+
+  desktop_native_linux_tests:
+    name: Desktop Native Tests Linux (${{ matrix.shard }}/4)
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.desktop_native_linux_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') }}
+    needs: [changed_areas, desktop_native_linux_build]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+
+    steps:
+      - name: Record job start time
+        id: start_time
+        run: echo "t0=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/*/
+            /.github/actions/setup-desktop-linux-libs/
+            /desktop/
+            /build/shipped-names.nsh
+            /public/fonts/annotation/
+            /packages/i18n-app/
+            /packages/i18n-core/
+            /packages/contracts/
+            /scripts/ci/desktop-test-shards.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Check preinstalled Node for desktop scripts
+        id: node_check
+        run: |
+          if command -v node >/dev/null 2>&1 && node -e 'import("node:module").then((m) => process.exit(typeof m.registerHooks === "function" && Boolean(process.features?.typescript) ? 0 : 1))' 2>/dev/null; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "Using preinstalled Node $(node -v)"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Node for kept-notice and shard scripts
+        if: ${{ steps.node_check.outputs.ready != 'true' }}
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Setup desktop Linux runtime libraries
+        uses: ./.github/actions/setup-desktop-linux-libs
+
+      - name: Record setup time
+        id: timing_setup
+        env:
+          T0: ${{ steps.start_time.outputs.t0 }}
+        run: |
+          now="$(date +%s)"
+          echo "seconds=$((now - T0))" >> "$GITHUB_OUTPUT"
+          echo "dl_t0=$now" >> "$GITHUB_OUTPUT"
+
+      - name: Download test program
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: desktop-test-program-Linux
+          path: ${{ runner.temp }}/program
+
+      - name: Download test shard manifest
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: desktop-test-manifest-Linux
+          path: ${{ runner.temp }}/manifest
+
+      - name: Download fake-provider helper
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: desktop-test-fake-provider-Linux
+          path: ${{ runner.temp }}/fake-provider
+
+      - name: Download extra test binaries
+        if: ${{ matrix.shard == 1 && needs.desktop_native_linux_build.outputs.has_extras == 'true' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: desktop-test-extras-Linux
+          path: ${{ runner.temp }}/extras
+
+      - name: Run desktop test shard ${{ matrix.shard }}/4
+        env:
+          SETUP_S: ${{ steps.timing_setup.outputs.seconds }}
+          DL_T0: ${{ steps.timing_setup.outputs.dl_t0 }}
+          EXPECTED_SHA: ${{ needs.desktop_native_linux_build.outputs.test_binary_sha256 }}
+        run: |
+          set -euo pipefail
+          dl_s="$(($(date +%s) - DL_T0))"
+          extra_args=()
+          if [ -d "$RUNNER_TEMP/extras" ]; then
+            extra_args+=(--extras-dir "$RUNNER_TEMP/extras")
+          fi
+          node scripts/ci/desktop-test-shards.mjs --run-lane \
+            --lane "shard-${{ matrix.shard }}" \
+            --manifest "$RUNNER_TEMP/manifest/manifest.json" \
+            --desktop-dir desktop \
+            --program-file "$RUNNER_TEMP/program/desktop-tests" \
+            --fake-provider-dir "$RUNNER_TEMP/fake-provider" \
+            "${extra_args[@]}" \
+            --expected-main-sha256 "$EXPECTED_SHA" \
+            --receipt-out "$RUNNER_TEMP/receipt/shard-${{ matrix.shard }}.json" \
+            --setup-seconds "$SETUP_S" \
+            --download-seconds "$dl_s" \
+            --compile-seconds 0
+
+      - name: Upload shard receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop-test-receipt-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/receipt/shard-${{ matrix.shard }}.json
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
+
+  desktop_native_linux_layout:
+    name: Desktop Native Layout Matrix (x86_64-unknown-linux-gnu)
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.desktop_native_linux_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') }}
+    needs: [changed_areas, desktop_native_linux_build]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Record job start time
+        id: start_time
+        run: echo "t0=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/*/
+            /.github/actions/setup-desktop-linux-libs/
+            /desktop/
+            /build/shipped-names.nsh
+            /public/fonts/annotation/
+            /packages/contracts/
+            /scripts/ci/desktop-test-shards.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Setup desktop Linux runtime libraries
+        uses: ./.github/actions/setup-desktop-linux-libs
+
+      - name: Record setup time
+        id: timing_setup
+        env:
+          T0: ${{ steps.start_time.outputs.t0 }}
+        run: |
+          now="$(date +%s)"
+          echo "seconds=$((now - T0))" >> "$GITHUB_OUTPUT"
+          echo "dl_t0=$now" >> "$GITHUB_OUTPUT"
+
+      - name: Download test program
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: desktop-test-program-Linux
+          path: ${{ runner.temp }}/program
+
+      - name: Download test shard manifest
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: desktop-test-manifest-Linux
+          path: ${{ runner.temp }}/manifest
+
+      - name: Run full layout matrix tests
+        env:
+          SETUP_S: ${{ steps.timing_setup.outputs.seconds }}
+          DL_T0: ${{ steps.timing_setup.outputs.dl_t0 }}
+          EXPECTED_SHA: ${{ needs.desktop_native_linux_build.outputs.test_binary_sha256 }}
+        run: |
+          set -euo pipefail
+          dl_s="$(($(date +%s) - DL_T0))"
+          node scripts/ci/desktop-test-shards.mjs --run-lane \
+            --lane layout \
+            --manifest "$RUNNER_TEMP/manifest/manifest.json" \
+            --desktop-dir desktop \
+            --program-file "$RUNNER_TEMP/program/desktop-tests" \
+            --expected-main-sha256 "$EXPECTED_SHA" \
+            --receipt-out "$RUNNER_TEMP/receipt/layout.json" \
+            --setup-seconds "$SETUP_S" \
+            --download-seconds "$dl_s" \
+            --compile-seconds 0
+
+      - name: Upload layout receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop-test-receipt-layout
+          path: ${{ runner.temp }}/receipt/layout.json
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
+
+  desktop_native_linux_roundtrip:
+    name: Desktop Native Roundtrip (x86_64-unknown-linux-gnu)
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.desktop_native_linux_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') }}
+    needs: [changed_areas, desktop_native_linux_build]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Record job start time
+        id: start_time
+        run: echo "t0=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup desktop Linux runtime libraries
+        uses: ./.github/actions/setup-desktop-linux-libs
+
+      - name: Install the round trip's dependencies
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
+
+      - name: Record setup time
+        id: timing_setup
+        env:
+          T0: ${{ steps.start_time.outputs.t0 }}
+        run: |
+          now="$(date +%s)"
+          echo "seconds=$((now - T0))" >> "$GITHUB_OUTPUT"
+          echo "dl_t0=$now" >> "$GITHUB_OUTPUT"
+
+      - name: Download test program
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: desktop-test-program-Linux
+          path: ${{ runner.temp }}/program
+
+      - name: Download test shard manifest
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: desktop-test-manifest-Linux
+          path: ${{ runner.temp }}/manifest
+
+      - name: Exchange unsaved work with the released Electron app
+        env:
+          SETUP_S: ${{ steps.timing_setup.outputs.seconds }}
+          DL_T0: ${{ steps.timing_setup.outputs.dl_t0 }}
+          EXPECTED_SHA: ${{ needs.desktop_native_linux_build.outputs.test_binary_sha256 }}
+        run: |
+          set -euo pipefail
+          dl_s="$(($(date +%s) - DL_T0))"
+          node scripts/ci/desktop-test-shards.mjs --run-roundtrip \
+            --manifest "$RUNNER_TEMP/manifest/manifest.json" \
+            --program-file "$RUNNER_TEMP/program/desktop-tests" \
+            --expected-main-sha256 "$EXPECTED_SHA" \
+            --work-dir .devkit/roundtrip \
+            --receipt-out "$RUNNER_TEMP/receipt/roundtrip.json" \
+            --setup-seconds "$SETUP_S" \
+            --download-seconds "$dl_s" \
+            --compile-seconds 0
+
+      - name: Upload roundtrip receipt
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop-test-receipt-roundtrip
+          path: ${{ runner.temp }}/receipt/roundtrip.json
+          compression-level: 1
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload the round trip report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: roundtrip-x86_64-unknown-linux-gnu
           path: .devkit/roundtrip/report.json
           include-hidden-files: true
           if-no-files-found: ignore
@@ -1943,8 +2442,8 @@ jobs:
   # that built it, or else from the cache of the last one that did.
   desktop_engine_tests:
     name: Desktop Engine Tests (${{ matrix.platform }})
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.complete_set == 'true' }}
-    needs: [changed_areas, desktop_native, build_native_linux, windows_atomic_pdf_replacement]
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.desktop_native_linux_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.complete_set == 'true' }}
+    needs: [changed_areas, desktop_native, desktop_native_linux_build, build_native_linux, windows_atomic_pdf_replacement]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -2791,6 +3290,10 @@ jobs:
       - unit_wasm
       - rust
       - desktop_native
+      - desktop_native_linux_build
+      - desktop_native_linux_tests
+      - desktop_native_linux_layout
+      - desktop_native_linux_roundtrip
       - desktop_native_windows_exe
       - desktop_engine_tests
       - packaging_scripts
@@ -2870,6 +3373,39 @@ jobs:
           subject-name: browser-wasm.tar
           subject-digest: sha256:${{ needs.build_wasm.outputs.sha256 }}
 
+      - name: Download desktop test manifest
+        if: ${{ needs.desktop_native_linux_build.result == 'success' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: desktop-test-manifest-Linux
+          path: ${{ runner.temp }}/desktop-accounting/manifest
+
+      - name: Download desktop test receipts
+        if: ${{ needs.desktop_native_linux_build.result == 'success' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: desktop-test-receipt-*
+          path: ${{ runner.temp }}/desktop-accounting/receipts
+
+      - name: Verify Linux desktop test accounting
+        if: ${{ needs.desktop_native_linux_build.result == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_MAIN_SHA256: ${{ needs.desktop_native_linux_build.outputs.test_binary_sha256 }}
+          BUILD_SETUP_S: ${{ needs.desktop_native_linux_build.outputs.setup_seconds }}
+          BUILD_COMPILE_S: ${{ needs.desktop_native_linux_build.outputs.compile_seconds }}
+          BUILD_UPLOAD_S: ${{ needs.desktop_native_linux_build.outputs.upload_seconds }}
+        run: |
+          node scripts/ci/desktop-test-shards.mjs --verify-receipts \
+            --manifest "$RUNNER_TEMP/desktop-accounting/manifest/manifest.json" \
+            --receipts-dir "$RUNNER_TEMP/desktop-accounting/receipts" \
+            --expected-head-sha "$EXPECTED_HEAD_SHA" \
+            --expected-main-sha256 "$EXPECTED_MAIN_SHA256" \
+            --build-setup-seconds "$BUILD_SETUP_S" \
+            --build-compile-seconds "$BUILD_COMPILE_S" \
+            --build-upload-seconds "$BUILD_UPLOAD_S"
+
       - name: Write exact-head CI receipt
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -2888,9 +3424,20 @@ jobs:
         run: |
           passed_json="$(node -e '
             const needs = JSON.parse(process.env.NEEDS_JSON || "{}");
+            const excluded = new Set([
+              "changed_areas",
+              "browser_integration_esbuild",
+              "desktop_native_linux_build",
+              "desktop_native_linux_tests",
+              "desktop_native_linux_layout",
+              "desktop_native_linux_roundtrip",
+              "desktop_native_windows_exe",
+              "packaging_scripts",
+              "desktop_engine_tests",
+            ]);
             const passed = new Set(
               Object.entries(needs)
-                .filter(([k, v]) => k !== "changed_areas" && k !== "browser_integration_esbuild" && k !== "desktop_native_windows_exe" && k !== "packaging_scripts" && k !== "desktop_engine_tests" && v?.result === "success")
+                .filter(([k, v]) => !excluded.has(k) && v?.result === "success")
                 .map(([k]) => k),
             );
             if (needs.browser_integration_esbuild?.result === "success" || needs.browser_integration?.result === "success") {

@@ -69,6 +69,8 @@ export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
     'public/fonts/annotation/**',
     ...shellInputs,
     'packages/contracts/t3ModelManifest.json',
+    'scripts/ci/desktop-test-shards.mjs',
+    '.github/actions/setup-desktop-linux-libs/**',
     'scripts/win-system-dll-pattern.sh',
     'scripts/release/windows-pe-dependencies.mjs',
     'scripts/release/roundtrip/**',
@@ -187,18 +189,36 @@ export const CI_LANES = [
 
     // --- EVB Viewer Next (GPUI desktop) push vs breakpoint lanes ---
     {
-        id: 'desktop_native_linux_tests',
-        workflows: [{ file: 'ci.yml', jobId: 'desktop_native' }],
+        id: 'desktop_native_linux_build',
+        workflows: [{ file: 'ci.yml', jobId: 'desktop_native_linux_build' }],
         tier: { full: 'push', 'desktop-focus': 'push' },
         inputs: DESKTOP_NATIVE_INPUTS,
         platform: 'linux-x64',
-        reason: 'Fast Linux unit and integration tests for EVB Viewer Next (runs in parallel with Clippy & Fmt)',
-        matrix: {
-            os: 'ubuntu-22.04',
-            target: 'x86_64-unknown-linux-gnu',
-            mode: 'tests',
-            label: 'Desktop Native Tests (x86_64-unknown-linux-gnu)',
-        },
+        reason: 'Compiles the Linux desktop test binaries once and emits the time-balanced shard manifest',
+    },
+    {
+        id: 'desktop_native_linux_tests',
+        workflows: [{ file: 'ci.yml', jobId: 'desktop_native_linux_tests' }],
+        tier: { full: 'push', 'desktop-focus': 'push' },
+        inputs: DESKTOP_NATIVE_INPUTS,
+        platform: 'linux-x64',
+        reason: 'Four time-balanced parallel Linux test shards running every normal EVB Viewer Next test from the single build',
+    },
+    {
+        id: 'desktop_native_linux_layout',
+        workflows: [{ file: 'ci.yml', jobId: 'desktop_native_linux_layout' }],
+        tier: { full: 'push', 'desktop-focus': 'push' },
+        inputs: DESKTOP_NATIVE_INPUTS,
+        platform: 'linux-x64',
+        reason: 'Parallel Linux lane running the full first-frame and page-area layout matrices from the single build',
+    },
+    {
+        id: 'desktop_native_linux_roundtrip',
+        workflows: [{ file: 'ci.yml', jobId: 'desktop_native_linux_roundtrip' }],
+        tier: { full: 'push', 'desktop-focus': 'push' },
+        inputs: DESKTOP_NATIVE_INPUTS,
+        platform: 'linux-x64',
+        reason: 'Parallel Linux lane running all Electron/native round-trip recovery scenarios on the exact compiled test binary',
     },
     {
         id: 'desktop_native_linux_clippy',
@@ -835,6 +855,14 @@ export function buildCiRunLaneSummary(options: {
     const runs = (lane: ICiLaneDefinition) => {
         if (lane.matrix) {
             return matrixLabels.has(lane.matrix.label);
+        }
+        if (
+            lane.id === 'desktop_native_linux_build' ||
+            lane.id === 'desktop_native_linux_tests' ||
+            lane.id === 'desktop_native_linux_layout' ||
+            lane.id === 'desktop_native_linux_roundtrip'
+        ) {
+            return options.selected.includes('desktop_native');
         }
         if (lane.id === 'desktop_native_windows_exe' || lane.id === 'desktop_engine_tests') {
             return options.completeSet && matrixLabels.size > 0;
