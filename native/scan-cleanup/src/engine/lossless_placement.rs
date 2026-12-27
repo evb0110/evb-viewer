@@ -650,7 +650,7 @@ pub(crate) fn plan_lossless_page(
         .map(|(output, crop)| {
             let fitted = frame_for(output);
             let (paper_width, paper_height) = paper(output.half);
-            let paper_scale = if options.crop_content && output.content_box.is_some() {
+            let paper_scale = if options.crop_content {
                 1.0
             } else {
                 fit_scale(box_width, box_height, paper_width, paper_height)
@@ -1091,55 +1091,61 @@ mod tests {
             match_page_size: true,
             ..options([5.08; 4], PageAlignment::TopCenter)
         };
-        let canvas = DocumentCanvas {
-            width_points: 72.0,
-            height_points: 72.0,
-            width_px: 100,
-            height_px: 100,
-        };
-        let raster = crate::engine::output_geometry::plan_canvas_placement_for(
-            100,
-            100,
-            100.0,
-            100.0,
-            false,
-            &options,
-            PageHalf::Full,
-            &canvas,
-        );
-        assert!(raster.margins_unavailable);
-        assert_eq!(raster.requested_margins, [0; 4]);
-        plan_lossless_page(
-            &mut outputs,
-            &PdfPageGeometry {
-                source_dpi: 100.0,
-                ..page(72.0, 72.0, 0)
-            },
-            OrthogonalRotation::None,
-            &options,
-            Some(canvas),
-            true,
-        );
-        let placement = outputs[0].pdf_placement.as_ref().unwrap();
-        let preview = placement.preview.unwrap();
-        assert_eq!(
-            preview.margins,
-            AppliedMargins::from([0.0; 4]),
-            "lossless placement must omit unavailable margins just as raster placement does"
-        );
-        assert!(
-            !placement.content_scaled,
-            "abstaining must retain the full page at its original scale"
-        );
-        assert!(placement.content_transform.is_none());
-        assert_eq!(
-            (preview.content_width_px, preview.content_height_px),
-            (100, 100)
-        );
-        assert_eq!((preview.offset_x_px, preview.offset_y_px), (0, 0));
-        assert!(placement
-            .warning_events
-            .contains(&CleanupWarningEvent::MatchedCanvasMarginsUnavailable));
+        for side in [100, 200] {
+            let canvas = DocumentCanvas {
+                width_points: side as f64 * 0.72,
+                height_points: side as f64 * 0.72,
+                width_px: side,
+                height_px: side,
+            };
+            let raster = crate::engine::output_geometry::plan_canvas_placement_for(
+                100,
+                100,
+                100.0,
+                100.0,
+                false,
+                &options,
+                PageHalf::Full,
+                &canvas,
+            );
+            assert_eq!((raster.content_width, raster.content_height), (100, 100));
+            assert!(raster.margins_unavailable);
+            assert_eq!(raster.requested_margins, [0; 4]);
+            plan_lossless_page(
+                &mut outputs,
+                &PdfPageGeometry {
+                    source_dpi: 100.0,
+                    ..page(72.0, 72.0, 0)
+                },
+                OrthogonalRotation::None,
+                &options,
+                Some(canvas),
+                true,
+            );
+            let placement = outputs[0].pdf_placement.as_ref().unwrap();
+            let preview = placement.preview.unwrap();
+            assert_eq!(
+                preview.margins,
+                AppliedMargins::from([0.0; 4]),
+                "lossless placement must omit unavailable margins just as raster placement does"
+            );
+            assert!(
+                !placement.content_scaled,
+                "abstaining must retain the full page at its original scale"
+            );
+            assert!(placement.content_transform.is_none());
+            assert_eq!(
+                (preview.content_width_px, preview.content_height_px),
+                (100, 100)
+            );
+            assert_eq!(
+                (preview.offset_x_px, preview.offset_y_px),
+                ((side - 100) / 2, 0)
+            );
+            assert!(placement
+                .warning_events
+                .contains(&CleanupWarningEvent::MatchedCanvasMarginsUnavailable));
+        }
     }
 
     #[test]

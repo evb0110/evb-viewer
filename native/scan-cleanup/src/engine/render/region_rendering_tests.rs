@@ -912,6 +912,11 @@ fn assert_skip_blank_pages_keeps_faint_folio_leaf(output_mode: OutputMode) {
     assert_eq!(kept.blank_outputs_skipped, 0, "{output_mode:?}");
     assert!(kept.outputs[1].metadata.content_box.is_some());
 
+    // Two aligned printed digits form a readable line even though they
+    // cover much less than one percent of the leaf.
+    let printed = spread_with_a_folio_leaf(Some(35));
+    let analysis = analyze_page(&printed, &options).unwrap();
+    assert!(analysis.outputs[1].content_box.is_some());
     let skipped = clean_page(&spread_with_a_folio_leaf(None), &options, 0).unwrap();
     assert_eq!(skipped.outputs.len(), 1, "{output_mode:?}");
     assert_eq!(skipped.outputs[0].metadata.half, PageHalf::Left);

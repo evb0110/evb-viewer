@@ -55,6 +55,9 @@ pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind 
         .iter()
         .sum::<usize>();
     if uniform && low > 0 && low <= data.len() / 200 {
+        if !candidate && crate::print_landmarks::has_print_line(raw, paper, dpi) {
+            return LeafKind::Ordinary;
+        }
         return LeafKind::Sparse(Some(paper));
     }
     if candidate {
