@@ -606,10 +606,21 @@ fn detect_content_at_analysis_scale(
                     }
                 }
             });
+            // Dense grain elsewhere on the same rows cannot identify a
+            // detached stroke. Look for another grain on either side of it.
+            let (dx, dy) = calibration.content_neighborhood();
+            let isolated = |counts: &[usize], start: usize, end: usize, reach: usize| {
+                counts[start.saturating_sub(reach)..start]
+                    .iter()
+                    .chain(&counts[end + 1..(end + 1 + reach).min(counts.len())])
+                    .all(|&n| n == 0)
+            };
             detached.retain(|&(r, label, _)| {
                 !grain(label)
-                    || (rows[r.top..=r.bottom].iter().any(|n| n * 5 < w)
-                        && cols[r.left..=r.right].iter().any(|n| n * 5 < h))
+                    || ((rows[r.top..=r.bottom].iter().any(|n| n * 5 < w)
+                        || isolated(&cols, r.left, r.right, dx))
+                        && (cols[r.left..=r.right].iter().any(|n| n * 5 < h)
+                            || isolated(&rows, r.top, r.bottom, dy)))
             });
         }
     }

@@ -106,6 +106,75 @@ mod tests {
         }
     }
 
+    fn grainy_sheet(width: usize, height: usize, paper: u8) -> GrayImage {
+        let mut sheet = GrayImage::new(width, height, paper);
+        let mut seed = 724u32;
+        for pixel in sheet.data_mut() {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *pixel = paper - 4 + ((seed >> 16) % 9) as u8;
+        }
+        sheet
+    }
+
+    fn render_grayscale_crop(page: &GrayImage) -> CleanupResult {
+        clean_page_on_own_grid(
+            page,
+            &CleanupOptions {
+                dpi: 150.,
+                layout: crate::LayoutMode::Single,
+                output_mode: OutputMode::Grayscale,
+                crop_content: true,
+                manual_skew_degrees: Some(0.),
+                match_page_size: false,
+                margins_mm: None,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn distant_bed_grain_does_not_crop_a_thin_folio() {
+        for paper in [225, 240, 250] {
+            let mut page = grainy_sheet(1240, 1650, paper);
+            for y in 0..40 {
+                page.row_mut(y).fill(0);
+            }
+            // Dither below the scanner bed, joined only at the corner.
+            for x in (0..900).step_by(3) {
+                page.set(x, 40, 0);
+                for y in 41..49 {
+                    page.set(x + 1, y, 0);
+                }
+            }
+            for y in (100..1500).step_by(29) {
+                for column in [120, 660] {
+                    for i in 0..29 {
+                        let x = column + i * 16;
+                        for j in y..y + 14 {
+                            page.row_mut(j)[x..x + 3].fill(0);
+                            page.row_mut(j)[x + 9..x + 12].fill(0);
+                        }
+                        for j in y..y + 3 {
+                            page.row_mut(j)[x..x + 12].fill(0);
+                        }
+                    }
+                }
+            }
+            let bare = render_grayscale_crop(&page);
+            assert!(bare.metadata.crop_rect.y >= 99., "bed on paper {paper}");
+            page.set(1179, 40, 0);
+            for y in 41..49 {
+                page.set(1180, y, 0);
+            }
+            let output = render_grayscale_crop(&page);
+            assert_eq!(
+                dark_pixels_in_source_rect(&output, Rect::new(1180., 41., 1., 8.)),
+                8,
+                "folio on paper {paper}"
+            );
+        }
+    }
+
     #[test]
     fn sparse_marks_keep_their_tone_and_whole_leaf_on_white_paper() {
         for scale in [1usize, 2, 4] {
