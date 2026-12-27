@@ -62,6 +62,7 @@ pub use pages::{
     extract_name,
 };
 mod protected;
+pub(crate) use protected::signed_or_inconclusive;
 mod step;
 pub(crate) use protected::{MAX_PASSWORD_BYTES, wipe_string};
 pub use protected::{Secret, Unlock, opens_prepared};

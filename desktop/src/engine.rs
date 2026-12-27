@@ -392,6 +392,9 @@ pub mod watch {
     type Watcher = Box<dyn FnMut(Seen)>;
 
     thread_local! {
+        pub(crate) static FAIL_READER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(crate) static FAIL_KILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(crate) static FAILED_PID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         static WATCHER: RefCell<Option<Watcher>> = const { RefCell::new(None) };
     }
 
@@ -654,9 +657,17 @@ impl RunProcess {
             serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
         line.push(b'\n');
         let mut engine = Engine::spawn_with_options(engine, "run", launch_options_for_job(job))?;
+        engine.probe = matches!(
+            job["kind"].as_str(),
+            Some("ocr-language" | "ocr-scan-language")
+        );
         let mut stdin = engine.child.stdin.take().expect("piped stdin");
         let stdout = engine.child.stdout.take().expect("piped stdout");
         let catalog = catalog_job(job);
+        #[cfg(test)]
+        if watch::FAIL_READER.take() {
+            return Err(io::Error::other("event thread unavailable").into());
+        }
         thread::Builder::new()
             .name("evb-run-events".into())
             .spawn(move || {
@@ -973,6 +984,7 @@ pub fn engine_path() -> io::Result<PathBuf> {
 /// The engine process. Dropping it kills the engine.
 struct Engine {
     child: Child,
+    probe: bool,
     #[cfg(windows)]
     job: Option<crate::windows_job::Control>,
 }
@@ -1003,6 +1015,7 @@ impl Engine {
         let _ = options;
         Ok(Self {
             child: piped(command).spawn()?,
+            probe: false,
         })
     }
 
@@ -1021,6 +1034,7 @@ impl Engine {
         )?;
         Ok(Self {
             child: piped(command).spawn()?,
+            probe: false,
             job: Some(control),
         })
     }
@@ -1042,6 +1056,27 @@ impl Engine {
     /// Ends the engine and returns once it is gone. On Windows the launcher
     /// exits after the job has no process left.
     fn kill(&mut self) -> io::Result<()> {
+        // The optional worker owns the read lease and scratch, even if its event thread
+        // never started. Its caller and Quit have independent deadlines. Only this worker
+        // stays behind to reap the child, without taking a normal job slot.
+        let mut delay = Duration::from_millis(40);
+        loop {
+            match self.kill_once() {
+                Err(_) if self.probe => {
+                    thread::sleep(delay);
+                    delay = (delay * 2).min(Duration::from_secs(1));
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn kill_once(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        if watch::FAIL_KILL.take() {
+            watch::FAILED_PID.set(self.child.id());
+            return Err(io::Error::other("unconfirmed exit"));
+        }
         if self.child.try_wait()?.is_some() {
             return Ok(());
         }
@@ -1585,10 +1620,6 @@ impl Scratch {
         &self.0
     }
 
-    pub(crate) fn exit_unconfirmed(&self) -> bool {
-        self.2.load(Ordering::Relaxed)
-    }
-
     /// Dropping it leaves the files, locked while this process runs.
     fn keep(&self) {
         self.2.store(true, Ordering::Relaxed);
@@ -1663,7 +1694,10 @@ mod tests {
         let pid = child.id() as libc::pid_t;
         let process = ViewProcess {
             stdin: BufWriter::new(child.stdin.take().unwrap()),
-            engine: Engine { child },
+            engine: Engine {
+                child,
+                probe: false,
+            },
         };
         let (reaper_entered_tx, reaper_entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -1750,6 +1784,23 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_probe_confirms_windows_child_exit_after_a_failed_stop() {
+        let child = Command::new("cmd.exe")
+            .args(["/d", "/c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let mut engine = Engine {
+            child,
+            probe: true,
+            job: None,
+        };
+        watch::FAIL_KILL.set(true);
+        engine.kill().unwrap();
+        assert!(engine.child.try_wait().unwrap().is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
     #[ignore = "requires evb-engine and evb-windows-job-launcher beside the test executable"]
     fn stop_running_view_without_a_supervisor_fault() {
         let engine_path = engine_path().unwrap();
@@ -1762,6 +1813,7 @@ mod tests {
         .unwrap();
         let mut engine = Engine {
             child: piped(command).stderr(Stdio::piped()).spawn().unwrap(),
+            probe: false,
             job: Some(control),
         };
         // A real reply proves that the launcher attached the engine to its

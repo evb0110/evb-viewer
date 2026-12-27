@@ -5582,6 +5582,7 @@ fn open_extracted(
     let path = root.join("chapter.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     let written = crate::output::pdf_copy::Written {
+        signature_warning: false,
         content: crate::store::witness::content_of_path(&path, 9).unwrap(),
         path: path.clone(),
     };
@@ -5689,6 +5690,7 @@ fn an_extracted_pdf_never_opens_as_an_older_version_of_its_name(cx: &mut gpui::T
         std::fs::write(&staged, format!("%PDF-1.4\n% saved: {saved}\n")).unwrap();
         let length = std::fs::metadata(&staged).unwrap().len();
         let written = crate::output::pdf_copy::Written {
+            signature_warning: false,
             content: crate::store::witness::content_of_path(&staged, length).unwrap(),
             path: path.clone(),
         };
@@ -5756,6 +5758,7 @@ fn an_extracted_pdf_opens_beside_one_that_looks_the_same_on_a_share_without_ids(
     let fact = crate::store::witness::path_fact;
     assert_eq!(fact(&same).unwrap(), fact(&path).unwrap());
     let written = crate::output::pdf_copy::Written {
+        signature_warning: false,
         content: crate::store::witness::content_of_path(&path, 9).unwrap(),
         path: path.clone(),
     };
@@ -5810,6 +5813,7 @@ fn the_assistant_hears_of_an_extraction_whose_tab_was_closed(cx: &mut gpui::Test
             "the worker is held"
         );
         let written = is_written.then(|| Written {
+            signature_warning: false,
             path: root.join("pages.pdf"),
             content: String::new(),
         });

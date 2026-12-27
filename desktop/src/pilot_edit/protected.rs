@@ -83,7 +83,7 @@ impl Drop for Secret {
 }
 
 /// `isSourceSignedOrInconclusive`: a signature, or a probe that could not tell, protects the original.
-pub(super) fn signed_or_inconclusive(path: &Path) -> bool {
+pub(crate) fn signed_or_inconclusive(path: &Path) -> bool {
     let Ok(scratch) = Scratch::create() else {
         return true;
     };

@@ -192,7 +192,12 @@ impl Viewer {
 
     /// Surfaces a completed Extract-to-New-PDF file through the standard saved-file
     /// success toast (Success tone + Show in folder) rather than the editor error toast.
-    pub(super) fn extracted_pages_saved(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn extracted_pages_saved(
+        &mut self,
+        path: PathBuf,
+        signature_warning: bool,
+        cx: &mut Context<Self>,
+    ) {
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -213,13 +218,13 @@ impl Viewer {
         self.export.extracted = Some(seq);
         self.export.outcome = Some(ExportOutcome {
             seq,
-            description: Some(
+            description: signature_warning.then(|| {
                 cx.global::<Settings>()
                     .active
                     .strings
                     .text("pageOps.rewrittenSignatures")
-                    .to_owned(),
-            ),
+                    .to_owned()
+            }),
             detail: None,
             line,
             warn: false,

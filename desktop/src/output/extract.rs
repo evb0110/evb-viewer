@@ -41,6 +41,11 @@ fn failed(error: Error) -> Error {
 }
 
 impl Source {
+    /// Probe the granted working revision on the worker, before any edits or extraction.
+    pub(crate) fn signature_warning(&self) -> bool {
+        self.grant.recheck().is_err() || crate::pilot_edit::signed_or_inconclusive(&self.grant.path)
+    }
+
     /// Approves `path` with the file that is there now, but none that came after the chooser `closed`.
     pub fn choose_copy(
         &self,
@@ -73,6 +78,7 @@ impl Source {
         for page in &mut pages {
             *page += 1;
         }
+        let signature_warning = self.signature_warning();
         let output = self.selected(&pages, options, stop).map_err(|error| {
             if stop.stopped() {
                 Error::new("cancelled", "Job stopped")
@@ -82,6 +88,10 @@ impl Source {
         })?;
         // From here on the answer counts despite a stop: it may say where a replaced file was kept.
         copy.write_unless(stop, &output.path, strings)
+            .map(|written| Written {
+                signature_warning,
+                ..written
+            })
             .map_err(|error| {
                 if error.code == "cancelled" {
                     error

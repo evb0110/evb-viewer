@@ -1152,6 +1152,8 @@ type StretchedImages = Vec<(Bounds<Pixels>, Arc<RenderImage>)>;
 struct HeldView {
     document_id: u64,
     page: usize,
+    zoom: Zoom,
+    zoom_scale: f64,
     geometry: Arc<Geometry>,
     scroll: Scroll,
     rotation: u16,
@@ -5525,6 +5527,8 @@ impl Viewer {
                 view: self.geometry.clone().map(|geometry| HeldView {
                     document_id: doc_id,
                     page: self.page,
+                    zoom: self.zoom,
+                    zoom_scale: self.scale(self.viewport),
                     geometry,
                     scroll: self.scroll,
                     rotation: self.rotation,
