@@ -2094,8 +2094,8 @@ fn generated_leaf_measurements() {
         if i < 20 {
             for j in 0..8 {
                 paint(
-                    37 + (j * 137 + i * 53) % 540,
-                    50 + (j * 71 + i * 17) % 730,
+                    [41, 158, 237, 315, 444, 493, 539, 567][j] + i,
+                    [217, 55, 737, 413, 641, 108, 503, 357][j] + i * 2,
                     2,
                     2,
                     164 + j as u8 * 6,
@@ -2138,15 +2138,18 @@ fn generated_leaf_measurements() {
         let us = start.elapsed().as_micros();
         if let Some(out) = result.outputs.first() {
             let image = out.image.to_gray();
-            let bytes = if out.emitted_output_mode == OutputMode::Bw {
+            let bytes = if out.metadata.output_mode == OutputMode::Bw {
                 image.width().div_ceil(8) * image.height()
             } else {
                 image.width() * image.height()
             };
-            let mark = (y - 3..y + 14).any(|r| (x - 3..x + 14).any(|c| image.get(c, r) < 200));
+            let mark = ((y - 3) * image.height() / 877..(y + 14) * image.height() / 877).any(|r| {
+                ((x - 3) * image.width() / 620..(x + 14) * image.width() / 620)
+                    .any(|c| image.get(c, r) < 200)
+            });
             println!(
                 "leaf {i} kept {:?} {bytes} {us} {mark}",
-                out.emitted_output_mode
+                out.metadata.output_mode
             );
         } else {
             println!("leaf {i} blank - 0 {us} false");
