@@ -183,7 +183,14 @@ export type ContentDiagnostics = { sideConfidence: ContentSideConfidence, textMa
  * maps this box through source-pixel support and margin transforms; it is
  * not the final output crop rectangle. Absent means no detected crop box.
  */
-shippedBounds?: ContentDiagnosticRect, acceptedTrims?: Array<ContentAcceptedTrim>, protectedBlocks?: Array<ContentBlockEvidence>, };
+shippedBounds?: ContentDiagnosticRect, 
+/**
+ * Analysis-space extent that votes for matched page size: `shipped_bounds`
+ * minus surplus positively proved to be acquisition edge, removable outer
+ * frame, or loose dust. Absent means unknown (treat `shipped_bounds` as
+ * size-voting).
+ */
+sizeVotingBounds?: ContentDiagnosticRect, acceptedTrims?: Array<ContentAcceptedTrim>, protectedBlocks?: Array<ContentBlockEvidence>, };
 
 export type ContentSideConfidence = { left: number, top: number, right: number, bottom: number, };
 

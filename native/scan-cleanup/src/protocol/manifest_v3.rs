@@ -85,6 +85,12 @@ pub struct ContentDiagnostics {
     /// not the final output crop rectangle. Absent means no detected crop box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shipped_bounds: Option<ContentDiagnosticRect>,
+    /// Analysis-space extent that votes for matched page size: `shipped_bounds`
+    /// minus surplus positively proved to be acquisition edge, removable outer
+    /// frame, or loose dust. Absent means unknown (treat `shipped_bounds` as
+    /// size-voting).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_voting_bounds: Option<ContentDiagnosticRect>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepted_trims: Vec<ContentAcceptedTrim>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

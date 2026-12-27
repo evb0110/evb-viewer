@@ -113,6 +113,42 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
                 if whole != printed {
                     plan["outputs"][half]["printedContentBox"] = area(printed);
                 }
+                let diag = &out["contentDiagnostics"];
+                let sv = &diag["sizeVotingBounds"];
+                let sh = &diag["shippedBounds"];
+                if sv.is_object() && sh.is_object() {
+                    let (sv_x, sv_w) = (num(&sv["xPx"]), num(&sv["widthPx"]));
+                    let (sv_y, sv_h) = (num(&sv["yPx"]), num(&sv["heightPx"]));
+                    let (sh_x, sh_w) = (num(&sh["xPx"]), num(&sh["widthPx"]));
+                    let (sh_y, sh_h) = (num(&sh["yPx"]), num(&sh["heightPx"]));
+                    if sv_w > 0. && sv_h > 0. && sh_w > 0. && sh_h > 0. {
+                        let pw = printed[2] - printed[0];
+                        let ph = printed[3] - printed[1];
+                        let vl = if (sv_x - sh_x).abs() < 0.5 {
+                            printed[0]
+                        } else {
+                            (printed[0] + (sv_x - sh_x) / sh_w * pw).clamp(printed[0], printed[2])
+                        };
+                        let vt = if (sv_y - sh_y).abs() < 0.5 {
+                            printed[1]
+                        } else {
+                            (printed[1] + (sv_y - sh_y) / sh_h * ph).clamp(printed[1], printed[3])
+                        };
+                        let vr = if ((sv_x + sv_w) - (sh_x + sh_w)).abs() < 0.5 {
+                            printed[2]
+                        } else {
+                            (printed[0] + (sv_x + sv_w - sh_x) / sh_w * pw).clamp(vl, printed[2])
+                        };
+                        let vb = if ((sv_y + sv_h) - (sh_y + sh_h)).abs() < 0.5 {
+                            printed[3]
+                        } else {
+                            (printed[1] + (sv_y + sv_h - sh_y) / sh_h * ph).clamp(vt, printed[3])
+                        };
+                        if vr > vl && vb > vt && [vl, vt, vr, vb] != printed {
+                            plan["outputs"][half]["sizeVotingContentBox"] = area([vl, vt, vr, vb]);
+                        }
+                    }
+                }
             }
         }
     }
