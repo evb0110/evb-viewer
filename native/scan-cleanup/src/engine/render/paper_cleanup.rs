@@ -306,14 +306,14 @@ pub(crate) fn whiten_unmarked_paper(
     calibration: PageCalibration,
     dpi: f64,
 ) {
-    whiten_unmarked_paper_protected(gray, picture, None, None, None, calibration, dpi);
+    whiten_unmarked_paper_protected(gray, picture, None, [None, None], None, calibration, dpi);
 }
 
 pub(crate) fn whiten_unmarked_paper_protected(
     gray: &mut GrayImage,
     picture: Option<&BinaryImage>,
     faint_writing: Option<&BinaryImage>,
-    manual_protected: Option<&BinaryImage>,
+    [manual_picture, manual_protected]: [Option<&BinaryImage>; 2],
     acquisition_edge: Option<&BinaryImage>,
     calibration: PageCalibration,
     dpi: f64,
@@ -414,7 +414,7 @@ pub(crate) fn whiten_unmarked_paper_protected(
     let cores = BinaryImage::from_fn_parallel(width, height, |x, y| {
         kept.get(x, y) || page_paper.saturating_sub(gray.get(x, y)) >= MARK_CONTRAST
     });
-    let mut strip = scanner_strip(&marks, stroke);
+    let mut strip = scanner_strip(&marks, gray, stroke);
     if let Some(acquisition_edge) = acquisition_edge {
         strip = strip.or(acquisition_edge);
     }
@@ -439,7 +439,12 @@ pub(crate) fn whiten_unmarked_paper_protected(
         keep = keep.or(&dilate(faint_writing, halo, halo));
     }
     if let Some(manual_protected) = manual_protected {
-        keep = keep.or(manual_protected);
+        // A hand crop protects even a solitary mark, while the plain
+        // paper between marks is still cleaned. Picture zones keep all tones.
+        keep = keep.or(&manual_protected.and(&marks));
+    }
+    if let Some(manual_picture) = manual_picture {
+        keep = keep.or(manual_picture);
     }
     whiten_unkept(gray, &keep, picture, &strip);
 }
