@@ -322,11 +322,16 @@ impl SharedDocument {
             cx,
         );
         cx.notify();
-        let task = files::run(self.work_lane(local), cx.background_executor(), move || {
-            ticket.run_cancellable(&stop, on_progress)
-        });
+        let (cancel, task) =
+            files::run(self.work_lane(local), cx.background_executor(), move || {
+                ticket.run_cancellable(&stop, on_progress)
+            })
+            .cancellable();
+        self.paging_work = Some(cancel);
         Ok(cx.spawn(async move |this, cx| {
-            let done = task.await;
+            let Some(done) = task.await else {
+                return Err(Error::new("cancelled", "Cancelled"));
+            };
             this.update(cx, |document, cx| {
                 document.finish_pages(name, by_agent, done, cx)
             })
@@ -341,6 +346,7 @@ impl SharedDocument {
         done: PagesDone,
         cx: &mut Context<Self>,
     ) -> Result<Paged, Error> {
+        self.paging_work = None;
         self.paging = false;
         let edits = self.edits.as_mut().expect("a page operation ran on edits");
         edits.set_paging(false);
@@ -404,15 +410,38 @@ impl SharedDocument {
         cx.notify();
         ticket.set_review(self.review.snapshot());
         let place = self.work_lane(!self.published_destination);
-        let task = files::run(place, cx.background_executor(), move || ticket.run());
+        let (cancel, task) =
+            files::run(place, cx.background_executor(), move || ticket.run()).cancellable();
+        self.paging_work = Some(cancel);
         Ok(cx.spawn(async move |this, cx| {
-            let done = task.await;
+            let Some(done) = task.await else {
+                return Err(Error::new("cancelled", "Cancelled"));
+            };
             this.update(cx, |document, cx| document.finish_step(done, cx))
                 .unwrap_or_else(|_| Err(Error::new("closed", "The document closed")))
         }))
     }
 
+    pub fn paging_queued(&self) -> bool {
+        self.paging_work.is_some_and(|c| c.is_queued())
+    }
+
+    pub fn cancel_paging(&mut self, cx: &mut Context<Self>) -> bool {
+        let cancelled = self.paging_work.is_some_and(|c| c.cancel());
+        if cancelled {
+            self.paging_work = None;
+            self.paging = false;
+            self.agent_step = None;
+            if let Some(edits) = self.edits.as_mut() {
+                edits.set_paging(false);
+            }
+            cx.notify();
+        }
+        cancelled
+    }
+
     fn finish_step(&mut self, done: StepDone, cx: &mut Context<Self>) -> Result<(), Error> {
+        self.paging_work = None;
         self.paging = false;
         let edits = self.edits.as_mut().expect("a step ran on edits");
         edits.set_paging(false);

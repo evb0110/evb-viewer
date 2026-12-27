@@ -1377,6 +1377,11 @@ impl Viewer {
     }
 
     fn finish_review_apply(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+        if matches!(&result, Err(r) if r == "cancelled")
+            && self.shared().is_some_and(|s| s.read(cx).correcting)
+        {
+            return;
+        }
         self.review.applying = false;
         self.sync_review_read_only(cx);
         match result {
@@ -1421,7 +1426,7 @@ impl Viewer {
         };
         self.begin_review_apply(cx);
         cx.spawn(async move |viewer, cx| {
-            let result = task.await.unwrap_or_else(|_| Err("cancelled".into()));
+            let result = task.await;
             let _ = viewer.update(cx, |viewer, cx| {
                 viewer.finish_review_apply(result, cx);
             });

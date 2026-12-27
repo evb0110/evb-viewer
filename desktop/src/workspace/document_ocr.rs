@@ -16,7 +16,6 @@ use futures::StreamExt;
 use gpui::Context;
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 impl SharedDocument {
     /// Starts OCR of `pages` with the document's chosen settings. Returns the run, or the error
@@ -194,7 +193,7 @@ impl SharedDocument {
         page: crate::ocr::review::Page,
         correction: serde_json::Value,
         cx: &mut Context<Self>,
-    ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
+    ) -> Option<gpui::Task<Result<(), String>>> {
         if self.saving || self.correcting || self.paging || self.ocr.active() {
             return None;
         }
@@ -205,18 +204,16 @@ impl SharedDocument {
         cx.notify();
         let (revision, notes) = (self.revision.clone(), self.notes.clone());
         let place = self.work_lane(basis.file_revision.is_none() && self.directory.is_some());
-        let claimed = Arc::new(AtomicBool::new(false));
-        let worker = claimed.clone();
-        let (reply_tx, reply_rx) = futures::channel::oneshot::channel();
-        let committed = files::run(place, cx.background_executor(), move || {
-            if worker.swap(true, Ordering::AcqRel) {
-                return Err(crate::engine::Error::new("cancelled", ""));
-            }
+        let (cancel, committed) = files::run(place, cx.background_executor(), move || {
             edits.correct_ocr(&basis, &revision, &page, &correction, &notes)
-        });
-        let task = cx.spawn(async move |this, cx| {
-            let committed = committed.await;
-            if let Ok(result) = this.update(cx, |document, cx| {
+        })
+        .cancellable();
+        self.correction = Some(cancel);
+        Some(cx.spawn(async move |this, cx| {
+            let Some(committed) = committed.await else {
+                return Err("cancelled".into());
+            };
+            this.update(cx, |document, cx| {
                 document.correction = None;
                 document.correcting = false;
                 session::log(
@@ -234,12 +231,9 @@ impl SharedDocument {
                         Err(error.code)
                     }
                 }
-            }) {
-                let _ = reply_tx.send(result);
-            }
-        });
-        self.correction = Some((claimed, task));
-        Some(reply_rx)
+            })
+            .unwrap_or_else(|_| Err("closed".into()))
+        }))
     }
 
     /// The working bytes are a new revision a file entry undoes: every view reads them again.
@@ -268,9 +262,14 @@ impl SharedDocument {
         }
     }
 
+    pub fn correction_queued(&self) -> bool {
+        self.correction.is_some_and(|c| c.is_queued())
+    }
+
     pub fn cancel_correction(&mut self, cx: &mut Context<Self>) -> bool {
-        let cancelled = super::cancel_queued(&mut self.correction);
+        let cancelled = self.correction.is_some_and(|c| c.cancel());
         if cancelled {
+            self.correction = None;
             self.correcting = false;
             cx.notify();
         }

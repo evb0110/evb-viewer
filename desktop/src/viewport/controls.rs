@@ -1145,13 +1145,6 @@ impl Viewer {
         {
             return Decision::Prompted;
         }
-        if scope != Scope::UpdateRestart
-            && (!survives || self.review_applying())
-            && let Some(shared) = self.shared().cloned()
-            && (shared.update(cx, |d, cx| d.cancel_correction(cx)) || !shared.read(cx).correcting)
-        {
-            self.review.applying = false;
-        }
         let blocked = if scope == Scope::UpdateRestart {
             !self.can_restart(cx) || cx.global::<Settings>().saving
         } else {
@@ -1164,14 +1157,17 @@ impl Viewer {
                 || self.controls.picker
                 || self.converting()
                 || self.dialog_holds_close(cx)
-                || self.review_applying()
+                || (self.review_applying()
+                    && self
+                        .shared()
+                        .is_none_or(|s| !s.read(cx).correction_queued()))
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
                     let doc = shared.read(cx);
                     !survives
                         && (doc.saving && !leaves_save
-                            || doc.paging
-                            || doc.correcting
+                            || (doc.paging && !doc.paging_queued())
+                            || (doc.correcting && !doc.correction_queued())
                             || doc.ocr.applying())
                 })
         };
@@ -1216,6 +1212,22 @@ impl Viewer {
                 .collect(),
         };
         if answers.covers(&changes) {
+            if scope != Scope::UpdateRestart
+                && let Some(shared) = self.shared().cloned()
+                && (!survives || self.review_applying())
+            {
+                let blocked = shared.update(cx, |d, cx| {
+                    d.cancel_correction(cx);
+                    if !survives {
+                        d.cancel_paging(cx);
+                    }
+                    d.correcting || (!survives && d.paging)
+                });
+                if blocked {
+                    return Decision::Blocked;
+                }
+                self.review.applying = false;
+            }
             return Decision::Ready;
         }
         // ED-34 (C9), R02.3, A36.01: a whiteboard the app manages saves on close without prompting.
