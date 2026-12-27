@@ -1363,7 +1363,10 @@ fn extract_pages_reports_and_optionally_omits_document_attachments_and_metadata(
     let mut bytes = Vec::new();
     damaged.save_to(&mut bytes).unwrap();
     inspect(&extract(&bytes, &[1], b""), true, false);
-    for op in [FileOperation::ReadOpeningCatalog, FileOperation::ReadCatalog] {
+    for op in [
+        FileOperation::ReadOpeningCatalog,
+        FileOperation::ReadCatalog,
+    ] {
         assert_eq!(read_catalog(op, &bytes)["extrasUnknown"], true, "{op:?}");
     }
     inspect(

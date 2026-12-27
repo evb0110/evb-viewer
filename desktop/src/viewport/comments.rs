@@ -95,7 +95,7 @@ pub(super) struct NoteList {
     generation: u64,
     query: String,
     language: usize,
-    /// Uncommitted sticky-note draft key `(id, text, color)` when not yet in `edits`.
+    /// Open sticky-note draft key `(id, text, color)`.
     draft_key: Option<(String, String, Option<[u8; 3]>)>,
     /// The marked words the rows were prepared with.
     words: Option<super::marked_words::Key>,
@@ -630,26 +630,17 @@ impl Viewer {
         let generation = edits.generation();
         let strings = &cx.global::<Settings>().active.strings;
         let language = strings.language;
-        let live_draft = self.editor.sticky_draft().and_then(|_| {
-            let draft = self.editor.note_draft(cx)?;
-            if edits.get(draft.id()).is_some() {
-                return None;
-            }
-            let mut entity = draft.annotation().clone();
-            entity.fields.insert("contents".into(), draft.text.into());
-            let key = (
-                entity.identity.id.clone(),
-                entity
-                    .fields
-                    .get("contents")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                kinds::rgb(entity.fields.get("color")),
-            );
-            Some((key, entity))
+        let live_draft = self
+            .editor
+            .sticky_draft()
+            .and_then(|_| self.editor.note_draft(cx));
+        let draft_key = live_draft.as_ref().map(|draft| {
+            (
+                draft.id().to_owned(),
+                draft.text.clone(),
+                kinds::rgb(draft.annotation().fields.get("color")),
+            )
         });
-        let draft_key = live_draft.as_ref().map(|(key, _)| key.clone());
         let sidebar = self.tab.sidebar.as_mut()?;
         let same_document = sidebar
             .notes
@@ -666,8 +657,10 @@ impl Viewer {
         }
         let words = sidebar.marked_words.shown();
         let mut total = 0usize;
+        let draft_id = draft_key.as_ref().map(|(id, _, _)| id.as_str());
         let mut rows: Vec<Row> = edits
             .live()
+            .filter(|entity| Some(entity.identity.id.as_str()) != draft_id)
             .map(|entity| {
                 let mut row = row(entity, strings);
                 if let Some(words) = words.and_then(|words| words.get(&row.id)) {
@@ -675,7 +668,12 @@ impl Viewer {
                 }
                 row
             })
-            .chain(live_draft.as_ref().map(|(_, entity)| row(entity, strings)))
+            .chain(live_draft.map(|draft| {
+                let entity = edits.get(draft.id()).unwrap_or_else(|| draft.annotation());
+                let mut item = row(entity, strings);
+                item.text = draft.text.trim().to_owned();
+                item
+            }))
             .inspect(|_| total += 1)
             .filter(|row| matches(row, query, strings.text(row.kind), strings))
             .collect();
@@ -691,7 +689,6 @@ impl Viewer {
         // Reuse existing focus handles keyed by annotation id so edits to other
         // annotations, query changes, or language switches never drop focus, and
         // allocate handles lazily only when a row is first drawn.
-        let draft_id = draft_key.as_ref().map(|(id, _, _)| id.as_str());
         let focuses = match same_document {
             Some(list) => {
                 list.focuses
