@@ -78,7 +78,7 @@ enum Running {
     /// Copying or saving the listed annotations. The total is zero when no page has to be read.
     Annotations(Stop),
     Engine(Stop, output::Format),
-    PreparingPrint(Stop),
+    PreparingPrint(Stop, files::Cancel),
     SystemPrint(Option<Stop>),
 }
 
@@ -101,8 +101,11 @@ impl Running {
             Self::Docx(stop)
             | Self::Annotations(stop)
             | Self::Engine(stop, _)
-            | Self::PreparingPrint(stop)
             | Self::SystemPrint(Some(stop)) => stop.stop(),
+            Self::PreparingPrint(stop, queued) => {
+                stop.stop();
+                queued.cancel();
+            }
             Self::SystemPrint(None) => {}
         }
     }
@@ -149,7 +152,7 @@ impl Viewer {
             Running::Docx(stop) | Running::Annotations(stop) | Running::Engine(stop, _) => {
                 (JobKind::Export, stop)
             }
-            Running::PreparingPrint(stop) | Running::SystemPrint(Some(stop)) => {
+            Running::PreparingPrint(stop, _) | Running::SystemPrint(Some(stop)) => {
                 (JobKind::Print, stop)
             }
             Running::SystemPrint(None) => return None,
@@ -465,7 +468,7 @@ impl Viewer {
                 Running::Docx(_) => "docx-cancel-requested",
                 Running::Annotations(_) => "annotations-cancel-requested",
                 Running::Engine(..) => "output-cancel-requested",
-                Running::PreparingPrint(_) | Running::SystemPrint(Some(_)) => {
+                Running::PreparingPrint(..) | Running::SystemPrint(Some(_)) => {
                     "print-cancel-requested"
                 }
                 Running::SystemPrint(None) => return,
@@ -532,7 +535,7 @@ impl Viewer {
                 Running::Docx(_) => "toolbar.exportDocx",
                 Running::Annotations(_) => "annotations.annotations",
                 Running::Engine(_, format) => format.status(),
-                Running::PreparingPrint(_) => "print.preparing",
+                Running::PreparingPrint(..) => "print.preparing",
                 Running::SystemPrint(_) => "print.waitingForSystem",
             }));
             let line = if matches!(active, Running::SystemPrint(_)) || total == 0 {
@@ -1428,16 +1431,27 @@ impl Viewer {
         let stop = Stop::default();
         self.export.outcome = None;
         self.export.print_warning = None;
-        self.export.running = Some((Running::PreparingPrint(stop.clone()), 0, count));
         self.record(serde_json::json!({"event":"print-started","pages":pages}));
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let worker_stop = stop.clone();
+        let (queued, preparing) = files::run(
+            source.grant.path.clone(),
+            cx.background_executor(),
+            move || {
+                prepare(&source, pages, &worker_stop, &mut |done, total| {
+                    let _ = tx.unbounded_send((done, total));
+                })
+            },
+        )
+        .cancellable();
+        self.export.running = Some((Running::PreparingPrint(stop.clone(), queued), 0, count));
         self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
-            let (tx, rx) = futures::channel::mpsc::unbounded();
             let cancel = stop.clone();
             let executor = cx.background_executor().clone();
             let work = executor.clone().spawn(async move {
-                let prepared = prepare(&source, pages, &cancel, &mut |done, total| {
-                    let _ = tx.unbounded_send((done, total));
-                })?;
+                let prepared = preparing
+                    .await
+                    .ok_or_else(|| Error::new("cancelled", "Print cancelled"))??;
                 crate::print::queues(&cancel, &executor)
                     .await
                     .map(|queues| (prepared, queues))
@@ -1892,10 +1906,12 @@ mod tests {
 
     #[gpui::test]
     fn a_print_the_system_has_taken_over_does_not_hold_the_close(cx: &mut gpui::TestAppContext) {
-        crate::viewport::tab::tests::with_reader(cx, |viewer, _, _| {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.export.running = Some((Running::SystemPrint(None), 0, 21));
             assert!(viewer.export_job().is_none());
-            viewer.export.running = Some((Running::PreparingPrint(Stop::default()), 3, 21));
+            let (queued, _work) =
+                files::run(PathBuf::new(), cx.background_executor(), || ()).cancellable();
+            viewer.export.running = Some((Running::PreparingPrint(Stop::default(), queued), 3, 21));
             let (job, pages) = viewer.export_job().unwrap();
             assert_eq!((job.kind, pages), (JobKind::Print, None));
         });
@@ -2288,6 +2304,42 @@ mod tests {
                 crate::store::witness::approval(&path).unwrap()
             );
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn export_stalled_source_leaves_print_pending_and_the_reader_free(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("stalled-print", cx);
+        let mut guard = files::testing::Guard::new(2, Duration::from_secs(3600));
+        let source = cx.read(|cx| view.read(cx).document.as_ref().unwrap().grant.path.clone());
+        guard.hold(source);
+        cx.update(|window, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir).unwrap());
+            view.update(cx, |viewer, cx| {
+                viewer.prepare_print(
+                    vec![1],
+                    viewer.shown_generation(),
+                    window,
+                    cx,
+                    |_, _, _, _| Err(Error::new("print", "source became available")),
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(
+                    viewer.exporting(),
+                    "print ran despite a blocked source folder"
+                );
+                viewer.cancel_export(cx);
+            })
+        });
+        assert_eq!(guard.waiting_count(), 0, "Stop withdraws a queued print");
+        guard.release();
         let _ = fs::remove_dir_all(dir);
     }
 
