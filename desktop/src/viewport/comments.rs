@@ -2817,6 +2817,11 @@ mod tests {
             row(&restored, &strings).replies.is_empty(),
             "no object, no replies"
         );
+        let mut recovered = restored;
+        recovered
+            .fields
+            .insert("recoveryData".into(), json!("deadbeef"));
+        assert_eq!(row(&recovered, &strings).replies, found.replies);
         let ink = entity(
             "b",
             2,

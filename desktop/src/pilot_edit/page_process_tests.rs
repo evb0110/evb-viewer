@@ -6230,3 +6230,39 @@ fn an_extraction_that_left_another_file_behind_is_uncertain() {
         assert!(error.message.contains(named), "{}", error.message);
     }
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn comment_thread_reopens_with_both_replies_after_undoing_a_saved_deletion() {
+    let mut doc = check_pdf("markup-thread", |path| {
+        write_pdf(path, vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << >> /Annots [4 0 R 5 0 R 6 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Highlight /P 3 0 R /NM (mark) /Rect [30 120 180 140] /C [1 1 0] /Contents (Passage) >>".into(),
+            "<< /Type /Annot /Subtype /Text /P 3 0 R /IRT 4 0 R /Rect [30 120 50 140] /T (Reviewer) /Contents (First) >>".into(),
+            "<< /Type /Annot /Subtype /Text /P 3 0 R /IRT 5 0 R /Rect [40 120 60 140] /T (Editor) /Contents (Nested) /AP << /N 7 0 R >> >>".into(),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 3 >>\nstream\nq Q\nendstream".into(),
+        ]);
+    });
+    let pages = boxes(&doc);
+    doc.edits.remove("mark").unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    assert!(PilotEdit::read_annotations(&doc.source).unwrap().is_empty());
+    doc.revision = engine::file_revision(&doc.source).unwrap();
+    assert!(doc.edits.undo());
+    let check_replies = |entity: &super::Entity| {
+        let replies = &entity.fields["replies"];
+        assert_eq!(replies.as_array().unwrap().len(), 2);
+        assert_eq!(replies[0]["author"], "Reviewer");
+        assert_eq!(replies[0]["contents"], "First");
+        assert_eq!(replies[1]["author"], "Editor");
+        assert_eq!(replies[1]["contents"], "Nested");
+    };
+    check_replies(doc.edits.get("mark").unwrap());
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let reopened = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(reopened.len(), 1);
+    check_replies(&reopened[0]);
+    doc.edits.retire(true).unwrap();
+}

@@ -5143,3 +5143,29 @@ fn edits_differing_only_in_zero_width_space_or_bom_are_kept_and_imported_ones_st
         "legacy\u{200B}note\u{FEFF}"
     );
 }
+
+#[test]
+fn comment_thread_reaches_the_writer_only_after_a_saved_deletion() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let mut source: Vec<Value> = serde_json::from_str(include_str!("kinds.parse.json")).unwrap();
+    let markup = source.last_mut().unwrap();
+    markup["recoveryData"] = json!("deadbeef");
+    markup["replies"] = json!([{"contents": "Reply"}, {"contents": "Nested"}]);
+    let imported = kinds::from_parse(markup).unwrap();
+    let id = imported.identity.id.clone();
+    let hint = |entity: &Entity| {
+        kinds::payload(std::slice::from_ref(entity), &[], &[page()]).unwrap()["markup"]["hints"][0]
+            .clone()
+    };
+    assert!(hint(&imported).get("recoveryData").is_none());
+    edits.import(vec![imported], "1").unwrap();
+    edits.remove(&id).unwrap();
+    let history = Arc::make_mut(&mut edits.history);
+    let save = history.begin_save(None);
+    history.settle(save, Settled::Published(&[])).unwrap();
+    assert!(edits.undo());
+    let restored = edits.get(&id).unwrap();
+    assert!(restored.identity.pdf_ref.is_none());
+    assert_eq!(restored.fields["replies"], markup["replies"]);
+    assert_eq!(hint(restored)["recoveryData"], markup["recoveryData"]);
+}
