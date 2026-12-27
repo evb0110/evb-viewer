@@ -18334,12 +18334,6 @@ fn save_failure_reaches_window_and_assistant_after_detach(cx: &mut gpui::TestApp
     delete_profile(&root, cx);
 }
 
-fn file_url_for_test(path: &Path) -> String {
-    url::Url::from_file_path(path)
-        .expect("absolute test path")
-        .into()
-}
-
 #[gpui::test]
 fn failed_external_activation_brings_inactive_window_forward(cx: &mut gpui::TestAppContext) {
     use crate::{application::Activation, ui::toast::FAILURE_LIFETIME};
@@ -18355,7 +18349,7 @@ fn failed_external_activation_brings_inactive_window_forward(cx: &mut gpui::Test
     gpui::TestAppContext::update(&view, |cx| {
         crate::application::present_for_test(cx);
         assert!(crate::application::handle_activation(
-            Activation::Urls(vec![file_url_for_test(&bad)]),
+            Activation::Open(vec![bad]),
             cx,
         ));
     });
@@ -18422,13 +18416,13 @@ fn oversized_external_activation_brings_inactive_window_forward(cx: &mut gpui::T
     view.run_until_parked();
     assert!(cx.read(|cx| toasts.read(cx).contains(&toast_id)));
 
-    // Direct URL batch and Combine batch over the 256-file cap also bring the window forward.
-    let urls: Vec<String> = (0..257)
-        .map(|i| file_url_for_test(&root.join(format!("batch-{i}.pdf"))))
+    // Direct open batch and Combine batch over the 256-file cap also bring the window forward.
+    let paths: Vec<_> = (0..257)
+        .map(|i| root.join(format!("batch-{i}.pdf")))
         .collect();
     for event in [
-        Activation::Urls(urls.clone()),
-        Activation::Combine { combine: urls },
+        Activation::Open(paths.clone()),
+        Activation::Combine { combine: paths },
     ] {
         handle
             .update(&mut view, |workspace, _, cx| {
@@ -18499,7 +18493,7 @@ fn external_activation_of_open_file_raises_only_its_window(cx: &mut gpui::TestAp
     gpui::TestAppContext::update(&view_a, |cx| {
         crate::application::present_for_test(cx);
         assert!(crate::application::handle_activation(
-            Activation::Urls(vec![file_url_for_test(&a_pdf)]),
+            Activation::Open(vec![a_pdf]),
             cx,
         ));
     });
