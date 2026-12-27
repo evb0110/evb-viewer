@@ -278,9 +278,24 @@ fn banner_card(theme: Theme) -> gpui::Stateful<gpui::Div> {
         .gap(px(tokens::SPACE_LG))
 }
 
+pub(super) fn shorten_start(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_owned();
+    }
+    let tail: String = text
+        .chars()
+        .skip(count - max_chars.saturating_sub(1))
+        .collect();
+    format!("…{tail}")
+}
+
+#[allow(clippy::too_many_arguments)]
 fn banner_button(
     selector: String,
     label: String,
+    detail: Option<(String, String)>,
+    tooltip: Option<String>,
     icon: AnyElement,
     focus: Option<FocusHandle>,
     bordered: bool,
@@ -288,13 +303,42 @@ fn banner_button(
     act: impl Fn(&mut Window, &mut App) + Clone + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let key_act = act.clone();
+    let accessible = match &detail {
+        Some((_, d)) => format!("{label} · {d}"),
+        None => label.clone(),
+    };
+    let text_el: AnyElement = match detail {
+        Some((detail_sel, detail_text)) => div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .max_w_full()
+            .items_start()
+            .child(div().max_w_full().truncate().child(label))
+            .child(
+                div()
+                    .id(SharedString::from(detail_sel.clone()))
+                    .debug_selector(move || detail_sel)
+                    .max_w_full()
+                    .truncate()
+                    .text_size(px(tokens::TEXT_SIZE_KICKER))
+                    .text_color(theme.muted)
+                    .child(shorten_start(&detail_text, 24)),
+            )
+            .into_any_element(),
+        None => div().min_w_0().truncate().child(label).into_any_element(),
+    };
     div()
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector)
         .role(A11y::Button)
-        .aria_label(SharedString::from(label.clone()))
+        .aria_label(SharedString::from(accessible))
+        .when_some(tooltip, |el, tip| {
+            el.app_tooltip(SharedString::from(tip), "")
+        })
         .when_some(focus, |el, fh| el.track_focus(&fh))
         .keyboard_control(theme)
+        .min_w_0()
         .max_w_full()
         .flex()
         .items_center()
@@ -321,8 +365,8 @@ fn banner_button(
                 cx.stop_propagation();
             }
         })
-        .child(icon)
-        .child(div().min_w_0().truncate().child(label))
+        .child(div().flex_none().child(icon))
+        .child(text_el)
 }
 
 pub(super) fn chooser_candidates(owner: &DocumentTab, cx: &App) -> (Vec<Instance>, bool) {
@@ -363,6 +407,11 @@ pub(super) fn awaiting_choice(owner: &DocumentTab, cx: &App) -> bool {
 }
 
 pub(super) fn choose_inline(owner: &DocumentTab, id: String, window: &mut Window, cx: &mut App) {
+    if !chooser_candidates(owner, cx).0.iter().any(|i| i.id == id) {
+        focus_composer(owner, window, cx);
+        cx.refresh_windows();
+        return;
+    }
     let current = cx
         .global::<Assistant>()
         .panels
@@ -418,13 +467,13 @@ pub(super) fn render_provider_banner(
             .get(owner)
             .map(|p| p.chooser_focus.clone())
             .unwrap_or_default();
-        let buttons = candidates.iter().enumerate().fold(
+        let buttons = candidates.iter().fold(
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap(px(tokens::SPACE_SM)),
-            |row, (idx, inst)| {
+            |row, inst| {
                 let icon = render_provider_icon(
                     inst.driver,
                     &instance_badge(inst, all),
@@ -433,11 +482,19 @@ pub(super) fn render_provider_banner(
                     theme,
                 );
                 let (own, id) = (owner.clone(), inst.id.clone());
+                let (primary, detail) =
+                    providers::clear_label_parts(inst, &candidates, &assistant.statuses, true);
+                let full = match &detail {
+                    Some(d) => format!("{primary} · {d}"),
+                    None => primary.clone(),
+                };
                 row.child(banner_button(
                     format!("assistant-choose-{}", inst.id),
-                    providers::clear_label(inst, &candidates, &assistant.statuses, true),
+                    primary,
+                    detail.map(|d| (format!("assistant-choose-detail-{}", inst.id), d)),
+                    Some(full),
                     icon,
-                    focuses.get(idx).cloned(),
+                    focuses.get(&inst.id).cloned(),
                     true,
                     theme,
                     move |window, cx| choose_inline(&own, id.clone(), window, cx),
@@ -650,6 +707,8 @@ pub(super) fn render_provider_banner(
                             row.child(banner_button(
                                 "assistant-banner-refresh-btn".into(),
                                 text(cx, "assistant.tryAgain"),
+                                None,
+                                None,
                                 icon("ph:arrows-clockwise"),
                                 None,
                                 false,
@@ -661,6 +720,8 @@ pub(super) fn render_provider_banner(
                             row.child(banner_button(
                                 "assistant-banner-settings-btn".into(),
                                 text(cx, "assistant.openSettings"),
+                                None,
+                                None,
                                 icon("ph:gear"),
                                 None,
                                 false,

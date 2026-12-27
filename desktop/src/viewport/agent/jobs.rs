@@ -827,6 +827,9 @@ mod tests {
             [0.5, 0.0, 0.5, 1.0]
         );
         assert!(crop_input(&object(json!({"region": "middle"}))).is_err());
+        for pages in [json!([0, 2.9, 999]), json!([1, 2.9]), json!([1, 5])] {
+            assert!(pages_input(&object(json!({"pages":pages})), "page_ops.crop", 4).is_err());
+        }
         assert_eq!(
             pages_input(&object(json!({"pages": [2, 2, 3]})), "page_ops.crop", 4).unwrap(),
             [2, 3]
