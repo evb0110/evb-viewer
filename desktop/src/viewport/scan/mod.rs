@@ -2365,10 +2365,12 @@ mod tests {
         // so the summary line ("Einzelseite · S/W", "Page simple · N&B", "Одна · Ч/Б") is never clipped.
         for scale in [0.8_f32, 1.0, 1.25, 1.5] {
             let rail = ScanRail {
-                label_height: ScanRail::label_height_at(scale),
+                label_height: ScanRail::label_height_at(184. * scale, scale),
                 ..Default::default()
             };
             let label_allowance = rail.row_total_height(100.0) - 100.0;
+            // German “Einzelseite · Grau” needs another line on the compact strip.
+            assert!(ScanRail::label_height_at(88. * scale, scale) >= 60. * scale.max(1.));
             assert!(
                 label_allowance >= 42.0 * f64::from(scale.max(1.0)),
                 "scan rail label allowance={label_allowance} clips the second label line at {scale}"

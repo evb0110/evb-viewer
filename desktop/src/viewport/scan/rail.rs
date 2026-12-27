@@ -89,8 +89,17 @@ pub(in crate::viewport) struct ScanRail {
 }
 
 impl ScanRail {
-    pub(super) fn label_height_at(scale: f32) -> f32 {
-        (SCAN_RAIL_LABEL_HEIGHT * scale.max(1.0)).ceil()
+    fn summary_lines(width: f32, scale: f32) -> usize {
+        if width < 136. * scale { 2 } else { 1 }
+    }
+
+    pub(super) fn label_height_at(width: f32, scale: f32) -> f32 {
+        let extra = if Self::summary_lines(width, scale) == 2 {
+            18.
+        } else {
+            0.
+        };
+        ((SCAN_RAIL_LABEL_HEIGHT + extra) * scale.max(1.0)).ceil()
     }
 
     pub(super) fn row_total_height(&self, thumb_height: f64) -> f64 {
@@ -323,10 +332,10 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> bool {
         self.scan.rail.shown = Some(bounds);
-        self.scan.rail.label_height =
-            ScanRail::label_height_at(cx.global::<Settings>().active.scale());
         let inner =
             f64::from(f32::from(bounds.size.width) - 2.0 * SCAN_RAIL_INSET).clamp(1.0, 240.0);
+        self.scan.rail.label_height =
+            ScanRail::label_height_at(inner as f32, cx.global::<Settings>().active.scale());
         let (displayed, flagged) = self.scan_rail_displayed(cx);
         let detecting = self
             .shared()
@@ -1185,8 +1194,13 @@ impl Viewer {
                                         .text_center()
                                         .text_size(s(tokens::TEXT_SIZE_CAPTION))
                                         .text_color(scan_rail_caption_color(theme))
-                                        .truncate()
-                                        .when(!summary.is_empty(), |el| {
+                                        .whitespace_normal()
+                                        .line_clamp(ScanRail::summary_lines(
+                                            f32::from(item.bounds.size.width),
+                                            scale,
+                                        ))
+                                        .text_ellipsis()
+                                        .when(customized && !summary.is_empty(), |el| {
                                             el.app_tooltip(summary.clone(), "")
                                         })
                                         .child(summary),
