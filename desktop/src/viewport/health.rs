@@ -1002,8 +1002,8 @@ mod tests {
     fn pressure_before_first_paint(viewer: &mut Viewer, cx: &mut Context<Viewer>) {
         viewer.rested = false;
         viewer.pane_visible = true;
-        viewer.health.unrested_since = Some(Instant::now() - STUCK_AFTER);
         viewer.sync_rest_watch(cx);
+        viewer.health.unrested_since = Some(Instant::now() - STUCK_AFTER);
         viewer.upload_planned_tiles_for_test(cx);
         let tiles = &viewer.document.as_ref().unwrap().tiles;
         assert!(tiles.viewport_ready() && tiles.undrawn() > 0);
@@ -1031,10 +1031,10 @@ mod tests {
         view.update_in(cx, |viewer, window, cx| {
             viewer.log = crate::workspace::session::Trace::open(&path);
             pressure_before_first_paint(viewer, cx);
-            for _ in 0..2 {
-                viewer.painted(viewer.planned.clone(), false, window, cx);
-                viewer.note_paint(Vec::new(), cx);
-            }
+            viewer.painted(viewer.planned.clone(), false, window, cx);
+            viewer.note_paint(Vec::new(), cx);
+            assert!(viewer.has_rested_document());
+            viewer.painted(viewer.planned.clone(), false, window, cx);
             viewer.log = None;
         });
         let trace = std::fs::read_to_string(path).unwrap();
