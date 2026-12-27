@@ -257,18 +257,60 @@ pub enum Load {
     Unsupported(String),
 }
 
+/// Maker and display name, avoiding duplication when the name already starts with the maker.
+pub fn maker_label(instance: &Instance) -> String {
+    let (label, maker) = (instance.label(), instance.driver.label());
+    let has_maker = label
+        .get(..maker.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(maker))
+        && label[maker.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+    if has_maker {
+        label
+    } else {
+        format!("{maker} · {label}")
+    }
+}
+
+/// Disambiguated name across `pool`: adds maker when `with_maker` or another shares the label,
+/// and appends known account email only if two would still look the same.
+pub fn clear_label(
+    instance: &Instance,
+    pool: &[Instance],
+    statuses: &std::collections::HashMap<String, account::Status>,
+    with_maker: bool,
+) -> String {
+    let dup = |f: fn(&Instance) -> String, s: &str| {
+        pool.iter()
+            .any(|o| o.id != instance.id && f(o).eq_ignore_ascii_case(s))
+    };
+    let label = instance.label();
+    if !with_maker && !dup(Instance::label, &label) {
+        return label;
+    }
+    let base = maker_label(instance);
+    match statuses
+        .get(&instance.id)
+        .and_then(account::Status::account_email)
+    {
+        Some(email) if dup(maker_label, &base) => format!("{base} · {email}"),
+        _ => base,
+    }
+}
+
 /// The instances in T3 Code order: each driver's default slot, then its own
 /// explicit instances. The file is only read.
 pub fn load(profile: &Path) -> Load {
-    match store::read(profile) {
-        Ok(file) => Load::Ok(
-            store::derive(store::records(&file))
-                .into_iter()
-                .map(|(_, instance)| instance)
-                .collect(),
-        ),
-        Err(why) => Load::Unsupported(why),
-    }
+    load_resolved(profile).map_or_else(Load::Unsupported, |(i, _)| Load::Ok(i))
+}
+
+pub(crate) type IdRemaps = Vec<(String, String)>;
+
+pub(crate) fn load_resolved(profile: &Path) -> Result<(Vec<Instance>, IdRemaps), String> {
+    let (derived, remapped) = store::derive_with_remaps(store::records(&store::read(profile)?));
+    Ok((derived.into_iter().map(|(_, i)| i).collect(), remapped))
 }
 
 /// Host-session markers a provider child must not inherit (`CLAUDE_HOST_ENV`),
@@ -686,6 +728,7 @@ pub fn start(driver: Driver, start: Start, events: Events) -> Result<Box<dyn Ses
 pub struct Report {
     pub models: Vec<Model>,
     pub auth: account::Auth,
+    pub email: Option<String>,
 }
 
 /// Reads the instance's model catalog and login from its CLI without starting a

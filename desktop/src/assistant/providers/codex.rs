@@ -587,10 +587,12 @@ pub fn probe(
             .request("config/read", json!({"includeLayers": false}), CONTROL)
             .unwrap_or_default();
         let auth = super::account::codex(&account, &config);
+        let email = super::account::codex_email(&account);
         if auth == super::account::Auth::SignedOut {
             return Ok(super::Report {
                 models: Vec::new(),
                 auth,
+                email,
             });
         }
         let mut models: Vec<super::Model> = Vec::new();
@@ -621,7 +623,11 @@ pub fn probe(
                 Some(_) => {}
             }
         }
-        Ok(super::Report { models, auth })
+        Ok(super::Report {
+            models,
+            auth,
+            email,
+        })
     })();
     rpc.stop();
     result
