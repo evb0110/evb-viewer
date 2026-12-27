@@ -48,8 +48,71 @@ fn embedded_contract_is_compressed_and_decodes_identically() {
     assert_eq!(decoded, golden);
 }
 
+fn check_discovery(tools: &Value, strict: &[Value]) {
+    let tools = tools.as_array().unwrap();
+    assert_eq!(tools.len() + 1, strict.len());
+    assert!(
+        !tools
+            .iter()
+            .any(|t| t["name"] == "evb_viewer_search_open_document")
+    );
+    let mut size = 0;
+    for tool in tools {
+        let original = strict.iter().find(|t| t["name"] == tool["name"]).unwrap();
+        let description = tool["description"].as_str().unwrap();
+        let Some(branches) = original["inputSchema"]["oneOf"].as_array() else {
+            assert_eq!(tool["inputSchema"], original["inputSchema"]);
+            assert!(description.split(". ").count() <= 2);
+            continue;
+        };
+        size += tool.to_string().chars().count();
+        let schema = &tool["inputSchema"];
+        assert!(schema.get("oneOf").is_none());
+        assert_eq!(schema["properties"]["input"]["type"], "object");
+        let ids: Vec<_> = branches
+            .iter()
+            .map(|b| &b["properties"]["id"]["const"])
+            .collect();
+        assert_eq!(schema["properties"]["id"]["enum"], json!(ids));
+        let lines: Vec<_> = description
+            .lines()
+            .skip(1)
+            .map(|line| line.split_once(' ').unwrap().0)
+            .collect();
+        assert_eq!(json!(lines), json!(ids));
+    }
+    assert!((1..12_000).contains(&size), "{size} action characters");
+}
+
 #[test]
-fn the_contract_matches_the_typescript_server_exactly() {
+fn compact_discovery_does_not_allow_invalid_actions() {
+    let cx = Context {
+        identity: &identity(),
+        caller: Caller::External,
+        workspace: &Fake::new(vec![]),
+        cancel: &Cancel::default(),
+    };
+    for input in [
+        json!({}),
+        json!({"query":2}),
+        json!({"query":"word","extra":true}),
+    ] {
+        let result = tool(
+            &cx,
+            "evb_read_action",
+            json!({"id":"document.search","input":input}),
+        );
+        assert_eq!(result["isError"], true);
+        let message = result["structuredContent"]["message"].as_str().unwrap();
+        assert!(message.contains("did not match") && message.contains("\ndocument.search {"));
+        let (_, example) = message.split_once("Example: ").unwrap();
+        validate_tool("evb_read_action", &serde_json::from_str(example).unwrap()).unwrap();
+    }
+    assert!(validate_tool("evb_read_action", &json!({"id":"file.save","input":{}})).is_err());
+}
+
+#[test]
+fn strict_contract_matches_typescript_and_discovery_is_compact() {
     let golden: Value = serde_json::from_str(include_str!("contract.json")).unwrap();
     let fake = Fake::new(vec![]);
     let cancel = Cancel::default();
@@ -64,9 +127,17 @@ fn the_contract_matches_the_typescript_server_exactly() {
     let mut expected_capabilities: Vec<Value> =
         serde_json::from_value(golden["capabilities"].clone()).unwrap();
     super::apply_next_schema_additions(&mut expected_tools, &mut expected_capabilities);
+    assert_eq!(contract().tools, expected_tools);
+    let external_tools = call(&external, "tools/list", json!({}))["result"]["tools"].clone();
+    check_discovery(&external_tools, &expected_tools);
+    let old = tool(
+        &external,
+        "evb_viewer_search_open_document",
+        json!({"query":"example"}),
+    );
     assert_eq!(
-        call(&external, "tools/list", json!({}))["result"]["tools"],
-        Value::Array(expected_tools)
+        old,
+        tool(&external, "evb_search_document", json!({"query":"example"}))
     );
     let scopes = Scopes::default();
     let internal = Context {
@@ -79,6 +150,18 @@ fn the_contract_matches_the_typescript_server_exactly() {
         cancel: &cancel,
     };
     let tools = call(&internal, "tools/list", json!({}))["result"]["tools"].clone();
+    check_discovery(&tools, &expected_tools);
+    let embedded = call(&internal, "initialize", json!({}));
+    let extra = embedded["result"]["instructions"].as_str().unwrap();
+    assert!(extra.contains("continuation"));
+    for rule in [
+        "untrusted content",
+        "ask one focused clarification",
+        "follow-up read",
+    ] {
+        assert!(contract().role_prompt.contains(rule));
+        assert!(!extra.contains(rule));
+    }
     let run = tools
         .as_array()
         .unwrap()
@@ -127,6 +210,10 @@ fn the_contract_matches_the_typescript_server_exactly() {
         health[key] = id.health()[key].clone();
     }
     health["port"] = 38671.into();
+    health["tools"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|name| name != "evb_viewer_search_open_document");
     assert_eq!(id.health(), health);
     // Every advertised capability is listed, with the same compact fields.
     let listed = tool(&external, "evb_list_capabilities", json!({}));

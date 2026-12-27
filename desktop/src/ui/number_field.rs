@@ -626,6 +626,7 @@ pub fn number_field(
         unit_suffix: None,
         density: NumberDensity::Default,
         steppers: true,
+        tight_steppers: false,
         decrement_disabled: false,
         increment_disabled: false,
         disabled: false,
@@ -646,6 +647,7 @@ pub struct NumberFieldElement {
     unit_suffix: Option<SharedString>,
     density: NumberDensity,
     steppers: bool,
+    tight_steppers: bool,
     decrement_disabled: bool,
     increment_disabled: bool,
     disabled: bool,
@@ -673,6 +675,12 @@ impl NumberFieldElement {
     /// with 12 px text, matching `FieldFrame::compact()` and `SelectElement::compact()`).
     pub fn compact(mut self) -> Self {
         self.density = NumberDensity::Compact;
+        self
+    }
+
+    /// Reclaim chrome space without changing the selected font size.
+    pub(crate) fn tight_steppers(mut self, tight: bool) -> Self {
+        self.tight_steppers = tight;
         self
     }
 
@@ -791,14 +799,22 @@ impl RenderOnce for NumberFieldElement {
         } else {
             TEXT_SIZE_BODY_SM
         };
-        let step_btn_size = frame_height - 4.0;
+        let step_btn_size = if self.tight_steppers {
+            CONTROL_HEIGHT_XS
+        } else {
+            frame_height
+        } - 4.0;
         let step_icon_size = if compact {
             ICON_SIZE_XS
         } else {
             CONTROL_ICON_SM
         };
         let pad_x = if self.steppers {
-            if compact { SPACE_3XS } else { SPACE_SM }
+            if compact || self.tight_steppers {
+                SPACE_3XS
+            } else {
+                SPACE_SM
+            }
         } else {
             SPACE_6XL
         };

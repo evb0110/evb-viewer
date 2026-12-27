@@ -101,6 +101,29 @@ thread_local! {
     pub(crate) static NO_LOADING_INDICATORS: Cell<bool> = const { Cell::new(false) };
 }
 
+/// The element state owns the timer. Removing the displayed estimate drops
+/// its task, including when a tab or a progress notice becomes hidden.
+#[derive(IntoElement)]
+pub(crate) struct Countdown;
+
+impl gpui::RenderOnce for Countdown {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        window.use_keyed_state("countdown-clock", cx, |window, cx| {
+            let handle = window.window_handle();
+            let app: &mut App = cx;
+            app.spawn(async move |cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(5)).await;
+                    if handle.update(cx, |_, window, _| window.refresh()).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+        div().absolute().size_0()
+    }
+}
+
 /// One shared 300 ms reveal gate for any loading surface (entity or global).
 #[derive(Default)]
 pub(crate) struct DelayedLoading {
@@ -473,6 +496,32 @@ mod tests {
     use super::*;
     use gpui::{Context, Render, TestAppContext, VisualTestContext, prelude::*, px, size};
     use std::cell::RefCell;
+
+    #[gpui::test]
+    fn countdown_repaints_only_while_shown(cx: &mut TestAppContext) {
+        struct Host(bool, usize);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.1 += 1;
+                div().id("progress").children(self.0.then_some(Countdown))
+            }
+        }
+        let (host, cx) = cx.add_window_view(|_, _| Host(true, 0));
+        cx.run_until_parked();
+        for shown in [true, false] {
+            host.update(cx, |h, cx| {
+                h.0 = shown;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let before = cx.update(|_, cx| host.read(cx).1);
+            cx.background_executor.advance_clock(Duration::from_secs(5));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            assert_eq!(cx.update(|_, cx| host.read(cx).1) > before, shown);
+        }
+    }
 
     #[test]
     fn the_curve_is_stables_ease_out() {

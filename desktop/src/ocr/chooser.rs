@@ -398,14 +398,14 @@ pub struct Item {
     pub label: String,
     pub group: Group,
     pub primary: bool,
-    /// Not selected while four are.
+    /// At the limit only removal is possible; the last choice is required.
     pub disabled: bool,
     /// The only selected language cannot be removed.
     pub last: bool,
     pub display: Display,
 }
 
-/// `buildOcrLanguagePickerItems`: selected languages first in their order, then installed, then
+/// Ordered selection summary followed by the complete installed list, then
 /// the rest, each sorted by name in the interface language; a search keeps the selected ones and
 /// matches the code, its two-letter form, the name and the English name.
 /// D28: ICU's alias table is not reproduced, so a query such as `ger` matches only what contains it.
@@ -422,13 +422,12 @@ pub fn items(
     let mut items: Vec<(usize, Item)> = LANGUAGES
         .iter()
         .enumerate()
-        .filter_map(|(index, language)| {
+        .flat_map(|(index, language)| {
             let label = strings.text(language.name_key).to_owned();
             let selected = settings.languages.iter().position(|c| *c == language.code);
             let model = language_state(language.code, state);
-            let group = match (selected, model) {
-                (Some(_), _) => Group::Selected,
-                (None, State::Installed) => Group::Installed,
+            let group = match model {
+                State::Installed => Group::Installed,
                 _ => Group::Missing,
             };
             let matches = query.is_empty()
@@ -442,34 +441,47 @@ pub fn items(
                 .flatten()
                 .any(|candidate| candidate.to_lowercase().contains(&query));
             if selected.is_none() && !matches {
-                return None;
+                return [None, None];
             }
-            let rank = selected.unwrap_or(usize::from(order[index]));
-            Some((
-                rank,
-                Item {
-                    code: language.code,
-                    label,
-                    group,
-                    primary: selected == Some(0),
-                    disabled: selected.is_none() && at_limit,
-                    last: selected.is_some() && settings.languages.len() <= 1,
-                    display: if registry::with_sublanguages([language.code])
-                        .iter()
-                        .any(|code| failed.contains(code))
-                    {
-                        Display::Error
-                    } else {
-                        match model {
-                            State::Installed => Display::Ready,
-                            State::Downloading => Display::Downloading,
-                            State::Missing => Display::Missing,
-                            State::Unreadable => Display::Error,
-                        }
-                    },
+            let item = Item {
+                code: language.code,
+                label,
+                group,
+                primary: selected == Some(0),
+                disabled: if selected.is_some() {
+                    settings.languages.len() == 1
+                } else {
+                    at_limit
                 },
-            ))
+                last: selected.is_some() && settings.languages.len() <= 1,
+                display: if registry::with_sublanguages([language.code])
+                    .iter()
+                    .any(|code| failed.contains(code))
+                {
+                    Display::Error
+                } else {
+                    match model {
+                        State::Installed => Display::Ready,
+                        State::Downloading => Display::Downloading,
+                        State::Missing => Display::Missing,
+                        State::Unreadable => Display::Error,
+                    }
+                },
+            };
+            [
+                selected.map(|rank| {
+                    (
+                        rank,
+                        Item {
+                            group: Group::Selected,
+                            ..item.clone()
+                        },
+                    )
+                }),
+                matches.then_some((usize::from(order[index]), item)),
+            ]
         })
+        .flatten()
         .collect();
     items.sort_by_key(|(rank, item)| (item.group, *rank));
     items.into_iter().map(|(_, item)| item).collect()
@@ -537,13 +549,13 @@ mod tests {
         let all = items(&settings, &installed, &[], "", &strings);
         let codes: Vec<_> = all.iter().map(|item| item.code).collect();
         assert_eq!(
-            &codes[..3],
-            ["eng", "syr", "rus"],
+            &codes[..4],
+            ["eng", "syr", "eng", "rus"],
             "selected in order, then installed"
         );
         assert!(all[0].primary && !all[1].primary);
-        assert_eq!(all[3].label, "Albanian", "the rest sorted by name");
-        assert_eq!(all.len(), LANGUAGES.len());
+        assert_eq!(all[4].label, "Albanian", "the rest sorted by name");
+        assert_eq!(all.len(), LANGUAGES.len() + settings.languages.len());
         // The two-letter code, the English name and the selected languages stay.
         let found: Vec<_> = items(&settings, &installed, &[], " FR ", &strings)
             .into_iter()
@@ -580,7 +592,7 @@ mod tests {
         assert!(
             all.iter()
                 .filter(|i| i.group != Group::Selected)
-                .all(|i| i.disabled)
+                .all(|i| i.disabled != settings.languages.contains(&i.code))
         );
         let deu = all.iter().find(|i| i.code == "deu").unwrap();
         assert_eq!(deu.display, Display::Error);
