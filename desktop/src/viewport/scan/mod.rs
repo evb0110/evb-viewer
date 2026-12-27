@@ -3174,6 +3174,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn choosing_a_thumbnail_retires_the_previous_cutter_before_repaint(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-thumbnail-cutter", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan_edit(
+                    |o| {
+                        for page in [1, 2] {
+                            o.edit_page(page, |p| p.layout_override = PageLayout::Spread);
+                        }
+                    },
+                    cx,
+                );
+                viewer.scan.image = Some(Bounds::new(
+                    point(px(100.), px(50.)),
+                    size(px(400.), px(300.)),
+                ));
+                let press = MouseDownEvent {
+                    position: point(px(300.), px(150.)),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                };
+                assert!(viewer.scan_press(&press, cx));
+                viewer.scan_move(
+                    &MouseMoveEvent {
+                        position: point(px(320.), px(150.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                viewer.scan_select_page(2, Modifiers::default(), cx);
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                assert_eq!(viewer.scan.page, 2);
+                assert!(!viewer.scan_press(&press, cx));
+                for page in [1, 2] {
+                    assert_eq!(viewer.scan_options(cx).page(page).manual_split, None);
+                }
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn cutter_press_under_4px_records_nothing_in_original_and_cleaned_views(
         cx: &mut gpui::TestAppContext,
     ) {
