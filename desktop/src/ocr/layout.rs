@@ -3,6 +3,7 @@
 //! it in the same stretch form columns, in reading order. The review panel and DOCX read it (A25, A05).
 //! `desktop/tests/fixtures/ocr-layout.json` holds the TypeScript function's answers; this port
 //! reproduces every one.
+use crate::selection::hyphen::{Breaks, ends_word};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
@@ -182,12 +183,6 @@ pub fn strong_direction(text: &str) -> Option<Direction> {
 
 fn letters(text: &str) -> usize {
     text.chars().filter(|c| is_letter(*c)).count()
-}
-
-/// `/\p{L}-$/u`
-pub fn ends_hyphenated(text: &str) -> bool {
-    let mut tail = text.chars().rev();
-    tail.next() == Some('-') && tail.next().is_some_and(is_letter)
 }
 
 /// `/^\p{Ll}/u`
@@ -462,18 +457,16 @@ fn looks_like_untagged_heading(block: &Block, body: Option<f64>) -> bool {
     !matches!(text.trim_end().chars().last(), Some(',' | ';' | '-'))
 }
 
-/// Appends `line_text` and its stored-word indices to an existing paragraph. When `hyphen_join`
-/// removes a line-end hyphen, the two joined words become a single unmappable (`None`) token so
-/// later words keep their exact stored indices while edits to the joined word are refused.
+/// Both spellings of a split word span two stored tokens. Refuse corrections
+/// to that token, but keep later words mapped to their original positions.
 fn append_line_to_paragraph(
     text: &mut String,
     words: &mut Vec<Option<usize>>,
     line_text: &str,
     line_words: &[Option<usize>],
-    hyphen_join: bool,
+    breaks: &mut Breaks,
 ) {
-    if hyphen_join {
-        text.pop();
+    if breaks.tight(text, line_text) {
         text.push_str(line_text);
         if let Some(last) = words.last_mut() {
             *last = None;
@@ -528,39 +521,29 @@ fn paragraphs_of<'a>(
     };
     let mut paragraphs: Vec<String> = Vec::new();
     let mut word_map: WordMap = Vec::new();
+    let mut breaks = Breaks::default();
     for (index, (line, starts_block)) in lines.iter().enumerate() {
         let text = line.text.trim();
         let indented = start(line) > near(index, &start) + INDENT_SHARE * line.size
             && (index == 0 || start(line) > start(lines[index - 1].0) + INDENT_SHARE * line.size);
         let after_short = index > 0
             && end(lines[index - 1].0) < near(index - 1, &end) - SHORT_LINE_SHARE * line.size;
-        let hyphenated = paragraphs
-            .last()
-            .is_some_and(|previous| ends_hyphenated(previous));
-        let lower = starts_lowercase(text);
-        match paragraphs.last_mut().zip(word_map.last_mut()) {
-            Some((previous, previous_words))
-                if hyphenated && lower && !indented && !after_short =>
+        if let Some((previous, words)) = paragraphs.last_mut().zip(word_map.last_mut()) {
+            if line.paragraph_break != Some(true)
+                && !indented
+                && !after_short
+                && (!*starts_block || ends_word(previous) || starts_lowercase(text))
             {
-                append_line_to_paragraph(previous, previous_words, text, &line.words, true);
+                append_line_to_paragraph(previous, words, text, &line.words, &mut breaks);
+                continue;
             }
-            None => {
-                paragraphs.push(text.to_owned());
-                word_map.push(line.words.clone());
-            }
-            Some(_)
-                if line.paragraph_break == Some(true)
-                    || indented
-                    || after_short
-                    || (*starts_block && !hyphenated && !lower) =>
-            {
-                paragraphs.push(text.to_owned());
-                word_map.push(line.words.clone());
-            }
-            Some((previous, previous_words)) => {
-                append_line_to_paragraph(previous, previous_words, text, &line.words, false);
-            }
+            std::mem::take(&mut breaks).finish(previous);
         }
+        paragraphs.push(text.to_owned());
+        word_map.push(line.words.clone());
+    }
+    if let Some(last) = paragraphs.last_mut() {
+        breaks.finish(last);
     }
     (paragraphs, word_map)
 }
@@ -594,6 +577,7 @@ fn region_of(columns: Vec<Vec<&Block>>, kind: Option<Kind>) -> (Region, WordMap)
 
 fn heading_region_of(block: &Block, body: Option<f64>) -> (Region, WordMap) {
     let mut joined = String::new();
+    let mut breaks = Breaks::default();
     let mut words = Vec::new();
     for line in &block.lines {
         let text = line.text.trim();
@@ -604,10 +588,10 @@ fn heading_region_of(block: &Block, body: Option<f64>) -> (Region, WordMap) {
             joined = text.to_owned();
             words = line.words.clone();
         } else {
-            let hyphen_join = ends_hyphenated(&joined) && starts_lowercase(text);
-            append_line_to_paragraph(&mut joined, &mut words, text, &line.words, hyphen_join);
+            append_line_to_paragraph(&mut joined, &mut words, text, &line.words, &mut breaks);
         }
     }
+    breaks.finish(&mut joined);
     let (columns, word_map) = if joined.is_empty() {
         (vec![vec![]], vec![])
     } else {
@@ -924,7 +908,7 @@ mod tests {
         assert_eq!(strong_direction("123 שלום abc"), Some(Direction::Rtl));
         assert_eq!(strong_direction("12 ქართ"), Some(Direction::Ltr));
         assert_eq!(strong_direction("12 —"), None);
-        assert!(ends_hyphenated("exam-") && !ends_hyphenated("12-"));
+        assert!(ends_word("exam-") && ends_word("12-") && !ends_word("a -"));
         assert!(starts_lowercase("élan") && !starts_lowercase("Élan"));
     }
 }

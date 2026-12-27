@@ -1405,7 +1405,7 @@ impl Layer {
 
     /// Plans how Copy should read the current selection without double-buffering
     /// or silently dropping pages.
-    pub fn copy_plan(&self) -> CopyPlan {
+    pub fn copy_plan(&self, paragraphs: bool) -> CopyPlan {
         let Some((a, b)) = self.range.filter(|(a, b)| a != b) else {
             return CopyPlan::Empty;
         };
@@ -1443,33 +1443,19 @@ impl Layer {
             });
         }
 
-        let mut total_bytes = 0usize;
-        let mut non_empty_count = 0usize;
-        let mut failed_pages = 0usize;
+        let mut copy = super::copy::CopyText::default();
+        let mut failed_pages = 0;
         for number in first.page..=last.page {
             if let Some(inv) = lookup(number) {
-                if let Some(sel) = self.slice_page(inv, number, first, last)
-                    && !sel.text.is_empty()
-                {
-                    total_bytes += sel.text.len();
-                    non_empty_count += 1;
+                if let Some(sel) = self.slice_page(inv, number, first, last) {
+                    copy.append(sel.text, paragraphs, usize::MAX);
                 }
             } else {
                 failed_pages += 1;
+                copy.gap();
             }
         }
-        let mut out = String::with_capacity(total_bytes + non_empty_count.saturating_sub(1));
-        for number in first.page..=last.page {
-            if let Some(inv) = lookup(number)
-                && let Some(sel) = self.slice_page(inv, number, first, last)
-                && !sel.text.is_empty()
-            {
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                out.push_str(sel.text);
-            }
-        }
+        let out = copy.finish();
         if failed_pages > 0 {
             CopyPlan::Partial {
                 text: out,

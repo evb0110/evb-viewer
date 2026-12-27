@@ -1403,3 +1403,13 @@ fn cancelling_during_a_silent_djvu_page_interrupts_the_wait() {
     });
     assert!(matches!(answer, Err(error) if error.code == "cancelled"));
 }
+
+#[test]
+fn line_break_search_keeps_unicode_hyphen_offsets_and_paragraphs() {
+    let raw = "😀exam‐\r\nple";
+    assert_eq!(
+        text::djvu_search_text(raw, &[(0, 7), (9, 12)]),
+        ("😀exam\u{ad}ple".into(), vec![(0, 7), (7, 10)])
+    );
+    assert_eq!(text::normalize("end-\n\nnext"), "end-\n\nnext");
+}

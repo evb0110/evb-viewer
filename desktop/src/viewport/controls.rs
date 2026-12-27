@@ -798,7 +798,7 @@ impl Viewer {
 
     pub(super) fn copy_selection(&mut self, form: CopyForm, cx: &mut Context<Self>) {
         use crate::selection::{
-            copy::{TextSource, collapse_paragraphs as collapse, copy_file},
+            copy::{TextSource, copy_file},
             layer::CopyPlan,
         };
         let collapse_paragraphs = form != CopyForm::Lines;
@@ -819,24 +819,14 @@ impl Viewer {
         };
         self.controls.copy_notice = None;
         self.controls.copy_task = None;
-        match document.text.copy_plan() {
+        match document.text.copy_plan(collapse_paragraphs) {
             CopyPlan::Empty => {}
             CopyPlan::Immediate(text) => {
-                let text = if collapse_paragraphs {
-                    collapse(&text)
-                } else {
-                    text
-                };
                 if !text.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(cite(text)));
                 }
             }
             CopyPlan::Partial { text, failed_pages } => {
-                let text = if collapse_paragraphs {
-                    collapse(&text)
-                } else {
-                    text
-                };
                 if !text.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(cite(text)));
                     self.controls.copy_notice =

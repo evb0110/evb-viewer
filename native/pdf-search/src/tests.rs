@@ -2365,6 +2365,7 @@ fn a_word_broken_at_a_line_end_is_found_with_and_without_its_hyphen() {
         assert_eq!(find("covid19"), [(1, 0, 8), (2, 0, 7)]);
         assert_eq!(find("example"), [(1, 9, 17), (2, 15, 22)]);
         assert_eq!(find("exam-ple"), [(1, 9, 17)]);
+        assert_eq!(find("exam‐ple"), [(1, 9, 17)]);
         assert_eq!(find("fin-fin"), [(1, 19, 24)]);
         assert_eq!(find("re-sign"), []);
         assert_eq!(find("covid-19 vaccination"), [(3, 0, 21)]);

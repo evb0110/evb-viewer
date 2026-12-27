@@ -11,6 +11,7 @@ use super::{
     layout::{self, Direction, Kind, Layout, Region, Table},
     review,
 };
+use crate::selection::hyphen::{Breaks, ends_word};
 use flate2::{Compression, Crc, write::DeflateEncoder};
 use std::{
     collections::{HashMap, HashSet},
@@ -282,22 +283,20 @@ fn looks_open(text: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    layout::ends_hyphenated(trimmed)
-        || (trimmed.encode_utf16().count() >= 20 && !ends_sentence(trimmed))
+    ends_word(trimmed) || (trimmed.encode_utf16().count() >= 20 && !ends_sentence(trimmed))
 }
 
 /// `joinCrossPageParagraphs`
 fn join_across(previous: &str, next: &str) -> String {
-    let left = previous.trim_end();
+    let mut joined = previous.trim_end().to_owned();
     let right = next.trim_start();
-    if layout::ends_hyphenated(left) && layout::starts_lowercase(right) {
-        let mut joined = left.to_owned();
-        joined.pop();
-        joined.push_str(right);
-        joined
-    } else {
-        format!("{left} {right}")
+    let mut breaks = Breaks::default();
+    if !breaks.tight(&mut joined, right) {
+        joined.push(' ');
     }
+    joined.push_str(right);
+    breaks.finish(&mut joined);
+    joined
 }
 
 /// `normalizeRunningHeaderKey`
@@ -603,8 +602,7 @@ impl Body {
                 .filter(|r| plain_prose(r))
                 .and_then(|r| r.columns[0].first())
                 .is_some_and(|lead| {
-                    layout::ends_hyphenated(tail.trim_end())
-                        || layout::starts_lowercase(lead.trim_start())
+                    ends_word(tail.trim_end()) || layout::starts_lowercase(lead.trim_start())
                 })
         });
         let regions: Vec<(usize, &Region)> = raw
@@ -628,7 +626,7 @@ impl Body {
         match (&self.pending, lead) {
             (Some((tail, _)), Some(lead))
                 if !lead_overridden
-                    && (layout::ends_hyphenated(tail.trim_end())
+                    && (ends_word(tail.trim_end())
                         || layout::starts_lowercase(lead.trim_start())) =>
             {
                 let joined = join_across(tail, lead);

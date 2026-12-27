@@ -379,3 +379,29 @@ fn ambiguous_short_numbered_titles_do_not_disappear() {
         }
     }
 }
+
+#[test]
+fn line_break_word_export_keeps_compounds_names_and_years() {
+    let mut writer = DocumentXml::new(false);
+    let mut xml = String::new();
+    for (i, text) in [
+        "A well-known rule ends well-",
+        "known, and Rimsky-",
+        "Korsakov lived 1844-",
+        "1908.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        xml += &writer.page(&page(
+            &serde_json::json!({"text":"","pageNumber":i+1,"layout":{"regions":[
+                {"columns":[[text]],"direction":"ltr","kind":"prose"}
+            ]}}),
+        ));
+    }
+    xml += &writer.end();
+    assert!(
+        xml.contains("ends well-known, and Rimsky-Korsakov lived 1844-1908."),
+        "{xml}"
+    );
+}

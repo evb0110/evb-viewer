@@ -92,31 +92,25 @@ fn shape(text: &str) -> String {
 /// `joinTextLines`: lines of a paragraph as one, a line-end hyphen joining its word.
 pub fn join_lines(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        // `(\p{L})[-\u00ad][ \t]*\n[ \t]*(?=\p{Ll})` -> the letter
-        if (c == '-' || c == '\u{00ad}') && out.chars().last().is_some_and(layout::is_letter_char) {
-            let mut j = i + 1;
-            while j < chars.len() && matches!(chars[j], ' ' | '\t') {
-                j += 1;
+    let mut breaks = crate::selection::hyphen::Breaks::default();
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        let next = line.trim_start_matches([' ', '\t']);
+        let left = out.trim_end_matches([' ', '\t']);
+        if crate::selection::hyphen::ends_word(left) && next.starts_with(char::is_alphanumeric) {
+            out.truncate(left.len());
+            if !breaks.tight(&mut out, next) {
+                out.push(' ');
             }
-            if j < chars.len() && chars[j] == '\n' {
-                let mut k = j + 1;
-                while k < chars.len() && matches!(chars[k], ' ' | '\t') {
-                    k += 1;
-                }
-                if k < chars.len() && layout::starts_lowercase(&chars[k].to_string()) {
-                    i = k;
-                    continue;
-                }
+            out.push_str(next);
+        } else {
+            if i > 0 {
+                out.push('\n');
             }
+            out.push_str(line);
         }
-        out.push(c);
-        i += 1;
     }
+    breaks.finish(&mut out);
     // `([^\n])[ \t]*\n(?![ \t]*\n)[ \t]*` -> `$1 `
     let chars: Vec<char> = out.chars().collect();
     let mut joined = String::new();
@@ -1092,13 +1086,17 @@ mod tests {
         // Recorded from the TypeScript regular expressions.
         assert_eq!(join_lines("x\n \ny"), "x\n  y");
         assert_eq!(join_lines("a\r\nb"), "a b");
+        assert_eq!(
+            join_lines("A well-known well-\nknown 12-\n13"),
+            "A well-known well-known 12-13"
+        );
         assert_eq!(split_blank_lines("a\n \n\n b\nc"), ["a", " b\nc"]);
         assert_eq!(
             join_lines(
                 "Up-
 Per"
             ),
-            "Up- Per",
+            "Up-Per",
             "an upper-case continuation keeps its hyphen"
         );
     }
@@ -1260,6 +1258,33 @@ Per"
     }
 
     #[test]
+    fn line_break_explicit_paragraph_wins_over_a_hyphen() {
+        let mut next = ocr_line(0, "second", 20., 200., 180.);
+        next.paragraph_break = Some(true);
+        let page = ocr_page(&[ocr_line(0, "first-", 20., 200., 200.), next]);
+        let draft = Draft::new(&page);
+        assert_eq!(draft.paragraphs.len(), 2);
+        assert_eq!(draft.paragraphs[0].source, "first-");
+        assert_eq!(page.text, "first-\n\nsecond");
+    }
+
+    #[test]
+    fn line_break_review_keeps_compounds_and_later_correction_positions() {
+        let page = ocr_page(&[
+            ocr_line(0, "A well-known well-", 20., 200., 200.),
+            ocr_line(0, "known 12 12", 20., 200., 180.),
+        ]);
+        let mut draft = Draft::new(&page);
+        assert_eq!(page.text, "A well-known well-known 12 12");
+        assert_eq!(draft.paragraphs[0].source, page.text);
+        draft.edit(0, "A well-known well-known 12 13".into(), Choice::Auto);
+        assert_eq!(
+            correction(&page, &draft.paragraphs),
+            Some(json!({"pageIndex": 0, "words": [{"index": 5, "before": "12", "after": "13"}]}))
+        );
+    }
+
+    #[test]
     fn correction_uses_original_stored_word_indices_across_line_end_hyphens() {
         // 1. Two equal neighbours after a line-end hyphen: editing only the second `12` must
         // target stored word 7 (not 6).
@@ -1372,13 +1397,13 @@ Per"
 
     #[test]
     fn correction_handles_search_only_normalizations_reordering_and_split_words() {
-        // Uppercase after hyphen: search normalization removes `-\n`, layout keeps two words.
+        // A retained hyphen still joins two stored tokens into one displayed word.
         let upper = ocr_page(&[
             ocr_line(0, "Well-", 20.0, 200.0, 200.0),
             ocr_line(0, "Known 12 12", 20.0, 200.0, 180.0),
         ]);
         let mut draft = Draft::new(&upper);
-        draft.edit(0, "Well- Known 12 13".into(), Choice::Auto);
+        draft.edit(0, "Well-Known 12 13".into(), Choice::Auto);
         assert_eq!(
             correction(&upper, &draft.paragraphs),
             Some(json!({"pageIndex": 0, "words": [{"index": 3, "before": "12", "after": "13"}]})),

@@ -655,16 +655,17 @@ fn join_lines(text: &str) -> (Vec<u16>, Vec<usize>) {
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         let after = &rest[c.len_utf8()..];
-        let next = if matches!(c, '-' | '\u{ad}') {
+        let next = if matches!(c, '-' | '‐' | '\u{ad}') {
             let line = after.trim_start_matches(gap);
             line.strip_prefix("\r\n")
                 .or_else(|| line.strip_prefix(['\r', '\n']))
                 .map(|next| next.trim_start_matches(gap))
+                .filter(|next| !next.is_empty() && !next.starts_with(['\r', '\n']))
         } else {
             None
         };
         if let Some(next) = next {
-            if c == '-' {
+            if c != '\u{ad}' {
                 units.push(BROKEN_LINE as u16);
                 origins.push(at);
             }

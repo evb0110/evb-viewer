@@ -4,7 +4,7 @@
 //! short-lived engine session, extracts plain text page by page, and appends
 //! directly into one output `String` so a 2,000-page "Select All -> Copy"
 //! never holds all pages' inventories or text twice in memory.
-use super::{Inventory, djvu_text_query, text_query};
+use super::{Inventory, djvu_text_query, hyphen::Breaks, text_query};
 use crate::{
     application::grant::Grant,
     djvu,
@@ -105,88 +105,94 @@ pub(crate) fn extract_plain_text(data: Value) -> Result<String, String> {
 
 /// Normalizes line breaks inside paragraphs while preserving blank-line breaks.
 pub(crate) fn collapse_paragraphs(text: &str) -> String {
-    let mut output = String::new();
-    append_page_text(&mut output, text, true, usize::MAX, &mut false);
-    output
+    let mut copy = CopyText::default();
+    copy.append(text, true, usize::MAX);
+    copy.finish()
 }
 
-// An empty page contributes no separator. Each other page starts on a new
-// line. A blank line between nonempty lines starts a new paragraph.
-fn append_page_text(
-    output: &mut String,
-    raw: &str,
-    collapse: bool,
-    max_bytes: usize,
-    paragraph_break: &mut bool,
-) -> bool {
-    if raw.is_empty() {
-        return true;
+#[derive(Default)]
+pub(super) struct CopyText {
+    output: String,
+    paragraph_break: bool,
+    breaks: Breaks,
+}
+
+impl CopyText {
+    pub(super) fn gap(&mut self) {
+        self.paragraph_break = true;
     }
-    if !collapse {
-        let separator = if output.is_empty() { "" } else { "\n" };
-        if output
-            .len()
-            .saturating_add(separator.len())
-            .saturating_add(raw.len())
-            > max_bytes
-        {
-            return false;
-        }
-        output.push_str(separator);
-        output.push_str(raw);
-        return true;
+
+    pub(super) fn finish(mut self) -> String {
+        self.breaks.finish(&mut self.output);
+        self.output
     }
-    let normalized;
-    let text = if raw.contains('\r') {
-        normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
-        normalized.as_str()
-    } else {
-        raw
-    };
-    // A page is either copied whole or reported as truncated. Only a
-    // trailing hyphen can be removed from text accepted on a prior page.
-    let last_hyphen = output
-        .chars()
-        .next_back()
-        .filter(|c| matches!(c, '-' | '\u{ad}'));
-    let restore_at = output.len() - last_hyphen.map_or(0, char::len_utf8);
-    let mut blank = *paragraph_break;
-    for line in text.split('\n') {
-        let piece = line.trim();
-        if piece.is_empty() {
-            blank = true;
-            continue;
+
+    pub(super) fn append(&mut self, raw: &str, collapse: bool, max_bytes: usize) -> bool {
+        let output = &mut self.output;
+        if raw.is_empty() {
+            return true;
         }
-        let joined = if !blank && piece.chars().next().is_some_and(char::is_lowercase) {
-            output
-                .strip_suffix(['-', '\u{ad}'])
-                .filter(|prefix| prefix.chars().next_back().is_some_and(char::is_alphabetic))
-                .map(str::len)
-        } else {
-            None
-        };
-        let sep = if output.is_empty() || joined.is_some() {
-            ""
-        } else if blank {
-            "\n\n"
-        } else {
-            " "
-        };
-        let end = joined.unwrap_or(output.len());
-        if end.saturating_add(sep.len()).saturating_add(piece.len()) > max_bytes {
-            output.truncate(restore_at);
-            if let Some(c) = last_hyphen {
-                output.push(c);
+        if !collapse {
+            let separator = if output.is_empty() { "" } else { "\n" };
+            if output
+                .len()
+                .saturating_add(separator.len())
+                .saturating_add(raw.len())
+                > max_bytes
+            {
+                return false;
             }
-            return false;
+            output.push_str(separator);
+            output.push_str(raw);
+            return true;
         }
-        output.truncate(end);
-        output.push_str(sep);
-        output.push_str(piece);
-        blank = false;
+        let normalized;
+        let text = if raw.contains('\r') {
+            normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+            normalized.as_str()
+        } else {
+            raw
+        };
+        // A page is either copied whole or reported as truncated. Only a
+        // trailing hyphen can be removed from text accepted on a prior page.
+        let last_hyphen = output
+            .chars()
+            .next_back()
+            .filter(|c| matches!(c, '-' | '\u{ad}'));
+        let restore_at = output.len() - last_hyphen.map_or(0, char::len_utf8);
+        let mut blank = self.paragraph_break;
+        for line in text.split('\n') {
+            let piece = line.trim();
+            if piece.is_empty() {
+                blank = true;
+                continue;
+            }
+            let sep = if output.is_empty() || (!blank && self.breaks.tight(output, piece)) {
+                ""
+            } else if blank {
+                "\n\n"
+            } else {
+                " "
+            };
+            if output
+                .len()
+                .saturating_add(sep.len())
+                .saturating_add(piece.len())
+                > max_bytes
+            {
+                output.truncate(restore_at);
+                if let Some(c) = last_hyphen {
+                    output.push(c);
+                }
+                return false;
+            }
+            output.push_str(sep);
+            output.push_str(piece);
+            blank = false;
+        }
+        self.paragraph_break = blank;
+        true
     }
-    *paragraph_break = blank;
-    true
 }
 
 /// Runs a multi-page copy in portions of at most `COPY_PORTION_PAGES` pages,
@@ -203,15 +209,14 @@ where
         &mut dyn FnMut(usize, Result<String, String>),
     ) -> Result<(), String>,
 {
-    let mut output = String::new();
-    let mut paragraph_break = false;
+    let mut copy = CopyText::default();
     let mut copied_pages = 0usize;
     let mut failed_pages = 0usize;
     let mut truncated = false;
 
     if request.first_page == 0 || request.first_page > request.last_page {
         return Ok(CopyOutcome {
-            text: output,
+            text: copy.finish(),
             copied_pages,
             failed_pages,
             truncated,
@@ -241,13 +246,7 @@ where
         if page == request.first_page
             && let Some(first) = request.first_text.as_deref()
         {
-            if append_page_text(
-                &mut output,
-                first,
-                collapse_paragraphs,
-                max_bytes,
-                &mut paragraph_break,
-            ) {
+            if copy.append(first, collapse_paragraphs, max_bytes) {
                 copied_pages += 1;
             } else {
                 truncated = true;
@@ -255,24 +254,21 @@ where
         }
 
         if !truncated && let Some(&last_read) = to_read.last() {
-            let full = Cell::new(output.len() == max_bytes);
+            let full = Cell::new(copy.output.len() == max_bytes);
             let mut pending = to_read.into_iter().take_while(|_| !full.get());
             read_portion(&mut pending, &mut |p, result| match result {
                 Ok(text) => {
-                    if append_page_text(
-                        &mut output,
-                        &text,
-                        collapse_paragraphs,
-                        max_bytes,
-                        &mut paragraph_break,
-                    ) {
+                    if copy.append(&text, collapse_paragraphs, max_bytes) {
                         copied_pages += 1;
-                        full.set(output.len() == max_bytes && p != last_read);
+                        full.set(copy.output.len() == max_bytes && p != last_read);
                     } else {
                         full.set(true);
                     }
                 }
-                Err(_) => failed_pages += 1,
+                Err(_) => {
+                    failed_pages += 1;
+                    copy.gap();
+                }
             })?;
             truncated = full.get();
         }
@@ -283,13 +279,7 @@ where
             && end == request.last_page
             && let Some(last) = request.last_text.as_deref()
         {
-            if append_page_text(
-                &mut output,
-                last,
-                collapse_paragraphs,
-                max_bytes,
-                &mut paragraph_break,
-            ) {
+            if copy.append(last, collapse_paragraphs, max_bytes) {
                 copied_pages += 1;
             } else {
                 truncated = true;
@@ -300,7 +290,7 @@ where
     }
 
     Ok(CopyOutcome {
-        text: output,
+        text: copy.finish(),
         copied_pages,
         failed_pages,
         truncated,

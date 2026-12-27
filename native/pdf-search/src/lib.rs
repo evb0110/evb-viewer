@@ -2008,8 +2008,10 @@ fn word_pattern(word: &str) -> (String, usize) {
     let mut hyphens = 0;
     let mut previous = None;
     for character in word.chars() {
-        if character == '-' && previous.is_some_and(is_word_character) {
-            pattern.push_str("(-?)");
+        if matches!(character, '-' | '‐') && previous.is_some_and(is_word_character) {
+            pattern.push('(');
+            pattern.push(character);
+            pattern.push_str("?)");
             hyphens += 1;
         } else {
             pattern.push_str(&regex::escape(character.encode_utf8(&mut [0; 4])));
@@ -2062,8 +2064,10 @@ impl Matcher {
                 .split(&query)
                 .collect();
             // The page's filter reads a broken line without its hyphen.
-            let bloom =
-                QueryBloom::from_tokens(tokens.iter().flat_map(|t| t.split('-')), !match_case);
+            let bloom = QueryBloom::from_tokens(
+                tokens.iter().flat_map(|t| t.split(['-', '‐'])),
+                !match_case,
+            );
             let words: Vec<(String, usize)> = tokens.iter().map(|t| word_pattern(t)).collect();
             let hyphens = words.iter().map(|(_, hyphens)| hyphens).sum::<usize>();
 

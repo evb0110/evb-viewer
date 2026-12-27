@@ -2032,7 +2032,7 @@ fn dense_visible_page_evicts_offscreen_retained_text_instead_of_becoming_unselec
     text.shift_click(pointer(130., 92. + 812.));
     text.end();
     assert!(text.has_selection());
-    match text.copy_plan() {
+    match text.copy_plan(false) {
         layer::CopyPlan::Portioned(req) => {
             assert_eq!(req.first_page, 1);
             assert_eq!(req.last_page, 2);
@@ -2057,7 +2057,7 @@ fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_fail
     // It must not spam 2,000 background text reads while idle.
     assert_eq!(text.request(2, 1).unwrap()["kind"], "structure");
 
-    let layer::CopyPlan::Portioned(req) = text.copy_plan() else {
+    let layer::CopyPlan::Portioned(req) = text.copy_plan(false) else {
         panic!("2,000-page select_all must plan a portioned copy");
     };
     assert_eq!(req.first_page, 1);
@@ -3036,4 +3036,72 @@ fn late_text_for_the_same_page_does_not_take_its_new_read() {
         Some(1)
     );
     assert_eq!(text.status(1), layer::TextStatus::Partial);
+}
+
+#[test]
+fn line_break_copy_keeps_attested_compounds_names_and_ranges() {
+    for (raw, expected) in [
+        ("Well-\nknown or well-known.", "Well-known or well-known."),
+        (
+            "multi-\ncolumn: multi-column, multicolumn",
+            "multicolumn: multi-column, multicolumn",
+        ),
+        ("Re-\nEntry, ReEntry", "ReEntry, ReEntry"),
+        ("по-\nрусски и по-русски", "по-русски и по-русски"),
+        ("1914-\n1918 COVID-\n19", "1914-1918 COVID-19"),
+        ("TCP-\nсоединение", "TCP-соединение"),
+        ("Rimsky‐\nKorsakov", "Rimsky‐Korsakov"),
+        ("AUTO\u{ad}\nBAHN", "AUTOBAHN"),
+        ("1914\u{ad}\n1918", "1914\u{ad} 1918"),
+        ("пере-\nнос hy‐\nphen", "перенос hyphen"),
+        ("part-\n\nnext", "part-\n\nnext"),
+        ("a -\nb", "a - b"),
+    ] {
+        assert_eq!(copy::collapse_paragraphs(raw), expected, "{raw:?}");
+    }
+}
+
+#[test]
+fn line_break_streamed_copy_stops_at_a_failed_page() {
+    let request = copy::CopyRequest {
+        first_page: 1,
+        first_offset: 0,
+        last_page: 3,
+        last_offset: None,
+        first_text: Some("hy-".into()),
+        last_text: Some("phen".into()),
+    };
+    let result = copy::copy_in_portions(&request, true, 100, |_, emit| {
+        emit(2, Err("unreadable".into()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(result.failed_pages, 1);
+    assert_eq!(result.text, "hy-\n\nphen");
+}
+
+#[test]
+fn line_break_resident_copy_stops_at_a_failed_page() {
+    let mut layer = layer::Layer::default();
+    layer.place((1..=3).map(placed));
+    for (id, word) in [(1, Some("hy-")), (2, None), (3, Some("phen"))] {
+        let _ = layer.request(id, 1);
+        layer.receive(
+            id,
+            word.map(|word| {
+                let mut data = corpus()["emoji"].take();
+                data["content"]["items"][0]["str"] = json!(word);
+                layer::PageData::Text(Inventory::from_data(data).unwrap())
+            }),
+        );
+    }
+    assert!(layer.select_all());
+    let layer::CopyPlan::Partial {
+        text,
+        failed_pages: 1,
+    } = layer.copy_plan(true)
+    else {
+        panic!()
+    };
+    assert_eq!(text, "hy-\n\nphen");
 }

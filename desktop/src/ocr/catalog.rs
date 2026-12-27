@@ -63,11 +63,36 @@ pub fn read_page(path: &Path, number: u32) -> Result<Read, Error> {
         .map_or(Read::Empty, |(_, read)| read))
 }
 
+// Search removes literal soft hyphens before emitting BROKEN_LINE for
+// discretionary hard breaks. Only consume markers from normalized page text.
+fn catalog_text(text: String) -> String {
+    let Some((first, rest)) = text.split_once(search::text::BROKEN_LINE) else {
+        return text;
+    };
+    let mut output = String::with_capacity(text.len());
+    output.push_str(first);
+    let mut breaks = crate::selection::hyphen::Breaks::default();
+    for next in rest.split(search::text::BROKEN_LINE) {
+        output.push('-');
+        if !breaks.tight(&mut output, next) {
+            output.push(' ');
+        }
+        output.push_str(next);
+    }
+    breaks.finish(&mut output);
+    output
+}
+
 /// Builds a review `Page` from a pure EVB OCR layer's decoded lines.
 pub(crate) fn from_evb_ocr_lines(number: u32, lines: &[layout::Line]) -> Read {
-    let text = search::text::joined(&search::text::ocr_lines_text(
-        lines.iter().map(|line| line.text.as_str()),
-    ));
+    let text = catalog_text(search::text::ocr_lines_text(lines.iter().flat_map(
+        |line| {
+            (line.paragraph_break == Some(true))
+                .then_some("")
+                .into_iter()
+                .chain(std::iter::once(line.text.as_str()))
+        },
+    )));
     if text.trim().is_empty() {
         Read::Empty
     } else {
@@ -148,7 +173,7 @@ pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Erro
                 number,
                 match text {
                     PageText::Text { text, incomplete } if !text.trim().is_empty() => {
-                        let text = search::text::joined(&text);
+                        let text = catalog_text(text);
                         Read::Page(Page {
                             number,
                             incomplete,
