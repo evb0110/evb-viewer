@@ -318,20 +318,42 @@ impl Cancel {
     /// Removes the job from the queue if not yet admitted, dropping captures off the calling
     /// thread and outside the lock. Returns `true` iff it never ran and never will.
     pub(crate) fn cancel(&self) -> bool {
-        let Some((lanes, id)) = self.0 else {
+        Self::cancel_all(&[*self])
+    }
+
+    /// Close or Quit must not cancel the first document if another started writing.
+    /// Linked views can name the same queue entry more than once.
+    pub(crate) fn cancel_all(batch: &[Self]) -> bool {
+        let Some(first) = batch.first() else {
+            return true;
+        };
+        let Some((lanes, _)) = first.0 else {
             return false;
         };
         let removed = {
             let mut held = lock(lanes);
-            held.waiting
-                .iter()
-                .position(|w| w.id == id)
-                .and_then(|i| held.waiting.remove(i))
+            let mut indices = Vec::with_capacity(batch.len());
+            for cancel in batch {
+                let Some((owner, id)) = cancel.0 else {
+                    return false;
+                };
+                if !std::ptr::eq(owner, lanes) {
+                    return false;
+                }
+                let Some(index) = held.waiting.iter().position(|w| w.id == id) else {
+                    return false;
+                };
+                indices.push(index);
+            }
+            indices.sort_unstable();
+            indices.dedup();
+            indices
+                .into_iter()
+                .rev()
+                .map(|i| held.waiting.remove(i).unwrap())
+                .collect::<Vec<_>>()
         };
-        let Some(waiting) = removed else {
-            return false;
-        };
-        crate::worker::run("evb-file-drop", move |_| drop(waiting.work));
+        crate::worker::run("evb-file-drop", move |_| drop(removed));
         true
     }
 
@@ -737,6 +759,42 @@ mod tests {
         drop(held);
         futures::executor::block_on(last);
         assert_eq!(ran.iter().collect::<Vec<_>>(), ["last"]);
+    }
+
+    #[test]
+    fn batch_cancel_keeps_every_result_if_another_worker_won() {
+        let lanes = lanes(4, Duration::from_secs(3600));
+        let (begun, begins) = mpsc::channel();
+        let held: Vec<_> = (0..3)
+            .map(|n| hang(lanes, &format!("/far/{n}.pdf"), &begun))
+            .collect();
+        for _ in 0..3 {
+            begins.recv_timeout(SOON).unwrap();
+        }
+        let queued = || run_on(lanes, Lane::Folder("/far/result.pdf".into()), || 42).cancellable();
+        let (second, running) = queued();
+        let (first, keep) = queued();
+        assert!(first.is_queued() && second.is_queued());
+        // Hold a worker so admission of a later batch is deterministic.
+        let (started, start) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let (third, blocked) = run_on(lanes, Lane::Folder("/far/third.pdf".into()), move || {
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+        })
+        .cancellable();
+        assert!(Cancel::cancel_all(&[first, first, second]));
+        assert_eq!(futures::executor::block_on(keep), None);
+        assert_eq!(futures::executor::block_on(running), None);
+        let (last, result) = queued();
+        let mut held = held;
+        drop(held.pop());
+        start.recv_timeout(SOON).unwrap();
+        assert!(!Cancel::cancel_all(&[last, third]));
+        assert!(last.is_queued());
+        release.send(()).unwrap();
+        assert_eq!(futures::executor::block_on(blocked), Some(()));
+        assert_eq!(futures::executor::block_on(result), Some(42));
     }
 
     #[test]
