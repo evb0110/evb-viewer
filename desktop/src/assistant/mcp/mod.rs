@@ -124,6 +124,17 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
         }
     };
 
+    let rotation = json!({
+        "pages":{"type":"array","items":{"type":"integer","minimum":1},"description":"One-based PDF pages, without duplicates. Omit both pages and range to use selected thumbnails."},
+        "range":{"type":"string","description":"One-based PDF pages or inclusive ranges such as 2-4,7. Use instead of pages."},
+        "angle":{"type":"integer","enum":[90,180,270],"description":"Degrees to turn in the named direction, relative to each page. Default 90."}
+    });
+    let rotates = |id: &str| {
+        matches!(
+            id,
+            "page_ops.rotate_cw_selected" | "page_ops.rotate_ccw_selected"
+        )
+    };
     for tool in tools {
         let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_owned) else {
             continue;
@@ -149,6 +160,7 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
                         let cap_id = branch
                             .pointer("/properties/id/const")
                             .and_then(Value::as_str);
+                        let turn = cap_id.is_some_and(rotates);
                         let ocr = cap_id == Some("ocr.start");
                         let addition = match cap_id {
                             Some("document.read_pages") => Some((char_offset.0, &char_offset.1)),
@@ -159,6 +171,9 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
                             && let Some(input_schema) = branch.pointer_mut("/properties/input")
                         {
                             insert_prop(input_schema, addition);
+                        }
+                        if turn {
+                            branch["properties"]["input"]["properties"] = rotation.clone();
                         }
                         if ocr && let Some(schema) = branch.pointer_mut("/properties/input") {
                             offer_layouts(schema);
@@ -171,6 +186,16 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
     }
 
     for capability in capabilities {
+        if capability["id"].as_str().is_some_and(rotates) {
+            capability["inputSchema"]["properties"] = rotation.clone();
+            capability["title"] = if capability["id"] == "page_ops.rotate_cw_selected" {
+                "Rotate clockwise"
+            } else {
+                "Rotate counterclockwise"
+            }
+            .into();
+            capability["summary"] = "Turn named PDF pages or ranges by a relative angle. Without a target, use selected thumbnails.".into();
+        }
         if capability["id"] == "ocr.start"
             && let Some(schema) = capability.get_mut("inputSchema")
         {

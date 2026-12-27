@@ -315,6 +315,34 @@ impl Viewer {
         json!({"selectedPages": self.page_targets().pages.iter().map(|p| p + 1).collect::<Vec<_>>()})
     }
 
+    pub(super) fn agent_rotate(
+        &mut self,
+        clockwise: bool,
+        plan: super::rotation::Rotation,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Run, String> {
+        let action = if clockwise {
+            Action::RotatePagesClockwise
+        } else {
+            Action::RotatePagesCounterclockwise
+        };
+        self.agent_page_op(
+            action,
+            plan.reply(),
+            window,
+            cx,
+            move |viewer, receipt, _, cx| {
+                let op = crate::pilot_edit::PageOp::Rotate {
+                    pages: plan.pages,
+                    angle: plan.angle,
+                };
+                viewer.run_page_op_for(op, generation, Some(receipt), cx);
+            },
+        )
+    }
+
     /// Starts `start`'s page operation when `action` is enabled and pages are there to act on. Its
     /// answer is the operation's own end, not what the document says later.
     fn agent_page_op(
@@ -696,27 +724,6 @@ impl Viewer {
             }
             "export.images" => self.agent_export_wait(Action::ExportImages, window, cx),
             "export.multi_page_tiff" => self.agent_export_wait(Action::ExportTiff, window, cx),
-            "page_ops.rotate_cw_selected" | "page_ops.rotate_ccw_selected" => {
-                let clockwise = id == "page_ops.rotate_cw_selected";
-                let action = if clockwise {
-                    Action::RotatePagesClockwise
-                } else {
-                    Action::RotatePagesCounterclockwise
-                };
-                let payload = self.agent_selection();
-                self.agent_page_op(
-                    action,
-                    payload,
-                    window,
-                    cx,
-                    move |viewer, receipt, _, cx| {
-                        let targets = viewer.selected_page_targets();
-                        if !targets.pages.is_empty() {
-                            viewer.rotate_pages(clockwise, targets, Some(receipt), cx);
-                        }
-                    },
-                )
-            }
             "page_ops.delete_selected" => {
                 let payload = self.agent_selection();
                 self.agent_page_op(

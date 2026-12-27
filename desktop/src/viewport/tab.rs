@@ -5108,6 +5108,55 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn agent_rotation_previews_and_dispatches_the_same_named_pages(cx: &mut TestAppContext) {
+        let (linked, cx) = linked(cx, "agent-named-rotation");
+        let (view, log, dir) = cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.log.clone(), linked.dir.clone())
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.page = 4;
+                viewer.rail.selection.click(2, toggle());
+                let id = "page_ops.rotate_ccw_selected";
+                let input = json!({"range":"1,3"});
+                let input = input.as_object().unwrap();
+                let preview = viewer.agent_action(id, input, true, window, cx).unwrap();
+                let crate::viewport::agent::Run::Done(reply) = preview else {
+                    panic!("expected preview")
+                };
+                assert_eq!(reply["selectedPages"], json!([1, 3]));
+                assert_eq!(reply["clockwiseDegrees"], 270);
+                let legacy = viewer
+                    .agent_action(id, &serde_json::Map::new(), true, window, cx)
+                    .unwrap();
+                let crate::viewport::agent::Run::Done(reply) = legacy else {
+                    panic!("expected preview")
+                };
+                assert_eq!(reply["selectedPages"], json!([2]));
+                assert!(
+                    viewer
+                        .agent_action(
+                            id,
+                            json!({"pages":[1,1]}).as_object().unwrap(),
+                            false,
+                            window,
+                            cx
+                        )
+                        .is_err()
+                );
+                assert!(operated(&log, "tab-a").is_empty());
+                let _ = viewer.agent_action(id, input, false, window, cx).unwrap();
+                assert_eq!(viewer.page, 4);
+            });
+        });
+        assert_eq!(operated(&log, "tab-a"), [json!([1, 3])]);
+        assert_eq!(selected(&view, cx), [2]);
+        cx.run_until_parked();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn global_rotate_acts_on_the_current_page_and_delete_needs_a_selection(
         cx: &mut TestAppContext,
     ) {
