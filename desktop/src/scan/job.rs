@@ -436,7 +436,6 @@ pub fn matched_size_signature(options: &Options) -> String {
     json!({
         "detection": options.detection_signature(),
         "marginsMm": options.margins_mm,
-        "automaticGeometry": options.automatic_geometry,
         "pageAlignment": options.page_alignment,
         "matchPageSize": options.match_page_size,
         "outputMode": options.output_mode,

@@ -5054,7 +5054,7 @@ fn automatic_paper_keeps_the_print_origin_in_preview_and_in_both_pdfs(
             src: src.clone(),
         };
         fs::create_dir_all(&host.dir)?;
-        let settings = json!({"automaticGeometry":true,"layoutMode":"auto","outputMode":"auto",
+        let settings = json!({"layoutMode":"auto","outputMode":"auto",
             "crop":true,"matchPageSize":true,"pageAlignment":"ink","preserveOriginalQuality":lossless,
             "marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
         let report = detect(
@@ -5126,7 +5126,7 @@ fn automatic_paper_bounds_a4_preview_grids() -> Result<(), Box<dyn std::error::E
         write_pdf(Vec::new(), vec![spec], &PdfBuildOptions::default(), |_| {})?,
     )?;
     let host = Files { dir, src };
-    let settings = json!({"automaticGeometry":true,"layoutMode":"auto","outputMode":"bw",
+    let settings = json!({"layoutMode":"auto","outputMode":"bw",
         "crop":true,"matchPageSize":true,"pageAlignment":"ink",
         "marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}});
     detect(

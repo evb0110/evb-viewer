@@ -179,14 +179,18 @@ pub(crate) fn analyze_page(
         let manual_picture_crop_authority = manual_picture_crop_authority
             .as_ref()
             .map(|mask| crop_binary(mask, analysis_region));
-        let (detected_content, content_diagnostics) = if let Some(manual) =
+        let (detected_content, content_diagnostics, analysis_ink) = if let Some(manual) =
             options.resolved_content_for(half, prepared.full_width, prepared.full_height)
         {
             let left = manual.x.clamp(0.0, region.width.max(1.0) - 1.0);
             let top = manual.y.clamp(0.0, region.height.max(1.0) - 1.0);
             let right = manual.right().clamp(left + 1.0, region.width);
             let bottom = manual.bottom().clamp(top + 1.0, region.height);
-            (Some(Rect::new(left, top, right - left, bottom - top)), None)
+            (
+                Some(Rect::new(left, top, right - left, bottom - top)),
+                None,
+                None,
+            )
         } else {
             let detected = detect_content_and_margins_calibrated_with_crop_authority(
                 &working,
@@ -217,7 +221,7 @@ pub(crate) fn analyze_page(
                     },
                 )
             });
-            (content, detected.diagnostics)
+            (content, detected.diagnostics, detected.analysis_ink)
         };
         let detected_content = detected_content.map(|content| {
             options.content_over_annotations(
@@ -288,6 +292,14 @@ pub(crate) fn analyze_page(
         let w = source.width();
         let h = source.height();
         let clear_frame = options.measure_paper
+            // Compare against the actual outward-rounded crop, including
+            // source-supported edges that extend the analysis box.
+            && analysis_ink.is_none_or(|ink| {
+                ink.x >= local_crop.x * prepared.scale_x
+                    && ink.y >= local_crop.y * prepared.scale_y
+                    && ink.right() <= local_crop.right() * prepared.scale_x
+                    && ink.bottom() <= local_crop.bottom() * prepared.scale_y
+            })
             && half == PageHalf::Full
             && options.rotation == OrthogonalRotation::None
             && options.crop_content

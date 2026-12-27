@@ -1953,7 +1953,6 @@ async function reportQuality(args) {
     const { DEFAULT_SCAN_CLEANUP_PREFERENCES } = await importTs('../../packages/contracts/scan-cleanup/scanCleanupSettings.ts');
     const settings = {
         ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
-        automaticGeometry: true,
         layoutMode: 'auto',
         outputMode: 'auto',
         pageOverrides: {},

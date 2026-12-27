@@ -684,7 +684,6 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
             auto_dewarp: Some(odd),
             auto_dewarp_depth: Some([None, Some(0.5), Some(4.)][pick(3)]),
             skip_blank_pages: Some(odd),
-            ..Default::default()
         };
         let now = preferences::now_ms();
         preferences::update_patch(&copy.profile, &patch, now).unwrap();
