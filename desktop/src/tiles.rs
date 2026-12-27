@@ -14,7 +14,7 @@
 //!
 //! `I` is the presentation's image handle, kept across paints of the same
 //! bytes. Tests use `()`.
-use crate::engine::Error;
+use crate::engine::{Error, Flaw};
 use crate::ledger::{Lease, Ledger};
 use std::{
     collections::{HashMap, VecDeque},
@@ -419,8 +419,8 @@ pub struct Tiles<I> {
     /// Permanent reader refusals survive scrolling out of view. One key covers
     /// the whole raster, including rectangles that have never been requested.
     refusals: HashMap<u32, Vec<(TileKey, Error)>>,
-    /// Pages the engine drew without the last rows of a damaged picture.
-    damaged: HashMap<u32, Vec<TileKey>>,
+    /// Pages with damaged content or missing text.
+    flaws: HashMap<u32, Vec<(TileKey, Flaw)>>,
     /// Keys pinned by the viewer's active held frame, kept with real CPU + GPU leases.
     held: std::collections::HashSet<TileKey>,
     replan: bool,
@@ -461,7 +461,7 @@ impl<I> Default for Tiles<I> {
             rail_in_flight: VecDeque::new(),
             rail_failures: HashMap::new(),
             refusals: HashMap::new(),
-            damaged: HashMap::new(),
+            flaws: HashMap::new(),
             held: Default::default(),
             replan: false,
             ahead_deferred: false,
@@ -1858,18 +1858,21 @@ impl<I> Tiles<I> {
         }
     }
 
-    /// Whether this page is shown, but a picture on it misses rows.
-    pub fn damaged(&self, key: &TileKey) -> bool {
-        self.damaged
-            .get(&key.page)
-            .is_some_and(|keys| keys.iter().any(|old| old.same_picture(key)))
+    /// What this page does not show although it is painted.
+    pub fn flaw(&self, key: &TileKey) -> Option<Flaw> {
+        let known = self.flaws.get(&key.page)?;
+        let (_, flaw) = known.iter().find(|(old, _)| old.same_picture(key))?;
+        Some(*flaw)
     }
 
-    pub fn note_damaged(&mut self, key: &TileKey) {
-        if !self.damaged(key) {
-            let keys = self.damaged.entry(key.page).or_default();
-            keys.retain(|old| old.revision == key.revision);
-            keys.push(key.clone());
+    /// Damage found by one tile outweighs missing text found by another.
+    pub fn note_flaw(&mut self, key: &TileKey, flaw: Flaw) {
+        let known = self.flaws.entry(key.page).or_default();
+        known.retain(|(old, _)| old.revision == key.revision);
+        match known.iter_mut().find(|(old, _)| old.same_picture(key)) {
+            Some((_, old)) if flaw == Flaw::Damaged => *old = flaw,
+            Some(_) => {}
+            None => known.push((key.clone(), flaw)),
         }
     }
 
@@ -3307,7 +3310,7 @@ impl<I> Tiles<I> {
         self.rail_plan.clear();
         self.rail_failures.clear();
         self.refusals.clear();
-        self.damaged.clear();
+        self.flaws.clear();
         self.replan = false;
         self.ahead_deferred = false;
         self.held_deferred = false;
@@ -4833,6 +4836,27 @@ mod tests {
         tiles.frame_painted(&mut ledger);
         tiles.frame_painted(&mut ledger);
         assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn missing_text_follows_the_picture_and_never_hides_damage() {
+        let mut tiles = Tiles::<()>::default();
+        let tile = key(1, 2, 1.0, 0);
+        let zoomed = key(1, 2, 2.0, 512);
+        tiles.note_flaw(&tile, Flaw::MissingText);
+        assert_eq!(tiles.flaw(&zoomed), Some(Flaw::MissingText));
+        assert_eq!(tiles.flaw(&key(2, 2, 1.0, 0)), None);
+        assert_eq!(tiles.flaw(&key(1, 3, 1.0, 0)), None);
+        tiles.note_flaw(&zoomed, Flaw::Damaged);
+        tiles.note_flaw(&tile, Flaw::MissingText);
+        assert_eq!(tiles.flaw(&tile), Some(Flaw::Damaged));
+        assert_eq!(
+            tiles.flaw(&TileKey {
+                revision: "r2".into(),
+                ..tile
+            }),
+            None
+        );
     }
 
     #[test]

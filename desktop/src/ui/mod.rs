@@ -897,7 +897,8 @@ mod tests {
         let platform = gpui_platform::current_platform(false).text_system();
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let platform = gpui_platform::current_platform(true).text_system();
-        let text = gpui::TextSystem::new(platform);
+        let platform: std::sync::Arc<dyn gpui::PlatformTextSystem> = platform;
+        let text = gpui::TextSystem::new(platform.clone());
         text.add_fonts(fonts()).expect("the UI faces load");
         let face = |weight, style| {
             let font = gpui::Font {
@@ -908,6 +909,23 @@ mod tests {
             let id = text.resolve_font(&font);
             let family = text.get_font_for_id(id).map(|font| font.family.to_string());
             assert_eq!(family.as_deref(), Some(FONT), "{weight:?} {style:?}");
+            // Test glyph zero directly so the OS cannot substitute a last-resort face.
+            let params = gpui::RenderGlyphParams {
+                font_id: id,
+                glyph_id: gpui::GlyphId(0),
+                font_size: px(16.),
+                subpixel_variant: gpui::point(0, 0),
+                scale_factor: 1.,
+                is_emoji: false,
+                subpixel_rendering: false,
+                dilation: 0,
+            };
+            let bounds = platform.glyph_raster_bounds(&params).unwrap();
+            let (_, bitmap) = platform.rasterize_glyph(&params, bounds).unwrap();
+            assert!(
+                bitmap.iter().any(|&pixel| pixel != 0),
+                "blank missing glyph in {weight:?} {style:?}"
+            );
             let width = text.advance(id, px(100.), 'm').unwrap().width;
             (id, f32::from(width))
         };

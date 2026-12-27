@@ -189,7 +189,7 @@ impl Frame {
             "held"
         } else if !self.refused.is_empty() {
             "refused"
-        } else if !self.damaged.is_empty() {
+        } else if !self.flawed.is_empty() {
             "damaged"
         } else if self.images.is_empty() {
             "shell"

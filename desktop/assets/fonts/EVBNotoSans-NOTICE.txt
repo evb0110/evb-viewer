@@ -6,13 +6,15 @@ subsets of Noto Sans (public/fonts/noto-sans, declared in
 app/assets/css/main.css as the alias family 'EVB Noto Sans') into static
 TrueType faces. Each subset is instanced at the face's weight, cut to its
 CSS unicode-range, and the subsets are merged and renamed 'EVB Noto Sans'.
+All weights and styles use the same hollow missing-glyph box. Controls
+and fillers map to empty glyphs.
 Source: https://github.com/notofonts/latin-greek-cyrillic (Noto Sans 2.015),
 through the WOFF2 subsets in public/fonts/noto-sans.
-EVBNotoSans-Regular.ttf (554732 bytes) SHA-256: b41c5c82926b4eb8b7790376aefeae065dbd835496ea35d12048184213d9eb09
-EVBNotoSans-Medium.ttf (555896 bytes) SHA-256: 6d8fd22e3b84612d65e458ff33e1e2720b46cb6c4055668c9241adb674a29e0a
-EVBNotoSans-SemiBold.ttf (556036 bytes) SHA-256: ee4e979972aa2dae222e853302e38a8059283067f42f6dbf73d1676c2a7b0001
-EVBNotoSans-Bold.ttf (555544 bytes) SHA-256: 72d4c211a942c55519b7896c68893e5003860e9ba895025aff48d13a82638ea6
-EVBNotoSans-Italic.ttf (558592 bytes) SHA-256: 086cd46c3ef4b84d9fb6db69eaf3296aaecd3fd25e62b75f82f5ea26b40976eb
+EVBNotoSans-Regular.ttf (555784 bytes) SHA-256: 323a82dbf8f871b75fdbce47f60c53eaf6d9566ac524de6f80c4ec8b662a1008
+EVBNotoSans-Medium.ttf (556952 bytes) SHA-256: 4b9ae3539c817ac5f72a1b055ac626d98ccac3c40a91543d5c47533b0e762bcd
+EVBNotoSans-SemiBold.ttf (557092 bytes) SHA-256: 949c54e17d88550003905235df8d95b00ec8335d909818cb621499924d9f7e74
+EVBNotoSans-Bold.ttf (556600 bytes) SHA-256: 15b26d6238a0bc7a68adf6faf2ec64b99139378071ff12c8fb25540c639ced94
+EVBNotoSans-Italic.ttf (559648 bytes) SHA-256: b46208dd7cc84aa525181bc2be69431cab7a07f660821ae6c53251b74fe04949
 Input public/fonts/noto-sans/noto-sans-extended-variable.woff2 SHA-256: 1c4cedcb3b3767085ae0c55cbf4625140e45a026bc3e395dff6762dec83d852b
 Input public/fonts/noto-sans/noto-sans-latin-ext-variable.woff2 SHA-256: 4e71ad6278cfcc3270069bf1c228552959faa817b245f8e840313e8884d3f9fc
 Input public/fonts/noto-sans/noto-sans-vietnamese-variable.woff2 SHA-256: 26efdfe70be00a0b6601a8b9d1b502baa4677541b35a517987dd0d73594f99b6

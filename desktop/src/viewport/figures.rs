@@ -373,7 +373,7 @@ fn picture_pixels(reply: Reply) -> Result<(RenderImage, bool), Error> {
     let unexpected = || Error::new("protocol", "unexpected raster for a saved picture");
     let (mut tile, partial) = match reply {
         Reply::Tile(tile) => (tile, false),
-        Reply::PartialTile(tile) => (tile, true),
+        Reply::PartialTile(tile, _) => (tile, true),
         _ => return Err(unexpected()),
     };
     super::rgba_to_bgra(&mut tile.pixels);
@@ -1246,13 +1246,16 @@ mod tests {
             let id = doc.id;
             let key = raster_key(&picture.fields["image"]).unwrap();
             doc.pictures.get_mut().pending.insert((id, key.clone()));
-            let reply = Reply::PartialTile(crate::engine::Tile {
-                generation: 0,
-                width: 4,
-                height: 2,
-                reused: false,
-                pixels: vec![200; 4 * 2 * 4],
-            });
+            let reply = Reply::PartialTile(
+                crate::engine::Tile {
+                    generation: 0,
+                    width: 4,
+                    height: 2,
+                    reused: false,
+                    pixels: vec![200; 4 * 2 * 4],
+                },
+                crate::engine::Flaw::Damaged,
+            );
             viewer.picture_read(id, key, picture_pixels(reply), cx);
             let doc = viewer.document.as_ref().unwrap();
             assert_eq!(
