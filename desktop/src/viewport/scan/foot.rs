@@ -12,7 +12,7 @@ use crate::{
     scan::{
         findings,
         job::{Layout, PageRecord, Records},
-        review::{Ended, RunEnd},
+        review::Ended,
         settings::{LayoutMode, PageLayout, PageOverride},
     },
     shell::{
@@ -27,8 +27,9 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, EntityId, FontWeight, Hsla, Modifiers, MouseButton,
-    Pixels, Role, SharedString, TextStyle, Window, div, prelude::*, px, relative, rgba, svg,
+    AnyElement, App, BoxShadow, ClickEvent, Context, EntityId, FocusHandle, Focusable as _,
+    FontWeight, Hsla, KeyDownEvent, Modifiers, MouseButton, Pixels, Role, SharedString, TextStyle,
+    Window, canvas, div, prelude::*, px, relative, rgba, svg,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -52,6 +53,52 @@ impl Scope {
     }
 }
 
+/// Identifies one displayed failure so an older Dismiss button cannot clear a later failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FailureToken {
+    Refused { serial: u64, key: &'static str },
+    Run { serial: u64, key: &'static str },
+}
+
+impl FailureToken {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Refused { key, .. } | Self::Run { key, .. } => key,
+        }
+    }
+}
+
+/// Focus handles owned by one pane's scan toolbar so wide <-> compact transitions keep keyboard
+/// focus on the equivalent control instead of dropping it.
+#[derive(Clone)]
+pub(super) struct ToolbarFocus {
+    pub(super) error_trigger: FocusHandle,
+    pub(super) inline_retry: FocusHandle,
+    pub(super) inline_dismiss: FocusHandle,
+    pub(super) view_trigger: FocusHandle,
+    pub(super) view_segments: [FocusHandle; 2],
+    pub(super) view_menu_items: [FocusHandle; 2],
+}
+
+impl ToolbarFocus {
+    pub(super) fn new(cx: &mut App) -> Self {
+        Self {
+            error_trigger: cx.focus_handle().tab_stop(true),
+            inline_retry: cx.focus_handle().tab_stop(true),
+            inline_dismiss: cx.focus_handle().tab_stop(true),
+            view_trigger: cx.focus_handle().tab_stop(true),
+            view_segments: [
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ],
+            view_menu_items: [
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ],
+        }
+    }
+}
+
 /// What the top toolbar reports, read from the review.
 enum TopBarState {
     Idle,
@@ -63,8 +110,8 @@ enum TopBarState {
         findings: usize,
     },
     CheckFailed,
-    /// A cleanup was refused or failed: the interface key of why.
-    Failed(&'static str),
+    /// A cleanup was refused or failed: the exact failure instance shown to the user.
+    Failed(FailureToken),
     Running {
         serial: u64,
         filled: f32,
@@ -143,10 +190,24 @@ struct DocSummary {
     flagged_pages: Arc<Vec<u32>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ScopeSummary {
     scope: Scope,
     exact_counts: Option<(u32, u32)>,
+    /// Frozen 1-based included pages when `scope.selected` is true (`None` for whole-book runs).
+    selected_included_pages: Option<Arc<Vec<u32>>>,
+}
+
+/// Exact scope and document/selection/review revisions displayed on the primary Clean up button.
+#[derive(Clone)]
+struct DisplayedRunScope {
+    document_id: Option<EntityId>,
+    generation: u64,
+    total_pages: u32,
+    review_revision: u64,
+    selected_revision: u64,
+    scope: Scope,
+    frozen_pages: Option<Arc<Vec<u32>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,6 +258,7 @@ struct LayoutFitKey {
 struct ToolbarFit {
     compact_back: bool,
     switch_fit: SwitchFit,
+    compact_action: bool,
     show_title: bool,
     show_middle: bool,
     show_compact_error: bool,
@@ -510,7 +572,7 @@ impl Viewer {
         self.scan_doc_summary(cx).1.flagged_pages
     }
 
-    fn scan_toolbar_summary(&mut self, cx: &App) -> (DocSummary, ScopeSummary) {
+    fn scan_toolbar_summary(&mut self, cx: &App) -> (DocSummary, ScopeSummary, DisplayedRunScope) {
         let total = self.scan_page_count();
         let (doc_key, doc_summary) = self.scan_doc_summary(cx);
 
@@ -527,20 +589,21 @@ impl Viewer {
                     pages: doc_summary.all_included_pages,
                 },
                 exact_counts: doc_summary.exact_counts,
+                selected_included_pages: None,
             }
         } else {
             let scope_key = ScopeKey {
                 doc: doc_key,
                 selected_revision: self.scan.selected.revision(),
             };
-            if let Some((cached_key, cached)) = self.scan.toolbar_cache.scope
-                && cached_key == scope_key
+            if let Some((cached_key, cached)) = &self.scan.toolbar_cache.scope
+                && *cached_key == scope_key
             {
-                cached
+                cached.clone()
             } else {
                 let (current, _, _) = self.scan_preview_plan(cx);
                 let mut valid_count: usize = 0;
-                let mut included_count: usize = 0;
+                let mut included_pages = Vec::new();
                 let mut exact_possible = false;
                 let mut exact_output: u32 = 0;
                 if let Some(shared) = self.shared() {
@@ -551,7 +614,7 @@ impl Viewer {
                             valid_count += 1;
                             let own = options.page_ref(page);
                             if !own.excluded {
-                                included_count += 1;
+                                included_pages.push(page);
                                 if exact_possible {
                                     if let Some(delta) = exact_page_delta(
                                         own,
@@ -570,10 +633,11 @@ impl Viewer {
                     for &page in self.scan.selected.iter() {
                         if (1..=total).contains(&page) {
                             valid_count += 1;
-                            included_count += 1;
+                            included_pages.push(page);
                         }
                     }
                 }
+                let included_count = included_pages.len();
                 let computed = if (2..total as usize).contains(&valid_count) {
                     ScopeSummary {
                         scope: Scope {
@@ -582,6 +646,7 @@ impl Viewer {
                         },
                         exact_counts: (exact_possible && included_count > 0)
                             .then_some((included_count as u32, exact_output)),
+                        selected_included_pages: Some(Arc::new(included_pages)),
                     }
                 } else {
                     ScopeSummary {
@@ -590,18 +655,28 @@ impl Viewer {
                             pages: doc_summary.all_included_pages,
                         },
                         exact_counts: doc_summary.exact_counts,
+                        selected_included_pages: None,
                     }
                 };
                 #[cfg(test)]
                 {
                     self.scan.toolbar_cache.scope_walks += 1;
                 }
-                self.scan.toolbar_cache.scope = Some((scope_key, computed));
+                self.scan.toolbar_cache.scope = Some((scope_key, computed.clone()));
                 computed
             }
         };
 
-        (doc_summary, scope_summary)
+        let displayed = DisplayedRunScope {
+            document_id: doc_key.document_id,
+            generation: doc_key.generation,
+            total_pages: doc_key.total_pages,
+            review_revision: doc_key.review_revision,
+            selected_revision: self.scan.selected.revision(),
+            scope: scope_summary.scope,
+            frozen_pages: scope_summary.selected_included_pages.clone(),
+        };
+        (doc_summary, scope_summary, displayed)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -775,6 +850,17 @@ impl Viewer {
             } else {
                 action_w
             };
+            let compact_switch_w = tokens::SPACE_LG * scale * 2.0
+                + tokens::CONTROL_ICON_SM * scale
+                + tokens::SPACE_XS * scale
+                + tokens::ICON_SIZE_XS * scale
+                + 2.0
+                + 4.0 * scale;
+            let right_compact_switch_w = if preserve_original_quality {
+                action_w
+            } else {
+                compact_switch_w + gap + action_w
+            };
             let full_switch = if preserve_original_quality {
                 SwitchFit::Hidden
             } else {
@@ -797,6 +883,7 @@ impl Viewer {
                 ToolbarFit {
                     compact_back: false,
                     switch_fit: full_switch,
+                    compact_action: false,
                     show_title: true,
                     show_middle: true,
                     show_compact_error: false,
@@ -809,6 +896,7 @@ impl Viewer {
                 ToolbarFit {
                     compact_back: false,
                     switch_fit: full_switch,
+                    compact_action: false,
                     show_title: true,
                     show_middle: false,
                     show_compact_error: has_error,
@@ -817,6 +905,7 @@ impl Viewer {
                 ToolbarFit {
                     compact_back: false,
                     switch_fit: full_switch,
+                    compact_action: false,
                     show_title: false,
                     show_middle: false,
                     show_compact_error: has_error,
@@ -825,6 +914,16 @@ impl Viewer {
                 ToolbarFit {
                     compact_back: true,
                     switch_fit: full_switch,
+                    compact_action: false,
+                    show_title: false,
+                    show_middle: false,
+                    show_compact_error: has_error,
+                }
+            } else if fits(back_icon_w + error_slot_w, 0.0, right_compact_switch_w) {
+                ToolbarFit {
+                    compact_back: true,
+                    switch_fit: compact_switch,
+                    compact_action: false,
                     show_title: false,
                     show_middle: false,
                     show_compact_error: has_error,
@@ -833,6 +932,7 @@ impl Viewer {
                 ToolbarFit {
                     compact_back: true,
                     switch_fit: compact_switch,
+                    compact_action: true,
                     show_title: false,
                     show_middle: false,
                     show_compact_error: has_error,
@@ -915,12 +1015,19 @@ impl Viewer {
                 stopping: false,
             };
         }
-        let failed = self.scan.refused.or(match scan.ran {
-            Some(RunEnd::Failed(key)) => Some(key),
-            _ => None,
-        });
-        if let Some(key) = failed {
-            TopBarState::Failed(key)
+        let failed = self
+            .scan
+            .refused
+            .map(|key| FailureToken::Refused {
+                serial: self.scan.refused_serial,
+                key,
+            })
+            .or_else(|| {
+                scan.ran_failure()
+                    .map(|(serial, key)| FailureToken::Run { serial, key })
+            });
+        if let Some(failure) = failed {
+            TopBarState::Failed(failure)
         } else if let Some((done, total)) = checking {
             TopBarState::Checking { done, total }
         } else if summary.check_failed {
@@ -949,17 +1056,77 @@ impl Viewer {
         cx.notify();
     }
 
-    fn scan_dismiss_failure(&mut self, cx: &mut Context<Self>) {
-        self.scan.refused = None;
-        if let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |document, cx| {
-                if matches!(document.scan.ran, Some(RunEnd::Failed(_))) {
-                    document.scan.ran = None;
+    fn scan_dismiss_failure(&mut self, target: FailureToken, cx: &mut Context<Self>) {
+        match target {
+            FailureToken::Refused { serial, key } => {
+                if self.scan.refused_serial == serial && self.scan.refused == Some(key) {
+                    self.scan_set_refused(None);
                     cx.notify();
                 }
-            });
+            }
+            FailureToken::Run { serial, key } => {
+                if let Some(shared) = self.shared().cloned() {
+                    shared.update(cx, |document, cx| {
+                        if document.scan.dismiss_failed_run(serial, key) {
+                            cx.notify();
+                        }
+                    });
+                }
+                cx.notify();
+            }
         }
-        cx.notify();
+    }
+
+    /// Commits pending numeric fields, verifies that the button's displayed scope still matches
+    /// the current document, selection revision, and review revision, and admits cleanup with
+    /// the frozen page numbers (or refreshes without starting if anything changed).
+    fn scan_start_displayed_run(
+        &mut self,
+        displayed: &DisplayedRunScope,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.scan_consume_auto_switch();
+        self.scan_commit_active_numbers(cx);
+        if self.scan_run_in_progress(cx) || self.scan_loading(cx) {
+            return false;
+        }
+        let current_doc_id = self.shared().map(gpui::Entity::entity_id);
+        let (current_generation, current_review_revision) =
+            self.shared().map_or((0, 0), |shared| {
+                let doc = shared.read(cx);
+                (doc.generation, doc.scan.state_revision())
+            });
+        let current_total_pages = self.scan_page_count();
+        let current_selected_revision = self.scan.selected.revision();
+        if current_doc_id != displayed.document_id
+            || current_generation != displayed.generation
+            || current_total_pages != displayed.total_pages
+            || current_review_revision != displayed.review_revision
+            || current_selected_revision != displayed.selected_revision
+        {
+            cx.notify();
+            return false;
+        }
+        let (_, current_scope_summary, _) = self.scan_toolbar_summary(cx);
+        if current_scope_summary.scope != displayed.scope
+            || current_scope_summary.scope.pages == 0
+            || current_scope_summary.selected_included_pages.as_deref()
+                != displayed.frozen_pages.as_deref()
+        {
+            cx.notify();
+            return false;
+        }
+        let frozen_pages = if displayed.scope.selected {
+            let Some(pages) = displayed.frozen_pages.as_ref().filter(|p| !p.is_empty()) else {
+                cx.notify();
+                return false;
+            };
+            Some(pages.as_ref().clone())
+        } else {
+            None
+        };
+        self.scan_start_run(frozen_pages, cx);
+        true
     }
 
     /// The pressed control is gone once the cleanup starts or ends, so the workspace takes the
@@ -976,7 +1143,7 @@ impl Viewer {
         &mut self,
         width: Pixels,
         theme: &Theme,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // Keep the switch in the toolbar and the stage in the workspace in lockstep on the frame
@@ -992,7 +1159,7 @@ impl Viewer {
         let preserve_original_quality = self
             .shared()
             .is_some_and(|shared| shared.read(cx).scan.options.preserve_original_quality);
-        let (summary, scope_summary) = self.scan_toolbar_summary(cx);
+        let (summary, scope_summary, displayed_scope) = self.scan_toolbar_summary(cx);
         let scope = scope_summary.scope;
         let state = self.scan_top_bar_state(&summary, &strings, cx);
         let loading = self.scan_loading(cx);
@@ -1017,6 +1184,7 @@ impl Viewer {
                 ToolbarFit {
                     compact_back,
                     switch_fit,
+                    compact_action,
                     show_title,
                     show_middle,
                     show_compact_error,
@@ -1038,11 +1206,73 @@ impl Viewer {
             window,
         );
 
+        let toolbar_focus = self
+            .scan
+            .toolbar_focus
+            .get_or_insert_with(|| ToolbarFocus::new(cx))
+            .clone();
+        let effective_view_mode = if self.scan_showing_original_with(preserve_original_quality) {
+            PreviewViewMode::Original
+        } else {
+            self.scan.preview_view_mode
+        };
+        let selected_view_ix = usize::from(effective_view_mode == PreviewViewMode::Cleaned);
+
+        // Explicitly close disappearing popovers and move keyboard focus to the replacement
+        // full control (or back to the Scan Cleanup workspace if the control disappeared).
         if !show_compact_error {
-            self.scan.toolbar_error_popover = None;
+            let mut had_error_focus = toolbar_focus.error_trigger.is_focused(window);
+            if let Some(pop) = self.scan.toolbar_error_popover.take() {
+                had_error_focus |= pop.read(cx).focus_handle(cx).contains_focused(window, cx);
+                if pop.read(cx).is_open() {
+                    pop.update(cx, |pop, cx| pop.close(false, window, cx));
+                }
+            }
+            if had_error_focus {
+                if show_middle && matches!(state, TopBarState::CheckFailed) {
+                    window.focus(&toolbar_focus.inline_retry, cx);
+                } else if show_middle && matches!(state, TopBarState::Failed(_)) {
+                    window.focus(&toolbar_focus.inline_dismiss, cx);
+                } else if let Some(focus) = &self.scan.focus {
+                    window.focus(focus, cx);
+                }
+            }
+        } else if toolbar_focus.inline_retry.is_focused(window)
+            || toolbar_focus.inline_dismiss.is_focused(window)
+        {
+            window.focus(&toolbar_focus.error_trigger, cx);
         }
+        if !has_error
+            && (toolbar_focus.inline_retry.is_focused(window)
+                || toolbar_focus.inline_dismiss.is_focused(window))
+            && let Some(focus) = &self.scan.focus
+        {
+            window.focus(focus, cx);
+        }
+
         if switch_fit != SwitchFit::Compact {
-            self.scan.toolbar_view_popover = None;
+            let mut had_view_focus = toolbar_focus.view_trigger.is_focused(window)
+                || toolbar_focus
+                    .view_menu_items
+                    .iter()
+                    .any(|handle| handle.is_focused(window));
+            if let Some(pop) = self.scan.toolbar_view_popover.take() {
+                had_view_focus |= pop.read(cx).focus_handle(cx).contains_focused(window, cx);
+                if pop.read(cx).is_open() {
+                    pop.update(cx, |pop, cx| pop.close(false, window, cx));
+                }
+            }
+            if had_view_focus {
+                if switch_fit == SwitchFit::Full {
+                    window.focus(&toolbar_focus.view_segments[selected_view_ix], cx);
+                } else if let Some(focus) = &self.scan.focus {
+                    window.focus(focus, cx);
+                }
+            }
+        } else if toolbar_focus.view_segments[0].is_focused(window)
+            || toolbar_focus.view_segments[1].is_focused(window)
+        {
+            window.focus(&toolbar_focus.view_trigger, cx);
         }
         let field_border: Hsla = rgba(palette.field_border).into();
 
@@ -1092,14 +1322,16 @@ impl Viewer {
         // collapses at narrow widths, so active errors and Retry/Dismiss never disappear.
         let (compact_error_trigger, compact_error_alert): (Option<AnyElement>, Option<AnyElement>) =
             if show_compact_error {
-                let (alert_id, error_text, is_check_failed) = match &state {
-                    TopBarState::Failed(key) => {
-                        ("scan-run-failed", strings.text(key).to_owned(), false)
-                    }
+                let (alert_id, error_text, failure_token) = match &state {
+                    TopBarState::Failed(token) => (
+                        "scan-run-failed",
+                        strings.text(token.key()).to_owned(),
+                        Some(*token),
+                    ),
                     TopBarState::CheckFailed => (
                         "scan-check-failed",
                         strings.text("scanCleanup.detectAll.failed").to_owned(),
-                        true,
+                        None,
                     ),
                     _ => unreachable!("show_compact_error implies active error state"),
                 };
@@ -1117,6 +1349,7 @@ impl Viewer {
                     .aria_label(SharedString::from(error_text.clone()))
                     .aria_expanded(is_open)
                     .app_tooltip(error_text.clone(), "")
+                    .track_focus(&toolbar_focus.error_trigger)
                     .flex()
                     .flex_none()
                     .items_center()
@@ -1142,38 +1375,7 @@ impl Viewer {
                     );
 
                 let close_popover = error_popover.clone();
-                let action_btn: AnyElement = if is_check_failed {
-                    let retry_label = SharedString::from(strings.text("common.retry").to_owned());
-                    div()
-                        .id("scan-retry")
-                        .debug_selector(|| "scan-retry".into())
-                        .role(Role::Button)
-                        .aria_label(retry_label.clone())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .h(s(tokens::CONTROL_HEIGHT_XS))
-                        .px(s(tokens::SPACE_5XL))
-                        .rounded(s(tokens::CONTROL_RADIUS))
-                        .border_1()
-                        .border_color(theme.primary)
-                        .bg(theme.primary)
-                        .text_size(body_sm)
-                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(primary_fg)
-                        .whitespace_nowrap()
-                        .map(ui::navigation_cursor)
-                        .keyboard_control(*theme)
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(cx.listener(move |viewer, event, window, cx| {
-                            close_popover.update(cx, |pop, cx| pop.close(true, window, cx));
-                            viewer.scan_action_pressed(event, window, cx);
-                            viewer.scan_toggle_detection(cx);
-                        }))
-                        .child(retry_label)
-                        .into_any_element()
-                } else {
+                let action_btn: AnyElement = if let Some(token) = failure_token {
                     let close_label = SharedString::from(strings.text("common.close").to_owned());
                     div()
                         .id("scan-dismiss-error")
@@ -1198,11 +1400,43 @@ impl Viewer {
                         .keyboard_control(*theme)
                         .control_states(theme.raised, false)
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                            close_popover.update(cx, |pop, cx| pop.close(true, window, cx));
-                            viewer.scan_dismiss_failure(cx);
+                        .on_click(cx.listener(move |viewer, event: &ClickEvent, window, cx| {
+                            close_popover.update(cx, |pop, cx| pop.close(false, window, cx));
+                            viewer.scan_action_pressed(event, window, cx);
+                            viewer.scan_dismiss_failure(token, cx);
                         }))
                         .child(close_label)
+                        .into_any_element()
+                } else {
+                    let retry_label = SharedString::from(strings.text("common.retry").to_owned());
+                    div()
+                        .id("scan-retry")
+                        .debug_selector(|| "scan-retry".into())
+                        .role(Role::Button)
+                        .aria_label(retry_label.clone())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(s(tokens::CONTROL_HEIGHT_XS))
+                        .px(s(tokens::SPACE_5XL))
+                        .rounded(s(tokens::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(theme.primary)
+                        .bg(theme.primary)
+                        .text_size(body_sm)
+                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(primary_fg)
+                        .whitespace_nowrap()
+                        .map(ui::navigation_cursor)
+                        .keyboard_control(*theme)
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |viewer, event, window, cx| {
+                            close_popover.update(cx, |pop, cx| pop.close(false, window, cx));
+                            viewer.scan_action_pressed(event, window, cx);
+                            viewer.scan_retry_detection(cx);
+                        }))
+                        .child(retry_label)
                         .into_any_element()
                 };
 
@@ -1343,46 +1577,51 @@ impl Viewer {
             )
         } else {
             match &state {
-                TopBarState::Failed(key) => Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .min_w_0()
-                        .max_w_full()
-                        .gap(s(tokens::SPACE_SM))
-                        .child(quiet(
-                            "scan-run-failed",
-                            Voice::Alert,
-                            theme.error,
-                            strings.text(key).to_owned(),
-                        ))
-                        .child(
-                            div()
-                                .flex_none()
-                                .tab_group()
-                                .tab_index(1)
-                                .tab_stop(false)
-                                .child(
-                                    ui::IconButton::new(
-                                        "scan-dismiss-error",
-                                        "ph:x",
-                                        text(cx, "common.close"),
-                                    )
-                                    .size(s(tokens::CONTROL_HEIGHT_XS))
-                                    .icon_size(s(tokens::ICON_SIZE_XS))
-                                    .on_click({
-                                        let viewer = cx.entity();
-                                        move |_, _, cx| {
-                                            viewer.update(cx, |viewer, cx| {
-                                                viewer.scan_dismiss_failure(cx);
-                                            });
-                                        }
-                                    }),
-                                ),
-                        )
-                        .into_any_element(),
-                ),
+                TopBarState::Failed(token) => {
+                    let token = *token;
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .min_w_0()
+                            .max_w_full()
+                            .gap(s(tokens::SPACE_SM))
+                            .child(quiet(
+                                "scan-run-failed",
+                                Voice::Alert,
+                                theme.error,
+                                strings.text(token.key()).to_owned(),
+                            ))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .tab_group()
+                                    .tab_index(1)
+                                    .tab_stop(false)
+                                    .child(
+                                        ui::IconButton::new(
+                                            "scan-dismiss-error",
+                                            "ph:x",
+                                            text(cx, "common.close"),
+                                        )
+                                        .size(s(tokens::CONTROL_HEIGHT_XS))
+                                        .icon_size(s(tokens::ICON_SIZE_XS))
+                                        .focus_handle(toolbar_focus.inline_dismiss.clone())
+                                        .on_click({
+                                            let viewer = cx.entity();
+                                            move |event, window, cx| {
+                                                viewer.update(cx, |viewer, cx| {
+                                                    viewer.scan_action_pressed(event, window, cx);
+                                                    viewer.scan_dismiss_failure(token, cx);
+                                                });
+                                            }
+                                        }),
+                                    ),
+                            )
+                            .into_any_element(),
+                    )
+                }
                 TopBarState::Running {
                     step, counts, left, ..
                 } => {
@@ -1423,9 +1662,10 @@ impl Viewer {
                         ))
                         .child(
                             middle_action("scan-retry", strings.text("common.retry").to_owned())
+                                .track_focus(&toolbar_focus.inline_retry)
                                 .on_click(cx.listener(|viewer, event, window, cx| {
                                     viewer.scan_action_pressed(event, window, cx);
-                                    viewer.scan_toggle_detection(cx);
+                                    viewer.scan_retry_detection(cx);
                                 })),
                         )
                         .into_any_element(),
@@ -1512,11 +1752,6 @@ impl Viewer {
 
         // Right cluster: Original | Cleaned switch (full or compact popover) + stable-width
         // primary button / Stop slot. Never drops the Original / Cleaned switch due to width.
-        let effective_view_mode = if self.scan_showing_original_with(preserve_original_quality) {
-            PreviewViewMode::Original
-        } else {
-            self.scan.preview_view_mode
-        };
         let comparison_label =
             SharedString::from(strings.text("scanCleanup.preview.comparison").to_owned());
         let comparison_hint = strings
@@ -1543,6 +1778,7 @@ impl Viewer {
                                 effective_view_mode,
                             )
                             .single_row()
+                            .focus_handles(toolbar_focus.view_segments.to_vec())
                             .on_change(move |mode, _, cx| {
                                 mode_entity.update(cx, |viewer, cx| {
                                     viewer.scan_set_preview_view_mode(mode, cx);
@@ -1566,6 +1802,9 @@ impl Viewer {
                 let trigger_aria =
                     SharedString::from(format!("{comparison_label}: {current_label}"));
                 let toggle_popover = view_popover.clone();
+                let key_toggle_popover = view_popover.clone();
+                let consume_viewer = cx.entity();
+                let key_consume_viewer = cx.entity();
                 let trigger = div()
                     .id("scan-preview-view-compact")
                     .debug_selector(|| "scan-preview-view-compact".into())
@@ -1573,6 +1812,7 @@ impl Viewer {
                     .aria_label(trigger_aria)
                     .aria_expanded(is_open)
                     .app_tooltip(format!("{current_label} · {comparison_hint}"), "")
+                    .track_focus(&toolbar_focus.view_trigger)
                     .flex()
                     .flex_none()
                     .items_center()
@@ -1589,7 +1829,27 @@ impl Viewer {
                     .control_states(theme.bar, is_open)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_, window, cx| {
+                        let opening = !toggle_popover.read(cx).is_open();
+                        if opening {
+                            consume_viewer
+                                .update(cx, |viewer, _| viewer.scan_consume_auto_switch());
+                        }
                         toggle_popover.update(cx, |pop, cx| pop.toggle(window, cx));
+                    })
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        let m = event.keystroke.modifiers;
+                        if m.control || m.platform || m.alt {
+                            return;
+                        }
+                        if matches!(event.keystroke.key.as_str(), "down" | "up")
+                            && !key_toggle_popover.read(cx).is_open()
+                        {
+                            cx.stop_propagation();
+                            window.prevent_default();
+                            key_consume_viewer
+                                .update(cx, |viewer, _| viewer.scan_consume_auto_switch());
+                            key_toggle_popover.update(cx, |pop, cx| pop.open(window, cx));
+                        }
                     })
                     .child(
                         svg()
@@ -1610,6 +1870,7 @@ impl Viewer {
                             .text_color(theme.muted),
                     );
 
+                let nav_handles = toolbar_focus.view_menu_items.clone();
                 let mut menu_rows = div()
                     .id("scan-preview-view-menu")
                     .min_w(px(160.0 * scale))
@@ -1619,6 +1880,36 @@ impl Viewer {
                     .flex()
                     .flex_col()
                     .gap(px(2.0));
+                if is_open {
+                    let focus_pop = view_popover.clone();
+                    let active_item = nav_handles[selected_view_ix].clone();
+                    menu_rows = menu_rows.child(
+                        canvas(
+                            |_, _, _| {},
+                            move |_, _, window, cx| {
+                                if focus_pop.read(cx).is_open()
+                                    && focus_pop.read(cx).focus_handle(cx).is_focused(window)
+                                {
+                                    let focus_pop = focus_pop.clone();
+                                    let active_item = active_item.clone();
+                                    window.defer(cx, move |window, cx| {
+                                        if focus_pop.read(cx).is_open()
+                                            && focus_pop
+                                                .read(cx)
+                                                .focus_handle(cx)
+                                                .is_focused(window)
+                                        {
+                                            window.focus(&active_item, cx);
+                                        }
+                                    });
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size(px(0.)),
+                    );
+                }
+                let focus_ring_color = theme.primary;
                 for (ix, (mode, label)) in [
                     (PreviewViewMode::Original, orig_label),
                     (PreviewViewMode::Cleaned, cleaned_label),
@@ -1627,8 +1918,12 @@ impl Viewer {
                 .enumerate()
                 {
                     let is_selected = effective_view_mode == mode;
+                    let item_focus = nav_handles[ix].clone().tab_stop(is_selected);
+                    let row_nav = nav_handles.clone();
                     let close_pop = view_popover.clone();
+                    let key_close_pop = view_popover.clone();
                     let mode_entity = cx.entity();
+                    let key_mode_entity = cx.entity();
                     let row = div()
                         .id(("scan-preview-view-mode", ix))
                         .debug_selector(move || format!("scan-preview-view-mode-{ix}"))
@@ -1639,6 +1934,14 @@ impl Viewer {
                             gpui::Toggled::True
                         } else {
                             gpui::Toggled::False
+                        })
+                        .track_focus(&item_focus)
+                        .focus_visible(move |style| {
+                            style.shadow(vec![
+                                BoxShadow::new(px(0.), px(0.), focus_ring_color)
+                                    .spread_radius(px(2.))
+                                    .inset(),
+                            ])
                         })
                         .flex()
                         .items_center()
@@ -1660,7 +1963,6 @@ impl Viewer {
                         })
                         .whitespace_nowrap()
                         .map(ui::navigation_cursor)
-                        .keyboard_control(*theme)
                         .control_states(theme.row, is_selected)
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(move |_, window, cx| {
@@ -1668,6 +1970,35 @@ impl Viewer {
                             mode_entity.update(cx, |viewer, cx| {
                                 viewer.scan_set_preview_view_mode(mode, cx);
                             });
+                        })
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            let m = event.keystroke.modifiers;
+                            if m.control || m.platform || m.alt {
+                                return;
+                            }
+                            match event.keystroke.key.as_str() {
+                                "down" | "right" | "up" | "left" => {
+                                    cx.stop_propagation();
+                                    window.focus(&row_nav[(ix + 1) % 2], cx);
+                                }
+                                "home" => {
+                                    cx.stop_propagation();
+                                    window.focus(&row_nav[0], cx);
+                                }
+                                "end" => {
+                                    cx.stop_propagation();
+                                    window.focus(&row_nav[1], cx);
+                                }
+                                "enter" | "space" => {
+                                    cx.stop_propagation();
+                                    window.prevent_default();
+                                    key_close_pop.update(cx, |pop, cx| pop.close(true, window, cx));
+                                    key_mode_entity.update(cx, |viewer, cx| {
+                                        viewer.scan_set_preview_view_mode(mode, cx);
+                                    });
+                                }
+                                _ => {}
+                            }
                         })
                         .child(
                             div()
@@ -1689,6 +2020,7 @@ impl Viewer {
                     menu_rows = menu_rows.child(row);
                 }
 
+                let surface_nav = nav_handles;
                 Some(
                     div()
                         .id("scan-preview-comparison")
@@ -1705,23 +2037,53 @@ impl Viewer {
                             )
                             .side(PopoverSide::Bottom)
                             .align(PopoverAlign::End)
-                            .role(Role::Menu),
+                            .role(Role::Menu)
+                            .on_key_down(move |event, window, cx| {
+                                let m = event.keystroke.modifiers;
+                                if m.control || m.platform || m.alt {
+                                    return;
+                                }
+                                let target = match event.keystroke.key.as_str() {
+                                    "down" | "right" | "up" | "left" => {
+                                        Some((selected_view_ix + 1) % 2)
+                                    }
+                                    "home" => Some(0),
+                                    "end" => Some(1),
+                                    _ => None,
+                                };
+                                if let Some(target_ix) = target {
+                                    cx.stop_propagation();
+                                    window.focus(&surface_nav[target_ix], cx);
+                                }
+                            }),
                         )
                         .into_any_element(),
                 )
             }
         };
 
-        let action_sizer = |with_icon: bool, label: SharedString| {
+        let compact_primary_label = SharedString::from(strings.format_uint(scope.pages as u64));
+        let action_px = if compact_action {
+            s(tokens::SPACE_3XL)
+        } else {
+            s(tokens::SPACE_6XL)
+        };
+        let action_gap = if compact_action {
+            s(tokens::SPACE_XS)
+        } else {
+            s(tokens::SPACE_SM)
+        };
+        let action_sizer = |icon: Option<&'static str>, label: Option<SharedString>| {
             div()
                 .col_start(1)
                 .row_start(1)
                 .flex()
                 .items_center()
                 .justify_center()
+                .min_w(s(tokens::CONTROL_HEIGHT_SM))
                 .h(s(tokens::CONTROL_HEIGHT_SM))
-                .px(s(tokens::SPACE_6XL))
-                .gap(s(tokens::SPACE_SM))
+                .px(action_px)
+                .gap(action_gap)
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .text_size(body_sm)
@@ -1729,15 +2091,10 @@ impl Viewer {
                 .font_weight(FontWeight::MEDIUM)
                 .whitespace_nowrap()
                 .invisible()
-                .when(with_icon, |el| {
-                    el.child(
-                        svg()
-                            .path("ph:play")
-                            .size(s(tokens::ICON_SIZE_XS))
-                            .flex_none(),
-                    )
+                .when_some(icon, |el, icon| {
+                    el.child(svg().path(icon).size(s(tokens::ICON_SIZE_XS)).flex_none())
                 })
-                .child(label)
+                .when_some(label, |el, label| el.child(label))
         };
 
         let action_button: AnyElement = if let TopBarState::Running {
@@ -1751,13 +2108,15 @@ impl Viewer {
                 .id("scan-stoprun")
                 .debug_selector(|| "scan-stoprun".into())
                 .role(Role::Button)
-                .aria_label(SharedString::from(cancel))
+                .aria_label(SharedString::from(cancel.clone()))
+                .when(compact_action, |el| el.app_tooltip(cancel.clone(), ""))
                 .flex()
                 .items_center()
                 .justify_center()
                 .w_full()
+                .min_w(s(tokens::CONTROL_HEIGHT_SM))
                 .h(s(tokens::CONTROL_HEIGHT_SM))
-                .px(s(tokens::SPACE_6XL))
+                .px(action_px)
                 .rounded(s(tokens::CONTROL_RADIUS))
                 .border_1()
                 .border_color(theme.strong_border)
@@ -1785,11 +2144,22 @@ impl Viewer {
                     el.opacity(tokens::OPACITY_DISABLED)
                         .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 })
-                .child(stop_label.clone())
+                .when(compact_action, |el| {
+                    el.child(
+                        svg()
+                            .path("ph:stop")
+                            .size(s(tokens::ICON_SIZE_XS))
+                            .flex_none()
+                            .text_color(theme.strong),
+                    )
+                })
+                .when(!compact_action, |el| el.child(stop_label.clone()))
                 .into_any_element()
         } else {
             let ready = scope.pages > 0 && !loading;
             let hover = theme.primary.opacity(0.90);
+            let copy_hint = strings.text("scanCleanup.start.copy").to_owned();
+            let displayed = displayed_scope;
             div()
                 .col_start(1)
                 .row_start(1)
@@ -1797,14 +2167,23 @@ impl Viewer {
                 .debug_selector(|| "scan-cleanup".into())
                 .role(Role::Button)
                 .aria_label(primary_label.clone())
-                .app_tooltip(strings.text("scanCleanup.start.copy").to_owned(), "")
+                .when(compact_action, |el| {
+                    el.app_tooltip_with(
+                        primary_label.clone(),
+                        "",
+                        copy_hint.clone(),
+                        ui::TOOLTIP_DELAY,
+                    )
+                })
+                .when(!compact_action, |el| el.app_tooltip(copy_hint, ""))
                 .flex()
                 .items_center()
                 .justify_center()
                 .w_full()
+                .min_w(s(tokens::CONTROL_HEIGHT_SM))
                 .h(s(tokens::CONTROL_HEIGHT_SM))
-                .px(s(tokens::SPACE_6XL))
-                .gap(s(tokens::SPACE_SM))
+                .px(action_px)
+                .gap(action_gap)
                 .rounded(s(tokens::CONTROL_RADIUS))
                 .border_1()
                 .border_color(theme.primary)
@@ -1819,9 +2198,9 @@ impl Viewer {
                         .hover(move |style| style.bg(hover))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(cx.listener(move |viewer, event, window, cx| {
-                            viewer.scan_action_pressed(event, window, cx);
-                            let pages = scope.selected.then(|| viewer.scan_selected_pages());
-                            viewer.scan_start_run(pages, cx);
+                            if viewer.scan_start_displayed_run(&displayed, cx) {
+                                viewer.scan_action_pressed(event, window, cx);
+                            }
                         }))
                 })
                 .when(!ready, |el| {
@@ -1835,7 +2214,11 @@ impl Viewer {
                         .flex_none()
                         .text_color(primary_fg),
                 )
-                .child(primary_label.clone())
+                .child(if compact_action {
+                    compact_primary_label.clone()
+                } else {
+                    primary_label.clone()
+                })
                 .into_any_element()
         };
 
@@ -1843,8 +2226,16 @@ impl Viewer {
             .grid()
             .grid_cols(1)
             .flex_none()
-            .child(action_sizer(true, primary_label))
-            .child(action_sizer(false, stop_label))
+            .child(if compact_action {
+                action_sizer(Some("ph:play"), Some(compact_primary_label))
+            } else {
+                action_sizer(Some("ph:play"), Some(primary_label))
+            })
+            .child(if compact_action {
+                action_sizer(Some("ph:stop"), None)
+            } else {
+                action_sizer(None, Some(stop_label))
+            })
             .child(action_button);
 
         let right_group = div()

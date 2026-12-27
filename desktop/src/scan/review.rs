@@ -770,6 +770,9 @@ pub struct Review {
     /// A cleanup run waiting for detection to finish before starting (PR-S04).
     pub queued_run: Option<QueuedRun>,
     pub ran: Option<RunEnd>,
+    /// Monotonic counter identifying each recorded `ran` outcome so a stale Dismiss cannot
+    /// clear a newer failure.
+    ran_serial: u64,
     /// Document generation that `matched_size_reviews` and `size_warnings` were built for.
     size_review_generation: u64,
     /// Settled matched-size reviews from detection and base previews, keyed by signature.
@@ -1394,6 +1397,31 @@ impl Review {
         self.queued_run.take().is_some()
     }
 
+    /// Records a cleanup outcome with a fresh identity serial.
+    pub fn set_ran(&mut self, end: RunEnd) {
+        self.ran = Some(end);
+        self.ran_serial = self.ran_serial.wrapping_add(1);
+    }
+
+    /// Returns `(serial, key)` if the recorded cleanup outcome is a failure.
+    pub fn ran_failure(&self) -> Option<(u64, &'static str)> {
+        match self.ran {
+            Some(RunEnd::Failed(key)) => Some((self.ran_serial, key)),
+            _ => None,
+        }
+    }
+
+    /// Dismisses the recorded run failure only when it still matches `(serial, key)`.
+    pub fn dismiss_failed_run(&mut self, serial: u64, key: &'static str) -> bool {
+        if self.ran_serial == serial && matches!(self.ran, Some(RunEnd::Failed(k)) if k == key) {
+            self.ran = None;
+            self.ran_serial = self.ran_serial.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Drops a queued cleanup whose admitted bytes were superseded by a newer generation,
     /// releasing its read lease immediately and recording the changed-source refusal.
     pub fn expire_queued_run(&mut self, generation: u64) -> bool {
@@ -1403,7 +1431,7 @@ impl Review {
             .is_some_and(|queued| queued.basis.generation != generation)
         {
             self.queued_run = None;
-            self.ran = Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"));
+            self.set_ran(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"));
             return true;
         }
         false
@@ -1552,7 +1580,7 @@ impl Review {
         } else {
             self.processed_pages.clear();
         }
-        self.ran = Some(end);
+        self.set_ran(end);
         true
     }
 

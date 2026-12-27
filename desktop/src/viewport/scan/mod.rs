@@ -501,10 +501,14 @@ pub(super) struct Workspace {
     measured: Option<(u16, crate::scan::settings::PerHalf<Rect>)>,
     /// Why the last Clean up was refused.
     refused: Option<&'static str>,
+    /// Monotonic counter identifying each refusal so a stale Dismiss cannot clear a newer one.
+    refused_serial: u64,
     /// Virtualized thumbnail page rail state (PR-S14).
     pub(in crate::viewport) rail: ScanRail,
     /// Per-width/language/font text shaping and page-walk summary caches for the single top row.
     toolbar_cache: foot::ToolbarCache,
+    /// Focus handles owned by this pane's toolbar controls across wide <-> compact transitions.
+    toolbar_focus: Option<foot::ToolbarFocus>,
     /// Narrow-toolbar popover for active errors (keeps Retry/Dismiss reachable at any width).
     toolbar_error_popover: Option<gpui::Entity<ui::Popover>>,
     /// Narrow-toolbar popover for Original / Cleaned view switching (never dropped by width).
@@ -557,8 +561,10 @@ impl Default for Workspace {
             logged: String::new(),
             measured: None,
             refused: None,
+            refused_serial: 0,
             rail: ScanRail::default(),
             toolbar_cache: foot::ToolbarCache::default(),
+            toolbar_focus: None,
             toolbar_error_popover: None,
             toolbar_view_popover: None,
         }
@@ -871,19 +877,35 @@ impl Viewer {
             .unwrap_or_default()
     }
 
+    /// Records or clears this pane's refusal with a fresh serial so a stale Dismiss
+    /// cannot clear a later refusal.
+    pub(super) fn scan_set_refused(&mut self, key: Option<&'static str>) {
+        self.scan.refused = key;
+        self.scan.refused_serial = self.scan.refused_serial.wrapping_add(1);
+    }
+
     /// Consumes the open-time Original -> Cleaned auto-switch once the reader takes any
     /// deliberate workspace action.
     pub(super) fn scan_consume_auto_switch(&mut self) {
         self.scan.auto_switch_to_cleaned = false;
     }
 
-    /// Whether a pointer gesture or temporary original hold is active in Scan Cleanup.
-    pub(super) fn scan_gesture_active(&self) -> bool {
+    /// Whether a pointer gesture, rail scrollbar or sash drag, open comparison popover,
+    /// or temporary original hold is active in Scan Cleanup.
+    pub(super) fn scan_gesture_active(&self, cx: &App) -> bool {
         self.scan.drag.is_some()
             || self.scan.cutter_drag.is_some()
             || self.scan.zone_drag.is_some()
             || self.scan.placement_drag.is_some()
             || self.scan.preview_ui.pan_drag.is_some()
+            || self.scan.rail.thumb_drag.is_some()
+            || ui::Sash::is_dragging(self.scan_page_list_sash_id(), cx)
+            || ui::Sash::is_dragging(self.scan_settings_sash_id(), cx)
+            || self
+                .scan
+                .toolbar_view_popover
+                .as_ref()
+                .is_some_and(|pop| pop.read(cx).is_open())
             || self.scan.compare_original_held
     }
 
@@ -1439,7 +1461,7 @@ impl Viewer {
     pub(super) fn scan_toolbar_element(
         &mut self,
         width: Pixels,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.scan_maybe_auto_switch_to_cleaned(cx);
@@ -1484,6 +1506,7 @@ impl Viewer {
             PAGE_LIST_DEFAULT.clamp(PAGE_LIST_MIN, page_list_max),
             move |next, _, _, cx| {
                 page_list_entity.update(cx, |viewer, cx| {
+                    viewer.scan_consume_auto_switch();
                     viewer.scan.page_list_width = next;
                     cx.notify();
                 });
@@ -1501,6 +1524,7 @@ impl Viewer {
             SETTINGS_WIDTH_DEFAULT.clamp(SETTINGS_WIDTH_MIN, settings_max),
             move |next, _, _, cx| {
                 entity.update(cx, |viewer, cx| {
+                    viewer.scan_consume_auto_switch();
                     viewer.scan.settings_width = next;
                     cx.notify();
                 });

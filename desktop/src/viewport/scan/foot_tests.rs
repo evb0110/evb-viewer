@@ -2533,7 +2533,7 @@ fn auto_switch_is_consumed_by_first_deliberate_act_and_blocked_during_gestures(
     cx: &mut TestAppContext,
 ) {
     type WorkspaceAct = fn(&Entity<Viewer>, &mut VisualTestContext);
-    let cases: [(&str, WorkspaceAct); 9] = [
+    let cases: [(&str, WorkspaceAct); 13] = [
         ("page-turn", |view, cx| {
             cx.update(|_, cx| view.update(cx, |v, cx| v.scan_page_to(2, cx)));
             draw(cx);
@@ -2564,6 +2564,61 @@ fn auto_switch_is_consumed_by_first_deliberate_act_and_blocked_during_gestures(
                 });
             });
             draw(cx);
+        }),
+        ("rail-scroll", |view, cx| {
+            cx.update(|_, cx| {
+                view.update(cx, |v, cx| {
+                    v.scroll_scan_rail_wheel(gpui::ScrollDelta::Pixels(gpui::point(
+                        px(0.),
+                        px(-40.),
+                    )));
+                    cx.notify();
+                });
+            });
+            draw(cx);
+        }),
+        ("rail-scrollbar", |view, cx| {
+            // Ensure the thumbnail rail overflows vertically so the scrollbar is active.
+            cx.simulate_resize(size(px(1280.), px(320.)));
+            draw(cx);
+            let shown_rail = cx.read(|cx| view.read(cx).scan.rail.shown.unwrap());
+            let bar = cx
+                .read(|cx| view.read(cx).scan.rail.bar())
+                .expect("rail scrollbar present when rail overflows");
+            // Land cleanly inside the 8 px scrollbar strip, left of the 3 px sash reach.
+            let hit = gpui::point(
+                shown_rail.right() - px(6.),
+                shown_rail.origin.y + px(bar.top as f32 + 4.),
+            );
+            cx.simulate_mouse_down(hit, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(hit, MouseButton::Left, Modifiers::none());
+            draw(cx);
+        }),
+        ("sash-resize", |view, cx| {
+            let before_w = cx.read(|cx| view.read(cx).scan.page_list_width);
+            let rail = cx
+                .read(|cx| view.read(cx).scan.rail.shown)
+                .expect("thumbnail rail bounds");
+            let start = gpui::point(rail.right() + px(2.), rail.center().y);
+            let moved = gpui::point(start.x + px(24.), start.y);
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(moved, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::none());
+            draw(cx);
+            assert!(
+                cx.read(|cx| view.read(cx).scan.page_list_width) > before_w,
+                "sash drag must resize the page list"
+            );
+        }),
+        ("compact-view-popover", |_, cx| {
+            cx.simulate_resize(size(px(380.), px(720.)));
+            draw(cx);
+            click(cx, "scan-preview-view-compact");
+            assert!(shown(cx, "scan-preview-view-popover-content"));
+            // Close the popover before preview settles so we prove opening consumed auto-switch.
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+            assert!(!shown(cx, "scan-preview-view-popover-content"));
         }),
         ("settings-tab", |_, cx| {
             click(cx, "scan-settings-tabs-1");
@@ -2601,25 +2656,78 @@ fn auto_switch_is_consumed_by_first_deliberate_act_and_blocked_during_gestures(
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    // Active pointer gesture blocks auto-switch even when token was not yet consumed.
-    let (dir, view, cx) = open("foot-gesture-guard", PAGES, cx);
-    cx.update(|_, cx| {
-        view.update(cx, |v, _| {
-            v.scan.preview_ui.pan_drag = Some(preview::PanDrag {
-                start: gpui::point(px(300.), px(300.)),
-                start_pan: (0.0, 0.0),
-                start_slack: Default::default(),
+    // Active pointer gestures (pan, rail thumb drag, page-list sash, settings sash) and an open
+    // compact Original/Cleaned popover block auto-switch even when one-shot permission remains.
+    for gesture in [
+        "pan-drag",
+        "rail-thumb-drag",
+        "page-list-sash",
+        "settings-sash",
+        "compact-view-popover",
+    ] {
+        let (dir, view, cx) = open(&format!("foot-gesture-{gesture}"), PAGES, cx);
+        let window_id = cx.window_handle().window_id();
+        if gesture == "compact-view-popover" {
+            cx.simulate_resize(size(px(380.), px(720.)));
+            draw(cx);
+            cx.update(|window, cx| {
+                let pop = view
+                    .read(cx)
+                    .scan
+                    .toolbar_view_popover
+                    .clone()
+                    .expect("compact view popover created at 380 px");
+                pop.update(cx, |p, cx| p.open(window, cx));
             });
+            draw(cx);
+        } else {
+            cx.update(|_, cx| {
+                let page_sash = view.read(cx).scan_page_list_sash_id();
+                let settings_sash = view.read(cx).scan_settings_sash_id();
+                match gesture {
+                    "pan-drag" => view.update(cx, |v, _| {
+                        v.scan.preview_ui.pan_drag = Some(preview::PanDrag {
+                            start: gpui::point(px(300.), px(300.)),
+                            start_pan: (0.0, 0.0),
+                            start_slack: Default::default(),
+                        });
+                    }),
+                    "rail-thumb-drag" => view.update(cx, |v, _| {
+                        v.scan.rail.thumb_drag = Some(8.0);
+                    }),
+                    "page-list-sash" => {
+                        crate::ui::Sash::set_dragging_for_test(
+                            page_sash,
+                            Some(220.0),
+                            window_id,
+                            cx,
+                        );
+                    }
+                    "settings-sash" => {
+                        crate::ui::Sash::set_dragging_for_test(
+                            settings_sash,
+                            Some(300.0),
+                            window_id,
+                            cx,
+                        );
+                    }
+                    _ => unreachable!(),
+                }
+            });
+        }
+        checked(&view, &dir, cx, &[]);
+        preview(&view, cx);
+        assert_eq!(
+            cx.read(|cx| view.read(cx).scan.preview_view_mode),
+            PreviewViewMode::Original,
+            "must never auto-switch while {gesture} is active"
+        );
+        cx.update(|_, cx| {
+            let page_sash = view.read(cx).scan_page_list_sash_id();
+            crate::ui::Sash::set_dragging_for_test(page_sash, None, window_id, cx);
         });
-    });
-    checked(&view, &dir, cx, &[]);
-    preview(&view, cx);
-    assert_eq!(
-        cx.read(|cx| view.read(cx).scan.preview_view_mode),
-        PreviewViewMode::Original,
-        "must never auto-switch while a pointer gesture is active"
-    );
-    let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[gpui::test]
@@ -2957,6 +3065,646 @@ fn selected_pages_count_matches_chosen_scope_or_hides_when_unknown(cx: &mut Test
         *review = Default::default();
     });
     assert!(!shown(cx, "scan-status"));
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn retry_is_idempotent_and_dismiss_only_clears_its_own_failure(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("foot-retry-dismiss-owner", PAGES, cx);
+
+    // 1. Narrow popover Retry must NOT stop an active detection started before redraw.
+    cx.simulate_resize(size(px(460.), px(720.)));
+    draw(cx);
+    check(&view, cx, 1);
+    scan(&view, cx, |review, _| {
+        let serial = review.detecting.as_ref().unwrap().serial;
+        assert!(review.settle(serial, Err(Ended::Failed("engine".into()))));
+    });
+    click(cx, "scan-error-trigger");
+    assert!(shown(cx, "scan-retry"));
+
+    // Linked pane starts a fresh check on the shared document before this pane redraws.
+    cx.update(|_, cx| {
+        let shared = view.read(cx).shared().unwrap().clone();
+        shared.update(cx, |doc, _| {
+            let generation = doc.generation;
+            doc.scan.retry();
+            let serial = doc.scan.begin(basis(generation), PAGES as u32).serial;
+            doc.scan.progress(serial, 1, PAGES as u32);
+        });
+    });
+    click(cx, "scan-retry");
+    assert!(
+        review(&view, cx, |r| {
+            r.detecting.as_ref().is_some_and(|d| !d.stop.stopped())
+        }),
+        "stale compact Retry must never stop another pane's running check"
+    );
+    assert!(!shown(cx, "scan-error-popover-content"));
+
+    // 2. Wide inline Retry is equally idempotent.
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    draw(cx);
+    scan(&view, cx, |review, _| {
+        let serial = review.detecting.as_ref().unwrap().serial;
+        assert!(review.settle(serial, Err(Ended::Failed("engine".into()))));
+    });
+    assert!(shown(cx, "scan-retry"));
+    cx.update(|_, cx| {
+        let shared = view.read(cx).shared().unwrap().clone();
+        shared.update(cx, |doc, _| {
+            let generation = doc.generation;
+            doc.scan.retry();
+            doc.scan.begin(basis(generation), PAGES as u32);
+        });
+    });
+    click(cx, "scan-retry");
+    assert!(
+        review(&view, cx, |r| {
+            r.detecting.as_ref().is_some_and(|d| !d.stop.stopped())
+        }),
+        "stale inline Retry must never stop another pane's running check"
+    );
+
+    // 3. Stale Dismiss from an earlier run failure cannot clear a newer run failure (even with
+    //    the exact same error key).
+    cx.simulate_resize(size(px(460.), px(720.)));
+    draw(cx);
+    scan(&view, cx, |review, _| {
+        review.detecting = None;
+        review.set_ran(RunEnd::Failed("scanCleanup.errors.io"));
+    });
+    click(cx, "scan-error-trigger");
+    assert!(shown(cx, "scan-dismiss-error"));
+
+    // A later run fails with the same key before this popover redraws.
+    cx.update(|_, cx| {
+        let shared = view.read(cx).shared().unwrap().clone();
+        shared.update(cx, |doc, _| {
+            doc.scan.set_ran(RunEnd::Failed("scanCleanup.errors.io"));
+        });
+    });
+    click(cx, "scan-dismiss-error");
+    assert_eq!(
+        review(&view, cx, |r| r.ran.clone()),
+        Some(RunEnd::Failed("scanCleanup.errors.io")),
+        "stale Dismiss must not clear a newer run's failure"
+    );
+    assert!(shown(cx, "scan-error-trigger"));
+
+    // Dismissing the current failure DOES clear it.
+    click(cx, "scan-error-trigger");
+    click(cx, "scan-dismiss-error");
+    assert_eq!(review(&view, cx, |r| r.ran.clone()), None);
+    assert!(!shown(cx, "scan-error-trigger"));
+
+    // 4. Stale Dismiss from an earlier refusal cannot clear a later refusal.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan_set_refused(Some("scanCleanup.noDocument"));
+            cx.notify();
+        });
+    });
+    draw(cx);
+    click(cx, "scan-error-trigger");
+    assert!(shown(cx, "scan-dismiss-error"));
+    cx.update(|_, cx| {
+        view.update(cx, |v, _| {
+            v.scan_set_refused(Some("scanCleanup.noDocument"));
+        });
+    });
+    click(cx, "scan-dismiss-error");
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan.refused),
+        Some("scanCleanup.noDocument"),
+        "stale Dismiss must not clear a later refusal"
+    );
+    click(cx, "scan-error-trigger");
+    click(cx, "scan-dismiss-error");
+    assert_eq!(cx.read(|cx| view.read(cx).scan.refused), None);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn clean_up_validates_displayed_scope_and_freezes_pages(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("foot-scope-admission", PAGES, cx);
+    check(&view, cx, 2);
+    editable(&view, cx);
+
+    // 1. Old whole-book button after a 2-page selection before redraw refreshes instead of
+    //    starting the whole book.
+    assert!(shown(cx, "scan-cleanup"));
+    cx.update(|_, cx| {
+        view.update(cx, |v, _| {
+            v.scan.selected.replace(BTreeSet::from([2, 4]));
+        });
+    });
+    click(cx, "scan-cleanup");
+    assert!(
+        !review(&view, cx, Review::has_queued_run),
+        "stale whole-book button must refresh rather than run after selection changed"
+    );
+    // Clicking the refreshed selected-pages button admits the exact agreed subset.
+    click(cx, "scan-cleanup");
+    assert!(review(&view, cx, Review::has_queued_run));
+    assert_eq!(
+        review(&view, cx, |r| r.queued_run.as_ref().unwrap().pages.clone()),
+        Some(vec![2, 4])
+    );
+
+    // 2. Old selected-pages button after collapsing selection to 1 page before redraw refreshes
+    //    instead of running a 1-page partial cleanup.
+    click(cx, "scan-stoprun");
+    assert!(shown(cx, "scan-cleanup"));
+    cx.update(|_, cx| {
+        view.update(cx, |v, _| {
+            v.scan.selected.replace(BTreeSet::from([2]));
+        });
+    });
+    click(cx, "scan-cleanup");
+    assert!(
+        !review(&view, cx, Review::has_queued_run),
+        "stale selected-pages button must refresh rather than run a 1-page subset"
+    );
+
+    // 3. Review revision change (excluding a selected page before redraw) refreshes instead of
+    //    admitting a stale count, and the next click freezes only the included pages.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan.selected.replace(BTreeSet::from([2, 3, 5]));
+            cx.notify();
+        });
+    });
+    draw(cx);
+    cx.update(|_, cx| {
+        let shared = view.read(cx).shared().unwrap().clone();
+        shared.update(cx, |doc, _| {
+            doc.scan.edit(|o| o.edit_page(3, |p| p.excluded = true));
+        });
+    });
+    click(cx, "scan-cleanup");
+    assert!(
+        !review(&view, cx, Review::has_queued_run),
+        "stale button must refresh after review revision changed"
+    );
+    click(cx, "scan-cleanup");
+    assert!(review(&view, cx, Review::has_queued_run));
+    assert_eq!(
+        review(&view, cx, |r| r.queued_run.as_ref().unwrap().pages.clone()),
+        Some(vec![2, 5]),
+        "admitted run must freeze the exact included page numbers shown on the button"
+    );
+
+    // 4. Uncommitted pending number field is committed first; because that advances the review
+    //    revision, the click refreshes rather than starting with pre-edit state, and the next
+    //    click runs with the committed margin.
+    click(cx, "scan-stoprun");
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.scan.selected.replace(BTreeSet::from([1]));
+            cx.notify();
+        });
+    });
+    draw(cx);
+    cx.update(|window, cx| {
+        let margin = view
+            .read(cx)
+            .scan
+            .controls_ui
+            .as_ref()
+            .unwrap()
+            .doc_margin_linked
+            .clone();
+        margin.update(cx, |n, cx| {
+            n.field()
+                .update(cx, |f, cx| f.sync_text("14", false, Some(window), cx));
+        });
+    });
+    click(cx, "scan-cleanup");
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan_options(cx).margins_mm),
+        Margins::all(14.0),
+        "pending number field must commit before admission check"
+    );
+    assert!(
+        !review(&view, cx, Review::has_queued_run),
+        "committing a pending edit changes review revision so button refreshes before starting"
+    );
+    click(cx, "scan-cleanup");
+    assert!(review(&view, cx, Review::has_queued_run));
+    assert_eq!(
+        review(&view, cx, |r| r.queued_run.as_ref().unwrap().pages.clone()),
+        None
+    );
+    assert_eq!(
+        review(&view, cx, |r| r
+            .queued_run
+            .as_ref()
+            .unwrap()
+            .options
+            .margins_mm),
+        Margins::all(14.0)
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn narrow_toolbar_compact_action_fits_at_min_width_large_scale_with_error_in_de_and_ru(
+    cx: &mut TestAppContext,
+) {
+    let total_pages = 1500usize;
+    let (dir, view, cx) = open("foot-narrow-compact-action", total_pages, cx);
+    cx.simulate_accessibility_activation();
+
+    // Select 1,250 pages and raise an active failure at the minimum window width and Large UI scale.
+    let selected: BTreeSet<u32> = (1..=1250u32).collect();
+    cx.update(|window, cx| {
+        cx.global_mut::<Settings>()
+            .active
+            .set_scale_override_for_test(Some(1.25));
+        view.update(cx, |v, cx| {
+            v.scan.selected.replace(selected);
+            v.scan_set_refused(Some("scanCleanup.errors.io"));
+            cx.notify();
+        });
+        window.refresh();
+    });
+    let min_w = crate::shell::placement::MIN_WINDOW_SIZE.0;
+    cx.simulate_resize(size(px(min_w), px(720.)));
+
+    let tol = px(0.5);
+    for locale in ["de", "ru"] {
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.strings =
+                crate::shell::catalog::Strings::new(crate::shell::catalog::language(locale));
+            window.refresh();
+        });
+        draw(cx);
+
+        let bar = cx.debug_bounds("scan-toolbar").unwrap();
+        let back = cx.debug_bounds("scan-back").unwrap();
+        let err = cx.debug_bounds("scan-error-trigger").unwrap();
+        let cmp = cx.debug_bounds("scan-preview-comparison").unwrap();
+        let btn = cx.debug_bounds("scan-cleanup").unwrap();
+        assert!(
+            shown(cx, "scan-preview-view-compact"),
+            "{locale}: compact view trigger expected at min width Large scale"
+        );
+        assert!(
+            btn.size.width < px(160.),
+            "{locale}: compact icon+count primary button expected at min width Large scale, got {btn:?}"
+        );
+        for (name, b) in [
+            ("scan-back", back),
+            ("scan-error-trigger", err),
+            ("scan-preview-comparison", cmp),
+            ("scan-cleanup", btn),
+        ] {
+            assert!(
+                b.left() >= bar.left() - tol
+                    && b.right() <= bar.right() + tol
+                    && b.top() >= bar.top() - tol
+                    && b.bottom() <= bar.bottom() + tol,
+                "{locale}: {name} {b:?} outside toolbar {bar:?}"
+            );
+        }
+        assert!(
+            back.right() <= err.left() + tol
+                && err.right() <= cmp.left() + tol
+                && cmp.right() <= btn.left() + tol,
+            "{locale}: controls overlap: back={back:?} err={err:?} cmp={cmp:?} btn={btn:?}"
+        );
+
+        // Accessible name keeps the full localized action phrase (not just the compact count).
+        let expected_aria = cx.read(|cx| {
+            foot::Scope {
+                selected: true,
+                pages: 1250,
+            }
+            .label(&cx.global::<Settings>().active.strings)
+        });
+        let nodes = cx.update(|window, _| crate::ui::a11y_nodes(window));
+        assert!(
+            nodes.values().any(|node| {
+                node["element_id"].as_str() == Some("Name(\"scan-run-button\")")
+                    && node["aria"]["role"] == "Button"
+                    && node["aria"]["label"].as_str() == Some(expected_aria.as_str())
+            }),
+            "{locale}: compact primary button must keep full accessible name {expected_aria:?}"
+        );
+
+        // While running in the same narrow Large-scale bar, Stop also fits with full aria_label.
+        scan(&view, cx, |review, _| {
+            let options = review.options.clone();
+            review.begin_run((1..=1250).collect(), options);
+        });
+        let cmp_running = cx.debug_bounds("scan-preview-comparison").unwrap();
+        let stop = cx.debug_bounds("scan-stoprun").unwrap();
+        assert!(
+            stop.left() >= cmp_running.right() - tol && stop.right() <= bar.right() + tol,
+            "{locale}: compact stop {stop:?} outside toolbar {bar:?} or overlaps {cmp_running:?}"
+        );
+        let cancel_label = cx.read(|cx| {
+            cx.global::<Settings>()
+                .active
+                .strings
+                .text("scanCleanup.cancel")
+                .to_owned()
+        });
+        let nodes = cx.update(|window, _| crate::ui::a11y_nodes(window));
+        assert!(
+            nodes.values().any(|node| {
+                node["element_id"].as_str() == Some("Name(\"scan-stoprun\")")
+                    && node["aria"]["role"] == "Button"
+                    && node["aria"]["label"].as_str() == Some(cancel_label.as_str())
+            }),
+            "{locale}: compact Stop button must keep full accessible name {cancel_label:?}"
+        );
+        scan(&view, cx, |review, _| {
+            review.run = None;
+        });
+    }
+
+    cx.update(|_, cx| {
+        cx.global_mut::<Settings>()
+            .active
+            .set_scale_override_for_test(None);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn disappearing_compact_popovers_close_transfer_focus_and_view_menu_supports_arrows(
+    cx: &mut TestAppContext,
+) {
+    let press_enter = |cx: &mut VisualTestContext| {
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+        draw(cx);
+        draw(cx);
+    };
+    let (dir, view, cx) = open("foot-popover-focus-arrows", PAGES, cx);
+    checked(&view, &dir, cx, &[]);
+    preview(&view, cx);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan.preview_view_mode),
+        PreviewViewMode::Cleaned
+    );
+
+    // 1. Compact view popover: arrow keys move between Original and Cleaned, Enter chooses and
+    //    restores trigger focus.
+    cx.simulate_resize(size(px(380.), px(720.)));
+    draw(cx);
+    assert!(shown(cx, "scan-preview-view-compact"));
+
+    cx.update(|window, cx| {
+        let trigger = view
+            .read(cx)
+            .scan
+            .toolbar_focus
+            .as_ref()
+            .unwrap()
+            .view_trigger
+            .clone();
+        window.focus(&trigger, cx);
+    });
+    draw(cx);
+    press_enter(cx);
+    assert!(shown(cx, "scan-preview-view-popover-content"));
+    assert!(
+        cx.update(|window, cx| {
+            view.read(cx)
+                .scan
+                .toolbar_focus
+                .as_ref()
+                .unwrap()
+                .view_menu_items[1]
+                .is_focused(window)
+        }),
+        "opening compact view popover must focus the active Cleaned choice"
+    );
+
+    cx.simulate_keystrokes("up");
+    draw(cx);
+    assert!(
+        cx.update(|window, cx| {
+            view.read(cx)
+                .scan
+                .toolbar_focus
+                .as_ref()
+                .unwrap()
+                .view_menu_items[0]
+                .is_focused(window)
+        }),
+        "Up arrow must move focus from Cleaned to Original"
+    );
+    assert!(shown(cx, "scan-preview-view-popover-content"));
+
+    cx.simulate_keystrokes("down");
+    draw(cx);
+    assert!(
+        cx.update(|window, cx| {
+            view.read(cx)
+                .scan
+                .toolbar_focus
+                .as_ref()
+                .unwrap()
+                .view_menu_items[1]
+                .is_focused(window)
+        }),
+        "Down arrow must move focus from Original to Cleaned"
+    );
+
+    cx.simulate_keystrokes("home");
+    draw(cx);
+    assert!(cx.update(|window, cx| {
+        view.read(cx)
+            .scan
+            .toolbar_focus
+            .as_ref()
+            .unwrap()
+            .view_menu_items[0]
+            .is_focused(window)
+    }));
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan.preview_view_mode),
+        PreviewViewMode::Original
+    );
+    assert!(!shown(cx, "scan-preview-view-popover-content"));
+    assert!(
+        cx.update(|window, cx| {
+            view.read(cx)
+                .scan
+                .toolbar_focus
+                .as_ref()
+                .unwrap()
+                .view_trigger
+                .is_focused(window)
+        }),
+        "choosing with Enter must restore focus to compact trigger"
+    );
+
+    // 2. Widening while the compact view popover is open closes the popover cleanly and
+    //    transfers focus to the matching full segmented control button.
+    press_enter(cx);
+    let view_pop = cx.read(|cx| view.read(cx).scan.toolbar_view_popover.clone().unwrap());
+    assert!(cx.read(|cx| view_pop.read(cx).is_open()));
+
+    cx.simulate_resize(size(px(1200.), px(720.)));
+    draw(cx);
+    assert!(
+        !cx.read(|cx| view_pop.read(cx).is_open()),
+        "disappearing compact view popover must close explicitly"
+    );
+    assert!(cx.read(|cx| view.read(cx).scan.toolbar_view_popover.is_none()));
+    assert!(
+        cx.update(|window, cx| {
+            view.read(cx)
+                .scan
+                .toolbar_focus
+                .as_ref()
+                .unwrap()
+                .view_segments[0]
+                .is_focused(window)
+        }),
+        "focus must transfer from disappearing compact view popover to full Original segment"
+    );
+    // Full segmented control immediately responds to Right arrow.
+    cx.simulate_keystrokes("right");
+    draw(cx);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).scan.preview_view_mode),
+        PreviewViewMode::Cleaned
+    );
+
+    // 3. Widening while compact error popover is open closes it and transfers focus to inline
+    //    Retry (for CheckFailed) and inline Dismiss (for Failed).
+    cx.simulate_resize(size(px(460.), px(720.)));
+    draw(cx);
+    check(&view, cx, 1);
+    scan(&view, cx, |review, _| {
+        let serial = review.detecting.as_ref().unwrap().serial;
+        assert!(review.settle(serial, Err(Ended::Failed("engine".into()))));
+    });
+    cx.update(|window, cx| {
+        let trigger = view
+            .read(cx)
+            .scan
+            .toolbar_focus
+            .as_ref()
+            .unwrap()
+            .error_trigger
+            .clone();
+        window.focus(&trigger, cx);
+    });
+    draw(cx);
+    press_enter(cx);
+    let err_pop = cx.read(|cx| view.read(cx).scan.toolbar_error_popover.clone().unwrap());
+    assert!(cx.read(|cx| err_pop.read(cx).is_open()));
+
+    cx.simulate_resize(size(px(1280.), px(720.)));
+    draw(cx);
+    assert!(
+        !cx.read(|cx| err_pop.read(cx).is_open()),
+        "disappearing compact check-error popover must close explicitly"
+    );
+    assert!(
+        cx.update(|window, cx| {
+            view.read(cx)
+                .scan
+                .toolbar_focus
+                .as_ref()
+                .unwrap()
+                .inline_retry
+                .is_focused(window)
+        }),
+        "focus must transfer from disappearing check-error popover to inline Retry"
+    );
+
+    // Same for a Failed run -> inline Dismiss.
+    cx.simulate_resize(size(px(460.), px(720.)));
+    draw(cx);
+    scan(&view, cx, |review, _| {
+        review.set_ran(RunEnd::Failed("scanCleanup.errors.io"));
+    });
+    cx.update(|window, cx| {
+        let trigger = view
+            .read(cx)
+            .scan
+            .toolbar_focus
+            .as_ref()
+            .unwrap()
+            .error_trigger
+            .clone();
+        window.focus(&trigger, cx);
+    });
+    draw(cx);
+    press_enter(cx);
+    let run_err_pop = cx.read(|cx| view.read(cx).scan.toolbar_error_popover.clone().unwrap());
+    assert!(cx.read(|cx| run_err_pop.read(cx).is_open()));
+
+    cx.simulate_resize(size(px(1280.), px(720.)));
+    draw(cx);
+    assert!(!cx.read(|cx| run_err_pop.read(cx).is_open()));
+    assert!(
+        cx.update(|window, cx| {
+            view.read(cx)
+                .scan
+                .toolbar_focus
+                .as_ref()
+                .unwrap()
+                .inline_dismiss
+                .is_focused(window)
+        }),
+        "focus must transfer from disappearing run-error popover to inline Dismiss"
+    );
+
+    // 4. Error disappearing while compact error popover is open closes it and returns focus to
+    //    the Scan Cleanup workspace.
+    cx.simulate_resize(size(px(460.), px(720.)));
+    draw(cx);
+    assert!(
+        cx.update(|window, cx| {
+            view.read(cx)
+                .scan
+                .toolbar_focus
+                .as_ref()
+                .unwrap()
+                .error_trigger
+                .is_focused(window)
+        }),
+        "narrowing while inline Dismiss is focused must transfer focus to compact error trigger"
+    );
+    press_enter(cx);
+    let gone_pop = cx.read(|cx| view.read(cx).scan.toolbar_error_popover.clone().unwrap());
+    assert!(cx.read(|cx| gone_pop.read(cx).is_open()));
+
+    scan(&view, cx, |review, _| {
+        review.ran = None;
+        review.retry();
+    });
+    assert!(!cx.read(|cx| gone_pop.read(cx).is_open()));
+    assert!(
+        cx.update(|window, cx| {
+            view.read(cx)
+                .scan
+                .focus
+                .as_ref()
+                .unwrap()
+                .is_focused(window)
+        }),
+        "clearing error while compact popover is open must return focus to Scan Cleanup workspace"
+    );
 
     let _ = std::fs::remove_dir_all(dir);
 }

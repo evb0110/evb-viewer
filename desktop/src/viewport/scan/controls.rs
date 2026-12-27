@@ -126,7 +126,7 @@ pub(super) struct ScanControlsUi {
     doc_layout: Entity<Select<LayoutMode>>,
     doc_binarization: Entity<Select<Binarization>>,
     doc_despeckle: Entity<Select<Despeckle>>,
-    doc_margin_linked: Entity<NumberField>,
+    pub(super) doc_margin_linked: Entity<NumberField>,
     doc_margin_top: Entity<NumberField>,
     doc_margin_bottom: Entity<NumberField>,
     doc_margin_left: Entity<NumberField>,
@@ -2456,6 +2456,28 @@ impl Viewer {
         menu_layer(&ui.apply_scope_menu, cx)
     }
 
+    /// Idempotent request to start/retry detection without stopping an active check
+    /// (for example, one started from a linked pane before this toolbar redrew).
+    pub(super) fn scan_retry_detection(&mut self, cx: &mut Context<Self>) {
+        self.scan_consume_auto_switch();
+        if let Some(shared) = self.shared().cloned() {
+            let pages = self.scan_page_count();
+            shared.update(cx, |document, cx| {
+                if document
+                    .scan
+                    .detecting
+                    .as_ref()
+                    .is_some_and(|d| !d.stop.stopped())
+                {
+                    return;
+                }
+                document.scan.retry();
+                document.ensure_scan_detection(pages, cx);
+            });
+            cx.notify();
+        }
+    }
+
     pub(super) fn scan_toggle_detection(&mut self, cx: &mut Context<Self>) {
         self.scan_consume_auto_switch();
         if let Some(shared) = self.shared().cloned() {
@@ -2504,7 +2526,7 @@ impl Viewer {
         }
         self.record(json!({"event": "scan-run", "pages": pages,
             "refused": started.err()}));
-        self.scan.refused = started.err();
+        self.scan_set_refused(started.err());
         cx.notify();
     }
 

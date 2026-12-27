@@ -261,6 +261,7 @@ impl Viewer {
     /// Applies a wheel scroll delta to the scan-cleanup thumbnail rail using the
     /// shared reader wheel normalization (`wheel::pixel_delta`).
     pub(in crate::viewport) fn scroll_scan_rail_wheel(&mut self, delta: gpui::ScrollDelta) -> f32 {
+        self.scan_consume_auto_switch();
         let delta = super::super::wheel::pixel_delta(delta);
         self.scan.rail.scroll -= f32::from(delta.y);
         self.scan.rail.scroll
@@ -1318,6 +1319,7 @@ impl Viewer {
                     let Some(bar) = viewer.scan.rail.bar() else {
                         return;
                     };
+                    viewer.scan_consume_auto_switch();
                     let y = f64::from(f32::from(event.position.y - shown.origin.y));
                     let delta = bar.page_delta(y);
                     if delta == 0.0 {

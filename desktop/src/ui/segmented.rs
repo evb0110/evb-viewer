@@ -74,6 +74,7 @@ pub struct SegmentedControl<T: Clone + PartialEq + 'static> {
     single_row: bool,
     stacked: bool,
     disabled: bool,
+    focus_handles: Option<Vec<FocusHandle>>,
     on_change: Option<ChangeHandler<T>>,
 }
 
@@ -94,6 +95,7 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
             single_row: false,
             stacked: false,
             disabled: false,
+            focus_handles: None,
             on_change: None,
         }
     }
@@ -134,6 +136,13 @@ impl<T: Clone + PartialEq + 'static> SegmentedControl<T> {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Uses caller-owned per-segment focus handles so parent layout transitions can
+    /// focus the active segment directly without colliding across panes.
+    pub fn focus_handles(mut self, handles: Vec<FocusHandle>) -> Self {
+        self.focus_handles = Some(handles);
         self
     }
 
@@ -196,10 +205,18 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
 
         let handles: Vec<FocusHandle> = (0..self.options.len())
             .map(|ix| {
-                let key = (self.id.clone(), SharedString::from(ix.to_string()));
                 let is_tab_stop = !group_disabled && ix == selected_ix;
-                let state = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle());
-                state.read(cx).clone().tab_stop(is_tab_stop)
+                let handle = self
+                    .focus_handles
+                    .as_ref()
+                    .and_then(|supplied| supplied.get(ix))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let key = (self.id.clone(), SharedString::from(ix.to_string()));
+                        let state = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle());
+                        state.read(cx).clone()
+                    });
+                handle.tab_stop(is_tab_stop)
             })
             .collect();
 

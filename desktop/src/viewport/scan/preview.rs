@@ -712,7 +712,7 @@ impl Viewer {
     }
 
     fn scan_auto_switch_for_preview(&mut self, shown: &Rendered, cx: &gpui::App) -> bool {
-        if !self.scan.auto_switch_to_cleaned || self.scan_gesture_active() {
+        if !self.scan.auto_switch_to_cleaned || self.scan_gesture_active(cx) {
             return false;
         }
         let Some((
