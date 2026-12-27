@@ -12,9 +12,7 @@ use crate::page_geometry::read_normalized_rect;
 use crate::pdf_source::{corrupt, ByteSource, ObjectHeaders, Reader, TargetedLoader, XrefIndex};
 use crate::print_layout::numbers;
 use crate::types::annotation_print_flags;
-use crate::types::{
-    domain_error, PageTreeResolver, PdfObjectSource, PdfRect, Result, PDF_REFERENCE_LIMIT,
-};
+use crate::types::{domain_error, PageTreeResolver, PdfObjectSource, PdfRect, Result};
 use base64::Engine as _;
 use evb_native_support::{bounded_io::deserialize_bounded_vec, NativeErrorCode};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
@@ -882,56 +880,17 @@ fn resolve_alias_strict<S: ByteSource + ?Sized>(
     alias_map: &mut HashMap<ObjectId, Option<ObjectId>>,
     forbidden_ids: &HashSet<ObjectId>,
 ) -> Result<Option<ObjectId>> {
-    if forbidden_ids.contains(&start) {
-        return Ok(None);
-    }
-    if let Some(&cached) = alias_map.get(&start) {
-        return Ok(cached.filter(|id| !forbidden_ids.contains(id)));
-    }
-
-    let mut current = start;
-    let mut hops: Vec<ObjectId> = Vec::new();
-    for _ in 0..PDF_REFERENCE_LIMIT {
-        if forbidden_ids.contains(&current) {
-            for hop in hops {
-                alias_map.insert(hop, None);
+    use crate::pdf_source::viewer::StrictAliasError;
+    crate::pdf_source::viewer::resolve_alias_strict(target, start, alias_map, Some(forbidden_ids))
+        .map_err(|error| match error {
+            StrictAliasError::Cycle => {
+                corrupt("Appearance document indirect reference chain contains a cycle")
             }
-            alias_map.insert(current, None);
-            return Ok(None);
-        }
-        if let Some(&cached) = alias_map.get(&current) {
-            let resolved = cached.filter(|id| !forbidden_ids.contains(id));
-            for hop in hops {
-                alias_map.insert(hop, resolved);
+            StrictAliasError::Limit => {
+                corrupt("Appearance document reference chain exceeded the dereference limit")
             }
-            return Ok(resolved);
-        }
-        if hops.contains(&current) {
-            return Err(corrupt(
-                "Appearance document indirect reference chain contains a cycle",
-            ));
-        }
-        hops.push(current);
-        target.ensure_object(current)?;
-        match target.document.objects.get(&current) {
-            Some(Object::Reference(next_id)) => current = *next_id,
-            Some(Object::Null) | None => {
-                for hop in hops {
-                    alias_map.insert(hop, None);
-                }
-                return Ok(None);
-            }
-            Some(_) => {
-                for hop in hops {
-                    alias_map.insert(hop, Some(current));
-                }
-                return Ok(Some(current));
-            }
-        }
-    }
-    Err(corrupt(
-        "Appearance document reference chain exceeded the dereference limit",
-    ))
+            StrictAliasError::Load(error) => error,
+        })
 }
 
 fn resolve_object_strict<S: ByteSource + ?Sized>(

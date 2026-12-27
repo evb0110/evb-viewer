@@ -256,6 +256,80 @@ impl OcrRaster {
         })
     }
 
+    /// Copy with straight rules, bars and dark scan margins painted over:
+    /// every dark run longer than half an inch along a row or a column.
+    /// `None` when the page has no dark pixel.
+    pub(crate) fn without_rules(&self, dpi: f64) -> Option<Self> {
+        let (width, height) = (self.width, self.height);
+        let channels = self.pixels.channels();
+        let source = self.pixels.as_slice();
+        let level = |i: usize| match source[i * channels..(i + 1) * channels] {
+            [r, g, b] => ((u16::from(r) + 2 * u16::from(g) + u16::from(b)) / 4) as u8,
+            ref gray => gray[0],
+        };
+        let mut histogram = [0usize; 256];
+        for i in 0..width * height {
+            histogram[usize::from(level(i))] += 1;
+        }
+        let paper = (0..256).max_by_key(|&v| if v >= 64 { histogram[v] } else { 0 })? as u8;
+        let dark = |i: usize| level(i) < paper - paper / 4;
+
+        let longest = ((dpi / 2.).round() as usize).max(16);
+        let mut out = source.to_vec();
+        let mut any = false;
+        // The soft edge of a rule goes with it.
+        let mut erase = |line: usize, from: usize, to: usize, across: bool| {
+            let lines = if across { height } else { width };
+            for near in line.saturating_sub(1)..(line + 2).min(lines) {
+                for at in from..to {
+                    let i = if across {
+                        near * width + at
+                    } else {
+                        at * width + near
+                    };
+                    out[i * channels..(i + 1) * channels].fill(paper);
+                }
+            }
+        };
+        for across in [true, false] {
+            let (lines, length) = if across {
+                (height, width)
+            } else {
+                (width, height)
+            };
+            for line in 0..lines {
+                let mut start = 0;
+                for at in 0..=length {
+                    let ink = at < length
+                        && dark(if across {
+                            line * width + at
+                        } else {
+                            at * width + line
+                        });
+                    any |= ink;
+                    if !ink {
+                        if at - start > longest {
+                            erase(line, start, at, across);
+                        }
+                        start = at + 1;
+                    }
+                }
+            }
+        }
+        any.then(|| Self {
+            width,
+            height,
+            pixels: match self.pixels {
+                Pixels::Gray(_) => Pixels::Gray(out),
+                Pixels::Rgb(_) => Pixels::Rgb(out),
+            },
+            rendered_width_px: self.rendered_width_px,
+            rendered_height_px: self.rendered_height_px,
+            preprocess_inverse: self.preprocess_inverse,
+            diagnostic: self.diagnostic.clone(),
+        })
+    }
+
     /// Four-fifths bilinear resample at pixel centres for Syriac reread,
     /// matching `reducePnmForReread` in `packages/ocr-core/ppmRaster.ts`.
     pub(crate) fn reduce_four_fifths(&self) -> Image {
@@ -402,4 +476,30 @@ fn rotate_pixels(
         Pixels::Rgb(_) => Pixels::Rgb(dst),
     };
     Some((dst_w, dst_h, out_pixels))
+}
+
+#[test]
+fn rules_are_erased_and_characters_stay() {
+    let (width, height) = (400, 300);
+    let mut data = vec![240u8; width * height];
+    for x in 20..380 {
+        data[50 * width + x] = 10; // rule
+        data[51 * width + x] = 150; // its soft edge
+    }
+    for y in 20..280 {
+        data[y * width + 60] = 10;
+    }
+    let stem = |data: &[u8]| (100..130).all(|y| data[y * width + 100] == 10);
+    for y in 100..130 {
+        data[y * width + 100] = 10;
+    }
+    let mut raster = OcrRaster::from_rgb(width, height, vec![]);
+    raster.pixels = Pixels::Gray(data);
+    let clean = raster.without_rules(150.).unwrap();
+    let left = clean.pixels.as_slice();
+    assert!(stem(left));
+    assert_eq!(left.iter().filter(|&&v| v != 240).count(), 30);
+
+    raster.pixels = Pixels::Gray(vec![240; width * height]);
+    assert!(raster.without_rules(150.).is_none());
 }

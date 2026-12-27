@@ -739,10 +739,22 @@ impl DocumentDirectory {
                 (None, Some(destination)) => {
                     let file = PathBuf::from(destination);
                     let answers = move || fs::symlink_metadata(file).is_ok();
-                    reach::within(Path::new(destination), reach::BRIEF, answers) == Some(true)
-                        && fsio::retry_windows(|| self.judge_destination())
-                            .is_ok_and(|found| matches!(found, publication::Destination::Same(_)))
-                        && fsio::retry_windows(|| File::open(destination)).is_ok()
+                    let (file, baseline) = (PathBuf::from(destination), manifest.baseline.clone());
+                    let original = self.original();
+                    // Its drive can stop to answer at every step.
+                    let is_same = move || {
+                        let judged = |baseline: &String| {
+                            fsio::retry_windows(|| {
+                                publication::judge(&file, baseline, original.as_ref())
+                            })
+                        };
+                        baseline.as_ref().is_some_and(|baseline| {
+                            matches!(judged(baseline), Ok(publication::Destination::Same(_)))
+                        }) && fsio::retry_windows(|| File::open(&file)).is_ok()
+                    };
+                    let path = Path::new(destination);
+                    reach::within(path, reach::BRIEF, answers) == Some(true)
+                        && reach::while_it_delivers(path, reach::BRIEF, is_same) == Some(true)
                 }
                 (None, None) => false,
             }
@@ -1418,7 +1430,7 @@ impl DocumentDirectory {
         let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
             return Ok(publication::Destination::Missing);
         };
-        publication::judge(Path::new(path), baseline, self.original())
+        publication::judge(Path::new(path), baseline, self.original().as_ref())
     }
 
     /// As `judge_destination`, to show the document after a crash. Where the system tells that nothing has
@@ -1443,7 +1455,7 @@ impl DocumentDirectory {
         {
             return Ok((publication::Destination::Same(fact.into()), None));
         }
-        publication::judge_to_show(path, baseline, self.original())
+        publication::judge_to_show(path, baseline, self.original().as_ref())
     }
 
     /// Whether the drive of the document's file does not answer.
@@ -2703,8 +2715,8 @@ impl DocumentDirectory {
             .max()
             .unwrap_or(0);
         let target = self.dir.join(&name);
+        fsio::copy_new_working(&self.dir.join(&moved[0].file), &target)?;
         let copied = (|| {
-            fsio::copy_new_working(&self.dir.join(&moved[0].file), &target)?;
             drill::point("copy-before-cut")?;
             // The next start removes this unnamed copy and can give its name to a file of its own.
             let _write = gate::write()?;
@@ -2895,6 +2907,7 @@ impl DocumentDirectory {
     ) -> Result<Created, StoreError> {
         self.may_replace_taken_copy(name)?;
         let path = self.dir.join(name);
+        let mut made = false;
         let created = (|| -> io::Result<Created> {
             fsio::ensure_dir(&self.dir)?;
             if self.manifest.has_taking_note() && !self.manifest.named_files().contains(name) {
@@ -2903,13 +2916,18 @@ impl DocumentDirectory {
             }
             let mut hashed = None;
             match source {
-                Source::Move(file) => move_into_store(file, &path)?,
+                Source::Move(file) => {
+                    move_into_store(file, &path)?;
+                    made = true;
+                }
                 Source::Path(file) => {
                     fsio::copy_new_working(file, &path)?;
+                    made = true;
                     fsio::sync_file(&open_rw(&path)?)?;
                 }
                 Source::Clone(file) => {
                     fsio::clone_new_working(file, &path)?;
+                    made = true;
                     fsio::sync_file(&open_rw(&path)?)?;
                 }
                 Source::Bytes(bytes) => {
@@ -2918,6 +2936,7 @@ impl DocumentDirectory {
                         .write(true)
                         .create_new(true)
                         .open(&path)?;
+                    made = true;
                     file.write_all(bytes)?;
                     fsio::sync_file(&file)?;
                     if with_witness {
@@ -2934,6 +2953,7 @@ impl DocumentDirectory {
                         .write(true)
                         .create_new(true)
                         .open(&path)?;
+                    made = true;
                     drop(entered);
                     write(&mut file)?;
                     fsio::sync_file(&file)?;
@@ -2950,7 +2970,7 @@ impl DocumentDirectory {
             };
             Ok(Created { length, witness })
         })();
-        if created.is_err() {
+        if created.is_err() && made {
             self.discard_copy(name);
         }
         Ok(created.map_err(|error| fsio::name_full_disk(&self.root, error))?)
@@ -2984,10 +3004,16 @@ fn move_into_store(file: &Path, target: &Path) -> io::Result<()> {
     if !is_linked {
         fsio::copy_new_working(file, target)?;
     }
-    fsio::remove(file)?;
-    fsio::sync_file(&open_rw(target)?)?;
-    fsio::sync_parent(target);
-    Ok(())
+    let finished = (|| {
+        fsio::remove(file)?;
+        fsio::sync_file(&open_rw(target)?)?;
+        fsio::sync_parent(target);
+        Ok(())
+    })();
+    if finished.is_err() {
+        let _ = fsio::remove(target);
+    }
+    finished
 }
 
 /// An append whose file a redo revision extends differently goes to a new file.

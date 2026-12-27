@@ -12,14 +12,16 @@ use crate::{
         attachments,
         chat::{DocumentTab, Outgoing, Status},
         mcp,
-        runtime::{self, Assistant},
+        runtime::{self, Assistant, Catalog, PendingSend},
     },
     field::Field,
     shell::{
+        commands::{Action, PasteImage},
         settings::Settings,
+        status::{Message as _, Voice},
         theme::{KeyboardControl, Theme},
     },
-    ui::{Popover, TooltipExt as _, tokens},
+    ui::{IconButton, Popover, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
@@ -30,29 +32,46 @@ use std::rc::Rc;
 const THUMBNAIL_SIZE: f32 = 64.0;
 const LIGHTBOX_PRIORITY: usize = 150;
 
-/// Electron's presets (`assistantPresets.ts`) and the MCP prompt carrying
-/// each one's workflow: the captured `promptTexts` are byte-identical to
-/// `resolveAssistantPresetInstructions` at the pin.
-pub(super) const PRESETS: [(&str, &str, &str, &str); 3] = [
-    (
-        "add-bookmarks",
-        "assistant.presetAddBookmarks",
-        "ph:bookmark",
-        "evb_rebuild_verified_bookmarks",
-    ),
-    (
-        "number-pages",
-        "assistant.presetNumberPages",
-        "ph:hash",
-        "evb_number_pages_from_printed_pages",
-    ),
-    (
-        "check-ocr-readiness",
-        "assistant.presetCheckOcr",
-        "ph:text-aa",
-        "evb_check_document_prep",
-    ),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PresetKind {
+    AddBookmarks,
+    NumberPages,
+    DoBoth,
+}
+
+pub(super) struct Preset {
+    pub id: &'static str,
+    pub label_key: &'static str,
+    pub description_key: Option<&'static str>,
+    pub icon: &'static str,
+    pub kind: PresetKind,
+}
+
+pub(super) const PRESETS: [Preset; 3] = [
+    Preset {
+        id: "add-bookmarks",
+        label_key: "assistant.presetAddBookmarks",
+        description_key: None,
+        icon: "ph:bookmark",
+        kind: PresetKind::AddBookmarks,
+    },
+    Preset {
+        id: "number-pages",
+        label_key: "assistant.presetNumberPages",
+        description_key: None,
+        icon: "ph:hash",
+        kind: PresetKind::NumberPages,
+    },
+    Preset {
+        id: "do-both",
+        label_key: "assistant.presetDoBoth",
+        description_key: Some("assistant.presetDoBothDescription"),
+        icon: "ph:stack",
+        kind: PresetKind::DoBoth,
+    },
 ];
+
+const LEAVE_UNSAVED_INSTRUCTION: &str = "Do not call file.save for this task (this overrides any general rule to save after verified writes). Leave the document unsaved after verifying the changes so the user can review the result first and undo it if needed.";
 
 pub(super) fn workflow(prompt: &str) -> &'static str {
     mcp::contract()
@@ -60,6 +79,31 @@ pub(super) fn workflow(prompt: &str) -> &'static str {
         .get(prompt)
         .and_then(|t| t.as_str())
         .unwrap_or_default()
+}
+
+fn without_auto_save(prompt: &str) -> String {
+    workflow(prompt).replace(
+        "and save with file.save only after a verified write.",
+        "to verify the write.",
+    )
+}
+
+pub(super) fn preset_workflow(kind: PresetKind) -> String {
+    match kind {
+        PresetKind::AddBookmarks => format!(
+            "{}\n{LEAVE_UNSAVED_INSTRUCTION}",
+            without_auto_save("evb_rebuild_verified_bookmarks"),
+        ),
+        PresetKind::NumberPages => format!(
+            "{}\n{LEAVE_UNSAVED_INSTRUCTION}",
+            without_auto_save("evb_number_pages_from_printed_pages"),
+        ),
+        PresetKind::DoBoth => format!(
+            "First number the pages so page labels match the printed numbering, then add bookmarks using those updated page labels.\n\nStep 1: Number pages:\n{}\n\nStep 2: Add bookmarks:\n{}\n\n{LEAVE_UNSAVED_INSTRUCTION}",
+            without_auto_save("evb_number_pages_from_printed_pages"),
+            without_auto_save("evb_rebuild_verified_bookmarks"),
+        ),
+    }
 }
 
 /// Content width inside the composer field for a panel of `panel_width` px:
@@ -75,10 +119,10 @@ pub(super) fn sync_composer_width(field: &Entity<Field>, panel_width: f32, cx: &
 }
 
 /// Sends `outgoing` for the tab's document; a refusal stays in the composer.
-pub(super) fn deliver(
+pub(super) fn deliver_in_window(
     target: &Target,
+    window_id: u64,
     outgoing: Outgoing,
-    window: &mut Window,
     cx: &mut App,
 ) -> bool {
     if !update::accepting(cx) {
@@ -87,12 +131,16 @@ pub(super) fn deliver(
     let Some((key, guard)) = key_of(target, cx) else {
         return false;
     };
-    let Some(instance) =
-        selected_instance(&target.owner, cx).filter(|i| sign_in_needed(i, cx).is_none())
-    else {
+    let Some(instance) = selected_instance(&target.owner, cx).filter(|i| {
+        i.enabled
+            && sign_in_needed(i, cx).is_none()
+            && !matches!(
+                cx.global::<Assistant>().catalogs.get(&i.id),
+                Some(Catalog::Failed(_))
+            )
+    }) else {
         return false;
     };
-    let window_id = window.window_handle().window_id().as_u64();
     let Some(chats) = runtime::chats(cx) else {
         return false;
     };
@@ -118,13 +166,110 @@ pub(super) fn deliver(
     sent
 }
 
+pub(super) fn deliver(
+    target: &Target,
+    outgoing: Outgoing,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    deliver_in_window(
+        target,
+        window.window_handle().window_id().as_u64(),
+        outgoing,
+        cx,
+    )
+}
+
+fn clear_composer_after_send(owner: &DocumentTab, cx: &mut App) {
+    let field = cx
+        .global::<Assistant>()
+        .panels
+        .get(owner)
+        .map(|panel| panel.field.clone());
+    if let Some(field) = field {
+        field.update(cx, |field, cx| field.clear_text(cx));
+    }
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
+        panel.images.clear();
+        panel.expanded_image = None;
+        panel.error = None;
+    }
+}
+
+fn queue_if_checking(
+    target: &Target,
+    instance_id: &str,
+    outgoing: Outgoing,
+    from_composer: bool,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Outgoing> {
+    if !update::accepting(cx) {
+        return None;
+    }
+    let is_checking = matches!(
+        cx.global::<Assistant>().catalogs.get(instance_id),
+        Some(Catalog::Checking)
+    );
+    if !is_checking {
+        return Some(outgoing);
+    }
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner)
+        && panel.open
+        && panel.pending_send.is_none()
+    {
+        panel.pending_send = Some(PendingSend {
+            instance: instance_id.to_owned(),
+            viewer: target.viewer.clone(),
+            window_id: window.window_handle().window_id().as_u64(),
+            outgoing,
+            from_composer,
+        });
+    }
+    cx.refresh_windows();
+    None
+}
+
+pub(super) fn complete_pending_send(owner: DocumentTab, mut pending: PendingSend, cx: &mut App) {
+    let open = cx
+        .global::<Assistant>()
+        .panels
+        .get(&owner)
+        .is_some_and(|panel| panel.open);
+    if !open {
+        return;
+    }
+    let Some(instance) =
+        selected_instance(&owner, cx).filter(|inst| inst.id == pending.instance && inst.enabled)
+    else {
+        return;
+    };
+    if sign_in_needed(&instance, cx).is_some()
+        || matches!(
+            cx.global::<Assistant>().catalogs.get(&instance.id),
+            Some(Catalog::Checking | Catalog::Failed(_))
+        )
+    {
+        return;
+    }
+    pending.outgoing.settings = runtime::settings_for(&owner, &instance, cx);
+    let target = Target {
+        owner: owner.clone(),
+        viewer: pending.viewer,
+    };
+    if deliver_in_window(&target, pending.window_id, pending.outgoing, cx) && pending.from_composer
+    {
+        clear_composer_after_send(&owner, cx);
+    }
+}
+
 /// The composer's draft and images. While a turn runs this steers it.
 pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
     let Some((field, action_focus, images)) = cx
         .global::<Assistant>()
         .panels
         .get(&target.owner)
-        .filter(|p| p.open)
+        .filter(|p| p.open && p.pending_send.is_none())
         .map(|p| {
             (
                 p.field.clone(),
@@ -154,14 +299,12 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
         images,
         settings: runtime::settings_for(&target.owner, &instance, cx),
     };
+    let Some(outgoing) = queue_if_checking(target, &instance.id, outgoing, true, window, cx) else {
+        return;
+    };
     let action_was_focused = action_focus.is_focused(window);
     if deliver(target, outgoing, window, cx) {
-        field.update(cx, |field, cx| field.clear_text(cx));
-        if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
-            panel.images.clear();
-            panel.expanded_image = None;
-            panel.error = None;
-        }
+        clear_composer_after_send(&target.owner, cx);
         if action_was_focused {
             focus_composer(&target.owner, window, cx);
         }
@@ -175,18 +318,30 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
 pub(super) fn send_preset(
     target: &Target,
     label: String,
-    prompt: &str,
+    kind: PresetKind,
     window: &mut Window,
     cx: &mut App,
 ) {
+    if cx
+        .global::<Assistant>()
+        .panels
+        .get(&target.owner)
+        .is_none_or(|p| !p.open || p.pending_send.is_some())
+    {
+        return;
+    }
     let Some(instance) = selected_instance(&target.owner, cx).filter(|i| i.enabled) else {
         return;
     };
     let outgoing = Outgoing {
-        text: format!("{label}\n\n{}", workflow(prompt)),
+        text: format!("{label}\n\n{}", preset_workflow(kind)),
         shown: label,
         images: Vec::new(),
         settings: runtime::settings_for(&target.owner, &instance, cx),
+    };
+    let Some(outgoing) = queue_if_checking(target, &instance.id, outgoing, false, window, cx)
+    else {
+        return;
     };
     deliver(target, outgoing, window, cx);
 }
@@ -194,6 +349,14 @@ pub(super) fn send_preset(
 /// Resends the latest user message in this conversation without touching the
 /// composer's unsent draft, matching Stable's `retry()`.
 pub(super) fn retry_last(target: &Target, error_index: usize, window: &mut Window, cx: &mut App) {
+    if cx
+        .global::<Assistant>()
+        .panels
+        .get(&target.owner)
+        .is_none_or(|p| !p.open || p.pending_send.is_some())
+    {
+        return;
+    }
     let Some((key, _)) = key_of(target, cx) else {
         return;
     };
@@ -216,16 +379,40 @@ pub(super) fn retry_last(target: &Target, error_index: usize, window: &mut Windo
         images: Vec::new(),
         settings: runtime::settings_for(&target.owner, &instance, cx),
     };
+    let Some(outgoing) = queue_if_checking(target, &instance.id, outgoing, false, window, cx)
+    else {
+        return;
+    };
     deliver(target, outgoing, window, cx);
 }
 
 static NEXT_IMAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Ctrl+V with an image on the clipboard attaches it; text pastes as before.
+/// Ordinary Cmd/Ctrl+V inside the composer: attaches an image-only clipboard
+/// (preserving refusal feedback), but lets mixed text+picture clipboards (such
+/// as spreadsheet cells with a preview) fall through to the text field.
 pub(super) fn paste_image(owner: &DocumentTab, cx: &mut App) -> bool {
     let Some(item) = cx.read_from_clipboard() else {
         return false;
     };
+    if item.text().is_some_and(|t| !t.is_empty()) {
+        return false;
+    }
+    admit_clipboard_images(owner, &item, cx)
+}
+
+/// Explicit image paste in the composer (Shift+Cmd/Ctrl+V or the footer button):
+/// asks the platform specifically for a picture so mixed text+picture copies
+/// (such as browser Copy Image) can be attached without replacing prompt text.
+pub(super) fn paste_image_explicit(owner: &DocumentTab, cx: &mut App) -> bool {
+    let Some(item) = evb_pointer::clipboard::Wanted::Picture.read(|| cx.read_from_clipboard())
+    else {
+        return false;
+    };
+    admit_clipboard_images(owner, &item, cx)
+}
+
+fn admit_clipboard_images(owner: &DocumentTab, item: &gpui::ClipboardItem, cx: &mut App) -> bool {
     let pasted: Vec<gpui::Image> = item
         .entries()
         .iter()
@@ -316,6 +503,9 @@ pub(super) fn step_image_preview(owner: &DocumentTab, step: isize, cx: &mut App)
 }
 
 pub(super) fn stop(target: &Target, cx: &mut App) {
+    if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner) {
+        panel.pending_send = None;
+    }
     if let Some((key, _)) = key_of(target, cx)
         && let Some(chats) = cx.global_mut::<Assistant>().chats.as_mut()
     {
@@ -325,8 +515,8 @@ pub(super) fn stop(target: &Target, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Renders Stable's compact outline preset icon chips (`Add bookmarks`,
-/// `Number pages`, `Check OCR readiness`).
+/// Renders compact outline preset chips (`Add bookmarks`, `Number pages`, `Do both`),
+/// wrapping cleanly onto a second row when narrow.
 pub(super) fn render_presets(
     target: Rc<Target>,
     disabled: bool,
@@ -337,20 +527,30 @@ pub(super) fn render_presets(
     let palette = crate::ui::contrast::palette(cx.global::<Settings>().active.dark);
     let mut row = div()
         .id("assistant-presets")
+        .debug_selector(|| "assistant-presets".to_owned())
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_wrap()
         .justify_center()
         .gap(px(tokens::SPACE_SM));
-    for (index, &(id, label_key, icon, prompt)) in PRESETS.iter().enumerate() {
-        let label = text(cx, label_key);
+    for (index, preset) in PRESETS.iter().enumerate() {
+        let label = text(cx, preset.label_key);
+        let description = preset.description_key.map(|key| text(cx, key));
+        let accessible_name = description.clone().unwrap_or_else(|| label.clone());
         let preset_target = target.clone();
-        let sent = label.clone();
+        let key_target = target.clone();
+        let sent = accessible_name.clone();
+        let key_sent = accessible_name.clone();
+        let kind = preset.kind;
+        let selector = preset.id;
         row = row.child(
             div()
                 .id(("assistant-preset", index))
-                .debug_selector(move || id.to_owned())
+                .debug_selector(move || selector.to_owned())
                 .role(A11y::Button)
-                .aria_label(SharedString::from(label.clone()))
+                .aria_label(SharedString::from(accessible_name))
+                .max_w_full()
                 .flex()
                 .items_center()
                 .gap(px(tokens::SPACE_SM))
@@ -363,23 +563,36 @@ pub(super) fn render_presets(
                 .text_size(px(tokens::TEXT_SIZE_KICKER))
                 .text_color(theme.text)
                 .when(disabled, |el| {
-                    el.opacity(tokens::OPACITY_DISABLED).cursor_default()
+                    el.opacity(tokens::OPACITY_DISABLED)
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                        .cursor_default()
                 })
                 .when(!disabled, |el| {
                     el.keyboard_control(theme)
                         .control_states(theme.raised, false)
                         .on_click(move |_: &ClickEvent, window, cx| {
-                            send_preset(&preset_target, sent.clone(), prompt, window, cx);
+                            send_preset(&preset_target, sent.clone(), kind, window, cx);
                         })
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                && !event.keystroke.modifiers.modified()
+                            {
+                                send_preset(&key_target, key_sent.clone(), kind, window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                })
+                .when_some(description, |el, desc| {
+                    el.app_tooltip(SharedString::from(desc), "")
                 })
                 .child(
                     svg()
-                        .path(icon)
+                        .path(preset.icon)
                         .size(px(tokens::ICON_SIZE_XS))
                         .flex_none()
                         .text_color(theme.text),
                 )
-                .child(label),
+                .child(div().whitespace_nowrap().child(label)),
         );
     }
     row.into_any_element()
@@ -402,6 +615,9 @@ pub(super) fn provider_disabled_reason(
     if sign_in_needed(&instance, cx).is_some() {
         return Some(text(cx, "assistant.signInRequired"));
     }
+    if let Some(Catalog::Failed(why)) = cx.global::<Assistant>().catalogs.get(&instance.id) {
+        return Some(why.clone());
+    }
     None
 }
 
@@ -411,12 +627,15 @@ pub(super) fn render_composer(
     target: Rc<Target>,
     has_document: bool,
     show_presets: bool,
+    waiting_on_check: bool,
     status: Option<&Status>,
     field: Entity<Field>,
     popover_entity: Entity<Popover>,
+    paste_image_focus: FocusHandle,
     action_focus: FocusHandle,
     pasted: Vec<(u64, String, std::sync::Arc<gpui::Image>)>,
     composer_error: Option<String>,
+    provider_notice: Option<AnyElement>,
     theme: Theme,
     window: &mut Window,
     cx: &mut App,
@@ -435,15 +654,17 @@ pub(super) fn render_composer(
     let field_empty = field_read.text().is_empty() && !field_read.is_composing();
     let footer_padding = tokens::SPACE_3XL;
     let footer_gap = tokens::SPACE_3XL;
-    let picker_width = field_read.layout_width() + 2.0 * (tokens::SPACE_9XL - footer_padding)
-        - tokens::CONTROL_HEIGHT_SM
-        - footer_gap;
+    let picker_width = (field_read.layout_width() + 2.0 * (tokens::SPACE_9XL - footer_padding)
+        - 2.0 * tokens::CONTROL_HEIGHT_SM
+        - 2.0 * footer_gap)
+        .max(1.0);
     let field_focus_handle = field_read.focus_handle(cx);
 
     let provider_reason = provider_disabled_reason(owner, has_document, cx);
     let send_disabled_reason = (!update::accepting(cx))
         .then(|| text(cx, "updates.restartingStatus"))
         .or_else(|| provider_reason.clone())
+        .or_else(|| waiting_on_check.then(|| text(cx, "assistant.checking")))
         .or_else(|| {
             (composing || (draft_empty && pasted.is_empty()))
                 .then(|| text(cx, "assistant.emptyDraft"))
@@ -644,13 +865,37 @@ pub(super) fn render_composer(
 
     let picker_control =
         picker::render_picker_control(owner, &popover_entity, px(picker_width), theme, window, cx);
+    let paste_button_owner = owner.clone();
+    let paste_image_button = IconButton::new(
+        "assistant-paste-image",
+        "ph:image",
+        text(cx, "menu.pasteImageFromClipboard"),
+    )
+    .shortcut(Action::PasteImage.hint())
+    .size(px(tokens::CONTROL_HEIGHT_SM))
+    .icon_size(px(tokens::ICON_SIZE_MD))
+    .icon_color(theme.muted)
+    .states(theme.raised)
+    .focus_handle(paste_image_focus)
+    .on_click(move |_, window, cx| {
+        paste_image_explicit(&paste_button_owner, cx);
+        focus_composer(&paste_button_owner, window, cx);
+    });
     let send_target = target.clone();
     let paste_owner = owner.clone();
-    let presets_el = (has_document && show_presets)
-        .then(|| render_presets(target, provider_reason.is_some(), theme, cx));
+    let explicit_paste_owner = owner.clone();
+    let presets_el = (has_document && show_presets).then(|| {
+        render_presets(
+            target,
+            waiting_on_check || provider_reason.is_some(),
+            theme,
+            cx,
+        )
+    });
 
     let composer_card = div()
         .id("assistant-composer")
+        .debug_selector(|| "assistant-composer".to_owned())
         .key_context("AssistantComposer")
         .aria_label(SharedString::from(placeholder.clone()))
         .flex_none()
@@ -703,8 +948,7 @@ pub(super) fn render_composer(
                 div()
                     .id("assistant-composer-error")
                     .debug_selector(|| "assistant-composer-error".to_owned())
-                    .role(A11y::Alert)
-                    .aria_label(SharedString::from(error.clone()))
+                    .message(Voice::Alert, error.clone())
                     .flex_none()
                     .max_h(px(f32::from(window.viewport_size().height) * 0.15))
                     .overflow_y_scroll()
@@ -726,28 +970,55 @@ pub(super) fn render_composer(
                 .px(px(footer_padding))
                 .pb(px(footer_padding))
                 .child(picker_control)
-                .child(action_button),
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(footer_gap))
+                        .child(paste_image_button)
+                        .child(action_button),
+                ),
         )
         .capture_action(move |_: &crate::field::Paste, _, cx| {
             if paste_image(&paste_owner, cx) {
                 cx.stop_propagation();
             }
         })
+        .capture_action(move |_: &PasteImage, _, cx| {
+            paste_image_explicit(&explicit_paste_owner, cx);
+            cx.stop_propagation();
+        })
         .on_action(move |_: &SendMessage, window, cx| {
             send(&send_target, window, cx);
         });
 
-    if let Some(presets) = presets_el {
+    if presets_el.is_some() || provider_notice.is_some() {
         div()
-            .flex_none()
+            .min_h_0()
+            .flex_shrink(1.)
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .px(px(tokens::SPACE_9XL))
-                    .pt(px(tokens::SPACE_LG))
-                    .child(presets),
-            )
+            .when_some(presets_el, |el, presets| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .px(px(tokens::SPACE_9XL))
+                        .pt(px(tokens::SPACE_LG))
+                        .child(presets),
+                )
+            })
+            .when_some(provider_notice, |el, notice| {
+                el.child(
+                    div()
+                        .id("assistant-provider-notice-scroll")
+                        .min_h_0()
+                        .flex_shrink(1.)
+                        .max_h(px(f32::from(window.viewport_size().height) * 0.25))
+                        .overflow_y_scroll()
+                        .child(notice),
+                )
+            })
             .child(composer_card)
             .into_any_element()
     } else {

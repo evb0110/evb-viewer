@@ -137,6 +137,19 @@ fn missing_only_preserves_alphanumeric_identifiers_and_replaces_unreadable_text(
             json!({"hiddenText": true}),
             [false, false, true],
         ),
+        (
+            "foreign table of single digits",
+            Some("1 7 3\n4 0 9 -\n2 8 5 ."),
+            json!({"hiddenText": true}),
+            [false, false, true],
+        ),
+        // One readable digit does not make a broken layer readable.
+        (
+            "foreign rubbish with a digit",
+            Some(".,;: 7 --- ... ~~ *"),
+            json!({"hiddenText": true}),
+            [true, false, true],
+        ),
         // Undecodable, empty, or fragmented text is still replaced under missing-only.
         (
             "undecodable foreign hidden text",

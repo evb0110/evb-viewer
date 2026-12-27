@@ -16,11 +16,9 @@ use std::{
     time::Duration,
 };
 
-/// Whether the window opens `path` as DjVu. The UI reads no document bytes
-/// (D09), so it goes by the name; the engine checks the content.
+/// Whether the name indicates DjVu. The open document uses the grant’s detected format.
 pub fn is_djvu(path: &Path) -> bool {
-    let extension = crate::application::extension(path);
-    extension.eq_ignore_ascii_case("djvu") || extension.eq_ignore_ascii_case("djv")
+    matches!(crate::application::ending(path), Some("djvu" | "djv"))
 }
 
 /// Grants for the components an indirect index names, in index order.

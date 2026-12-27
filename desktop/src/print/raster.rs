@@ -1,18 +1,32 @@
-//! Windows GDI consumes one prepared sheet at a time. Keep the engine's
-//! page and pixel limits local to that sheet, even for a long print job.
+//! Windows GDI consumes one prepared sheet at a time. A few sheets share one
+//! engine job, which draws them side by side. The engine's page and pixel
+//! limits stay local to that group, even for a long print job.
 use crate::{
-    engine::{Error, Outcome, Scratch},
+    engine::{Error, JobBudget, Outcome, Scratch},
     jobs::Stop,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{fs::File, io::Read, ops::Range};
+use std::{
+    fs::File,
+    io::Read,
+    ops::{Range, RangeInclusive},
+};
+
+/// The engine draws no more pages than this at once.
+const MAX_GROUP: usize = 8;
+
+/// The sheets one engine job draws side by side: as many as the engine gets
+/// workers for from this budget, so little memory means a small group.
+fn group_size(budget: JobBudget) -> u32 {
+    budget.workers().min(MAX_GROUP) as u32
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Raster {
-    files: [Part; 1],
-    page_sizes: [PageSize; 1],
+    files: Vec<Part>,
+    page_sizes: Vec<PageSize>,
 }
 
 #[derive(Deserialize)]
@@ -330,60 +344,134 @@ pub(super) fn check(stop: &Stop) -> Result<(), Error> {
     Ok(())
 }
 
-/// Draws one sheet after the other. `page` answers whether it took the sheet; one that would fill
-/// the print queue is drawn again at the least resolution.
+/// Draws every sheet in order, a group of them in one engine job. `page`
+/// answers whether it took the sheet; one that would fill the print queue is
+/// drawn again alone at the least resolution. A group of heavy sheets can take
+/// long, so `run` gets the question whether the print was cancelled and must
+/// end the job at once when it was.
 pub(super) fn draw(
     sheets: u32,
     dpi: u32,
+    budget: JobBudget,
     stop: &Stop,
-    mut run: impl FnMut(&Scratch, Value) -> Result<Outcome, Error>,
+    mut run: impl FnMut(&Scratch, Value, &dyn Fn() -> bool) -> Result<Outcome, Error>,
     mut page: impl FnMut(&[u8], &PageSize, u32) -> Result<bool, Error>,
 ) -> Result<(), Error> {
-    check(stop)?;
-    for number in 1..=sheets {
-        for dpi in [dpi, LEAST_DPI] {
-            // Each engine job owns its own output and checkpoints. Drop both
-            // before starting the next sheet, leaving the prepared PDF alone.
-            let scratch = Scratch::create()?;
-            let outcome = run(
-                &scratch,
-                json!({
-                    "kind": "image-export",
-                    "options": {
-                        "source": "pdf", "format": "png", "desktop": true,
-                        "print": true, "printDpi": dpi, "pageNumbers": [number],
-                    },
-                }),
-            )?;
-            check(stop)?;
-            let stream = outcome
-                .output
-                .ok_or_else(|| Error::new("protocol", "the print raster has no output"))?;
-            let Raster {
-                files: [part],
-                page_sizes: [size],
-            } = serde_json::from_value(outcome.report)
-                .map_err(|error| Error::new("protocol", error))?;
-            let mut file = File::open(stream)?;
-            if part.offset != 0
-                || part.length == 0
-                || part.length != file.metadata()?.len()
-                || ![size.width_pts, size.height_pts]
-                    .iter()
-                    .all(|v| v.is_finite() && *v > 0.)
-            {
-                return Err(Error::new("protocol", "print raster report disagrees"));
+    let step = group_size(budget);
+    let mut first = 1;
+    while first <= sheets {
+        let last = sheets.min(first.saturating_add(step - 1));
+        match rasterize(first..=last, dpi, stop, &mut run) {
+            Ok(group) => group.draw(dpi, stop, &mut run, &mut page)?,
+            // Together they pass the engine's limit, which each keeps alone.
+            Err(error) if error.code == "too-large" && first < last => {
+                for number in first..=last {
+                    rasterize(number..=number, dpi, stop, &mut run)?
+                        .draw(dpi, stop, &mut run, &mut page)?;
+                }
             }
-            let mut png = vec![0; part.length as usize];
-            file.read_exact(&mut png)?;
-            let taken = page(&png, &size, dpi)?;
+            Err(error) => return Err(error),
+        }
+        if last == sheets {
+            break;
+        }
+        first = last + 1;
+    }
+    check(stop)
+}
+
+/// The drawn sheets of one engine job, in the order of the document.
+struct Group {
+    // Closed before the scratch below removes it.
+    file: File,
+    sheets: Vec<(u32, u64, PageSize)>,
+    // Each engine job owns its own output and checkpoints. Both go before the
+    // next group starts, leaving the prepared PDF alone.
+    _scratch: Scratch,
+}
+
+fn rasterize(
+    numbers: RangeInclusive<u32>,
+    dpi: u32,
+    stop: &Stop,
+    run: &mut impl FnMut(&Scratch, Value, &dyn Fn() -> bool) -> Result<Outcome, Error>,
+) -> Result<Group, Error> {
+    check(stop)?;
+    let numbers: Vec<u32> = numbers.collect();
+    let scratch = Scratch::create()?;
+    let outcome = run(
+        &scratch,
+        json!({
+            "kind": "image-export",
+            "options": {
+                "source": "pdf", "format": "png", "desktop": true,
+                "print": true, "printDpi": dpi, "pageNumbers": numbers,
+            },
+        }),
+        &|| stop.stopped(),
+    )?;
+    check(stop)?;
+    let stream = outcome
+        .output
+        .ok_or_else(|| Error::new("protocol", "the print raster has no output"))?;
+    let Raster { files, page_sizes } =
+        serde_json::from_value(outcome.report).map_err(|error| Error::new("protocol", error))?;
+    let file = File::open(stream)?;
+    let mut end = Some(0u64);
+    for part in &files {
+        end = end
+            .filter(|&end| part.offset == end && part.length > 0)
+            .and_then(|end| end.checked_add(part.length));
+    }
+    if files.len() != numbers.len()
+        || page_sizes.len() != numbers.len()
+        || end != Some(file.metadata()?.len())
+        || page_sizes
+            .iter()
+            .flat_map(|size| [size.width_pts, size.height_pts])
+            .any(|side| !side.is_finite() || side <= 0.)
+    {
+        return Err(Error::new("protocol", "print raster report disagrees"));
+    }
+    Ok(Group {
+        file,
+        sheets: numbers
+            .into_iter()
+            .zip(files.into_iter().map(|part| part.length))
+            .zip(page_sizes)
+            .map(|((number, length), size)| (number, length, size))
+            .collect(),
+        _scratch: scratch,
+    })
+}
+
+impl Group {
+    fn draw(
+        mut self,
+        dpi: u32,
+        stop: &Stop,
+        run: &mut impl FnMut(&Scratch, Value, &dyn Fn() -> bool) -> Result<Outcome, Error>,
+        page: &mut impl FnMut(&[u8], &PageSize, u32) -> Result<bool, Error>,
+    ) -> Result<(), Error> {
+        for (number, length, size) in &self.sheets {
             check(stop)?;
-            if taken {
-                break;
+            let mut png = vec![0; *length as usize];
+            self.file.read_exact(&mut png)?;
+            let taken = page(&png, size, dpi)?;
+            drop(png);
+            check(stop)?;
+            if !taken && dpi > LEAST_DPI {
+                let mut retry = rasterize(*number..=*number, LEAST_DPI, stop, run)?;
+                let (_, retry_length, retry_size) = &retry.sheets[0];
+                let mut retry_png = vec![0; *retry_length as usize];
+                retry.file.read_exact(&mut retry_png)?;
+                let _ = page(&retry_png, retry_size, LEAST_DPI)?;
+                drop(retry_png);
+                check(stop)?;
             }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -844,20 +932,58 @@ mod tests {
     fn a_sheet_that_is_not_taken_is_drawn_again_at_the_least_resolution() {
         let mut seen = Vec::new();
         let mut places = Vec::new();
-        let run = |scratch: &Scratch, job: Value| sheet_at(None, scratch, job);
-        draw(3, 600, &Stop::default(), run, |png, size, dpi| {
-            places.push(place(size, &a4()));
-            let number = u32::from_be_bytes(png.try_into().unwrap());
-            seen.push((number, dpi));
-            Ok(number != 2 || dpi == LEAST_DPI)
-        })
+        let mut started = Vec::new();
+        let run = |scratch: &Scratch, job: Value, _: &dyn Fn() -> bool| {
+            started.push((
+                numbers(&job),
+                job["options"]["printDpi"].as_u64().unwrap() as u32,
+            ));
+            sheet_at(None, scratch, job)
+        };
+        draw(
+            3,
+            600,
+            budget(4, 4096),
+            &Stop::default(),
+            run,
+            |png, size, dpi| {
+                places.push(place(size, &a4()));
+                let number = u32::from_be_bytes(png.try_into().unwrap());
+                seen.push((number, dpi));
+                Ok(number != 2 || dpi == LEAST_DPI)
+            },
+        )
         .unwrap();
         assert_eq!(seen, [(1, 600), (2, 600), (2, LEAST_DPI), (3, 600)]);
+        // Sheets 1..=3 ran in one group; only sheet 2 re-rendered at LEAST_DPI.
+        assert_eq!(started, [(vec![1, 2, 3], 600), (vec![2], LEAST_DPI)]);
         assert!(places.iter().all(|place| *place == places[0]));
     }
 
-    // Echo the requested sheet number as its content marker. A whole-book
-    // request would exceed the engine's print budget on both fixtures.
+    #[test]
+    fn cancelling_before_a_lower_resolution_retry_starts_no_job() {
+        let stop = Stop::default();
+        let mut started = 0;
+        let result = draw(
+            3,
+            600,
+            budget(4, 4096),
+            &stop,
+            |scratch, job, _| {
+                started += 1;
+                sheet_at(None, scratch, job)
+            },
+            |_, _, _| {
+                stop.stop();
+                Ok(false)
+            },
+        );
+        assert_eq!(result.unwrap_err().code, "cancelled");
+        assert_eq!(started, 1);
+    }
+
+    // Echo each requested sheet number as its content marker. Like the engine,
+    // refuse a job whose sheets pass the print budget together.
     fn sheet(scratch: &Scratch, job: Value) -> Result<Outcome, Error> {
         sheet_at(Some(600), scratch, job)
     }
@@ -868,31 +994,90 @@ mod tests {
         assert_eq!(options["print"], true);
         assert_eq!(options["format"], "png");
         assert!(dpi.is_none_or(|dpi| options["printDpi"] == dpi));
-        let [number]: [u32; 1] = serde_json::from_value(options["pageNumbers"].clone())
-            .map_err(|_| Error::new("too-large", "expected one sheet"))?;
+        let numbers: Vec<u32> = serde_json::from_value(options["pageNumbers"].clone()).unwrap();
+        if numbers.len() > 20 {
+            return Err(Error::new("too-large", "too many sheets"));
+        }
         let path = scratch.path().join("output");
-        fs::write(&path, number.to_be_bytes())?;
+        fs::write(
+            &path,
+            numbers
+                .iter()
+                .flat_map(|number| number.to_be_bytes())
+                .collect::<Vec<_>>(),
+        )?;
+        let report = json!({
+            "files": (0..numbers.len()).map(|i| json!({"offset": 4 * i, "length": 4})).collect::<Vec<_>>(),
+            "pageSizes": vec![json!({"widthPts":595.28,"heightPts":841.89}); numbers.len()],
+        });
         Ok(Outcome {
             output: Some(path),
-            report: json!({
-                "files": [{"offset":0,"length":4}],
-                "pageSizes": [{"widthPts":595.28,"heightPts":841.89}],
-            }),
+            report,
         })
     }
 
+    fn budget(cores: usize, memory_mb: u64) -> JobBudget {
+        JobBudget { cores, memory_mb }
+    }
+
+    fn numbers(job: &Value) -> Vec<u32> {
+        serde_json::from_value(job["options"]["pageNumbers"].clone()).unwrap()
+    }
+
     #[test]
-    fn long_books_print_in_sheet_order() {
-        for count in [21, 150] {
-            let mut pages = Vec::new();
-            draw(count, 600, &Stop::default(), sheet, |png, size, _| {
-                assert_eq!((size.width_pts, size.height_pts), (595.28, 841.89));
-                pages.push(u32::from_be_bytes(png.try_into().unwrap()));
-                Ok(true)
-            })
+    fn long_books_print_in_sheet_order_and_share_engine_jobs() {
+        for (count, cores, memory_mb, jobs) in [
+            (21, 1, 4096, 21),
+            (21, 4, 4096, 6),
+            (150, 64, 4096, 19),
+            // Little memory makes the groups smaller, whatever the cores.
+            (21, 8, 1024, 11),
+            (21, 8, 512, 21),
+        ] {
+            let (mut pages, mut started) = (Vec::new(), 0);
+            draw(
+                count,
+                600,
+                budget(cores, memory_mb),
+                &Stop::default(),
+                |scratch, job, _| {
+                    started += 1;
+                    sheet(scratch, job)
+                },
+                |png, size, _| {
+                    assert_eq!((size.width_pts, size.height_pts), (595.28, 841.89));
+                    pages.push(u32::from_be_bytes(png.try_into().unwrap()));
+                    Ok(true)
+                },
+            )
             .unwrap();
             assert_eq!(pages, (1..=count).collect::<Vec<_>>());
+            assert_eq!(started, jobs);
         }
+    }
+
+    #[test]
+    fn sheets_too_large_together_print_one_by_one() {
+        let mut pages = Vec::new();
+        draw(
+            6,
+            600,
+            budget(4, 4096),
+            &Stop::default(),
+            |scratch, job, _| {
+                let numbers = numbers(&job);
+                if numbers.len() > 1 && numbers.contains(&3) {
+                    return Err(Error::new("too-large", "too many pixels"));
+                }
+                sheet(scratch, job)
+            },
+            |png, _, _| {
+                pages.push(u32::from_be_bytes(png.try_into().unwrap()));
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(pages, [1, 2, 3, 4, 5, 6]);
     }
 
     #[test]
@@ -901,9 +1086,10 @@ mod tests {
         let result = draw(
             21,
             600,
+            budget(2, 4096),
             &Stop::default(),
-            |scratch, job| {
-                if job["options"]["pageNumbers"] == json!([4]) {
+            |scratch, job, _| {
+                if numbers(&job).contains(&4) {
                     return Err(Error::new("too-large", "oversized sheet"));
                 }
                 sheet(scratch, job)
@@ -918,24 +1104,85 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_between_sheets_stops_before_the_next_render() {
+    fn cancelling_between_sheets_stops_before_the_next_one() {
         let stop = Stop::default();
-        let mut rendered = 0;
+        let (mut rendered, mut drawn) = (0, 0);
         let result = draw(
             21,
             600,
+            budget(4, 4096),
             &stop,
-            |scratch, job| {
+            |scratch, job, _| {
                 rendered += 1;
                 sheet(scratch, job)
             },
+            |_, _, _| {
+                drawn += 1;
+                stop.stop();
+                Ok(true)
+            },
+        );
+        assert_eq!(result.unwrap_err().code, "cancelled");
+        assert_eq!((rendered, drawn), (1, 1));
+    }
+
+    #[test]
+    fn cancelling_ends_the_running_job_and_starts_no_other() {
+        let stop = Stop::default();
+        let mut started = 0;
+        let result = draw(
+            21,
+            600,
+            budget(4, 4096),
+            &stop,
+            |_, _, stopped| {
+                started += 1;
+                assert!(!stopped());
+                stop.stop();
+                assert!(stopped(), "the running job is not told of the cancel");
+                Err(Error::new("cancelled", "the engine was stopped"))
+            },
+            |_, _, _| panic!("drew a sheet of a cancelled print"),
+        );
+        assert_eq!(result.unwrap_err().code, "cancelled");
+        assert_eq!(started, 1);
+    }
+
+    #[test]
+    fn cancelling_before_sheets_print_one_by_one_starts_none_of_them() {
+        let stop = Stop::default();
+        let mut started = 0;
+        let result = draw(
+            8,
+            600,
+            budget(8, 4096),
+            &stop,
+            |_, _, _| {
+                started += 1;
+                stop.stop();
+                Err(Error::new("too-large", "too many pixels"))
+            },
+            |_, _, _| panic!("drew a sheet of a cancelled print"),
+        );
+        assert_eq!(result.unwrap_err().code, "cancelled");
+        assert_eq!(started, 1);
+    }
+
+    #[test]
+    fn cancelling_during_the_last_sheet_cancels_the_document() {
+        let stop = Stop::default();
+        let result = draw(
+            1,
+            600,
+            budget(1, 4096),
+            &stop,
+            |scratch, job, _| sheet(scratch, job),
             |_, _, _| {
                 stop.stop();
                 Ok(true)
             },
         );
         assert_eq!(result.unwrap_err().code, "cancelled");
-        assert_eq!(rendered, 1);
     }
 
     #[test]
@@ -953,8 +1200,9 @@ mod tests {
             let result = draw(
                 1,
                 600,
+                budget(1, 4096),
                 &Stop::default(),
-                |scratch, job| {
+                |scratch, job, _| {
                     let mut output = sheet(scratch, job)?;
                     output.report[key] = value.clone();
                     Ok(output)

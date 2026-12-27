@@ -124,8 +124,24 @@ impl Readability {
 }
 
 pub fn readability(pages: &[Page]) -> Readability {
+    score_words(pages.iter().flat_map(Page::words))
+}
+
+/// Readability of horizontal lines, leaving 90- and 270-degree sideways lines
+/// to `sideways::doubtful` so a sideways caption cannot turn the whole page.
+pub fn horizontal_readability(pages: &[Page]) -> Readability {
+    score_words(
+        pages
+            .iter()
+            .flat_map(Page::lines)
+            .filter(|l| !matches!(l.text_angle, Some(90. | 270.)))
+            .flat_map(|l| &l.words),
+    )
+}
+
+fn score_words<'a>(words: impl Iterator<Item = &'a Word>) -> Readability {
     let (mut letter_chars, mut total, mut conf) = (0, 0, 0.);
-    for w in pages.iter().flat_map(Page::words) {
+    for w in words {
         for c in w.text.chars().filter(|c| !c.is_whitespace()) {
             total += c.len_utf16();
             if letter(c) {
@@ -141,5 +157,97 @@ pub fn readability(pages: &[Page]) -> Readability {
         letter_ratio,
         weighted_conf,
         quality_score: letter_chars as f64 * (weighted_conf / 100.) * letter_ratio,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sideways;
+
+    fn block(text: &str, confidence: f64, text_angle: Option<f64>) -> Block {
+        let bbox = [100., 100., 200., 260.];
+        Block {
+            bbox,
+            paragraphs: vec![Paragraph {
+                bbox,
+                lines: vec![Line {
+                    kind: "line".into(),
+                    bbox,
+                    text_angle,
+                    words: vec![Word {
+                        text: text.into(),
+                        bbox,
+                        confidence,
+                        ..Word::default()
+                    }],
+                    ..Line::default()
+                }],
+                ..Paragraph::default()
+            }],
+        }
+    }
+
+    #[test]
+    fn sideways_block_is_left_to_sideways_retry_not_whole_page_turn() {
+        for angle in [90., 270.] {
+            let pages = [Page {
+                blocks: vec![
+                    block("10 20 30", 95., None),
+                    block("uoitpac syawedis", 25., Some(angle)),
+                ],
+                ..Page::default()
+            }];
+            assert!(readability(&pages).may_be_upside_down());
+            assert!(!horizontal_readability(&pages).may_be_upside_down());
+            assert_eq!(sideways::doubtful(&pages).len(), 1);
+        }
+    }
+
+    #[test]
+    fn upside_down_horizontal_text_still_triggers_alongside_sideways_caption() {
+        let initial = [Page {
+            blocks: vec![
+                block("gnidaer latnoziroh", 20., None),
+                block("Sideways caption", 95., Some(90.)),
+            ],
+            ..Page::default()
+        }];
+        let first = horizontal_readability(&initial);
+        assert!(first.may_be_upside_down());
+
+        let turned_sideways_only = [Page {
+            blocks: vec![
+                block("still garbled text", 35., None),
+                block("Sideways caption", 95., Some(270.)),
+            ],
+            ..Page::default()
+        }];
+        assert!(!horizontal_readability(&turned_sideways_only).clearly_readable());
+
+        let turned_horizontal = [Page {
+            blocks: vec![
+                block("horizontal reading", 95., None),
+                block("noitpac syawedis", 20., Some(270.)),
+            ],
+            ..Page::default()
+        }];
+        let score = horizontal_readability(&turned_horizontal);
+        assert!(score.clearly_readable());
+        assert!(score.beats(&first));
+    }
+
+    #[test]
+    fn may_be_upside_down_respects_letter_and_confidence_bounds() {
+        let page = |text, conf| {
+            [Page {
+                blocks: vec![block(text, conf, None)],
+                ..Page::default()
+            }]
+        };
+        assert!(!horizontal_readability(&page("abcdefghijk", 20.)).may_be_upside_down());
+        assert!(horizontal_readability(&page("abcdefghijkl", 49.9)).may_be_upside_down());
+        assert!(!horizontal_readability(&page("abcdefghijkl", 50.0)).may_be_upside_down());
+        assert!(!horizontal_readability(&page("123456789012345", 10.)).may_be_upside_down());
     }
 }

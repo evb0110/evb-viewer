@@ -12,6 +12,7 @@ pub mod layout;
 pub mod raster;
 pub mod recognition;
 pub mod selection;
+pub mod sideways;
 pub mod syriac;
 pub mod tables;
 pub use recognition::Script;

@@ -152,6 +152,14 @@ pub struct SharedDocument {
     pub failed_save: Option<SaveFailure>,
     /// A failed copy still needs a decision on close, even if an explicit Save also failed.
     pub unresolved_copy: bool,
+    /// How often a reader has chosen where a copy goes, in any view.
+    copy_choices: u64,
+    /// `chooser_turns` when the Save that runs began.
+    chooser_at_save: u64,
+    /// Whether another view opened a chooser, chose a copy, or was refused while the last Save ran.
+    was_overtaken: bool,
+    /// Monotonic number of chooser, choice, Save, and refusal attempts on this document.
+    chooser_turns: u64,
     pub requires_save_as: bool,
     /// The document is a repaired copy that may lack pages of its damaged file.
     pub pages_missing: bool,
@@ -351,6 +359,10 @@ impl SharedDocument {
             saved_without_waiting: false,
             failed_save: None,
             unresolved_copy: false,
+            copy_choices: 0,
+            chooser_at_save: 0,
+            was_overtaken: false,
+            chooser_turns: 0,
             views: 0,
             scan_views: Vec::new(),
             notes: NoteDrafts::new(),
@@ -419,18 +431,56 @@ impl SharedDocument {
         }
     }
 
+    /// The number of a chooser that just opened, in any view. Earlier retries lose their authority.
+    pub fn open_chooser(&mut self, cx: &mut Context<Self>) -> u64 {
+        self.chooser_turns += 1;
+        self.disarm_retry(cx);
+        self.chooser_turns
+    }
+
+    /// The current chooser number, after a choice or Save was admitted.
+    pub fn current_chooser(&self) -> u64 {
+        self.chooser_turns
+    }
+
+    /// Whether no newer chooser, choice, Save, or refusal has started since `chooser`.
+    pub fn is_newest_chooser(&self, chooser: u64) -> bool {
+        self.chooser_turns == chooser
+    }
+
+    /// The serial of a choice where a copy goes, made just now. An older one no longer publishes, and any
+    /// earlier Save failure loses its Retry authority.
+    pub fn admit_copy(&mut self, cx: &mut Context<Self>) -> u64 {
+        self.copy_choices += 1;
+        self.chooser_turns += 1;
+        self.disarm_retry(cx);
+        self.copy_choices
+    }
+
+    pub fn is_newest_copy(&self, serial: u64) -> bool {
+        self.copy_choices == serial
+    }
+
+    /// Whether the reader has gone on in another view since the Save that has just ended began. Its failure is told
+    /// by its own view then, and neither replaces what is known since nor asks for anything.
+    pub fn was_overtaken(&self) -> bool {
+        self.was_overtaken
+    }
+
     pub fn refuse_save(
         &mut self,
         kind: SaveKind,
         owner: Option<(gpui::EntityId, u64)>,
         cx: &mut Context<Self>,
     ) {
+        self.chooser_turns += 1;
         self.unresolved_copy |= matches!(kind, SaveKind::SaveAs | SaveKind::NewCopy);
         self.failed_save = Some(SaveFailure::new(kind, owner, cx));
         cx.notify();
     }
 
     pub fn clear_save_failure(&mut self, cx: &mut Context<Self>) {
+        self.chooser_turns += 1;
         self.unresolved_copy = false;
         self.failed_save = None;
         cx.notify();
@@ -569,7 +619,7 @@ impl SharedDocument {
                 edits.remember_sample(CONTENT_AT_OPEN_BYTES);
             });
         }
-        let path = self.view_path();
+        let (path, lease) = self.view_source();
         // The application wrote this page itself. Reading it back would only show a new
         // whiteboard with its editing controls disabled first.
         if crate::whiteboard::is_untouched(&path) {
@@ -582,7 +632,6 @@ impl SharedDocument {
         let stop = Stop::default();
         self.importing = Some(stop.clone());
         self.inventory = None;
-        let lease = self.lease();
         let generation = self.generation;
         let total_pages = self.total_pages;
         let owner = self.key;
@@ -628,9 +677,10 @@ impl SharedDocument {
             return;
         };
         let was_recovering = edits.recovering_drafts();
-        let result = read.and_then(|(entities, inventory, metadata)| {
+        let result = read.and_then(|(entities, locked_reply_refs, inventory, metadata)| {
             let count = entities.len();
             edits.import_with_pages(entities, &revision, &pages)?;
+            edits.set_locked_reply_refs(locked_reply_refs);
             edits.set_untitled(
                 cx.global::<crate::shell::settings::Settings>()
                     .active
@@ -744,7 +794,10 @@ impl SharedDocument {
     }
 
     /// Adopt the exact store authority at the existing edit, draft and publication settlement points.
-    fn adopt_projection(&mut self, projection: DocumentProjection) {
+    /// Returns whether the working revision path changed.
+    pub(super) fn adopt_projection(&mut self, projection: DocumentProjection) -> bool {
+        let working_changed = projection.working.as_ref().map(|lease| &lease.path)
+            != self.working.as_ref().map(|lease| &lease.path);
         if !projection.published_destination || self.destination != projection.destination {
             self.grant = None;
         }
@@ -755,17 +808,42 @@ impl SharedDocument {
         self.pages_missing = projection.pages_missing;
         self.working = projection.working.map(std::sync::Arc::new);
         self.version = projection.version;
+        working_changed
     }
 
     pub fn lease(&self) -> Option<std::sync::Arc<ReadLease>> {
         self.working.clone()
     }
 
-    /// The bytes a view opens.
-    pub fn view_path(&self) -> PathBuf {
+    #[cfg(test)]
+    pub(crate) fn set_working_for_test(&mut self, working: Option<std::sync::Arc<ReadLease>>) {
+        self.working = working;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_draft_persistence_for_test(&mut self) {
+        self.persist = true;
+    }
+
+    /// The working read lease only when it owns `path`.
+    pub fn lease_for(&self, path: &Path) -> Option<std::sync::Arc<ReadLease>> {
         self.working
             .as_ref()
-            .map_or_else(|| self.destination(), |lease| lease.path.clone())
+            .filter(|lease| lease.path == path)
+            .cloned()
+    }
+
+    /// The bytes a view opens, paired with their working read lease when the store owns them.
+    pub fn view_source(&self) -> (PathBuf, Option<std::sync::Arc<ReadLease>>) {
+        match &self.working {
+            Some(lease) => (lease.path.clone(), Some(lease.clone())),
+            None => (self.destination(), None),
+        }
+    }
+
+    /// The bytes a view opens.
+    pub fn view_path(&self) -> PathBuf {
+        self.view_source().0
     }
 
     pub fn name(&self) -> String {
@@ -799,6 +877,7 @@ impl SharedDocument {
             self.cancel_import(cx);
             self.ocr.cancel();
             self.scan.stop_all();
+            self.search.clear();
             self.flush_scan_preferences_sync(cx);
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.
@@ -892,11 +971,12 @@ impl SharedDocument {
         if changed_store && !changed_bytes {
             self.drafts.reset();
         }
+        let mut switched_working = false;
         if changed_bytes || changed_store {
             if changed_store {
                 self.grant = None;
             }
-            self.adopt_projection(edits.projection());
+            switched_working = self.adopt_projection(edits.projection());
         }
         let movement = (changed_bytes && !edits.same_page_order())
             .then(|| (edits.moved(), edits.moved_checkpoint()));
@@ -906,7 +986,7 @@ impl SharedDocument {
             edits.keep_saves_of(current);
         }
         self.edits = Some(edits);
-        if changed_bytes {
+        if changed_bytes || switched_working {
             let map = movement.as_ref().and_then(|(moved, _)| moved.as_deref());
             self.advance_generation(map);
         }
@@ -914,7 +994,7 @@ impl SharedDocument {
             self.moved(moved, checkpoint);
         }
         self.persist_drafts(cx);
-        if !changed_bytes {
+        if !changed_bytes && !switched_working {
             self.refresh_previews(cx);
         }
         cx.notify();
@@ -1135,15 +1215,26 @@ impl SharedDocument {
             .filter(|error| !(settling && error.code == "drafts-superseded"))
     }
 
+    #[cfg(test)]
     pub fn edit_review(
         &mut self,
         page: &crate::ocr::review::Page,
         change: impl FnOnce(&mut crate::ocr::review::Draft),
         cx: &mut Context<Self>,
     ) {
-        let mut draft = self.review.get(page);
-        change(&mut draft);
-        self.review.put(page, draft);
+        let page = std::sync::Arc::new(page.clone());
+        let base = std::sync::Arc::new(crate::ocr::review::Draft::new(&page));
+        self.edit_review_shared(&page, &base, change, cx);
+    }
+
+    pub fn edit_review_shared(
+        &mut self,
+        page: &std::sync::Arc<crate::ocr::review::Page>,
+        base: &std::sync::Arc<crate::ocr::review::Draft>,
+        change: impl FnOnce(&mut crate::ocr::review::Draft),
+        cx: &mut Context<Self>,
+    ) {
+        self.review.edit_shared(page, base, change);
         self.persist_drafts(cx);
         cx.notify();
     }
@@ -1412,8 +1503,14 @@ impl SharedDocument {
         }
         self.drafts.writing = false;
         self.drafts.proven = proven && result.is_ok();
-        if let Some(projection) = projection {
-            self.adopt_projection(projection);
+        let switched_working = projection
+            .map(|projection| self.adopt_projection(projection))
+            .unwrap_or(false);
+        if switched_working {
+            // The document moved to a working copy (for example after the opened file moved or
+            // changed): every view must reopen it without discarding this settled draft receipt.
+            self.generation += 1;
+            self.scan.expire_queued_run(self.generation);
         }
         match result {
             Ok(directory) => {
@@ -1526,9 +1623,13 @@ impl SharedDocument {
         if self.saving {
             self.saving_since = std::time::Instant::now();
             self.saving_intent = Some(intent.kind());
+            self.was_overtaken = false;
+            self.chooser_turns += 1;
+            self.chooser_at_save = self.chooser_turns;
             self.failed_save = None;
             let stored = self.drafts.stored.take();
             self.drafts.reset();
+            self.know_scan_source(cx);
             if let (Ok(ticket), Some(edits)) = (&ticket, &self.edits) {
                 let wanted = self.drafting(edits);
                 let during = ticket.during();
@@ -1581,18 +1682,21 @@ impl SharedDocument {
         let result = edits.finish_save(done);
         self.saved_without_waiting = result.is_ok() && edits.metadata_waits();
         let projection = edits.projection();
-        if result.is_ok() {
-            self.clear_save_failure(cx);
-        } else if let Some(kind) = intent {
-            self.refuse_save(kind, None, cx);
+        // `begin_save` took what failed before and recorded its chooser turn. Anything since overtakes it.
+        self.was_overtaken =
+            self.failed_save.is_some() || self.chooser_turns != self.chooser_at_save;
+        if !self.was_overtaken {
+            if result.is_ok() {
+                self.clear_save_failure(cx);
+            } else if let Some(kind) = intent {
+                self.refuse_save(kind, None, cx);
+            }
         }
         // A Save that wrote nothing (refused before any commit, such as `save-as` for a document with no
         // file) leaves the bytes as they were: the views keep them, and a Save As it led to still finds
         // the same document when its dialog returns.
-        let same_working = projection.working.as_ref().map(|lease| &lease.path)
-            == self.working.as_ref().map(|lease| &lease.path);
-        let changed_bytes = result.is_ok() || (projection.working.is_some() && !same_working);
-        self.adopt_projection(projection);
+        let switched_working = self.adopt_projection(projection);
+        let changed_bytes = result.is_ok() || switched_working;
         if let Ok(saved) = &result {
             self.grant = None;
             if save_as && !matches!(saved, crate::pilot_edit::Saved::Unadopted) {

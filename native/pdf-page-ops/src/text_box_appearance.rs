@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::annotation_parse::{
-    read_annotation_date, read_annotation_rect, read_optional, read_optional_annotation_author,
+    read_annotation_dates, read_annotation_rect, read_optional, read_optional_annotation_author,
     read_optional_annotation_text,
 };
 use crate::free_text_frame::{entry, free_text_frame, FreeTextFrame};
@@ -282,7 +282,7 @@ pub(crate) fn build_text_box_appearance_pdf(
                 &mut document,
                 original,
                 id,
-                page,
+                (page, i64::from(rotation), rect),
                 None,
                 &editor,
                 "D:19700101000000Z",
@@ -486,6 +486,7 @@ pub(crate) fn parse_text_box_entry(
             .map_err(|error| error.to_string())?;
     let rect = pdf_rect_to_marker_rect_unbounded(rect, page_view, page_rotation)
         .map_err(|error| error.to_string())?;
+    let (created_at, modified_at, zoneless_dates) = read_annotation_dates(document, dict);
     Ok(PdfAnnotationParseTextBox {
         replies: Vec::new(),
         page_index,
@@ -493,8 +494,9 @@ pub(crate) fn parse_text_box_entry(
         generation_number: u64::from(object_id.1),
         name: name.to_string(),
         author: read_optional_annotation_author(document, dict)?,
-        created_at: read_annotation_date(document, dict, b"CreationDate"),
-        modified_at: read_annotation_date(document, dict, b"M"),
+        created_at,
+        modified_at,
+        zoneless_dates,
         text,
         rect,
         rotation,
@@ -887,11 +889,14 @@ pub(crate) fn validate_text_box_document_postconditions_with_index(
         validate_rect_approximately(actual_rect, expected_rect, "FreeText editor Rect")?;
         let page_rotation = resolve_page_rotation(document, page_id)?;
         let rotation = i64::from(editor.rotation);
+        let stored_rotation = read_optional(document, dict, b"Rotate", Object::as_i64)?
+            .unwrap_or(0)
+            .rem_euclid(360);
         let (source_rect, _) = crate::text_box_font::stored_editor_geometry(
             document,
             dict,
             actual_rect,
-            rotation,
+            stored_rotation,
             page_rotation,
         )?;
         let [x1, y1, x2, y2] = editor.rect;
@@ -961,6 +966,9 @@ pub(crate) struct TextBoxOriginalAppearance {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct TextBoxMutation {
+    /// Page frame in which the editor explicitly chose a different angle.
+    #[serde(default)]
+    pub(crate) page_rotation: Option<u16>,
     #[serde(default)]
     pub(crate) original_appearance: Option<TextBoxOriginalAppearance>,
     #[serde(default)]

@@ -5702,3 +5702,91 @@ fn a_stalled_staging_lookup_is_inside_the_startup_limit() {
         stage.to_str()
     ));
 }
+
+#[test]
+fn copy_new_keeps_a_late_regular_file_and_a_late_directory_at_its_target() {
+    let fixture = Fixture::new("copy-new-late-occupant");
+    let source = fixture.file("source.pdf", ORIGINAL);
+
+    for no_clone in [false, true] {
+        super::fsio::NO_CLONE.set(no_clone);
+
+        let late_file = fixture.files.join(format!("late-file-{no_clone}.tmp"));
+        let target = late_file.clone();
+        hooks::on("copy-new-checked", move || {
+            fs::write(&target, EXTERNAL)?;
+            Ok(())
+        });
+        let err = super::fsio::copy_new(&source, &late_file).unwrap_err();
+        hooks::clear();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists, "{err:?}");
+        assert_eq!(fs::read(&late_file).unwrap(), EXTERNAL);
+
+        let late_dir = fixture.files.join(format!("late-dir-{no_clone}.tmp"));
+        let nested = late_dir.join("nested.pdf");
+        let target_dir = late_dir.clone();
+        let target_nested = nested.clone();
+        hooks::on("copy-new-checked", move || {
+            fs::create_dir(&target_dir)?;
+            fs::write(&target_nested, EXTERNAL)?;
+            Ok(())
+        });
+        let err = super::fsio::copy_new(&source, &late_dir).unwrap_err();
+        hooks::clear();
+        assert!(late_dir.is_dir(), "late directory survived: {err:?}");
+        assert_eq!(fs::read(&nested).unwrap(), EXTERNAL);
+    }
+
+    super::fsio::NO_CLONE.set(true);
+    let partial = fixture.files.join("interrupted-copy.tmp");
+    hooks::on("piece-copied", || Err(io::Error::other("copy interrupted")));
+    let err = super::fsio::copy_new(&source, &partial).unwrap_err();
+    hooks::clear();
+    super::fsio::NO_CLONE.set(false);
+    assert_eq!(err.kind(), io::ErrorKind::Other);
+    assert!(!partial.exists(), "interrupted copy of our own is cleaned");
+}
+
+#[test]
+fn a_failed_exclusive_revision_creation_keeps_an_existing_entry_and_cleans_its_own() {
+    let fixture = Fixture::new("revision-create-new");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let expected = doc.state().current.map(|current| current.id);
+    let next_name = format!("r{}.pdf", doc.snapshot().next);
+    let next_path = doc.path(&next_name);
+
+    fs::write(&next_path, EXTERNAL).unwrap();
+    let rewrite = || Change::Rewrite {
+        source: Source::Bytes(EDIT_B),
+        imported: false,
+        open_only: false,
+        destination: None,
+    };
+    assert!(doc.mutate(expected, Mutation::new(rewrite())).is_err());
+    assert_eq!(fs::read(&next_path).unwrap(), EXTERNAL);
+    fs::remove_file(&next_path).unwrap();
+
+    fs::create_dir(&next_path).unwrap();
+    let nested = next_path.join("keep.pdf");
+    fs::write(&nested, EXTERNAL).unwrap();
+    assert!(doc.mutate(expected, Mutation::new(rewrite())).is_err());
+    assert!(next_path.is_dir());
+    assert_eq!(fs::read(&nested).unwrap(), EXTERNAL);
+    fs::remove_dir_all(&next_path).unwrap();
+
+    let mut write_cut = |file: &mut fs::File| -> io::Result<()> {
+        use std::io::Write;
+        file.write_all(EDIT_B)?;
+        Err(io::Error::other("writer interrupted"))
+    };
+    let writer_fail = Change::Rewrite {
+        source: Source::Writer(&mut write_cut),
+        imported: false,
+        open_only: false,
+        destination: None,
+    };
+    assert!(doc.mutate(expected, Mutation::new(writer_fail)).is_err());
+    assert!(!next_path.exists(), "interrupted revision file is cleaned");
+}

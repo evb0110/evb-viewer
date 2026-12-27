@@ -164,8 +164,46 @@ impl From<xim::ClientError> for EventHandlerError {
 pub struct Xdnd {
     other_window: xproto::Window,
     drag_type: u32,
-    retrieved: bool,
+    list: DroppedList,
+    dropped: bool,
     position: Point<Pixels>,
+}
+
+/// The file list of a drag. The source answers in its own time, so the drop can come first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DroppedList {
+    #[default]
+    NotAsked,
+    Asked(xproto::Window, u32),
+    Answered,
+}
+
+impl Xdnd {
+    /// Whether the list must be asked for now: once for each drag.
+    fn ask(&mut self, window: xproto::Window, time: u32) -> bool {
+        let first = self.list == DroppedList::NotAsked;
+        if first {
+            self.list = DroppedList::Asked(window, time);
+        }
+        first
+    }
+
+    /// Records the drop. Returns whether it can be handed over, or must wait for the list.
+    fn drop_now(&mut self) -> bool {
+        self.dropped = true;
+        !matches!(self.list, DroppedList::Asked(..))
+    }
+
+    /// Records the source's answer. Returns whether a drop was waiting for it, or `None` when the
+    /// drag has left the window in the meantime.
+    fn answer(&mut self, window: xproto::Window, time: u32) -> Option<bool> {
+        // A late SelectionNotify can belong to a previous drag, even in this same window.
+        if self.list != DroppedList::Asked(window, time) {
+            return None;
+        }
+        self.list = DroppedList::Answered;
+        Some(self.dropped)
+    }
 }
 
 #[derive(Debug)]
@@ -1186,6 +1224,63 @@ impl X11Client {
         PointerSample::new(source).dispatch(|| window.handle_input(input));
     }
 
+    /// Hands the drop over and lets the source go. The source keeps the list until then.
+    fn finish_xdnd_drop(&self, window: &X11WindowStatePtr) {
+        let xdnd = std::mem::take(&mut self.0.borrow_mut().xdnd_state);
+        let state = self.0.borrow();
+        xdnd_send_finished(
+            &state.xcb_connection,
+            &state.atoms,
+            window.x_window,
+            xdnd.other_window,
+        );
+        drop(state);
+        window.handle_input(PlatformInput::FileDrop(FileDropEvent::Submit {
+            position: xdnd.position,
+        }));
+    }
+
+    /// The files of the drag, or `None` when the source refused or sent only a part.
+    fn dropped_paths(
+        &self,
+        event: &xproto::SelectionNotifyEvent,
+    ) -> Option<SmallVec<[PathBuf; 2]>> {
+        if event.property == x11rb::NONE {
+            return None;
+        }
+        let state = self.0.borrow();
+        let reply = get_reply(
+            || "Failed to get XDND_DATA",
+            state.xcb_connection.get_property(
+                false,
+                event.requestor,
+                state.atoms.XDND_DATA,
+                AtomEnum::ANY,
+                0,
+                u32::MAX / 4,
+            ),
+        )
+        .log_err()?;
+        // A list that only arrives in part (INCR) is refused, never opened as if it were whole.
+        if reply.bytes_after != 0 || reply.type_ == state.atoms.INCR {
+            log::error!("Refused a file drop whose list did not arrive in one piece");
+            return None;
+        }
+        let paths = str::from_utf8(&reply.value)
+            .ok()?
+            .lines()
+            .filter_map(|path| Url::parse(path).log_err())
+            .filter_map(|url| match url.to_file_path() {
+                Ok(url) => Some(url),
+                Err(()) => {
+                    log::error!("Failed turn {url:?} into a file path");
+                    None
+                }
+            })
+            .collect();
+        Some(paths)
+    }
+
     fn handle_event(&self, event: Event) -> Option<()> {
         match event {
             Event::UnmapNotify(event) => {
@@ -1215,7 +1310,7 @@ impl X11Client {
             }
             Event::ClientMessage(event) => {
                 let window = self.get_window(event.window)?;
-                let [atom, arg1, arg2, arg3, arg4] = event.data.as_data32();
+                let [atom, _, arg2, arg3, arg4] = event.data.as_data32();
                 let delete_window_atom = self.0.borrow().atoms.WM_DELETE_WINDOW;
 
                 if atom == delete_window_atom {
@@ -1237,21 +1332,34 @@ impl X11Client {
                 }
 
                 if event.type_ == state.atoms.XdndEnter {
-                    state.xdnd_state.other_window = atom;
-                    if (arg1 & 0x1) == 0x1 {
-                        state.xdnd_state.drag_type = xdnd_get_supported_atom(
-                            &state.xcb_connection,
-                            &state.atoms,
-                            state.xdnd_state.other_window,
-                        );
-                    } else {
-                        if let Some(atom) = [arg2, arg3, arg4]
-                            .into_iter()
-                            .find(|atom| xdnd_is_atom_supported(*atom, &state.atoms))
-                        {
-                            state.xdnd_state.drag_type = atom;
-                        }
-                    }
+                    let atoms = &state.atoms;
+                    let supported_text = [
+                        atoms.TEXT_PLAIN_UTF8,
+                        atoms.TEXT_PLAIN,
+                        atoms.UTF8_STRING,
+                        atoms.TEXT,
+                        atoms.STRING,
+                    ];
+                    let drag_type =
+                        xdnd_enter_atom(event.data, atoms.TextUriList, &supported_text, |source| {
+                            get_reply(
+                                || "Failed to get XDnD supported atoms",
+                                state.xcb_connection.get_property(
+                                    false,
+                                    source,
+                                    atoms.XdndTypeList,
+                                    AtomEnum::ANY,
+                                    0,
+                                    1024,
+                                ),
+                            )
+                            .log_with_level(Level::Warn)
+                        });
+                    state.xdnd_state = Xdnd {
+                        other_window: atom,
+                        drag_type,
+                        ..Xdnd::default()
+                    };
                 } else if event.type_ == state.atoms.XdndLeave {
                     let position = state.xdnd_state.position;
                     drop(state);
@@ -1260,16 +1368,25 @@ impl X11Client {
                     window.handle_input(PlatformInput::FileDrop(FileDropEvent::Exited {}));
                     self.0.borrow_mut().xdnd_state = Xdnd::default();
                 } else if event.type_ == state.atoms.XdndPosition {
+                    // The root coordinates the source reported. The pointer may have moved on.
+                    let root = state.xcb_connection.setup().roots[state.x_root_index].root;
                     if let Ok(pos) = get_reply(
-                        || "Failed to query pointer position",
-                        state.xcb_connection.query_pointer(event.window),
+                        || "Failed to translate XDnD position",
+                        state.xcb_connection.translate_coordinates(
+                            root,
+                            event.window,
+                            (arg2 >> 16) as i16,
+                            arg2 as i16,
+                        ),
                     ) {
                         state.xdnd_state.position = Point::new(
-                            px(pos.win_x as f32 / state.scale_factor),
-                            px(pos.win_y as f32 / state.scale_factor),
+                            px(pos.dst_x as f32 / state.scale_factor),
+                            px(pos.dst_y as f32 / state.scale_factor),
                         );
                     }
-                    if !state.xdnd_state.retrieved {
+                    if state.xdnd_state.drag_type != x11rb::NONE
+                        && state.xdnd_state.ask(event.window, arg3)
+                    {
                         check_reply(
                             || "Failed to convert selection for drag and drop",
                             state.xcb_connection.convert_selection(
@@ -1294,61 +1411,32 @@ impl X11Client {
                     window
                         .handle_input(PlatformInput::FileDrop(FileDropEvent::Pending { position }));
                 } else if event.type_ == state.atoms.XdndDrop {
-                    xdnd_send_finished(
-                        &state.xcb_connection,
-                        &state.atoms,
-                        event.window,
-                        state.xdnd_state.other_window,
-                    );
-                    let position = state.xdnd_state.position;
+                    let ready = state.xdnd_state.drop_now();
                     drop(state);
-                    window
-                        .handle_input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
-                    self.0.borrow_mut().xdnd_state = Xdnd::default();
+                    if ready {
+                        self.finish_xdnd_drop(&window);
+                    }
                 }
             }
             Event::SelectionNotify(event) => {
                 let window = self.get_window(event.requestor)?;
-                let state = self.0.borrow_mut();
-                let reply = get_reply(
-                    || "Failed to get XDND_DATA",
-                    state.xcb_connection.get_property(
-                        false,
-                        event.requestor,
-                        state.atoms.XDND_DATA,
-                        AtomEnum::ANY,
-                        0,
-                        u32::MAX / 4,
-                    ),
-                )
-                .log_err();
-                let Some(reply) = reply else {
-                    return Some(());
-                };
-                // A list that only arrives in part (INCR) is refused, never opened as if it were whole.
-                if reply.bytes_after != 0 || reply.type_ == state.atoms.INCR {
-                    log::error!("Refused a file drop whose list did not arrive in one piece");
-                    return Some(());
+                let mut state = self.0.borrow_mut();
+                if event.selection != state.atoms.XdndSelection
+                    || event.target != state.xdnd_state.drag_type
+                {
+                    return None;
                 }
-                if let Ok(file_list) = str::from_utf8(&reply.value) {
-                    let paths: SmallVec<[_; 2]> = file_list
-                        .lines()
-                        .filter_map(|path| Url::parse(path).log_err())
-                        .filter_map(|url| match url.to_file_path() {
-                            Ok(url) => Some(url),
-                            Err(()) => {
-                                log::error!("Failed turn {url:?} into a file path");
-                                None
-                            }
-                        })
-                        .collect();
-                    let input = PlatformInput::FileDrop(FileDropEvent::Entered {
-                        position: state.xdnd_state.position,
+                let dropped = state.xdnd_state.answer(event.requestor, event.time)?;
+                let position = state.xdnd_state.position;
+                drop(state);
+                if let Some(paths) = self.dropped_paths(&event) {
+                    window.handle_input(PlatformInput::FileDrop(FileDropEvent::Entered {
+                        position,
                         paths: gpui::ExternalPaths(paths),
-                    });
-                    drop(state);
-                    window.handle_input(input);
-                    self.0.borrow_mut().xdnd_state.retrieved = true;
+                    }));
+                }
+                if dropped {
+                    self.finish_xdnd_drop(&window);
                 }
             }
             Event::ConfigureNotify(event) => {
@@ -2688,41 +2776,39 @@ fn check_gtk_frame_extents_supported(
     supported_atom_ids.contains(&atoms._GTK_FRAME_EXTENTS)
 }
 
-fn xdnd_is_atom_supported(atom: u32, atoms: &XcbAtoms) -> bool {
-    atom == atoms.TEXT
-        || atom == atoms.STRING
-        || atom == atoms.UTF8_STRING
-        || atom == atoms.TEXT_PLAIN
-        || atom == atoms.TEXT_PLAIN_UTF8
-        || atom == atoms.TextUriList
+/// The type to ask a drag source for. GPUI #533.
+fn xdnd_enter_atom(
+    data: ClientMessageData,
+    uri_list: xproto::Atom,
+    supported_text: &[xproto::Atom],
+    read_type_list: impl FnOnce(xproto::Window) -> Option<xproto::GetPropertyReply>,
+) -> xproto::Atom {
+    let [source, flags, first, second, third] = data.as_data32();
+    if flags & 1 != 0 {
+        let reply = read_type_list(source);
+        let offered = reply.as_ref().and_then(|reply| reply.value32());
+        xdnd_preferred_atom(offered.into_iter().flatten(), uri_list, supported_text)
+    } else {
+        xdnd_preferred_atom([first, second, third], uri_list, supported_text)
+    }
 }
 
-fn xdnd_get_supported_atom(
-    xcb_connection: &XCBConnection,
-    supported_atoms: &XcbAtoms,
-    target: xproto::Window,
-) -> u32 {
-    if let Some(reply) = get_reply(
-        || "Failed to get XDnD supported atoms",
-        xcb_connection.get_property(
-            false,
-            target,
-            supported_atoms.XdndTypeList,
-            AtomEnum::ANY,
-            0,
-            1024,
-        ),
-    )
-    .log_with_level(Level::Warn)
-        && let Some(atoms) = reply.value32()
-    {
-        for atom in atoms {
-            if xdnd_is_atom_supported(atom, supported_atoms) {
-                return atom;
-            }
+fn xdnd_preferred_atom(
+    offered: impl IntoIterator<Item = xproto::Atom>,
+    uri_list: xproto::Atom,
+    supported_text: &[xproto::Atom],
+) -> xproto::Atom {
+    let mut fallback = None;
+    for atom in offered {
+        // File drops need URLs; a plain-text offer may contain only bare paths.
+        if atom == uri_list {
+            return atom;
+        }
+        if fallback.is_none() && supported_text.contains(&atom) {
+            fallback = Some(atom);
         }
     }
-    0
+    fallback.unwrap_or(x11rb::NONE)
 }
 
 fn xdnd_send_finished(
@@ -3253,6 +3339,57 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xdnd_enter_prefers_uri_list_for_inline_and_property_offers() {
+        let (source, plain, plain_utf8, uri_list) = (100, 10, 11, 12);
+        let supported_text = [plain_utf8, plain];
+        let inline = ClientMessageData::from([source, 5 << 24, plain, plain_utf8, uri_list]);
+        let property = ClientMessageData::from([source, (5 << 24) | 1, 0, 0, 0]);
+        let reply = xproto::GetPropertyReply {
+            format: 32,
+            type_: AtomEnum::ATOM.into(),
+            value_len: 3,
+            value: [plain, plain_utf8, uri_list]
+                .into_iter()
+                .flat_map(u32::to_ne_bytes)
+                .collect(),
+            ..Default::default()
+        };
+        let inline = xdnd_enter_atom(inline, uri_list, &supported_text, |_| {
+            panic!("an inline offer has no type list to read")
+        });
+        let property = xdnd_enter_atom(property, uri_list, &supported_text, |window| {
+            assert_eq!(window, source);
+            Some(reply)
+        });
+        assert_eq!([inline, property], [uri_list, uri_list]);
+    }
+
+    #[test]
+    fn xdnd_drop_waits_for_the_list_it_asked_for() {
+        // The usual order: the list is there before the button is released.
+        let mut drag = Xdnd::default();
+        assert!(drag.ask(1, 100));
+        assert!(!drag.ask(1, 100), "asked again while the pointer moved");
+        assert_eq!(drag.answer(1, 100), Some(false));
+        assert!(drag.drop_now());
+
+        // A busy window or a slow source: the drop is first.
+        let mut drag = Xdnd::default();
+        assert!(drag.ask(1, 100));
+        assert!(!drag.drop_now(), "handed over without its files");
+        assert_eq!(drag.answer(2, 100), None, "another window's list");
+        assert_eq!(drag.answer(1, 99), None, "the last drag's list");
+        assert_eq!(
+            drag.answer(1, 100),
+            Some(true),
+            "the waiting drop was forgotten"
+        );
+
+        // The drag left before the source answered: nothing would end the drag it starts.
+        assert_eq!(Xdnd::default().answer(1, 100), None);
+    }
 
     #[test]
     fn tablet_devices_without_scroll_axes_keep_their_own_source() {

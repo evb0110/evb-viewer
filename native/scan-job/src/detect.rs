@@ -1,6 +1,6 @@
 use crate::{
     policy::num,
-    source::{inspect, raster, CanvasAccumulator, Sheet},
+    source::{inspect, raster, CanvasAccumulator, PageRaster, Sheet},
     DetectOptions, Report, Result, WINDOW,
 };
 use evb_native_support::job::Host;
@@ -147,6 +147,7 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
             .enumerate()
             .map(|(i, s)| s.page(base + i, &options.settings, &V::Null, true))
             .collect::<Result<Vec<_>>>()?;
+        let cancel = host.cancel_flag();
         let metadata = job::analyze(
             host,
             &pages,
@@ -170,6 +171,7 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
                     crate::policy::ANALYSIS,
                 )
             },
+            move |page_raster: PageRaster| page_raster.pixels_cancellable(cancel.as_deref()),
             |done| Ok(host.progress((base + done) as u32, count)?),
         )?;
         for (i, m) in metadata.iter().enumerate() {

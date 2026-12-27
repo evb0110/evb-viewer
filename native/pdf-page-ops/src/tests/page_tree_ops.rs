@@ -4639,3 +4639,297 @@ fn page_edits_keep_fields_whose_actions_are_objects_of_their_own() {
         }
     }
 }
+
+#[test]
+fn verify_releasing_sources_drops_source_dom_and_still_validates_output() {
+    // Classic cross-reference table input with a copied content stream.
+    let (mut doc, _, _, _) = ws09_two_page_doc();
+    doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+    let classic_bytes = ws09_save(&mut doc);
+    let mut classic_sources = open_page_structure_sources([Ok((
+        classic_bytes.as_slice(),
+        classic_bytes.len() as u64,
+    ))])
+    .unwrap();
+    let classic_subset =
+        edit_page_structure(PageStructureEdit::Delete(&[2]), &classic_sources).unwrap();
+    let classic_good = classic_subset.write(&classic_sources, Vec::new()).unwrap();
+    let classic_shifted = write_document(
+        &classic_subset.document,
+        |id| {
+            classic_subset
+                .raw(&classic_sources, id)
+                .map(|(source, offset, len)| (source, offset + 1, len))
+        },
+        |_, _, _| None,
+        Vec::new(),
+    )
+    .unwrap();
+    let mut classic_bad_header = classic_good.clone();
+    classic_bad_header[0] ^= 0xff;
+    let classic_truncated = classic_good[..classic_good.len() - 2].to_vec();
+
+    assert!(!classic_sources[0].document.objects.is_empty());
+    classic_subset
+        .verify_releasing_sources(
+            &mut classic_sources,
+            &classic_good.as_slice(),
+            classic_good.len() as u64,
+        )
+        .unwrap();
+    assert!(classic_sources[0].document.objects.is_empty());
+    assert!(classic_sources[0].reals_ref().is_empty());
+
+    for (label, faulty) in [
+        ("classic shifted copied stream", classic_shifted),
+        ("classic damaged header", classic_bad_header),
+        ("classic truncated before %%EOF", classic_truncated),
+    ] {
+        let mut fresh_sources = open_page_structure_sources([Ok((
+            classic_bytes.as_slice(),
+            classic_bytes.len() as u64,
+        ))])
+        .unwrap();
+        assert!(!fresh_sources[0].document.objects.is_empty());
+        assert!(
+            classic_subset
+                .verify_releasing_sources(&mut fresh_sources, &faulty.as_slice(), faulty.len() as u64)
+                .is_err(),
+            "{label} was not caught"
+        );
+        assert!(fresh_sources[0].document.objects.is_empty());
+        assert!(fresh_sources[0].reals_ref().is_empty());
+    }
+
+    // Packed object-stream input (`packed_document(3)`): verifies stream-end
+    // sampling and packed object verification after source DOM release.
+    let packed_bytes = packed_document(3);
+    let mut packed_sources = open_page_structure_sources([Ok((
+        packed_bytes.as_slice(),
+        packed_bytes.len() as u64,
+    ))])
+    .unwrap();
+    let packed_subset =
+        edit_page_structure(PageStructureEdit::extract(&[1, 3]), &packed_sources).unwrap();
+    let packed_good = packed_subset.write(&packed_sources, Vec::new()).unwrap();
+    let write_packed_variant = |document: &Document, shift: u64| {
+        write_like_sources(
+            document,
+            true,
+            |id| {
+                packed_subset
+                    .raw(&packed_sources, id)
+                    .map(|(source, offset, len)| (source, offset + shift, len))
+            },
+            |_, _, _| None,
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    let packed_shifted = write_packed_variant(&packed_subset.document, 1);
+    let mut packed_missing_obj = packed_subset.document.clone();
+    let dropped_packed_id = *packed_missing_obj
+        .objects
+        .iter()
+        .find(|(_, object)| matches!(object, Object::Dictionary(dict) if dict.has(b"Border")))
+        .unwrap()
+        .0;
+    packed_missing_obj.objects.remove(&dropped_packed_id);
+    let packed_missing_obj_bytes = write_packed_variant(&packed_missing_obj, 0);
+    let packed_truncated = packed_good[..packed_good.len() - 2].to_vec();
+
+    assert!(!packed_sources[0].document.objects.is_empty());
+    packed_subset
+        .verify_releasing_sources(
+            &mut packed_sources,
+            &packed_good.as_slice(),
+            packed_good.len() as u64,
+        )
+        .unwrap();
+    assert!(packed_sources[0].document.objects.is_empty());
+    assert!(packed_sources[0].reals_ref().is_empty());
+
+    for (label, faulty) in [
+        ("packed shifted copied stream end", packed_shifted),
+        ("packed omitted object", packed_missing_obj_bytes),
+        ("packed truncated before %%EOF", packed_truncated),
+    ] {
+        let mut fresh_sources = open_page_structure_sources([Ok((
+            packed_bytes.as_slice(),
+            packed_bytes.len() as u64,
+        ))])
+        .unwrap();
+        assert!(!fresh_sources[0].document.objects.is_empty());
+        assert!(
+            packed_subset
+                .verify_releasing_sources(&mut fresh_sources, &faulty.as_slice(), faulty.len() as u64)
+                .is_err(),
+            "{label} was not caught"
+        );
+        assert!(fresh_sources[0].document.objects.is_empty());
+        assert!(fresh_sources[0].reals_ref().is_empty());
+    }
+}
+
+#[test]
+fn form_page_edits_preserve_catalog_key_order_with_shared_widgets_opt_and_co() {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let p1_id = doc.new_object_id();
+    let p2_id = doc.new_object_id();
+    let p3_id = doc.new_object_id();
+    let opt_id = doc.add_object(Object::Array(vec![
+        Object::string_literal("First"),
+        Object::string_literal("Second"),
+        Object::string_literal("Third"),
+    ]));
+    let shared_widget = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "Rect" => vec![0.into(), 0.into(), 40.into(), 12.into()],
+    });
+    let p2_widget = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "P" => p2_id,
+        "Rect" => vec![0.into(), 20.into(), 40.into(), 32.into()],
+    });
+    let p3_widget = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "P" => p3_id,
+        "Rect" => vec![0.into(), 40.into(), 40.into(), 52.into()],
+    });
+    let radio_group = doc.add_object(dictionary! {
+        "FT" => "Btn",
+        "Ff" => 32768,
+        "T" => Object::string_literal("choice_group"),
+        "Opt" => opt_id,
+        "Kids" => vec![
+            Object::Reference(shared_widget),
+            Object::Reference(p2_widget),
+            Object::Reference(p3_widget),
+        ],
+    });
+    for kid in [shared_widget, p2_widget, p3_widget] {
+        doc.get_dictionary_mut(kid)
+            .unwrap()
+            .set("Parent", radio_group);
+    }
+    let calc_field = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Tx",
+        "P" => p1_id,
+        "T" => Object::string_literal("total"),
+        "V" => Object::string_literal("42"),
+        "Rect" => vec![50.into(), 0.into(), 100.into(), 12.into()],
+    });
+    let dropped_field = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Tx",
+        "P" => p3_id,
+        "T" => Object::string_literal("dropped"),
+        "Rect" => vec![50.into(), 40.into(), 100.into(), 52.into()],
+    });
+    let content = doc.add_object(Stream::new(dictionary! {}, b"q Q".to_vec()));
+    doc.set_object(
+        p1_id,
+        dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content,
+            "Annots" => vec![Object::Reference(shared_widget), Object::Reference(calc_field)],
+        },
+    );
+    doc.set_object(
+        p2_id,
+        dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content,
+            "Annots" => vec![Object::Reference(shared_widget), Object::Reference(p2_widget)],
+        },
+    );
+    doc.set_object(
+        p3_id,
+        dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content,
+            "Annots" => vec![Object::Reference(p3_widget), Object::Reference(dropped_field)],
+        },
+    );
+    doc.set_object(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Count" => 3,
+            "Kids" => vec![Object::Reference(p1_id), Object::Reference(p2_id), Object::Reference(p3_id)],
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+        "AcroForm" => dictionary! {
+            "Fields" => vec![
+                Object::Reference(radio_group),
+                Object::Reference(calc_field),
+                Object::Reference(dropped_field),
+            ],
+            "CO" => vec![
+                Object::Reference(calc_field),
+                Object::Reference(dropped_field),
+                Object::Reference(calc_field),
+            ],
+        },
+        "Lang" => Object::string_literal("en-US"),
+    });
+    doc.trailer.set("Root", catalog_id);
+    let bytes = ws09_save(&mut doc);
+
+    let edits: [(&str, PageStructureEdit<'_>); 3] = [
+        ("extract", PageStructureEdit::extract(&[1, 2])),
+        ("delete", PageStructureEdit::Delete(&[3])),
+        ("reorder", PageStructureEdit::Reorder(&[2, 1, 3])),
+    ];
+    for (label, edit) in edits {
+        let sources =
+            open_page_structure_sources([Ok((bytes.as_slice(), bytes.len() as u64))]).unwrap();
+        let subset = edit_page_structure(edit, &sources).unwrap();
+        let written = subset.write(&sources, Vec::new()).unwrap();
+        let reopened = Document::load_mem(&written).unwrap();
+        let catalog = reopened.catalog().unwrap();
+        let keys: Vec<&[u8]> = catalog.iter().map(|(k, _)| k.as_slice()).collect();
+        let acro_pos = keys
+            .iter()
+            .position(|&k| k == b"AcroForm")
+            .expect("AcroForm must remain in catalog");
+        let lang_pos = keys
+            .iter()
+            .position(|&k| k == b"Lang")
+            .expect("Lang must remain in catalog");
+        assert!(
+            acro_pos < lang_pos,
+            "{label}: AcroForm key must stay before Lang in catalog (got {keys:?})"
+        );
+        let acro = catalog.get(b"AcroForm").unwrap().as_dict().unwrap();
+        let co = acro.get(b"CO").unwrap().as_array().unwrap();
+        let expected_co_len = if label == "reorder" { 3 } else { 2 };
+        assert_eq!(co.len(), expected_co_len, "{label}: duplicate /CO entries");
+        assert_eq!(co[0], co[co.len() - 1], "{label}: duplicate /CO must point to same field");
+        let fields = acro.get(b"Fields").unwrap().as_array().unwrap();
+        let group = reopened.resolved(&fields[0]).unwrap().as_dict().unwrap();
+        let group_keys: Vec<&[u8]> = group.iter().map(|(k, _)| k.as_slice()).collect();
+        let opt_pos = group_keys.iter().position(|&k| k == b"Opt").unwrap();
+        let kids_pos = group_keys.iter().position(|&k| k == b"Kids").unwrap();
+        assert!(
+            opt_pos < kids_pos,
+            "{label}: /Opt key order must stay before /Kids (got {group_keys:?})"
+        );
+    }
+}

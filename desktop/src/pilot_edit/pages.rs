@@ -162,6 +162,7 @@ pub struct Committed {
     after: u64,
     map: PageMap,
     parsed: Vec<Entity>,
+    locked_reply_refs: BTreeSet<String>,
     inventory: super::AnnotationInventory,
     pages: Vec<PageBox>,
     metadata: crate::history::metadata::Metadata,
@@ -324,6 +325,7 @@ impl PilotEdit {
             after,
             map,
             parsed,
+            locked_reply_refs,
             inventory,
             pages,
             metadata,
@@ -345,6 +347,7 @@ impl PilotEdit {
             .map_err(|error| {
                 Error::new("history", error).with_reason(crate::engine::UserReason::ChangeUncertain)
             })?;
+        history.set_locked_reply_refs(locked_reply_refs);
         history.inventory = Some(inventory);
         history.limit_file_bytes(&self.document.revision_bytes.lock().unwrap());
         self.unpublished = true;
@@ -720,7 +723,7 @@ impl PageTicket {
             let mut paths = Vec::new();
             let mut total = 0u32;
             let mut offset = 0;
-            let pdf = |path: &Path| crate::application::extension(path).eq_ignore_ascii_case("pdf");
+            let pdf = |path: &Path| crate::application::format(path) == Some("pdf");
             for group in sources.chunk_by(|a, b| !pdf(a) && !pdf(b)) {
                 going()?;
                 let (holder, path, lost) =
@@ -819,7 +822,8 @@ impl PageTicket {
         {
             return Err(failed(&op, "The edited PDF did not reopen as expected"));
         }
-        let (parsed, inventory) = kinds::read_with_inventory(&output, predicted as usize, stop)?;
+        let (parsed, locked_reply_refs, inventory) =
+            kinds::read_with_inventory(&output, predicted as usize, stop)?;
         let read_metadata = super::metadata::read_cancellable(&output, predicted, stop)?;
         input.check()?;
         drop(input);
@@ -866,6 +870,7 @@ impl PageTicket {
                         after: committed.id,
                         map,
                         parsed,
+                        locked_reply_refs,
                         inventory,
                         pages: next_pages,
                         metadata: read_metadata,

@@ -1,7 +1,11 @@
 use std::ffi::CStr;
 use std::path::PathBuf;
 
-use objc2::{Message, class, msg_send, rc::Retained};
+use evb_pointer::clipboard::{Wanted, wanted};
+use objc2::{
+    Message, class, msg_send,
+    rc::{Retained, autoreleasepool},
+};
 #[expect(
     deprecated,
     reason = "Preserve the existing file-copy pasteboard format"
@@ -13,7 +17,6 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSData, NSString};
 use smallvec::SmallVec;
-use strum::IntoEnumIterator as _;
 #[cfg(test)]
 use uuid::Uuid;
 
@@ -21,28 +24,25 @@ use gpui::{
     ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat, hash,
 };
 
+/// Preferred picture formats when the pasteboard carries several representations.
+/// Keeps raster formats (including TIFF) ahead of SVG so a mixed copy with an
+/// HTML-bearing SVG does not shadow a usable TIFF.
+const IMAGE_FORMATS: [ImageFormat; 9] = [
+    ImageFormat::Png,
+    ImageFormat::Jpeg,
+    ImageFormat::Webp,
+    ImageFormat::Tiff,
+    ImageFormat::Gif,
+    ImageFormat::Bmp,
+    ImageFormat::Svg,
+    ImageFormat::Ico,
+    ImageFormat::Pnm,
+];
+
 pub struct Pasteboard {
     inner: Retained<NSPasteboard>,
     text_hash_type: Retained<NSString>,
     metadata_type: Retained<NSString>,
-}
-
-/// EVB Viewer patch: the first of `formats` on `pasteboard`, whatever else it holds.
-/// `Pasteboard::read` stops at a string, but a copied picture often comes with its address.
-pub fn pasteboard_image(pasteboard: &NSPasteboard, formats: &[ImageFormat]) -> Option<Image> {
-    formats
-        .iter()
-        .find_map(|format| image_in(pasteboard, *format))
-}
-
-fn image_in(pasteboard: &NSPasteboard, format: ImageFormat) -> Option<Image> {
-    let kind = UTType::from(format);
-    if !pasteboard.types()?.containsObject(kind.inner()) {
-        return None;
-    }
-    let bytes = pasteboard.dataForType(kind.inner())?.to_vec();
-    let id = hash(&bytes);
-    Some(Image { format, bytes, id })
 }
 
 impl Pasteboard {
@@ -75,8 +75,11 @@ impl Pasteboard {
     }
 
     pub fn read(&self) -> Option<ClipboardItem> {
-        unsafe {
-            // Check for file paths first
+        autoreleasepool(|_| unsafe {
+            let wanted = wanted();
+
+            // Check for file paths first. Finder also puts a file icon as TIFF
+            // on the pasteboard, so a copied file must never be offered as a picture.
             #[expect(
                 deprecated,
                 reason = "Preserve the existing file-copy pasteboard format"
@@ -98,6 +101,9 @@ impl Pasteboard {
                     }
                 }
                 if !paths.is_empty() {
+                    if wanted == Wanted::Picture {
+                        return None;
+                    }
                     let mut entries = vec![ClipboardEntry::ExternalPaths(ExternalPaths(paths))];
 
                     // Also include the string representation so text editors can
@@ -110,28 +116,36 @@ impl Pasteboard {
                 }
             }
 
-            // Next, check for a plain string.
-            if let Some(string_entry) = self.read_string_from_pasteboard() {
-                return Some(ClipboardItem {
-                    entries: vec![string_entry],
-                });
+            let mut entries = Vec::new();
+            if matches!(wanted, Wanted::Any | Wanted::Text)
+                && let Some(string_entry) = self.read_string_from_pasteboard()
+            {
+                entries.push(string_entry);
             }
 
-            // Finally, try the various supported image types.
-            for format in ImageFormat::iter() {
-                if let Some(item) = self.read_image(format) {
-                    return Some(item);
-                }
+            if matches!(wanted, Wanted::Any | Wanted::Picture)
+                && let Some(image_entry) = self.read_image_from_pasteboard()
+            {
+                entries.push(image_entry);
             }
-        }
 
-        None
+            (!entries.is_empty()).then_some(ClipboardItem { entries })
+        })
     }
 
-    fn read_image(&self, format: ImageFormat) -> Option<ClipboardItem> {
-        image_in(&self.inner, format).map(|image| ClipboardItem {
-            entries: vec![ClipboardEntry::Image(image)],
-        })
+    fn read_image_from_pasteboard(&self) -> Option<ClipboardEntry> {
+        let pasteboard_types = self.inner.types()?;
+        for format in IMAGE_FORMATS {
+            let kind = UTType::from(format);
+            if !pasteboard_types.containsObject(kind.inner()) {
+                continue;
+            }
+            if let Some(bytes) = self.data_for_type(kind.inner()) {
+                let id = hash(&bytes);
+                return Some(ClipboardEntry::Image(Image { format, bytes, id }));
+            }
+        }
+        None
     }
 
     fn read_string_from_pasteboard(&self) -> Option<ClipboardEntry> {
@@ -313,7 +327,6 @@ impl UTType {
 #[cfg(test)]
 mod tests {
     use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, ImageFormat};
-    use objc2::rc::autoreleasepool;
 
     use super::*;
 
@@ -484,6 +497,239 @@ mod tests {
             }
             other => panic!("expected Image, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_read_text_and_image_respects_wanted() {
+        let pasteboard = Pasteboard::unique();
+        let url = "https://example.com/figure.png";
+        let tiff_bytes = b"tiff-picture";
+
+        unsafe {
+            let types_array = NSArray::from_slice(&[NSPasteboardTypeString, NSPasteboardTypeTIFF]);
+            pasteboard.inner.declareTypes_owner(&types_array, None);
+            let text_data = NSData::with_bytes(url.as_bytes());
+            pasteboard
+                .inner
+                .setData_forType(Some(&text_data), NSPasteboardTypeString);
+            let tiff_data = NSData::with_bytes(tiff_bytes);
+            pasteboard
+                .inner
+                .setData_forType(Some(&tiff_data), NSPasteboardTypeTIFF);
+        }
+
+        // Default (Wanted::Any) returns both text and picture, with text first.
+        let both = pasteboard.read().expect("should read both entries");
+        assert_eq!(both.text().as_deref(), Some(url));
+        assert_eq!(both.entries.len(), 2);
+        match &both.entries[0] {
+            ClipboardEntry::String(s) => assert_eq!(s.text(), url),
+            other => panic!("expected String, got {:?}", other),
+        }
+        match &both.entries[1] {
+            ClipboardEntry::Image(img) => {
+                assert_eq!(img.format, ImageFormat::Tiff);
+                assert_eq!(img.bytes, tiff_bytes);
+            }
+            other => panic!("expected Image, got {:?}", other),
+        }
+
+        // Text fields ask for text only.
+        let text_only = Wanted::Text
+            .read(|| pasteboard.read())
+            .expect("should read text");
+        assert_eq!(text_only.entries.len(), 1);
+        assert_eq!(text_only.text().as_deref(), Some(url));
+
+        // Page image paste asks for picture only.
+        let picture_only = Wanted::Picture
+            .read(|| pasteboard.read())
+            .expect("should read picture");
+        assert_eq!(picture_only.entries.len(), 1);
+        match &picture_only.entries[0] {
+            ClipboardEntry::Image(img) => {
+                assert_eq!(img.format, ImageFormat::Tiff);
+                assert_eq!(img.bytes, tiff_bytes);
+            }
+            other => panic!("expected Image, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_read_text_and_multiple_image_formats_prefers_png_over_tiff() {
+        let pasteboard = Pasteboard::unique();
+        let caption = "figure caption";
+        let png_bytes = b"png-bytes";
+        let tiff_bytes = b"tiff-bytes";
+
+        unsafe {
+            let types_array = NSArray::from_slice(&[
+                NSPasteboardTypeString,
+                NSPasteboardTypeTIFF,
+                NSPasteboardTypePNG,
+            ]);
+            pasteboard.inner.declareTypes_owner(&types_array, None);
+            let text_data = NSData::with_bytes(caption.as_bytes());
+            pasteboard
+                .inner
+                .setData_forType(Some(&text_data), NSPasteboardTypeString);
+            let tiff_data = NSData::with_bytes(tiff_bytes);
+            pasteboard
+                .inner
+                .setData_forType(Some(&tiff_data), NSPasteboardTypeTIFF);
+            let png_data = NSData::with_bytes(png_bytes);
+            pasteboard
+                .inner
+                .setData_forType(Some(&png_data), NSPasteboardTypePNG);
+        }
+
+        let picture = Wanted::Picture
+            .read(|| pasteboard.read())
+            .expect("should read PNG");
+        assert_eq!(picture.entries.len(), 1);
+        match &picture.entries[0] {
+            ClipboardEntry::Image(img) => {
+                assert_eq!(img.format, ImageFormat::Png);
+                assert_eq!(img.bytes, png_bytes);
+            }
+            other => panic!("expected PNG Image, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_read_prefers_tiff_over_svg_beside_text() {
+        let pasteboard = Pasteboard::unique();
+        let caption = "diagram";
+        let svg_bytes = b"<svg><foreignObject><div>html</div></foreignObject></svg>";
+        let tiff_bytes = b"tiff-raster";
+        let svg_type = UTType::svg();
+
+        unsafe {
+            let types_array = NSArray::from_slice(&[
+                NSPasteboardTypeString,
+                svg_type.inner(),
+                NSPasteboardTypeTIFF,
+            ]);
+            pasteboard.inner.declareTypes_owner(&types_array, None);
+            let text_data = NSData::with_bytes(caption.as_bytes());
+            pasteboard
+                .inner
+                .setData_forType(Some(&text_data), NSPasteboardTypeString);
+            let svg_data = NSData::with_bytes(svg_bytes);
+            pasteboard
+                .inner
+                .setData_forType(Some(&svg_data), svg_type.inner());
+            let tiff_data = NSData::with_bytes(tiff_bytes);
+            pasteboard
+                .inner
+                .setData_forType(Some(&tiff_data), NSPasteboardTypeTIFF);
+        }
+
+        let picture = Wanted::Picture
+            .read(|| pasteboard.read())
+            .expect("should prefer TIFF over SVG");
+        assert_eq!(picture.entries.len(), 1);
+        match &picture.entries[0] {
+            ClipboardEntry::Image(img) => {
+                assert_eq!(img.format, ImageFormat::Tiff);
+                assert_eq!(img.bytes, tiff_bytes);
+            }
+            other => panic!("expected TIFF Image, got {:?}", other),
+        }
+
+        let both = pasteboard.read().expect("Wanted::Any should read both");
+        assert_eq!(both.entries.len(), 2);
+        assert_eq!(both.text().as_deref(), Some(caption));
+        match &both.entries[1] {
+            ClipboardEntry::Image(img) => {
+                assert_eq!(img.format, ImageFormat::Tiff);
+                assert_eq!(img.bytes, tiff_bytes);
+            }
+            other => panic!("expected TIFF Image, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_read_external_file_with_tiff_icon_never_exposes_image() {
+        let pasteboard = Pasteboard::unique();
+
+        unsafe {
+            let ns_paths = vec![NSString::from_str("/figure.pdf")];
+            let ns_array = NSArray::from_retained_slice(&ns_paths);
+            #[expect(
+                deprecated,
+                reason = "Preserve the existing file-copy pasteboard format"
+            )]
+            let types_array = NSArray::from_slice(&[
+                NSFilenamesPboardType,
+                NSPasteboardTypeString,
+                NSPasteboardTypeTIFF,
+            ]);
+            pasteboard.inner.declareTypes_owner(&types_array, None);
+            #[expect(
+                deprecated,
+                reason = "Preserve the existing file-copy pasteboard format"
+            )]
+            pasteboard
+                .inner
+                .setPropertyList_forType(&ns_array, NSFilenamesPboardType);
+            let text_data = NSData::with_bytes(b"/figure.pdf");
+            pasteboard
+                .inner
+                .setData_forType(Some(&text_data), NSPasteboardTypeString);
+            let icon_data = NSData::with_bytes(b"finder-file-icon");
+            pasteboard
+                .inner
+                .setData_forType(Some(&icon_data), NSPasteboardTypeTIFF);
+        }
+
+        assert_eq!(Wanted::Picture.read(|| pasteboard.read()), None);
+
+        for item in [
+            pasteboard.read().expect("Wanted::Any reads file"),
+            Wanted::Text
+                .read(|| pasteboard.read())
+                .expect("Wanted::Text reads file"),
+        ] {
+            assert_eq!(item.entries.len(), 2);
+            assert!(matches!(item.entries[0], ClipboardEntry::ExternalPaths(_)));
+            assert!(matches!(item.entries[1], ClipboardEntry::String(_)));
+            assert!(
+                !item
+                    .entries
+                    .iter()
+                    .any(|e| matches!(e, ClipboardEntry::Image(_))),
+                "Finder file icon must not be exposed as an image"
+            );
+        }
+    }
+
+    #[test]
+    fn test_read_single_kind_respects_wanted() {
+        let pasteboard = Pasteboard::unique();
+        pasteboard.write(ClipboardItem::new_string("only text".into()));
+        assert_eq!(Wanted::Picture.read(|| pasteboard.read()), None);
+        assert_eq!(
+            Wanted::Text
+                .read(|| pasteboard.read())
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("only text")
+        );
+
+        pasteboard.write(ClipboardItem::new_image(&Image::from_bytes(
+            ImageFormat::Png,
+            b"only-image".to_vec(),
+        )));
+        assert_eq!(Wanted::Text.read(|| pasteboard.read()), None);
+        assert!(
+            Wanted::Picture
+                .read(|| pasteboard.read())
+                .is_some_and(|item| matches!(
+                    item.entries.as_slice(),
+                    [ClipboardEntry::Image(img)] if img.bytes == b"only-image"
+                ))
+        );
     }
 
     unsafe fn simulate_external_file_copy(pasteboard: &Pasteboard, paths: &[&str]) {

@@ -499,9 +499,10 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         let mut source_dpi_by_page = HashMap::new();
         let mut finest_source_dpi: Option<f64> = None;
         if options.render_dpi.is_none() {
+            let default_dpi = policy_raster::extraction_dpi(None);
             for page in &pages_to_recognize {
                 host.progress(completed, requested_pages)?;
-                if let Ok(Some(dpi)) = pdf.page_source_dpi(page.page_number) {
+                if let Ok(Some(dpi)) = pdf.page_source_dpi(page.page_number, default_dpi) {
                     source_dpi_by_page.insert(page.page_number, dpi);
                     finest_source_dpi = Some(finest_source_dpi.map_or(dpi, |cur| cur.max(dpi)));
                 }
@@ -1004,6 +1005,7 @@ fn expand_selection(
                     page_number,
                     languages: languages.clone(),
                     painted_text_boxes: Vec::new(),
+                    partly_readable: false,
                 })
                 .collect())
         }
@@ -1027,6 +1029,7 @@ fn expand_selection(
                     page_number,
                     languages: languages.clone(),
                     painted_text_boxes: Vec::new(),
+                    partly_readable: false,
                 })
                 .collect())
         }
@@ -1066,6 +1069,7 @@ fn expand_selection(
                         page_number,
                         languages: languages.clone(),
                         painted_text_boxes: Vec::new(),
+                        partly_readable: false,
                     });
                 }
             }
@@ -1102,6 +1106,7 @@ fn expand_selection(
                     page_number: page.page_number,
                     languages: page.languages,
                     painted_text_boxes: Vec::new(),
+                    partly_readable: false,
                 });
             }
             Ok(out)
@@ -1199,7 +1204,7 @@ fn run_existing_text_selection(
         }
     }
 
-    let selection_result = selection::select(selection::SelectionInput {
+    let mut selection_result = selection::select(selection::SelectionInput {
         pages: requested,
         supersession_policy,
         visibility: visibility_map,
@@ -1207,6 +1212,20 @@ fn run_existing_text_selection(
         unreadable,
         text_boxes,
     });
+
+    let selected: Vec<u32> = selection_result
+        .pages
+        .iter()
+        .map(|p| p.page_number)
+        .collect();
+    let mut annotation_boxes = pdf.probe_annotation_text_boxes(&selected);
+    for page in &mut selection_result.pages {
+        page.painted_text_boxes.extend(
+            annotation_boxes
+                .remove(&page.page_number)
+                .unwrap_or_default(),
+        );
+    }
 
     warnings.extend(selection_result.warnings);
     diagnostics.extend(

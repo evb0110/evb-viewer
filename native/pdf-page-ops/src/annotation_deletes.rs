@@ -407,15 +407,28 @@ pub(crate) fn collect_annotation_delete_batch(
             continue;
         }
         if object_id != logical_root_id {
-            if let Ok(dict) = document.dictionary(object_id) {
-                if matches!(
-                    listing.relationships.get(&canonical_id),
-                    Some(crate::annotation_parse::AnnotationRelationship::Reply(_))
-                ) {
-                    // A reply goes with its parent, also one that a reviewer's
-                    // program hid or locked, such as a review status.
-                    listing.ensure_annotation_relationship_editable(document, object_id)?;
-                } else if annotation_subtype(dict) != "popup" {
+            if matches!(
+                listing.relationships.get(&canonical_id),
+                Some(crate::annotation_parse::AnnotationRelationship::Reply(_))
+            ) {
+                // Hidden review-status replies go with their parent, but a locked
+                // reply blocks deleting the whole batch instead of discarding it.
+                listing.ensure_annotation_relationship_editable(document, object_id)?;
+                let dict = document.dictionary(object_id).map_err(|_| {
+                    format!(
+                        "Annotation reply {}R{} could not be read for edit checks",
+                        object_id.0, object_id.1
+                    )
+                })?;
+                if crate::annotation_parse::annotation_is_locked(document, dict)? {
+                    return Err(format!(
+                        "Annotation reply {}R{} has edit restrictions",
+                        object_id.0, object_id.1
+                    )
+                    .into());
+                }
+            } else if let Ok(dict) = document.dictionary(object_id) {
+                if annotation_subtype(dict) != "popup" {
                     listing.ensure_annotation_editable(document, object_id)?;
                 }
             }

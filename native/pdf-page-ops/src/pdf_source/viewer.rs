@@ -79,6 +79,72 @@ pub(crate) fn evb_decode_page_image<S: ByteSource>(
     )
 }
 
+pub(crate) enum StrictAliasError {
+    Cycle,
+    Limit,
+    Load(Box<dyn std::error::Error>),
+}
+
+/// Strictly resolves an indirect reference chain up to `PDF_REFERENCE_LIMIT`.
+/// Returns `Ok(None)` when the chain reaches `null`, a missing/free object, or
+/// an object in `forbidden_ids`.
+pub(crate) fn resolve_alias_strict<S: ByteSource + ?Sized>(
+    target: &mut crate::pdf_source::TargetedLoader<'_, '_, S>,
+    start: lopdf::ObjectId,
+    alias_map: &mut std::collections::HashMap<lopdf::ObjectId, Option<lopdf::ObjectId>>,
+    forbidden_ids: Option<&std::collections::HashSet<lopdf::ObjectId>>,
+) -> std::result::Result<Option<lopdf::ObjectId>, StrictAliasError> {
+    let is_forbidden = |id: &lopdf::ObjectId| forbidden_ids.is_some_and(|set| set.contains(id));
+    if is_forbidden(&start) {
+        return Ok(None);
+    }
+    if let Some(&cached) = alias_map.get(&start) {
+        return Ok(cached.filter(|id| !is_forbidden(id)));
+    }
+
+    let mut current = start;
+    let mut hops = Vec::new();
+    for _ in 0..crate::types::PDF_REFERENCE_LIMIT {
+        if is_forbidden(&current) {
+            for hop in hops {
+                alias_map.insert(hop, None);
+            }
+            alias_map.insert(current, None);
+            return Ok(None);
+        }
+        if let Some(&cached) = alias_map.get(&current) {
+            let resolved = cached.filter(|id| !is_forbidden(id));
+            for hop in hops {
+                alias_map.insert(hop, resolved);
+            }
+            return Ok(resolved);
+        }
+        if hops.contains(&current) {
+            return Err(StrictAliasError::Cycle);
+        }
+        hops.push(current);
+        target
+            .ensure_object(current)
+            .map_err(StrictAliasError::Load)?;
+        match target.document.objects.get(&current) {
+            Some(lopdf::Object::Reference(next_id)) => current = *next_id,
+            Some(lopdf::Object::Null) | None => {
+                for hop in hops {
+                    alias_map.insert(hop, None);
+                }
+                return Ok(None);
+            }
+            Some(_) => {
+                for hop in hops {
+                    alias_map.insert(hop, Some(current));
+                }
+                return Ok(Some(current));
+            }
+        }
+    }
+    Err(StrictAliasError::Limit)
+}
+
 #[cfg(test)]
 mod viewer_source {
     use super::{

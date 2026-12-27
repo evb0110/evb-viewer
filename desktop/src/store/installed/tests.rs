@@ -176,6 +176,33 @@ impl Drop for Copy {
 }
 
 #[test]
+fn a_full_profile_does_not_refuse_a_session_on_a_roomy_store() {
+    let copy = Copy::new();
+    copy.document("book");
+    copy.window("session", &["book"]);
+    let before = copy.files();
+    let chosen = Chosen::find_in(&copy.profile, None, &copy.state).unwrap();
+    let build = ReleaseTag::parse_version(VERSION).unwrap();
+    // The optional activation receipt cannot be written either.
+    hooks::on("manifest-temp-written", || {
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    let result = prepare_in(&copy.profile, chosen, &build, |path| {
+        if path.ends_with("EVB Viewer") {
+            Ok(0)
+        } else {
+            plenty(path)
+        }
+    });
+    hooks::clear();
+    let prepared = result.unwrap();
+    assert_eq!(prepared.root, copy.root);
+    assert!(prepared.activation.is_none());
+    assert!(prepared.refused.is_empty());
+    assert_eq!(copy.files(), before);
+}
+
+#[test]
 fn no_space_or_unavailable_volume_prevents_an_intent_and_state_creation() {
     let copy = Copy::new();
     let build = ReleaseTag::parse_version(VERSION).unwrap();
@@ -2630,4 +2657,100 @@ fn a_share_without_a_full_sync_gets_no_second_copy_of_left_out_changes() {
     testing::clear();
     assert_eq!(first, second);
     assert_eq!(fs::read(first).unwrap(), b"unsaved");
+}
+
+#[test]
+fn an_unreadable_recovery_copy_is_named_as_unchecked_and_verified_later() {
+    let (copy, source, kept) = recovery_copy();
+    fs::write(&source, b"second draft").unwrap();
+    let readable = left_out::keep_changes(&copy.root, "book", "drafts-2.json", &source).unwrap();
+
+    // Every shipped language distinguishes unchecked copies from verified ones and names {path}.
+    for language in 0..crate::shell::catalog::LANGUAGES.len() {
+        let strings = crate::shell::catalog::Strings::new(language);
+        let checked_text = left_out::notice(&strings, "errors.workspace.changesLeftOut", &kept);
+        let unchecked_text =
+            left_out::notice(&strings, "errors.workspace.changesLeftOutUnchecked", &kept);
+        let place = format!("\u{2068}{}\u{2069}", kept.display());
+        assert!(
+            unchecked_text.contains(&place),
+            "{language}: {unchecked_text}"
+        );
+        assert_ne!(unchecked_text, checked_text, "{language}");
+    }
+
+    // A copy whose flush fails stays out of checked copies, is named in the unchecked group,
+    // is not marked told by `Untold::told`, and promotes once the check succeeds.
+    hooks::on("full-sync", || Err(io::ErrorKind::StorageFull.into()));
+    let mut untold = left_out::untold(&copy.root);
+    assert!(!untold.is_empty());
+    let notices = untold.notices(&copy.root, &crate::shell::catalog::Strings::new(0));
+    let expected_unchecked = left_out::notice(
+        &crate::shell::catalog::Strings::new(0),
+        "errors.workspace.changesLeftOutUnchecked",
+        &kept,
+    );
+    assert!(notices.contains(&expected_unchecked), "{notices:?}");
+    assert!(untold.take_copies(&copy.root).is_empty());
+    let mut unchecked = untold.take_unchecked_copies(&copy.root);
+    unchecked.sort();
+    let mut both = vec![kept.clone(), readable.clone()];
+    both.sort();
+    assert_eq!(unchecked, both);
+    assert_eq!(
+        left_out::verify_copies(&copy.root, &both),
+        (Vec::new(), both.clone())
+    );
+    hooks::clear();
+    assert_eq!(
+        left_out::verify_copies(&copy.root, &both),
+        (both.clone(), Vec::new())
+    );
+
+    // Real unreadable permissions on one copy split the two groups: the readable copy is checked
+    // while the unreadable one is named as unchecked and verified separately once readable again.
+    #[cfg(unix)]
+    {
+        mode(&kept, 0o000);
+        if fs::File::open(&kept).is_ok() {
+            // Running as root bypasses 0o000 file mode; restore and skip only the chmod check.
+            mode(&kept, 0o600);
+        } else {
+            let mut untold = left_out::untold(&copy.root);
+            let checked = untold.take_copies(&copy.root);
+            let unchecked = untold.take_unchecked_copies(&copy.root);
+            assert_eq!(checked, std::slice::from_ref(&readable));
+            assert_eq!(unchecked, std::slice::from_ref(&kept));
+            // Calling `told` must not settle an unchecked copy.
+            let raw_untold = left_out::untold(&copy.root);
+            raw_untold.told(&copy.root).unwrap();
+            assert_eq!(
+                left_out::untold(&copy.root).take_unchecked_copies(&copy.root),
+                std::slice::from_ref(&kept)
+            );
+            assert_eq!(
+                left_out::verify_copies(&copy.root, std::slice::from_ref(&kept)),
+                (Vec::new(), vec![kept.clone()])
+            );
+
+            mode(&kept, 0o600);
+            assert_eq!(
+                left_out::verify_copies(&copy.root, std::slice::from_ref(&kept)),
+                (vec![kept.clone()], Vec::new())
+            );
+            left_out::seen(&kept).unwrap();
+            assert_eq!(
+                left_out::verify_copies(&copy.root, std::slice::from_ref(&kept)),
+                (Vec::new(), Vec::new())
+            );
+        }
+    }
+
+    // A non-regular entry at the copy name is dropped from both groups.
+    fs::remove_file(&kept).unwrap();
+    fs::create_dir(&kept).unwrap();
+    assert_eq!(
+        left_out::verify_copies(&copy.root, std::slice::from_ref(&kept)),
+        (Vec::new(), Vec::new())
+    );
 }

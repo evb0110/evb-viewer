@@ -81,15 +81,20 @@ pub fn sync_file(file: &File) -> io::Result<()> {
 
 /// Makes `dir`'s entries durable. Windows cannot open a directory for flushing; NTFS journals entries.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    sync_dir_for(dir, dir)
+}
+
+fn sync_dir_for(dir: &Path, owner: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return Ok(());
     }
+    let _step = super::reach::step(owner);
     sync_file(&File::open(dir)?)
 }
 
 pub fn sync_parent(path: &Path) {
     if let Some(parent) = path.parent() {
-        let _ = sync_dir(parent);
+        let _ = sync_dir_for(parent, path);
     }
 }
 
@@ -152,35 +157,72 @@ pub fn private_file(options: &mut OpenOptions) -> &mut OpenOptions {
     options
 }
 
+/// Failure of an atomic replacement, telling a failure before `target` was replaced from a
+/// directory-flush failure after the new bytes already took `target`'s name.
+#[derive(Debug)]
+pub enum AtomicWriteError {
+    BeforeReplace(io::Error),
+    AfterReplace(io::Error),
+}
+
+impl AtomicWriteError {
+    pub fn into_io(self) -> io::Error {
+        match self {
+            Self::BeforeReplace(error) | Self::AfterReplace(error) => error,
+        }
+    }
+}
+
 /// `writeAtomic`: replaces `target`, one of our own files, with `bytes` all-or-nothing, durable when it returns.
 pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_with(target, bytes, &mut OpenOptions::new()).map_err(AtomicWriteError::into_io)
+}
+
+/// As `write_atomic`, distinguishing a failure before replacing `target` from a directory-flush
+/// failure after replacement.
+pub fn write_atomic_checked(target: &Path, bytes: &[u8]) -> Result<(), AtomicWriteError> {
     replace_with(target, bytes, &mut OpenOptions::new())
 }
 
 /// `write_atomic` of a file for this user alone.
 pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_with(target, bytes, private_file(&mut OpenOptions::new()))
+        .map_err(AtomicWriteError::into_io)
 }
 
 /// As `write_atomic`, in a folder of the user, which can be on a drive that never answers.
 pub fn write_atomic_on_drive(target: &Path, bytes: &[u8]) -> io::Result<()> {
     super::reach::still_wanted()?;
-    replace_file(target, bytes, &mut OpenOptions::new())
+    replace_file(target, bytes, &mut OpenOptions::new()).map_err(AtomicWriteError::into_io)
 }
 
-fn replace_with(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::Result<()> {
-    let _write = super::gate::write()?;
+fn replace_with(
+    target: &Path,
+    bytes: &[u8],
+    options: &mut OpenOptions,
+) -> Result<(), AtomicWriteError> {
+    let _write = super::gate::write().map_err(AtomicWriteError::BeforeReplace)?;
     replace_file(target, bytes, options)
 }
 
-fn replace_file(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::Result<()> {
-    let parent = target.parent().ok_or_else(|| invalid("no parent"))?;
-    ensure_dir(parent)?;
+fn replace_file(
+    target: &Path,
+    bytes: &[u8],
+    options: &mut OpenOptions,
+) -> Result<(), AtomicWriteError> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| AtomicWriteError::BeforeReplace(invalid("no parent")))?;
+    ensure_dir(parent).map_err(AtomicWriteError::BeforeReplace)?;
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", random_uuid()));
     let temp = parent.join(name);
+    let mut file = options
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(AtomicWriteError::BeforeReplace)?;
     let written = (|| {
-        let mut file = options.write(true).create_new(true).open(&temp)?;
         file.write_all(bytes)?;
         sync_file(&file)?;
         drop(file);
@@ -189,11 +231,11 @@ fn replace_file(target: &Path, bytes: &[u8], options: &mut OpenOptions) -> io::R
     })();
     if let Err(error) = written {
         let _ = fs::remove_file(&temp);
-        return Err(error);
+        return Err(AtomicWriteError::BeforeReplace(error));
     }
     #[cfg(test)]
-    super::drill::point("atomic-directory-sync")?;
-    sync_dir(parent)
+    super::drill::point("atomic-directory-sync").map_err(AtomicWriteError::AfterReplace)?;
+    sync_dir_for(parent, target).map_err(AtomicWriteError::AfterReplace)
 }
 
 /// Lets `copy` make `target`, an absent file of our own. It can wait for a drive before it even creates its
@@ -204,10 +246,11 @@ fn place_copy(target: &Path, copy: impl FnOnce(&Path) -> io::Result<()>) -> io::
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", random_uuid()));
     let temp = target.with_file_name(name);
-    let placed = copy(&temp).and_then(|()| {
+    copy(&temp)?;
+    let placed = (|| {
         let _write = super::gate::write()?;
         rename_to_missing(&temp, target).or_else(|_| move_to_missing(&temp, target, false))
-    });
+    })();
     if placed.is_err() {
         let _ = fs::remove_file(&temp);
     }
@@ -229,11 +272,9 @@ pub fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
     }
     #[cfg(test)]
     super::reach::drills::copy(source);
-    if let Err(error) = copy_bytes(source, target) {
-        let _ = fs::remove_file(target);
-        return Err(error);
-    }
-    Ok(())
+    #[cfg(test)]
+    super::drill::point("copy-new-checked")?;
+    copy_bytes(source, target)
 }
 
 /// So little is copied at once that others see soon that the copy goes on (`lease::beat`), also on a slow drive.
@@ -246,10 +287,17 @@ fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
     let permissions = from.metadata()?.permissions();
     if clone(source, target).is_ok() {
         // macOS has copied them, and a file locked in Finder takes none.
-        if fs::metadata(target)?.permissions() == permissions {
-            return Ok(());
+        let applied = fs::metadata(target).and_then(|meta| {
+            if meta.permissions() == permissions {
+                Ok(())
+            } else {
+                fs::set_permissions(target, permissions)
+            }
+        });
+        if applied.is_err() {
+            let _ = fs::remove_file(target);
         }
-        return fs::set_permissions(target, permissions);
+        return applied;
     }
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -259,8 +307,15 @@ fn copy_bytes(source: &Path, target: &Path) -> io::Result<()> {
         options.mode(permissions.mode());
     }
     let mut to = options.open(target)?;
-    copy_pieces(&mut from, &mut to, |_| {})?;
-    to.set_permissions(permissions)
+    let copied = (|| {
+        copy_pieces(&mut from, &mut to, |_| {})?;
+        to.set_permissions(permissions)
+    })();
+    drop(to);
+    if copied.is_err() {
+        let _ = fs::remove_file(target);
+    }
+    copied
 }
 
 /// Both a new copy and a reserved Save need the same progress and flush checks.
@@ -495,6 +550,7 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
 /// `MOVEFILE_COPY_ALLOWED` it never copies.
 pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
     super::reach::still_wanted()?;
+    let _step = super::reach::step(source);
     #[cfg(unix)]
     let moved = {
         use std::ffi::CString;
@@ -603,7 +659,10 @@ fn reserve_new(source: &Path, target: &Path) -> io::Result<()> {
     }
     rename_plain(source, target).inspect_err(|_| {
         // A server may report a failure after it moved the file.
-        if made.told_ino() != 0 && regular_file(source).unwrap_or(false) {
+        if made.told_ino() != 0
+            && super::reach::still_wanted().is_ok()
+            && regular_file(source).unwrap_or(false)
+        {
             let _ = unlink(
                 target,
                 || {
@@ -655,6 +714,7 @@ fn move_entry(
 ) -> io::Result<Option<io::Error>> {
     #[cfg(test)]
     super::drill::testing::takes_name(target)?;
+    let _step = super::reach::step(source);
     // The inner result is final: a share can answer with an error after it moved the file.
     #[cfg(windows)]
     if let Ok(settled) = retry_windows(|| {
@@ -712,6 +772,7 @@ fn move_entry(
 /// `move_to_missing` it fails on a volume without such a step. Once the target
 /// exists, return the source name separately if its removal could not be proved.
 pub fn create_from(source: &Path, target: &Path) -> io::Result<Option<PathBuf>> {
+    let _step = super::reach::step(source);
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
@@ -813,6 +874,7 @@ fn unlink(path: &Path, check: impl Fn() -> io::Result<()>, point: &str) -> io::R
         check()?;
         super::drill::point(point)?;
         super::reach::still_wanted()?;
+        let _step = super::reach::step(path);
         match fs::remove_file(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound && !regular_file(path)? => Ok(()),
             result => result,
@@ -825,8 +887,15 @@ pub fn remove(path: &Path) -> io::Result<()> {
     let _write = super::gate::write()?;
     super::reach::still_wanted()?;
     let result = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => retry_windows(|| fs::remove_file(path)),
+        Ok(meta) if meta.is_dir() => {
+            super::reach::still_wanted()?;
+            let _step = super::reach::step(path);
+            fs::remove_dir_all(path)
+        }
+        Ok(_) => {
+            let _step = super::reach::step(path);
+            retry_windows(|| fs::remove_file(path))
+        }
         Err(error) => Err(error),
     };
     match result {

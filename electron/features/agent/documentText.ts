@@ -87,7 +87,7 @@ function buildTextStatus(coverage: ISearchIndexCoverage) {
         status:
             pageCount === 0
                 ? ('unknown' as const)
-                : textPageCount === pageCount && !coverage.incompleteText
+                : scanComplete && textPageCount === pageCount && !coverage.incompleteText
                   ? ('complete' as const)
                   : textPageCount === 0
                     ? ('none' as const)
@@ -98,6 +98,7 @@ function buildTextStatus(coverage: ISearchIndexCoverage) {
         missingTextPageSample: coverage.missingTextPageSample,
         scanComplete,
         pagesScanned: coverage.pagesScanned,
+        ...(coverage.incompleteText ? { incompleteText: true as const } : {}),
         coverage: pageCount > 0 ? textPageCount / pageCount : 0,
         coverageScope: 'document' as const,
     };
@@ -105,17 +106,23 @@ function buildTextStatus(coverage: ISearchIndexCoverage) {
 
 function buildRequestedPagesTextStatus(pageTexts: readonly IPageText[], requestedPages: number[]) {
     const missingTextPages = pageTexts.filter((page) => page.text.trim().length === 0).map((page) => page.pageNumber);
+    const unavailableTextPages = pageTexts.filter((page) => page.textUnavailable === true).map((page) => page.pageNumber);
+    const hasIncompleteText = pageTexts.some((page) => page.incompleteText === true || page.textUnavailable === true);
     const textPageCount = pageTexts.length - missingTextPages.length;
     return {
         status:
-            textPageCount === pageTexts.length && !pageTexts.some((page) => page.incompleteText)
-                ? ('complete' as const)
-                : textPageCount === 0
-                  ? ('none' as const)
-                  : ('partial' as const),
+            pageTexts.length === 0
+                ? ('unknown' as const)
+                : textPageCount === pageTexts.length && !hasIncompleteText
+                  ? ('complete' as const)
+                  : textPageCount === 0
+                    ? ('none' as const)
+                    : ('partial' as const),
         textPageCount,
         missingTextPages,
         missingTextPageSample: missingTextPages.slice(0, MAX_MISSING_PAGE_SAMPLE),
+        ...(unavailableTextPages.length > 0 ? { unavailableTextPages } : {}),
+        ...(hasIncompleteText ? { incompleteText: true as const } : {}),
         coverage: pageTexts.length > 0 ? textPageCount / pageTexts.length : 0,
         coverageScope: 'requested-pages' as const,
         inspectedPages: requestedPages,
@@ -131,10 +138,11 @@ function createTextRecommendations(textStatus: ReturnType<typeof buildTextStatus
         {
             id: 'ocr_all_pages',
             title: 'OCR all pages',
-            reason:
-                textStatus.status === 'none'
-                    ? 'No searchable page text was found, so document search and page reading will be unreliable until OCR is run.'
-                    : 'Some text could not be searched. OCR can recover text from page images.',
+            reason: textStatus.incompleteText
+                ? 'Text on some pages could not be read, so search results may be incomplete. OCR can recover text from page images.'
+                : textStatus.status === 'none'
+                  ? 'No searchable page text was found, so document search and page reading will be unreliable until OCR is run.'
+                  : 'Some text could not be searched. OCR can recover text from page images.',
             toolName: 'ocr.start',
         },
     ];

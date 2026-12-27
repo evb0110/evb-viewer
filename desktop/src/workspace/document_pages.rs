@@ -352,10 +352,12 @@ impl SharedDocument {
         );
         let movement = changed.then(|| (edits.moved(), edits.moved_checkpoint()));
         let before = self.generation;
-        self.adopt_projection(projection);
+        let switched_working = self.adopt_projection(projection);
         if let Some((moved, checkpoint)) = movement {
             self.advance_generation(moved.as_deref());
             self.moved(moved, checkpoint);
+        } else if switched_working {
+            self.advance_generation(None);
         }
         if by_agent {
             self.mark_agent_change(before);
@@ -1379,6 +1381,106 @@ mod draft_receipts {
         assert_eq!(cx.read(|cx| shared.read(cx).view_path()), committed);
         assert_eq!(cx.read(|cx| shared.read(cx).generation), generation);
         assert_eq!(std::fs::read(committed).unwrap(), bytes);
+    }
+
+    /// Settling a first draft that switches the document to a private working copy advances
+    /// `generation` so every view reopens it, while keeping the settled draft receipt intact.
+    #[gpui::test]
+    fn first_draft_switching_to_working_copy_advances_generation_and_keeps_receipt(
+        cx: &mut TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let open_file = |name: &str, bytes: &[u8], cx: &mut TestAppContext| {
+            let path = root.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let revision = crate::engine::file_revision(&path).unwrap();
+            let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+            edits.import(vec![], &revision).unwrap();
+            let shared = cx.update(|cx| {
+                session::tests::test_session(cx);
+                cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx))
+            });
+            (path, shared)
+        };
+        let add_note = |shared: &Entity<SharedDocument>, cx: &mut TestAppContext| {
+            let mut note = NoteDraft::sticky(0, PAGE, [80., 700.], "#ffd400").unwrap();
+            note.text = "First draft".into();
+            cx.update(|cx| {
+                shared.update(cx, |doc, cx| {
+                    doc.set_note("tab", Some(note), cx);
+                })
+            });
+        };
+
+        // Case 1: unchanged file stays on destination (generation does not advance).
+        let (stable_path, stable) = open_file("Stable.pdf", b"%PDF-1.4\n% stable\n", cx);
+        add_note(&stable, cx);
+        let receipt = write_receipt(&stable, cx);
+        deliver(&stable, receipt, cx);
+        cx.read(|cx| {
+            let doc = stable.read(cx);
+            assert_eq!(doc.generation, 0);
+            assert!(doc.directory().is_some());
+            let (view_path, lease) = doc.view_source();
+            assert_eq!(
+                std::fs::canonicalize(&view_path).unwrap(),
+                std::fs::canonicalize(&stable_path).unwrap()
+            );
+            assert!(lease.is_none());
+            assert!(doc.drafts.stored.is_some());
+        });
+
+        // Case 2: file moved away before first draft -> working r1.pdf is created and
+        // generation advances without dropping the settled draft receipt.
+        let moved_bytes = b"%PDF-1.4\n% moved\n";
+        let (moved_path, moved) = open_file("Moved.pdf", moved_bytes, cx);
+        add_note(&moved, cx);
+        std::fs::remove_file(&moved_path).unwrap();
+        let receipt = write_receipt(&moved, cx);
+        deliver(&moved, receipt, cx);
+        cx.read(|cx| {
+            let doc = moved.read(cx);
+            assert_eq!(doc.generation, 1);
+            assert!(doc.directory().is_some());
+            let (view_path, lease) = doc.view_source();
+            let lease = lease.expect("working revision lease");
+            assert_eq!(view_path, lease.path);
+            assert_eq!(std::fs::read(&view_path).unwrap(), moved_bytes);
+            assert!(doc.lease_for(&moved_path).is_none());
+            assert!(doc.lease_for(&view_path).is_some());
+            assert!(doc.drafts.stored.is_some());
+            assert!(doc.recovery_failure().is_none());
+        });
+
+        // Case 3: bytes_committed on a fresh document adopts the full store projection.
+        let (ocr_path, ocr_doc) = open_file("Ocr.pdf", b"%PDF-1.4\n% before-ocr\n", cx);
+        let candidate = root.path().join("Recognized.pdf");
+        let ocr_bytes = b"%PDF-1.4\n% after-ocr\n";
+        std::fs::write(&candidate, ocr_bytes).unwrap();
+        let (edits, revision) = cx.read(|cx| {
+            let doc = ocr_doc.read(cx);
+            (doc.edits.clone().unwrap(), doc.revision.clone())
+        });
+        let basis = edits.ocr_basis().unwrap();
+        let adopted = edits
+            .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+            .unwrap();
+        cx.update(|cx| {
+            ocr_doc.update(cx, |doc, cx| {
+                doc.bytes_committed(adopted, cx);
+            })
+        });
+        cx.read(|cx| {
+            let doc = ocr_doc.read(cx);
+            assert_eq!(doc.generation, 1);
+            assert!(doc.directory().is_some());
+            let (view_path, lease) = doc.view_source();
+            let lease = lease.expect("OCR revision lease");
+            assert_eq!(view_path, lease.path);
+            assert_ne!(view_path, ocr_path);
+            assert_eq!(std::fs::read(&view_path).unwrap(), ocr_bytes);
+        });
     }
 }
 

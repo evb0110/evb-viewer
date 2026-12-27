@@ -18,6 +18,12 @@ use std::{
 #[path = "../../vendor/gpui_renderer_d3d11/src/software.rs"]
 mod software;
 
+/// Runs the Windows demand-driven vsync waker tests on every system.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../vendor/gpui_platform_windows/src/vsync_wake.rs"]
+mod windows_vsync_wake;
+
 const FILE: &str = ".graphics-start";
 const STARTING: &str = "starting";
 const SOFTWARE: &str = "software";

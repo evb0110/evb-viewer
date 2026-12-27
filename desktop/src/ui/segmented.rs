@@ -57,7 +57,7 @@ pub enum SegmentedVariant {
     /// Framed pill/segmented value group (`AppSegmentedControl` default).
     #[default]
     Group,
-    /// Borderless tab strip with a permanent 2 px bottom indicator (`.app-segmented--tabs`).
+    /// Borderless tab strip with a raised pill on the active tab (`.app-segmented--tabs`).
     Tabs,
 }
 
@@ -296,7 +296,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 .py(px(SPACE_SM * scale))
                 .text_color(fg)
                 .text_size(px(TEXT_SIZE_BODY_SM * scale))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(segment_label_weight(self.variant, is_selected))
                 .when(equal_widths || is_tabs, |el| {
                     el.whitespace_normal().text_center()
                 })
@@ -400,6 +400,14 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         }
 
         row
+    }
+}
+
+fn segment_label_weight(variant: SegmentedVariant, is_selected: bool) -> FontWeight {
+    if variant == SegmentedVariant::Tabs && is_selected {
+        FontWeight::SEMIBOLD
+    } else {
+        FontWeight::MEDIUM
     }
 }
 
@@ -585,20 +593,40 @@ mod tests {
     fn segmented_tabs_variant_switches_without_layout_shift(cx: &mut TestAppContext) {
         use gpui::Modifiers;
 
+        assert_eq!(
+            segment_label_weight(SegmentedVariant::Tabs, true),
+            FontWeight::SEMIBOLD
+        );
+        assert_eq!(
+            segment_label_weight(SegmentedVariant::Tabs, false),
+            FontWeight::MEDIUM
+        );
+        assert_eq!(
+            segment_label_weight(SegmentedVariant::Group, true),
+            FontWeight::MEDIUM
+        );
+        assert_eq!(
+            segment_label_weight(SegmentedVariant::Group, false),
+            FontWeight::MEDIUM
+        );
+
         struct TabHarness {
             tab: &'static str,
+            first: &'static str,
+            second: &'static str,
+            width: f32,
         }
 
         impl Render for TabHarness {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let view = cx.entity();
-                div().p(px(12.)).w(px(300.)).child(
+                div().p(px(12.)).w(px(self.width)).child(
                     SegmentedControl::new(
                         "scan-tabs",
                         "Settings",
                         vec![
-                            SegmentOption::new("document", "Document"),
-                            SegmentOption::new("page", "Page 1"),
+                            SegmentOption::new("document", self.first),
+                            SegmentOption::new("page", self.second),
                         ],
                         self.tab,
                     )
@@ -619,19 +647,35 @@ mod tests {
         });
         let handle = cx.open_window(size(px(340.), px(100.)), |_, _| TabHarness {
             tab: "document",
+            first: "Document",
+            second: "Page 1",
+            width: 300.,
         });
         let view = handle.entity(cx).unwrap();
         let mut cx = VisualTestContext::from_window(handle.into(), cx);
         cx.refresh().unwrap();
         cx.run_until_parked();
 
-        let tab0 = cx.debug_bounds("scan-tabs-0").unwrap();
-        let tab1 = cx.debug_bounds("scan-tabs-1").unwrap();
-        cx.simulate_click(tab1.center(), Modifiers::none());
-        cx.run_until_parked();
-        assert_eq!(view.read_with(&cx, |h, _| h.tab), "page");
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert_eq!(cx.debug_bounds("scan-tabs-0").unwrap(), tab0);
-        assert_eq!(cx.debug_bounds("scan-tabs-1").unwrap(), tab1);
+        for (first, second, width) in [
+            ("Document", "Page 1", 300.),
+            ("Dokument", "Aktuelle Seite", 240.),
+        ] {
+            view.update(&mut cx, |h, cx| {
+                h.tab = "document";
+                h.first = first;
+                h.second = second;
+                h.width = width;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let tab0 = cx.debug_bounds("scan-tabs-0").unwrap();
+            let tab1 = cx.debug_bounds("scan-tabs-1").unwrap();
+            cx.simulate_click(tab1.center(), Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(view.read_with(&cx, |h, _| h.tab), "page");
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(cx.debug_bounds("scan-tabs-0").unwrap(), tab0);
+            assert_eq!(cx.debug_bounds("scan-tabs-1").unwrap(), tab1);
+        }
     }
 }

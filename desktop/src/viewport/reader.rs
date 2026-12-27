@@ -67,6 +67,7 @@ pub(crate) struct Readers {
 
 pub(super) struct Reader {
     grant: Grant,
+    lease: Option<Arc<ReadLease>>,
     revision: String,
     pages: std::sync::RwLock<Vec<PageBox>>,
     viewport_pages: Arc<[u32]>,
@@ -252,6 +253,7 @@ impl Readers {
         let page_count = pages.len();
         let reader = Arc::new(Reader {
             grant: grant.clone(),
+            lease: lease.clone(),
             revision,
             pages: std::sync::RwLock::new(pages),
             viewport_pages,
@@ -288,6 +290,10 @@ impl Readers {
 }
 
 impl Reader {
+    pub(super) fn lease(&self) -> Option<Arc<ReadLease>> {
+        self.lease.clone()
+    }
+
     pub(super) fn pages(&self) -> Vec<PageBox> {
         self.pages.read().unwrap().clone()
     }
@@ -360,7 +366,7 @@ impl Reader {
         grant.written().is_none()
             && self.revision == revision
             && self.grant.same_document(grant)
-            && self.djvu.is_some() == crate::djvu::is_djvu(&grant.path)
+            && self.djvu.is_some() == grant.is_djvu()
             // An indirect index grants siblings relative to its own directory.
             && (self.djvu.is_none() || self.grant.path == grant.path)
             && self.pid.load(Ordering::Acquire) != 0
@@ -396,6 +402,7 @@ impl Reader {
         let (wake, _) = mpsc::sync_channel(1);
         Arc::new(Self {
             grant,
+            lease: None,
             revision: "test".into(),
             pages: std::sync::RwLock::new(pages),
             viewport_pages: Arc::from([]),

@@ -255,7 +255,7 @@ impl Viewer {
             return None;
         }
         let page = match &self.geometry {
-            Some(geometry) if self.continuous => geometry.page_indicator(self.scroll, self.page),
+            Some(geometry) if self.continuous => self.indicated_page(geometry, self.scroll),
             _ => self.page,
         }
         .clamp(1, total);

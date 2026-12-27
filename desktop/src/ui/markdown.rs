@@ -122,6 +122,27 @@ pub fn linkify_page_references<'a>(source: &'a str, target: &PageTarget) -> Cow<
     let citation = CITATION.get_or_init(|| regex::Regex::new(
         r#"(?i)(?:\b(?:rfc|iso|vol\.?|volume|isbn|doi|pdf|book|livre|buch|книг[ае])\b|\b[12][0-9]{3}\b|["”»*][,;]?\s*$|\b\p{L}\.\s*$)"#
     ).unwrap());
+    static TRAILING_EXTERNAL: OnceLock<regex::Regex> = OnceLock::new();
+    let trailing_external = TRAILING_EXTERNAL.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"(?i)^[*_]*[ \x{a0}]+(?:",
+            r"(?:of|in|from|von|aus|im|des|der|de|du|d['’]|del|della|delle|di|van|в|из)[ \x{a0}]+",
+            r"(?:",
+            r"(?:the[ \x{a0}]+|an?[ \x{a0}]+|ein(?:em|er|es)?[ \x{a0}]+|l['’]|un[ae]?[ \x{a0}]+|el[ \x{a0}]+|la[ \x{a0}]+)?",
+            r"(?:other|another|second|external|separate|ander(?:en|er|es|em)?|autre|otr[oa]|altr[oa]|andere|друг(?:ого|ой|ом|их))[ \x{a0}]+",
+            r"(?:pdf(?:s)?|document(?:s)?|doc(?:s)?|file(?:s)?|book(?:s)?|volume(?:s)?|manual(?:s)?|report(?:s)?|paper(?:s)?|dokument(?:s|es|en)?|datei(?:en)?|buch(?:es)?|livre|fichier|documento|archivo|libro|документ(?:а|е)?|файл(?:а|е)?|книг[ие])\b",
+            r"|",
+            r"(?:the[ \x{a0}]+|der[ \x{a0}]+|des[ \x{a0}]+|du[ \x{a0}]+|del[ \x{a0}]+)?",
+            r"(?:rfc|iso|vol\.?|volume|isbn|doi|book|livre|buch|книг[аие])\b",
+            r"|",
+            r"[^\s,;:.!?()\[\]]+\.pdf\b",
+            r")",
+            r"|",
+            r"друг(?:ого|ой)[ \x{a0}]+(?:pdf|документа|файла|книги)\b",
+            r")",
+        ))
+        .unwrap()
+    });
     let Ok(tree) = markdown::to_mdast(source, &markdown::ParseOptions::gfm()) else {
         return Cow::Borrowed(source);
     };
@@ -136,12 +157,13 @@ pub fn linkify_page_references<'a>(source: &'a str, target: &PageTarget) -> Cow<
             let end = range.start + matched.end();
             let before = &source[..start];
             let after = &source[end..];
-            // Bound the citation check even for long paragraphs with many references.
+            // Bound the citation checks even for long paragraphs with many references.
             let context = &before[before.ceil_char_boundary(before.len().saturating_sub(240))..];
             let clause = context
                 .rsplit(['\n', ';', '!', '?'])
                 .next()
                 .unwrap_or_default();
+            let tail = &after[..after.floor_char_boundary(after.len().min(80))];
             if before.ends_with(['/', '\\', '.', '-', '_', '[', '@', '#', ':'])
                 || after.starts_with(['/', '\\', '-', '–', '—', '_', ']'])
                 || after.starts_with(char::is_alphanumeric)
@@ -149,6 +171,7 @@ pub fn linkify_page_references<'a>(source: &'a str, target: &PageTarget) -> Cow<
                     .strip_prefix(['.', ':'])
                     .is_some_and(|s| s.starts_with(char::is_alphanumeric))
                 || citation.is_match(clause.trim_end_matches('*').trim_end_matches('_'))
+                || trailing_external.is_match(tail)
             {
                 continue;
             }
@@ -803,7 +826,12 @@ struct ParsedHeading {
     inline: ParsedInline,
 }
 
-fn collect_inline(nodes: &[markdown_ast::Node], style: InlineStyle, inline: &mut InlineBuilder) {
+fn collect_inline(
+    nodes: &[markdown_ast::Node],
+    style: InlineStyle,
+    max_page: usize,
+    inline: &mut InlineBuilder,
+) {
     for node in nodes {
         match node {
             markdown_ast::Node::Text(t) => inline.push(&t.value, style),
@@ -823,6 +851,7 @@ fn collect_inline(nodes: &[markdown_ast::Node], style: InlineStyle, inline: &mut
                         bold: true,
                         ..style
                     },
+                    max_page,
                     inline,
                 );
             }
@@ -831,20 +860,25 @@ fn collect_inline(nodes: &[markdown_ast::Node], style: InlineStyle, inline: &mut
                     italic: true,
                     ..style
                 };
-                collect_inline(&e.children, style, inline);
+                collect_inline(&e.children, style, max_page, inline);
             }
             markdown_ast::Node::Delete(d) => {
                 let style = InlineStyle {
                     strike: true,
                     ..style
                 };
-                collect_inline(&d.children, style, inline);
+                collect_inline(&d.children, style, max_page, inline);
             }
             markdown_ast::Node::Link(l) => {
-                let approved = approved_url(&l.url).map(|url| SharedString::from(url.to_string()));
+                let approved = parse_page_link(&l.url)
+                    .filter(|&page| page <= max_page)
+                    .map(|_| SharedString::from(l.url.clone()))
+                    .or_else(|| {
+                        approved_url(&l.url).map(|url| SharedString::from(url.to_string()))
+                    });
                 let start = inline.text.len();
                 let link = style.link || approved.is_some();
-                collect_inline(&l.children, InlineStyle { link, ..style }, inline);
+                collect_inline(&l.children, InlineStyle { link, ..style }, max_page, inline);
                 let end = inline.text.len();
                 if let Some(url) = approved
                     && end > start
@@ -857,7 +891,7 @@ fn collect_inline(nodes: &[markdown_ast::Node], style: InlineStyle, inline: &mut
             markdown_ast::Node::Html(h) => inline.push(&h.value, style),
             _ => {
                 if let Some(children) = node.children() {
-                    collect_inline(children, style, inline);
+                    collect_inline(children, style, max_page, inline);
                 }
             }
         }
@@ -881,9 +915,9 @@ impl InlineBuilder {
     }
 }
 
-fn parse_inline(nodes: &[markdown_ast::Node]) -> ParsedInline {
+fn parse_inline(nodes: &[markdown_ast::Node], max_page: usize) -> ParsedInline {
     let mut inline = InlineBuilder::default();
-    collect_inline(nodes, InlineStyle::default(), &mut inline);
+    collect_inline(nodes, InlineStyle::default(), max_page, &mut inline);
     ParsedInline {
         text: SharedString::from(inline.text),
         runs: inline.runs,
@@ -891,7 +925,13 @@ fn parse_inline(nodes: &[markdown_ast::Node]) -> ParsedInline {
     }
 }
 
-fn styled_inline(inline: &ParsedInline, theme: Theme, dark: bool, base_bold: bool) -> AnyElement {
+fn styled_inline(
+    inline: &ParsedInline,
+    theme: Theme,
+    dark: bool,
+    base_bold: bool,
+    page_links: Option<PageLinks>,
+) -> AnyElement {
     let palette = crate::ui::contrast::palette(dark);
     let code_bg: gpui::Hsla = rgba(palette.bg_accented).into();
     let highlights: Vec<(Range<usize>, HighlightStyle)> = inline
@@ -920,7 +960,15 @@ fn styled_inline(inline: &ParsedInline, theme: Theme, dark: bool, base_bold: boo
     if bidi_text::has_rtl(&inline.text) {
         let mut el = bidi_text::BidiText::new(inline.text.clone()).with_highlights(highlights);
         if !inline.links.is_empty() {
-            el = el.with_links(inline.links.clone(), |url, _, cx| {
+            el = el.with_links(inline.links.clone(), move |url, window, cx| {
+                if let Some(page) = parse_page_link(url.as_str()) {
+                    if let Some(links) = &page_links
+                        && page <= links.target.page_count
+                    {
+                        (links.on_click)(page, window, cx);
+                    }
+                    return;
+                }
                 if let Some(valid) = approved_url(url.as_str()) {
                     cx.open_url(valid.as_str());
                 }
@@ -986,7 +1034,7 @@ fn parse_custom_block(
                     row.children
                         .iter()
                         .map(|cell| match cell {
-                            markdown_ast::Node::TableCell(tc) => parse_inline(&tc.children),
+                            markdown_ast::Node::TableCell(tc) => parse_inline(&tc.children, 0),
                             _ => ParsedInline {
                                 text: SharedString::default(),
                                 runs: Vec::new(),
@@ -1027,7 +1075,7 @@ fn parse_custom_block(
             )
         }
         markdown_ast::Node::Heading(heading) => {
-            let inline = parse_inline(&heading.children);
+            let inline = parse_inline(&heading.children, 0);
             let raw_md = cx
                 .node_source(node)
                 .map_or_else(|| inline.text.to_string(), str::to_owned);
@@ -1226,7 +1274,7 @@ fn render_table_block(
                 div()
                     .min_w_0()
                     .whitespace_normal()
-                    .child(styled_inline(inline, theme, dark, is_header)),
+                    .child(styled_inline(inline, theme, dark, is_header, None)),
             );
         }
         box_el
@@ -1321,7 +1369,7 @@ fn render_heading_block(data: &ParsedHeading, cx: &App) -> impl IntoElement {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.text)
         .whitespace_normal()
-        .child(styled_inline(&data.inline, theme, dark, true))
+        .child(styled_inline(&data.inline, theme, dark, true, None))
 }
 
 fn text_view_style(dark: bool, mono: &'static str) -> TextViewStyle {
@@ -1487,7 +1535,7 @@ pub fn markdown(
     // A custom TextView block is an atomic selection. Keep its selection
     // participant and a selectable RTL paragraph as siblings instead.
     let source: SharedString = source.into();
-    let paragraphs = rtl_paragraphs(&source);
+    let paragraphs = rtl_paragraphs(&source, max_page);
     if paragraphs.is_empty() {
         return native(element_id, source);
     }
@@ -1513,7 +1561,13 @@ pub fn markdown(
                 .w_full()
                 .min_w_0()
                 .whitespace_normal()
-                .child(styled_inline(&inline, theme, dark, false)),
+                .child(styled_inline(
+                    &inline,
+                    theme,
+                    dark,
+                    false,
+                    click_page_links.clone(),
+                )),
         );
         start = range.end;
     }
@@ -1524,7 +1578,7 @@ pub fn markdown(
     column.into_any_element()
 }
 
-fn rtl_paragraphs(source: &str) -> Vec<(Range<usize>, ParsedInline)> {
+fn rtl_paragraphs(source: &str, max_page: usize) -> Vec<(Range<usize>, ParsedInline)> {
     use markdown_ast::Node;
     if !bidi_text::has_rtl(source) {
         return vec![];
@@ -1552,7 +1606,7 @@ fn rtl_paragraphs(source: &str) -> Vec<(Range<usize>, ParsedInline)> {
             if !bidi_text::has_rtl(&source[range.clone()]) {
                 return None;
             }
-            let inline = parse_inline(&p.children);
+            let inline = parse_inline(&p.children, max_page);
             bidi_text::has_rtl(&inline.text).then_some((range, inline))
         })
         .collect()
@@ -1690,7 +1744,7 @@ mod tests {
             ],
             position: None,
         });
-        collect_inline(&[tree], InlineStyle::default(), &mut inline);
+        collect_inline(&[tree], InlineStyle::default(), 0, &mut inline);
         inline.push(" γ", InlineStyle::default());
         let bold = InlineStyle {
             bold: true,
@@ -2037,6 +2091,54 @@ mod tests {
         assert_eq!(parse_page_link(&format!("{}0", page_link_prefix())), None);
     }
 
+    #[test]
+    fn linkify_page_references_skips_trailing_external_document_citations() {
+        let target = PageTarget {
+            page_count: 10,
+            labels: crate::page_labels::PageLabels::default(),
+        };
+        let link = |text: &str, page: usize| format!("[{text}]({}{page})", page_link_prefix());
+
+        let external = [
+            "See page 5 of the other PDF.",
+            "See **page 5** of the other PDF.",
+            "Compare page 5 in another document.",
+            "See page 5 of RFC 9110.",
+            "See page 5 of ISO 32000.",
+            "See page 5 of Volume 2.",
+            "See page 5 of book 2.",
+            "See page 5 of budget-2025.pdf.",
+            "Siehe Seite 5 des anderen PDFs.",
+            "См. стр. 5 другого документа.",
+        ];
+        for sample in external {
+            assert_eq!(
+                linkify_page_references(sample, &target),
+                sample,
+                "trailing external citation must not link: {sample:?}"
+            );
+        }
+
+        let local = [
+            ("See page 5 of this PDF.", "See {} of this PDF."),
+            ("See page 5 of this document.", "See {} of this document."),
+            ("See page 5 of the document.", "See {} of the document."),
+            ("See page 5 of the chapter.", "See {} of the chapter."),
+            ("See page 5 of 10.", "See {} of 10."),
+            (
+                "See page 5, which cites RFC 9110.",
+                "See {}, which cites RFC 9110.",
+            ),
+        ];
+        for (sample, template) in local {
+            assert_eq!(
+                linkify_page_references(sample, &target),
+                template.replace("{}", &link("page 5", 5)),
+                "local page reference must still link: {sample:?}"
+            );
+        }
+    }
+
     #[gpui::test]
     fn page_links_click_drag_select_keyboard_and_role_in_prose_and_lists(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -2170,10 +2272,121 @@ mod tests {
 
     #[test]
     fn rtl_markdown_keeps_hard_breaks_links_and_reference_resolution() {
-        let paragraphs = rtl_paragraphs("שלום  \n[עולם 123](https://example.org)");
+        let paragraphs = rtl_paragraphs("שלום  \n[עולם 123](https://example.org)", 0);
         assert_eq!(paragraphs[0].1.text.as_str(), "שלום\nעולם 123");
         assert_eq!(paragraphs[0].1.links[0].1.as_str(), "https://example.org/");
-        assert!(rtl_paragraphs("[שלום][ref]\n\n[ref]: https://example.org").is_empty());
+        assert!(rtl_paragraphs("[שלום][ref]\n\n[ref]: https://example.org", 0).is_empty());
+    }
+
+    #[gpui::test]
+    fn rtl_markdown_links_and_activates_internal_page_references(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            crate::field::install(cx);
+        });
+        let labels = crate::page_labels::PageLabels::from_ranges(
+            &[
+                crate::history::metadata::LabelRange {
+                    start_page: 1,
+                    style: Some("r".into()),
+                    prefix: String::new(),
+                    start_number: 1,
+                },
+                crate::history::metadata::LabelRange {
+                    start_page: 4,
+                    style: Some("D".into()),
+                    prefix: String::new(),
+                    start_number: 1,
+                },
+            ],
+            8,
+        );
+        let target = PageTarget {
+            page_count: 8,
+            labels,
+        };
+
+        // Mixed RTL/LTR paragraph preserves both internal page link and external link,
+        // while rejecting spoofed and out-of-range internal links.
+        let mixed = linkify_page_references(
+            "שלום page 2 וגם [fake](evb-page://2) וגם [guide](https://example.org)",
+            &target,
+        );
+        let parsed = rtl_paragraphs(&mixed, target.page_count);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].1.links.len(), 2);
+        assert_eq!(
+            parse_page_link(parsed[0].1.links[0].1.as_str()),
+            Some(5),
+            "printed label '2' must resolve to physical page 5"
+        );
+        assert_eq!(parsed[0].1.links[1].1.as_str(), "https://example.org/");
+        assert!(
+            rtl_paragraphs(&mixed, 4)[0]
+                .1
+                .links
+                .iter()
+                .all(|(_, url)| parse_page_link(url.as_str()).is_none()),
+            "page links beyond max_page must not be approved"
+        );
+
+        let raw = "שלום page 2 וגם [fake](evb-page://2)";
+        let linked = SharedString::from(linkify_page_references(raw, &target).into_owned());
+        let jumped: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = jumped.clone();
+        let page_links = PageLinks {
+            target,
+            on_click: Arc::new(move |page, _, _| {
+                sink.lock().unwrap().push(page);
+            }),
+        };
+        let (_, visual) = cx.add_window_view(move |_, _| Host {
+            source: linked,
+            copied_block: None,
+            on_copy: None,
+            page_links: Some(page_links),
+        });
+
+        let underline = visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let underlines: Vec<gpui::Bounds<gpui::Pixels>> = window
+                .painted_underlines()
+                .into_iter()
+                .map(|underline| underline.bounds.map(|value| px(value.0 / scale)))
+                .collect();
+            assert_eq!(
+                underlines.len(),
+                1,
+                "expected exactly one underline for 'page 2' (not spoofed evb-page://), got {underlines:?}"
+            );
+            underlines[0]
+        });
+
+        // Drag-selecting across the link must not jump.
+        let y = underline.top() - px(4.);
+        let drag_start = gpui::point(underline.left() + px(1.), y);
+        let drag_end = gpui::point(underline.right() - px(1.), y);
+        visual.simulate_mouse_down(drag_start, gpui::MouseButton::Left, gpui::Modifiers::none());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.simulate_mouse_move(drag_end, gpui::MouseButton::Left, gpui::Modifiers::none());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.simulate_mouse_up(drag_end, gpui::MouseButton::Left, gpui::Modifiers::none());
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+        assert!(
+            jumped.lock().unwrap().is_empty(),
+            "dragging across an RTL paragraph page link must not jump"
+        );
+
+        // Plain click activates the internal page link to physical page 5.
+        visual.simulate_click(
+            gpui::point(underline.center().x, y),
+            gpui::Modifiers::none(),
+        );
+        visual.run_until_parked();
+        assert_eq!(*jumped.lock().unwrap(), vec![5]);
     }
 
     #[test]

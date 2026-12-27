@@ -298,6 +298,12 @@ impl Session {
         self.send(generation, &Request::DjvuRead { generation, task })
     }
 
+    /// Asks the open DjVu document one `djvu-read` task without raising the
+    /// minimum accepted generation floor, allowing bounded pipelined reads.
+    pub fn read_djvu_pipelined(&mut self, generation: u64, task: Value) -> Result<(), Error> {
+        self.send_pipelined(&Request::DjvuRead { generation, task })
+    }
+
     /// Cancels queued work at or below `generation` without restarting the process.
     pub fn cancel(&mut self, generation: u64) -> Result<(), Error> {
         #[cfg(test)]

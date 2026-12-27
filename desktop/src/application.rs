@@ -20,7 +20,7 @@ pub(crate) use instance::Instance;
 use crate::{
     engine::Error,
     field,
-    jobs::files,
+    jobs::files::{self, volume},
     output::pdf_copy::Written,
     shell::settings::Settings,
     store::witness,
@@ -36,6 +36,7 @@ use grant::Grant;
 use std::{
     collections::VecDeque,
     ffi::OsString,
+    io::Read as _,
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -71,7 +72,7 @@ pub(crate) fn take_panic(profile: &Path) -> bool {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
-enum Activation {
+pub(crate) enum Activation {
     Urls(Vec<String>),
     /// Files for the Combine list.
     Combine {
@@ -136,13 +137,20 @@ struct Request<G, T> {
     path: PathBuf,
     started: bool,
     skippable: bool,
+    /// First request of a selection that may consist entirely of pictures.
+    pictures: Option<u64>,
     /// Opens in another tab, even when the one in front is empty.
     new_tab: bool,
     /// Explicit destination window and pane when initiated from a pane action.
     target: Option<OpenTarget>,
+    /// Arrived from outside the app (OS file open or second process): raise the notice window
+    /// on failure and pause the failure toast while that window stays inactive.
+    external: bool,
     /// The `content-v2` fact of a file this app just wrote. Another file under its name is not opened.
     written: Option<String>,
     grant: Option<G>,
+    /// The probe found it on a disk of this computer (`volume::is_local`).
+    is_local: bool,
     result: Option<T>,
 }
 
@@ -156,6 +164,8 @@ struct Queue<G, T> {
     active: usize,
     /// Those of `active` that take long.
     long: Vec<u64>,
+    /// Those of `active` on a disk of this computer.
+    local: Vec<u64>,
     items: VecDeque<Request<G, T>>,
 }
 
@@ -167,6 +177,7 @@ impl<G, T> Default for Queue<G, T> {
             long_probes: Vec::new(),
             active: 0,
             long: Vec::new(),
+            local: Vec::new(),
             items: VecDeque::new(),
         }
     }
@@ -182,7 +193,7 @@ impl<G, T> Queue<G, T> {
 
     #[cfg(test)]
     fn enqueue(&mut self, paths: Vec<PathBuf>) -> Result<u64, usize> {
-        self.enqueue_with(paths, None, false, None)
+        self.enqueue_with(paths, None, false, None, false)
     }
 
     fn enqueue_with(
@@ -191,20 +202,40 @@ impl<G, T> Queue<G, T> {
         target: Option<OpenTarget>,
         new_tab: bool,
         written: Option<String>,
+        external: bool,
     ) -> Result<u64, usize> {
         let mut paths = distinct(paths);
+        let mut duplicates = Vec::new();
         paths.retain(|path| {
-            !self.items.iter().any(|p| {
+            if let Some(index) = self.items.iter().position(|p| {
                 p.path == *path
                     && p.target == target
                     && p.new_tab == new_tab
                     && p.written == written
-            })
+            }) {
+                if external {
+                    duplicates.push(index);
+                }
+                return false;
+            }
+            true
         });
         let attempted = self.items.len() + paths.len();
         if attempted > MAX_FILES {
             return Err(attempted);
         }
+        // A rejected batch must not change the focus policy of an earlier request.
+        for index in duplicates {
+            self.items[index].external = true;
+        }
+        // Keep a selection together until the normal, bounded probes have identified
+        // unfamiliar names. A document or a failed probe releases it to ordinary opening.
+        let pictures = (target.is_none()
+            && paths.len() > 1
+            && paths
+                .iter()
+                .all(|path| ending(path).is_none_or(crate::pilot_edit::combine::image_format)))
+        .then_some(self.next + 1);
         for path in paths {
             self.next += 1;
             self.items.push_back(Request {
@@ -212,10 +243,13 @@ impl<G, T> Queue<G, T> {
                 path,
                 started: false,
                 skippable: false,
+                pictures,
                 new_tab,
                 target: target.clone(),
+                external,
                 written: written.clone(),
                 grant: None,
+                is_local: false,
                 result: None,
             });
         }
@@ -255,29 +289,59 @@ impl<G, T> Queue<G, T> {
         }
     }
 
+    /// The probe `id` found its file on a disk of this computer.
+    fn found_local(&mut self, id: u64) {
+        if let Some(request) = self.items.iter_mut().find(|r| r.id == id) {
+            request.is_local = true;
+        }
+    }
+
+    /// Whether a file on this computer gets a reader although every place is taken: drives that do not answer can
+    /// have them all, and they never have this one. No more than `PARALLEL` local ones run then.
+    fn spares_one(&self) -> bool {
+        self.local.len() < PARALLEL && self.local.iter().all(|id| self.long.contains(id))
+    }
+
     fn start(&mut self) -> Vec<(u64, G)> {
         // An opened document awaiting ordered delivery still owns a reader.
         let held = self.items.iter().filter(|r| r.result.is_some()).count();
         let occupied = self.active - self.long.len().min(MAX_LONG) + held;
-        let jobs: Vec<_> = self
-            .items
-            .iter_mut()
-            .filter_map(|item| item.grant.take().map(|grant| (item.id, grant)))
-            .take(PARALLEL.saturating_sub(occupied))
-            .collect();
+        let (mut free, mut spared) = (PARALLEL.saturating_sub(occupied), self.spares_one());
+        let mut jobs = Vec::new();
+        for item in &mut self.items {
+            if item.pictures.is_some()
+                || item.grant.is_none()
+                || (free == 0 && !(spared && item.is_local))
+            {
+                continue;
+            }
+            free = free.saturating_sub(1);
+            if item.is_local {
+                spared = false;
+                self.local.push(item.id);
+            }
+            jobs.extend(item.grant.take().map(|grant| (item.id, grant)));
+        }
         self.active += jobs.len();
         jobs
     }
 
-    /// The next result to present: its path, the result, whether it takes a new tab, and its target pane.
-    fn ready(&mut self) -> Option<(PathBuf, T, bool, Option<OpenTarget>)> {
+    /// The next result to present: its path, the result, whether it takes a new tab, its target
+    /// pane, and whether it came from an external activation.
+    fn ready(&mut self) -> Option<(PathBuf, T, bool, Option<OpenTarget>, bool)> {
         let index = self
             .items
             .iter()
             .position(|r| !r.skippable || r.result.is_some())?;
         let result = self.items[index].result.take()?;
         let request = self.items.remove(index)?;
-        Some((request.path, result, request.new_tab, request.target))
+        Some((
+            request.path,
+            result,
+            request.new_tab,
+            request.target,
+            request.external,
+        ))
     }
 
     fn expire(&mut self, through: u64) {
@@ -296,6 +360,7 @@ impl<G, T> Queue<G, T> {
     fn complete(&mut self, id: u64, result: T) {
         self.active -= 1;
         self.long.retain(|long| *long != id);
+        self.local.retain(|local| *local != id);
         if let Some(request) = self.items.iter_mut().find(|r| r.id == id) {
             request.result = Some(result);
         }
@@ -327,8 +392,50 @@ fn open_queued(
     open_granted(grant.clone(), readers, recent).map_err(|error| Refused::new(error, grant))
 }
 
+impl<T> Queue<Result<Grant, Error>, T> {
+    fn identified(&mut self, id: u64, result: Result<Grant, Error>) {
+        if !matches!(&result, Err(error) if error.code == "image")
+            && let Some(group) = self
+                .items
+                .iter()
+                .find(|r| r.id == id)
+                .and_then(|r| r.pictures)
+        {
+            for request in &mut self.items {
+                if request.pictures == Some(group) {
+                    request.pictures = None;
+                }
+            }
+        }
+        self.probed(id, result);
+    }
+
+    fn ready_pictures(&self) -> Option<u64> {
+        self.items.iter().find_map(|item| {
+            let group = item.pictures?;
+            (item.id == group
+                && self
+                    .items
+                    .iter()
+                    .filter(|r| r.pictures == Some(group))
+                    .all(|r| r.grant.is_some()))
+            .then_some(group)
+        })
+    }
+
+    fn take_pictures(&mut self, group: u64) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        self.items.retain(|item| {
+            if item.pictures == Some(group) {
+                paths.push(item.path.clone());
+                return false;
+            }
+            true
+        });
+        paths
+    }
+}
 struct Workspace {
-    admitted: VecDeque<String>,
     queue: Queue<Result<Grant, Error>, Result<Opened, Refused>>,
     initial_frame: Option<oneshot::Sender<()>>,
     presenting: bool,
@@ -434,7 +541,6 @@ pub(crate) fn refuse_for_test(files: &[(PathBuf, &str)], cx: &mut App) {
 #[cfg(test)]
 pub(crate) fn install_test_workspace(cx: &mut App) {
     cx.set_global(Workspace {
-        admitted: VecDeque::new(),
         // These tests inspect submitted paths. Occupy the probe slots so a
         // filesystem thread cannot wake GPUI's single-threaded test scheduler.
         queue: Queue {
@@ -486,14 +592,20 @@ fn should_quit_when_last_window_closes(diagnostic: bool, quitting: bool) -> bool
     !cfg!(target_os = "macos") || diagnostic || quitting
 }
 
-fn report_limit(attempted: usize, cx: &mut App) {
+fn report_limit(attempted: usize, external: bool, cx: &mut App) {
     let text = cx
         .global::<Settings>()
         .active
         .strings
         .count("errors.file.openLimit", attempted)
         .replace("{limit}", &MAX_FILES.to_string());
-    session::with_front_window(cx, move |cx| session::add_notice(text, cx));
+    session::with_front_window(cx, move |cx| {
+        if external {
+            session::add_external_notice(text, cx);
+        } else {
+            session::add_notice(text, cx);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -513,17 +625,21 @@ pub(crate) fn queued_requests_for_test(cx: &App) -> Vec<(PathBuf, bool, Option<O
 /// Opens `path` in a tab of its own, which appears only once there is a document for it: a file that
 /// cannot open leaves the tabs as they are.
 pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
-    submit_with(vec![path], None, true, None, cx);
+    submit_with(vec![path], None, true, None, false, cx);
 }
 
 /// Opens a PDF this app just wrote in a new tab of `target`, unless another file has its name by then.
 pub(crate) fn submit_written(target: OpenTarget, written: Written, cx: &mut App) {
     let Written { path, content } = written;
-    submit_with(vec![path], Some(target), true, Some(content), cx);
+    submit_with(vec![path], Some(target), true, Some(content), false, cx);
 }
 
 pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
-    submit_with(paths, None, false, None, cx);
+    submit_with(paths, None, false, None, false, cx);
+}
+
+fn submit_external(paths: Vec<PathBuf>, cx: &mut App) {
+    submit_with(paths, None, false, None, true, cx);
 }
 
 /// Adds files to the Combine list, where the user puts them in order and starts it. Each process that
@@ -533,7 +649,7 @@ fn submit_to_combine(paths: Vec<PathBuf>, cx: &mut App) {
     update::interrupt_install(cx);
     let paths = distinct(paths);
     if paths.len() > MAX_FILES {
-        report_limit(paths.len(), cx);
+        report_limit(paths.len(), true, cx);
         return;
     }
     session::combine(paths, cx);
@@ -545,7 +661,7 @@ pub(crate) fn submit_in_pane(paths: Vec<PathBuf>, target: OpenTarget, cx: &mut A
     if paths.is_empty() {
         return;
     }
-    submit_with(paths, Some(target), false, None, cx);
+    submit_with(paths, Some(target), false, None, false, cx);
 }
 
 fn submit_with(
@@ -553,6 +669,7 @@ fn submit_with(
     target: Option<OpenTarget>,
     new_tab: bool,
     written: Option<String>,
+    external: bool,
     cx: &mut App,
 ) -> bool {
     if paths.is_empty() {
@@ -567,11 +684,11 @@ fn submit_with(
     workspace.ahead.opening(&paths);
     let last = match workspace
         .queue
-        .enqueue_with(paths, target, new_tab, written)
+        .enqueue_with(paths, target, new_tab, written, external)
     {
         Ok(last) => last,
         Err(attempted) => {
-            cx.defer(move |cx| report_limit(attempted, cx));
+            cx.defer(move |cx| report_limit(attempted, external, cx));
             return false;
         }
     };
@@ -591,28 +708,68 @@ fn submit_with(
     true
 }
 
-/// Only the format check ignores trailing quotes and whitespace. The path used for
-/// grants, history and opening must retain every character of the user's name.
-pub(crate) fn extension(path: &Path) -> &str {
-    path.extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default()
-        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\u{feff}'))
+/// The document ending of a name, in lower case. Only this check ignores trailing quotes and
+/// whitespace. The path used for grants, history and opening must retain every character of the
+/// user's name.
+pub(crate) fn ending(path: &Path) -> Option<&'static str> {
+    let ending = path
+        .extension()?
+        .to_str()?
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\u{feff}'));
+    crate::pilot_edit::combine::COMBINABLE
+        .into_iter()
+        .find(|known| ending.eq_ignore_ascii_case(known))
 }
 
-fn supported(path: &Path) -> bool {
-    extension(path).eq_ignore_ascii_case("pdf")
-        || crate::djvu::is_djvu(path)
-        || crate::pilot_edit::combine::is_image(path)
+/// What a file opens as, named by its usual ending: what its name says, or, when the name says
+/// nothing the app knows, what its first bytes are. Mail and archives hand out such names.
+pub(crate) fn format(path: &Path) -> Option<&'static str> {
+    ending(path).or_else(|| {
+        // Opening a pipe would wait for a writer.
+        if !std::fs::metadata(path).ok()?.is_file() {
+            return None;
+        }
+        read_format(&std::fs::File::open(path).ok()?).ok()?
+    })
+}
+
+fn read_format(file: &std::fs::File) -> std::io::Result<Option<&'static str>> {
+    let mut head = Vec::new();
+    file.take(1024).read_to_end(&mut head)?;
+    Ok(signature(&head))
+}
+
+fn signature(head: &[u8]) -> Option<&'static str> {
+    let starts = |magic: &[u8]| head.starts_with(magic);
+    if starts(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if starts(b"\xff\xd8\xff") {
+        Some("jpg")
+    } else if [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"]
+        .iter()
+        .any(|magic| starts(*magic))
+    {
+        Some("tif")
+    } else if starts(b"AT&TFORM") && matches!(head.get(12..16), Some(b"DJVU" | b"DJVM")) {
+        Some("djvu")
+    } else if head.windows(5).any(|bytes| bytes == b"%PDF-") {
+        // Readers take the header anywhere in the first kilobyte.
+        Some("pdf")
+    } else {
+        None
+    }
 }
 
 fn probe(path: PathBuf) -> Result<Grant, Error> {
-    if !supported(&path) {
+    let grant = Grant::acquire(path)?;
+    if grant.format.is_none() {
         return Err(Error::new("file-type", "Unsupported document type"));
     }
-    let grant = Grant::acquire(path)?;
     // M18: an image opens as a new PDF of its pages (`openCombinedInputPaths`).
-    if crate::pilot_edit::combine::is_image(&grant.path) {
+    if grant
+        .format
+        .is_some_and(crate::pilot_edit::combine::image_format)
+    {
         return Err(Error::new("image", "An image opens as a new PDF"));
     }
     Ok(grant)
@@ -751,10 +908,12 @@ fn pump(cx: &mut App) {
         let task = files::run(path.clone(), cx.background_executor(), move || {
             #[cfg(test)]
             let _probe_guard = probe_guard;
-            match written {
+            let grant = match written {
                 Some(written) => probe_written(path, &written),
                 None => probe(path),
-            }
+            };
+            let is_local = (grant.as_ref()).is_ok_and(|grant| volume::is_local(&grant.path));
+            (grant, is_local)
         });
         cx.spawn(async move |cx| {
             let mut task = task.fuse();
@@ -769,7 +928,12 @@ fn pump(cx: &mut App) {
                 }
             };
             cx.update(|cx| {
-                cx.global_mut::<Workspace>().queue.probed(id, result);
+                let (grant, is_local) = result;
+                let queue = &mut cx.global_mut::<Workspace>().queue;
+                if is_local {
+                    queue.found_local(id);
+                }
+                queue.identified(id, grant);
                 pump(cx);
             });
         })
@@ -806,18 +970,28 @@ fn pump(cx: &mut App) {
     cx.refresh_windows();
     let workspace = cx.global_mut::<Workspace>();
     if workspace.presenting {
-        if workspace
-            .queue
-            .items
-            .front()
-            .is_some_and(|r| r.skippable || r.result.is_some())
+        if (workspace.queue.ready_pictures().is_some()
+            || workspace
+                .queue
+                .items
+                .front()
+                .is_some_and(|r| r.skippable || r.result.is_some()))
             && let Some(ready) = workspace.initial_frame.take()
         {
             let _ = ready.send(());
         }
         return;
     }
-    if let Some((path, result, new_tab, target)) = workspace.queue.ready() {
+    while let Some(group) = cx.global::<Workspace>().queue.ready_pictures() {
+        let workspace = cx.global_mut::<Workspace>();
+        let paths = workspace.queue.take_pictures(group);
+        for path in &paths {
+            workspace.ahead.settled(path);
+        }
+        session::combine(paths, cx);
+    }
+    let workspace = cx.global_mut::<Workspace>();
+    if let Some((path, result, new_tab, target, external)) = workspace.queue.ready() {
         workspace.presenting = true;
         workspace.ahead.settled(&path);
         cx.spawn(async move |cx| {
@@ -829,7 +1003,7 @@ fn pump(cx: &mut App) {
                     session::open_prepared_in(path, grant.as_deref(), new_tab, target, cx)
                 }
                 Err(Refused { error, .. }) if error.code == "image" => {
-                    session::open_image_in(path, target, cx)
+                    session::open_image_in(path, target, external, cx)
                 }
                 Err(Refused { error, .. }) => {
                     crate::app_log::error(&format!(
@@ -843,6 +1017,7 @@ fn pump(cx: &mut App) {
                         Some(path),
                         Some(format!("[{}] {}", error.code, error.message)),
                         target,
+                        external,
                         cx,
                     )
                 }
@@ -932,6 +1107,34 @@ pub(crate) fn stay_awake_for_jobs(
     .detach();
 }
 
+/// Handles an external activation (double-click, Combine, Dock reopen). Limit notices raise the
+/// front window at once; file requests wait until they settle so an already-open file raises only
+/// its own window, and a failed open raises the window showing its error.
+pub(crate) fn handle_activation(event: Activation, cx: &mut App) -> bool {
+    let files = |urls: Vec<String>| -> Vec<PathBuf> {
+        urls.iter()
+            .map(|item| file_url(item).unwrap_or_default())
+            .collect()
+    };
+    let paths = match event {
+        Activation::Urls(urls) => files(urls),
+        Activation::Combine { combine } => {
+            submit_to_combine(files(combine), cx);
+            return true;
+        }
+        Activation::OverLimit { attempted } => {
+            update::set_empty_start(false, cx);
+            report_limit(attempted as usize, true, cx);
+            return true;
+        }
+        Activation::Reopen => Vec::new(),
+        Activation::Handoff(request) => return request.admit(cx).is_ok(),
+    };
+    let requested = !paths.is_empty();
+    submit_external(paths, cx);
+    requested
+}
+
 pub fn run(
     mut options: Options,
     window_size: Option<(f32, f32)>,
@@ -988,6 +1191,7 @@ pub fn run(
     let startup = owner
         .as_ref()
         .and_then(|owner| owner.startup(next_import.ready));
+    let takeover_receipt = next_import.takeover_receipt;
     let next_import = next_import.notice;
     let stable_import = profile
         .as_deref()
@@ -1066,7 +1270,7 @@ pub fn run(
         let folders_read = next_import.and_then(|notice| session::set_next_import(notice, cx));
         session::set_next_exports(next_exports, cx);
         shutdown::install(cx);
-        crate::default_app::install(!diagnostic, cx);
+        crate::default_app::install(!diagnostic, takeover_receipt.as_deref(), cx);
         if takes_over_next && let Some((profile, root)) = session::profile(cx).zip(store_root) {
             update::after_next_import(cx, move |cx| {
                 let (send, mut notices) = mpsc::unbounded();
@@ -1130,7 +1334,6 @@ pub fn run(
         };
         let wait = !diagnostic && !paths.is_empty() && paths.len() <= MAX_FILES;
         cx.set_global(Workspace {
-            admitted: VecDeque::new(),
             queue: Queue::default(),
             initial_frame: wait.then_some(ready),
             presenting: true,
@@ -1169,7 +1372,7 @@ pub fn run(
             let initial = if wait {
                 let _ = first.await;
                 cx.update(|cx| cx.global_mut::<Workspace>().queue.ready())
-                    .map(|(path, result, _, _)| {
+                    .map(|(path, result, _, _, _)| {
                         options.file = Some(path);
                         result
                     })
@@ -1204,30 +1407,6 @@ pub fn run(
             if !to_combine.is_empty() {
                 cx.update(|cx| submit_to_combine(to_combine, cx));
             }
-            let handle_activation = |event, cx: &mut App| {
-                let files = |urls: Vec<String>| -> Vec<PathBuf> {
-                    urls.iter()
-                        .map(|item| file_url(item).unwrap_or_default())
-                        .collect()
-                };
-                let paths = match event {
-                    Activation::Urls(urls) => files(urls),
-                    Activation::Combine { combine } => {
-                        submit_to_combine(files(combine), cx);
-                        return true;
-                    }
-                    Activation::OverLimit { attempted } => {
-                        update::set_empty_start(false, cx);
-                        report_limit(attempted as usize, cx);
-                        return true;
-                    }
-                    Activation::Reopen => Vec::new(),
-                    Activation::Handoff(request) => return request.admit(cx).is_ok(),
-                };
-                let requested = !paths.is_empty();
-                submit(paths, cx);
-                requested
-            };
             // File associations can arrive before the startup window exists.
             let mut empty_start = no_file_argument && empty_start;
             cx.update(|cx| {
@@ -1399,6 +1578,43 @@ mod tests {
     }
 
     #[test]
+    fn one_selection_of_pictures_waits_for_its_headers_but_a_pdf_opens_separately() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("picture");
+        let jpg = dir.path().join("two.jpg");
+        let pdf = dir.path().join("report.2024");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(&jpg, b"\xff\xd8\xff").unwrap();
+        std::fs::write(&pdf, b"%PDF-1.7").unwrap();
+        for (paths, mixed) in [
+            ([&png, &jpg], false),
+            ([&jpg, &png], false),
+            ([&jpg, &pdf], true),
+        ] {
+            let mut queue = Queue::<_, ()>::default();
+            let files = paths.map(PathBuf::clone).to_vec();
+            queue.enqueue(files.clone()).unwrap();
+            let mut probes = queue.start_probes();
+            let (id, path) = probes.pop().unwrap();
+            queue.identified(id, probe(path));
+            assert!(queue.ready_pictures().is_none());
+            if !mixed {
+                assert!(queue.start().is_empty());
+            }
+            let (id, path) = probes.pop().unwrap();
+            queue.identified(id, probe(path));
+            if mixed {
+                assert!(queue.ready_pictures().is_none());
+                assert_eq!(queue.start().len(), 2);
+            } else {
+                let group = queue.ready_pictures().unwrap();
+                assert_eq!(queue.take_pictures(group), files);
+                assert!(queue.items.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn a_readable_fifth_path_can_start_while_four_grants_are_stalled() {
         let mut queue = Queue::default();
         let last = queue
@@ -1410,8 +1626,46 @@ mod tests {
         queue.complete(last, "fifth");
         assert!(queue.ready().is_none());
         queue.expire(last);
-        assert_eq!(queue.ready(), Some(("5.pdf".into(), "fifth", false, None)));
+        assert_eq!(
+            queue.ready(),
+            Some(("5.pdf".into(), "fifth", false, None, false))
+        );
         assert!(queue.ready().is_none());
+    }
+
+    #[test]
+    fn only_accepted_external_requests_promote_a_matching_open() {
+        let mut queue = Queue::<(), ()>::default();
+        let path = PathBuf::from("shared.pdf");
+        queue.enqueue(vec![path.clone()]).unwrap();
+        queue
+            .enqueue_with(
+                vec![path.clone()],
+                None,
+                false,
+                Some("written".into()),
+                false,
+            )
+            .unwrap();
+        let mut too_many = vec![path.clone()];
+        too_many.extend((0..MAX_FILES).map(|i| PathBuf::from(format!("{i}.pdf"))));
+        assert_eq!(
+            queue.enqueue_with(too_many, None, false, None, true),
+            Err(MAX_FILES + 2)
+        );
+        assert!(queue.items.iter().all(|item| !item.external));
+        assert_eq!(
+            queue.enqueue_with(vec![path], None, false, None, true),
+            Ok(2)
+        );
+        for (id, _) in queue.start_probes() {
+            queue.probed(id, ());
+        }
+        for (id, ()) in queue.start() {
+            queue.complete(id, ());
+        }
+        assert!(queue.ready().unwrap().4);
+        assert!(!queue.ready().unwrap().4);
     }
 
     #[test]
@@ -1506,7 +1760,7 @@ mod tests {
         queue.complete(next[0].0, 2);
         assert_eq!(
             queue.ready().unwrap(),
-            (PathBuf::from("new.pdf"), 2, false, None)
+            (PathBuf::from("new.pdf"), 2, false, None, false)
         );
     }
 
@@ -1559,6 +1813,52 @@ mod tests {
         }
     }
 
+    /// Every reader waits for a drive that never answers, also after Cancel: a file on this computer still opens.
+    #[test]
+    fn silent_readers_never_have_the_place_of_a_local_file() {
+        for cancelled in [false, true] {
+            let mut queue = Queue::<_, &str>::default();
+            let add = |queue: &mut Queue<_, _>, name: &str, is_local| {
+                let id = queue.enqueue(vec![name.into()]).unwrap();
+                queue.start_probes();
+                if is_local {
+                    queue.found_local(id);
+                }
+                queue.probed(id, "grant");
+                id
+            };
+            for i in 0..MAX_LONG + PARALLEL {
+                let far = add(&mut queue, &format!("far-{i}.pdf"), false);
+                assert_eq!(queue.start().len(), 1);
+                queue.takes_long(far);
+            }
+            if cancelled {
+                queue.items.clear();
+            }
+            let more = add(&mut queue, "far.pdf", false);
+            let first = add(&mut queue, "first.pdf", true);
+            let second = add(&mut queue, "second.pdf", true);
+            assert_eq!(queue.start(), [(first, "grant")], "{cancelled}");
+            assert!(queue.start().is_empty(), "one at a time");
+            queue.complete(first, "opened");
+            assert_eq!(queue.start(), [(second, "grant")], "{cancelled}");
+            // A disk of this computer can fail as well, and has no more readers than anyone.
+            queue.takes_long(second);
+            for i in 0..PARALLEL {
+                let near = add(&mut queue, &format!("near-{i}.pdf"), true);
+                let started = queue.start();
+                assert_eq!(started.len(), usize::from(i + 1 < PARALLEL), "{i}");
+                queue.long.extend((!started.is_empty()).then_some(near));
+            }
+            assert!(
+                queue
+                    .items
+                    .iter()
+                    .any(|item| item.id == more && item.grant.is_some())
+            );
+        }
+    }
+
     #[test]
     fn queue_accepts_256_files_while_bounding_concurrent_probes() {
         let mut queue = Queue::<(), ()>::default();
@@ -1573,9 +1873,58 @@ mod tests {
         for name in ["\"quoted.pdf\"", "'book.DjVu'\u{a0}", "scan.PNG \u{feff}\""] {
             let path = argument(name.into(), &cwd);
             assert_eq!(path, cwd.join(name));
-            assert!(supported(&path));
+            assert!(ending(&path).is_some());
         }
-        assert!(!supported(Path::new("\"book.pdf.exe\"")));
+        assert!(ending(Path::new("\"book.pdf.exe\"")).is_none());
+    }
+
+    #[test]
+    fn a_name_that_says_nothing_opens_as_what_the_file_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let written = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let djvu = b"AT&TFORM\0\0\0\x20DJVUINFO";
+        for (name, bytes, expected) in [
+            ("attachment", &b"%PDF-1.7\n"[..], "pdf"),
+            ("Invoice 12.2024", b"\r\n%PDF-1.4\n", "pdf"),
+            ("scan", b"II*\0\x08\0\0\0", "tif"),
+            ("scan.part", b"MM\0*\0\0\0\x08", "tif"),
+            ("picture", b"\x89PNG\r\n\x1a\n\0\0", "png"),
+            ("photo", b"\xff\xd8\xff\xe0\0\x10JFIF", "jpg"),
+            ("book", djvu, "djvu"),
+        ] {
+            let path = written(name, bytes);
+            assert_eq!(format(&path), Some(expected), "{name}");
+            match expected {
+                "pdf" | "djvu" => {
+                    let grant = probe(path.clone()).unwrap();
+                    assert_eq!(grant.path, path);
+                    assert_eq!(grant.is_djvu(), expected == "djvu");
+                }
+                _ => assert_eq!(probe(path).err().unwrap().code, "image", "{name}"),
+            }
+        }
+        // A known ending is believed: the engine names what is wrong with the file.
+        assert_eq!(format(&written("a.djvu", b"%PDF-1.7")), Some("djvu"));
+        for (name, bytes) in [
+            ("letter.docx", &b"PK\x03\x04"[..]),
+            ("notes", b"text"),
+            ("nothing", b""),
+        ] {
+            let error = probe(written(name, bytes)).err().unwrap();
+            assert_eq!(
+                open_error_key(&error.code, None),
+                "errors.file.unsupportedFileType",
+                "{name}"
+            );
+        }
+        assert_eq!(
+            probe(dir.path().join("gone")).err().unwrap().code,
+            "not-found"
+        );
     }
 
     #[test]

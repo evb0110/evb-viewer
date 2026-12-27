@@ -354,6 +354,7 @@ impl Instance {
                 },
                 claim: owner.ready.clone(),
                 phase: Arc::default(),
+                admitted: Default::default(),
             }));
         }
         let server = owner.server.clone();

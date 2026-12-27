@@ -27,7 +27,10 @@ use crate::{
 use futures::channel::oneshot;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 /// Review edits kept for undo, as the text review keeps 100.
@@ -199,22 +202,20 @@ pub struct Carried {
     leaving: BTreeMap<u32, u64>,
 }
 
-/// Moves `options`, the choices for the pages before `changes`, through each of them in order. Returns what
-/// the pages have that are gone since.
+/// Follow both present and missing pages. A later change can bring a missing page back by id.
 pub fn replay<'a>(
-    options: &mut Options,
+    (mut options, mut gone): (Options, Gone),
     changes: impl IntoIterator<Item = (&'a PageMap, &'a Carried)>,
-) -> Gone {
-    let mut gone = Gone::new();
+) -> (Options, Gone) {
     for (map, carried) in changes {
         let carry = Carry {
             map,
             returning: carried.returning.clone(),
             leaving: carried.leaving.clone(),
         };
-        carry.apply_live(options, &mut gone);
+        carry.apply_live(&mut options, &mut gone);
     }
-    gone
+    (options, gone)
 }
 
 impl EditDelta {
@@ -497,6 +498,173 @@ pub enum LoadState {
     Failed,
 }
 
+static NEXT_STORED_CHOICES_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Default)]
+struct StoredState {
+    /// Choices last read from or durably written to disk, by the pages of the file. `None` after
+    /// a Save gave the file new bytes: the next write replaces what is stored for them.
+    base: Option<Options>,
+    /// Targets whose bytes replaced the settings file on disk before their directory flush failed.
+    /// Kept until a write succeeds durably so a subsequent Undo replaces the unconfirmed value
+    /// while `base` stays at the last durable state if the unsynced rename did not survive.
+    uncertain: Vec<Options>,
+    /// `(general, loaded)` recorded once a background load catches up after a pre-load flush,
+    /// so any still-queued pre-load write rebases into the loaded frame instead of erasing it.
+    rebase: Option<(Options, Options)>,
+    submitted: u64,
+    written: u64,
+    replaced: bool,
+}
+
+/// Single owner of the last choices really stored on disk for one `OnDisk` and which submitted
+/// writes are still owed to disk.
+#[derive(Clone, Debug)]
+pub struct StoredChoices {
+    id: u64,
+    state: Arc<Mutex<StoredState>>,
+}
+
+impl Default for StoredChoices {
+    fn default() -> Self {
+        Self {
+            id: NEXT_STORED_CHOICES_ID.fetch_add(1, Ordering::Relaxed),
+            state: Arc::default(),
+        }
+    }
+}
+
+impl StoredChoices {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn set_base(&self, base: Option<Options>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .base = base;
+    }
+
+    pub fn rebase_loaded(&self, general: Options, loaded: Options) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        state.base = Some(match &state.base {
+            Some(base) => preferences::merge_edits(&general, &loaded, base),
+            None => loaded.clone(),
+        });
+        for pending in &mut state.uncertain {
+            *pending = preferences::merge_edits(&general, &loaded, pending);
+        }
+        state.rebase = Some((general, loaded));
+    }
+
+    pub fn submit(&self) -> u64 {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        state.submitted += 1;
+        state.submitted
+    }
+
+    /// Prepares `(base, uncertain, target, rebased)` against the last durable state and the actual
+    /// entry currently on disk under the preferences write lock. Preserved pages that were deleted
+    /// or turned in an unsaved working copy keep what is stored for them.
+    pub fn prepare(
+        &self,
+        options: &Options,
+        preserved: &[u32],
+        pre_load: bool,
+        previous: Option<&Options>,
+    ) -> (Option<Options>, Vec<Options>, Options, bool) {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let (mut target, rebased) = match (pre_load, &state.rebase) {
+            (true, Some((general, loaded))) => {
+                (preferences::merge_edits(general, loaded, options), true)
+            }
+            _ => (options.clone(), false),
+        };
+        let preserved_source = if state.uncertain.is_empty() {
+            state.base.as_ref()
+        } else {
+            previous.or(state.base.as_ref())
+        };
+        if let Some(source) = preserved_source {
+            for &page in preserved {
+                target.set_page(page, source.page(page));
+            }
+        }
+        (state.base.clone(), state.uncertain.clone(), target, rebased)
+    }
+
+    /// Advances the stored base only once a write actually succeeded durably on disk.
+    pub fn mark_stored(&self, seq: u64, written: Options, pre_load: bool, rebased: bool) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let stored = match (pre_load && !rebased, &state.rebase) {
+            (true, Some((general, loaded))) => preferences::merge_edits(general, loaded, &written),
+            _ => written,
+        };
+        state.base = Some(stored);
+        state.uncertain.clear();
+        state.written = state.written.max(seq);
+    }
+
+    /// Records a write whose replacement succeeded on disk before its directory flush failed.
+    /// Does not advance `base` or `written`: the write remains owed until a later write succeeds.
+    pub fn mark_uncertain(&self, written: Options, pre_load: bool, rebased: bool) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let stored = match (pre_load && !rebased, &state.rebase) {
+            (true, Some((general, loaded))) => preferences::merge_edits(general, loaded, &written),
+            _ => written,
+        };
+        if !state.uncertain.contains(&stored) {
+            state.uncertain.push(stored);
+        }
+    }
+
+    pub fn is_latest(&self, seq: u64) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .submitted
+            == seq
+    }
+
+    pub fn has_owed(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        state.submitted > state.written
+    }
+
+    pub fn mark_replaced(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .replaced = true;
+    }
+
+    pub fn is_replaced(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .replaced
+    }
+}
+
 /// The document's file, as the key of its saved choices.
 #[derive(Clone, Debug)]
 pub struct OnDisk {
@@ -505,11 +673,13 @@ pub struct OnDisk {
     pub file: preferences::FileId,
     /// Known once it was needed.
     pub sha256: Option<String>,
-    /// The choices as last read or written, by the pages of the file. `None` after a Save gave the
-    /// file new bytes: the next write replaces what is stored for them.
-    pub stored: Option<Options>,
-    /// A write failed, and `stored` is again what it began with.
-    pub restored: bool,
+    /// The same, as a Save that may replace the file finds it out while it runs.
+    pub before_save: Arc<std::sync::OnceLock<String>>,
+    /// First choices for this generation, before a worker writes edits the review
+    /// made while loading. Missing pages belong to Undo, never to the saved file.
+    pub before_edits: Arc<std::sync::OnceLock<(Options, Gone)>>,
+    /// Last choices really read from or stored on disk, and which submitted writes remain owed.
+    pub stored: StoredChoices,
 }
 
 impl OnDisk {
@@ -518,8 +688,9 @@ impl OnDisk {
             generation,
             file,
             sha256: None,
-            stored: None,
-            restored: false,
+            before_save: Arc::default(),
+            before_edits: Arc::default(),
+            stored: StoredChoices::default(),
         }
     }
 }
@@ -767,7 +938,7 @@ impl Review {
     }
 
     /// Whether the document's own choices may still arrive, in this load or in a later one.
-    fn awaits_choices(&self) -> bool {
+    pub fn awaits_choices(&self) -> bool {
         self.load_state != LoadState::Loaded || self.choices_due.is_some()
     }
 
@@ -1147,7 +1318,8 @@ impl Review {
     /// Whether choices saved for this document may still arrive. A cleanup started now would not
     /// know them. A failed load ends the wait.
     pub fn loading(&self) -> bool {
-        self.load_state == LoadState::Loading || self.choices_due.is_some()
+        self.load_state == LoadState::Loading
+            || (self.load_state == LoadState::Loaded && self.choices_due.is_some())
     }
 
     pub fn has_queued_run(&self) -> bool {

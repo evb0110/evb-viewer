@@ -493,7 +493,7 @@ pub(crate) fn upsert_text_boxes_with_counter(
                 document,
                 original,
                 annotation_ref,
-                page_id,
+                (page_id, page_rotation, rect),
                 current.as_ref(),
                 editor,
                 modified_at,
@@ -645,9 +645,23 @@ pub(crate) fn validate_text_box_targets(
             resolve_page_rotation(document, source_page)?,
             &name,
         )
-        .and_then(|entry| match entry.read_only {
-            true => Err("its border style is not editable".to_string()),
-            false => Ok(()),
+        .and_then(|entry| {
+            if entry.read_only {
+                return Err("its border style is not editable".to_string());
+            }
+            // A horizontal foreign form inherits the source page's turn.
+            // Only regenerate it at a different angle if the editor used
+            // that same page frame. A stale client may have defaulted to
+            // zero, and a translation cannot turn the original paint.
+            if crate::text_box_font::editor_geometry(dict).is_none()
+                && entry.rotation != 0
+                && entry.rotation != i64::from(editor.rotation)
+                && (editor.original_appearance.is_some()
+                    || editor.page_rotation.map(i64::from) != Some(entry.rotation))
+            {
+                return Err("its page-relative rotation was lost".to_string());
+            }
+            Ok(())
         })
         .map_err(|reason| format!("FreeText target {}R{} is read-only: {reason}", id.0, id.1))?;
     }

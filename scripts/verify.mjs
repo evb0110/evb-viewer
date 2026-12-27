@@ -335,9 +335,29 @@ export function buildVerifyPlan({
         checks.push({ name: 'check:locales', command: 'pnpm', args: ['run', 'check:locales'] });
     }
 
-    // Reads only the lines added since the merge base, so it needs one.
-    if (mergeBase && (!isIncremental || changedFiles.some((file) => CHANCE_TEST_FILE_PATTERN.test(file)))) {
+    // Reads lines added since the merge base (when available) and enforces the
+    // whole-tree Rust fixed-sleep allow-list.
+    const chanceTrigger =
+        !isIncremental ||
+        changedFiles.some(
+            (file) =>
+                CHANCE_TEST_FILE_PATTERN.test(file) ||
+                file === 'scripts/check-chance-tests.mjs' ||
+                file === 'scripts/rust-test-sleep-allowlist.json',
+        );
+    if (mergeBase && chanceTrigger) {
         checks.push({ name: 'chance-tests', command: 'node', args: ['scripts/check-chance-tests.mjs', mergeBase] });
+    } else if (
+        !mergeBase &&
+        (!isIncremental ||
+            changedFiles.some(
+                (file) =>
+                    /^(?:desktop|native)\/.*\.rs$/u.test(file) ||
+                    file === 'scripts/check-chance-tests.mjs' ||
+                    file === 'scripts/rust-test-sleep-allowlist.json',
+            ))
+    ) {
+        checks.push({ name: 'chance-tests', command: 'node', args: ['scripts/check-chance-tests.mjs', '--rust-sleeps'] });
     }
 
     // 1. oxlint (scoped to changed JS/TS/Vue files in incremental mode unless lint/build config changed)
