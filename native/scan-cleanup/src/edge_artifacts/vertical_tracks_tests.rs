@@ -1244,25 +1244,6 @@ fn detached_cap_row_index_excludes_textual_rows_and_keeps_clean_edge_caps() {
 }
 
 #[test]
-fn divider_bar_preserves_joined_line_ends() {
-    let mut sheet = Sheet::new().text_blocks();
-    sheet.fill(592, 0, 16, HEIGHT, 0);
-    for (y, h) in [(220, 3), (260, 11), (290, 1)] {
-        sheet.fill(608, y, 2, h, 0);
-    }
-    for x in [586, 608] {
-        sheet.fill(x, 340, 6, 11, 0);
-    }
-    let (ownership, mask) = sheet.ownership(&[600.0]);
-    assert!(!covers_any(&mask, 608, 220, 2, 71));
-    assert!(ownership.divider.divider_x.is_some());
-    for x in [586, 608] {
-        assert!(!covers_any(&mask, x, 340, 6, 11));
-    }
-    assert!(mask.get(600, 200) && mask.get(600, 600));
-}
-
-#[test]
 fn divider_bar_requires_more_than_a_column_rule_or_picture_edge() {
     for case in
         "column newspaper table frame photo grey thin inset one_row speckled".split_whitespace()
@@ -1379,31 +1360,6 @@ fn divider_bar_keeps_form_ticks_and_footnotes() {
         assert!(owner.divider.divider_x.is_none());
         assert!(!covers_any(&mask, 606, 644, 14, 65));
     }
-}
-
-#[test]
-fn divider_bar_keeps_a_one_pixel_joined_stem() {
-    let mut sheet = Sheet::new().text_blocks();
-    sheet.fill(594, 0, 12, HEIGHT, 0);
-    for y in (0..HEIGHT).step_by(5) {
-        sheet.image.set(594, y, 255);
-    }
-    sheet.fill(606, 350, 1, 8, 0);
-    let (_, mask) = sheet.ownership(&[600.0]);
-    assert!(!covers_any(&mask, 606, 350, 1, 8));
-    assert!(mask.get(600, 350));
-    assert!(mask.get(600, 200));
-}
-
-#[test]
-fn divider_bar_leaves_an_independent_gutter_and_its_marginal_mark() {
-    let mut sheet = Sheet::new().text_blocks();
-    for y in 0..HEIGHT {
-        sheet.fill(600 + y / 100, y, 16, 1, 0);
-    }
-    sheet.fill(601, 380, 2, 11, 0);
-    let (_, mask) = sheet.ownership(&[600.0]);
-    assert!(!covers_any(&mask, 601, 380, 2, 11));
 }
 
 #[test]
