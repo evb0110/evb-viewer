@@ -1076,11 +1076,11 @@ pub fn render_cancellable(
     let _iw44 = djvu_rs::iw44::push_cancel_check(check.clone());
     let _jb2 = djvu_rs::jb2::push_cancel_check(check.clone());
     let result = render_inner(page, options, check.as_ref());
-    if result.is_err() && check() {
-        // A cancelled IW44/JB2 decode may have caused `djvu-rs`'s per-page
-        // `PageLayers` slot to memoise `None`. Clear only this page's render
-        // cache so future renders decode cleanly; shared JB2 dictionaries are
-        // never cancelled and stay intact.
+    if !matches!(result, Ok(Some(_))) && check() {
+        // A layer cut short also looks like one the page does not have, and
+        // `djvu-rs` remembers it so. Clear only this page's render cache, so
+        // that the next render decodes it; shared JB2 dictionaries are never
+        // cancelled and stay intact.
         page.evict_render_cache();
         return Err(Error::Cancelled);
     }
