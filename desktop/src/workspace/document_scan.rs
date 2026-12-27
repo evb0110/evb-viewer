@@ -6253,20 +6253,14 @@ mod tests {
     fn save_as_with_damaged_page_keeps_original_entry_untouched_and_carries_good_pages(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::{
-            store::{
-                Store,
-                directory::{Change, DocumentDirectory, Init, Mutation, MutationResult, Name},
-            },
-            workspace::document::FailedSave,
-        };
-        cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("profile");
         let original = dir.path().join("original.pdf");
-        let copy = dir.path().join("copy.pdf");
+        let copy_unopened = dir.path().join("copy-unopened.pdf");
+        let copy_opened = dir.path().join("copy-opened.pdf");
         fs::create_dir_all(&profile).unwrap();
-        fs::write(&original, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        let opened_bytes = crate::whiteboard::build_blank_pdf(3);
+        fs::write(&original, &opened_bytes).unwrap();
         let old_hash = crate::preview_cache::hash_file(&original).unwrap();
         let raw_entry = r#"{ "lastUsedAtMs": 5, "overrides": { "1": {"rotationDegrees":0,"layoutOverride":"auto","excluded":true,"manualSplit":null}, "2": { "rotationDegrees": 45,  "future": [1e2] } } }"#;
         fs::write(
@@ -6277,67 +6271,71 @@ mod tests {
         )
         .unwrap();
 
-        let store = Store::open(&profile.join("store")).unwrap();
-        let mut doc_dir = DocumentDirectory::create(
-            &store,
-            Name::File("original.pdf"),
-            Some("save-as-damaged".into()),
-            Init::Destination(&original),
-        )
-        .unwrap();
-        assert!(matches!(
-            doc_dir
-                .mutate(None, Mutation::new(Change::Append(b"\n% save as\n%%EOF\n")))
-                .unwrap(),
-            MutationResult::Committed(_)
-        ));
-        drop(doc_dir);
-        let doc_dir = DocumentDirectory::open(&store, "save-as-damaged").unwrap();
-        let (edits, _) =
-            PilotEdit::recover(original.clone(), &store, doc_dir, "tab", |_| None).unwrap();
         let revision = crate::engine::file_revision(&original).unwrap();
-        let document = cx.update(|cx| {
-            install_test_session(profile.clone(), cx);
-            let grant = Grant::acquire(original.clone()).unwrap();
-            cx.new(|cx| {
-                let mut document =
-                    SharedDocument::new(original.clone(), revision.clone(), Some(edits), cx);
-                document.adopt_grant(&grant);
-                document
+        let open_doc = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                install_test_session(profile.clone(), cx);
+                let grant = Grant::acquire(original.clone()).unwrap();
+                let edits = PilotEdit::new(original.clone(), None);
+                cx.new(|cx| {
+                    let mut document =
+                        SharedDocument::new(original.clone(), revision.clone(), Some(edits), cx);
+                    document.adopt_grant(&grant);
+                    document
+                })
             })
-        });
+        };
+        let save_as = |document: &gpui::Entity<SharedDocument>,
+                       target: &std::path::Path,
+                       note: &[u8],
+                       cx: &mut gpui::TestAppContext| {
+            let bytes = [opened_bytes.as_slice(), note].concat();
+            fs::write(target, bytes).unwrap();
+            let receipt = Receipt {
+                witness: witness::path_fact(target).unwrap().unwrap(),
+                sha256: crate::preview_cache::hash_file(target).ok(),
+            };
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.set_test_destination(target.to_owned());
+                    doc.advance_generation(None);
+                    doc.scan_file_saved(receipt, cx);
+                });
+            });
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(PREFS_DEBOUNCE_MS));
+            cx.run_until_parked();
+        };
 
-        let ticket = cx.update(|cx| {
-            document.update(cx, |doc, cx| {
-                doc.begin_save(
-                    FailedSave::SaveAs {
-                        path: copy.clone(),
-                        fact: None,
-                    },
-                    &revision,
-                    Arc::from([]),
-                    cx,
-                )
-                .unwrap()
-                .unwrap()
-            })
-        });
-        cx.run_until_parked();
-        let done = ticket.run();
-        cx.update(|cx| {
-            document.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap());
-        });
-        cx.run_until_parked();
+        // 1. Save As before Scan Cleanup is opened: carries good page 1 to the copy, leaves A untouched.
+        let doc_unopened = open_doc(cx);
+        save_as(&doc_unopened, &copy_unopened, b"\n% save as 1\n%%EOF\n", cx);
+        cx.read(|cx| assert_eq!(doc_unopened.read(cx).scan.not_stored, None));
 
-        // Original book A's entry stays untouched byte-for-byte; book B carries good page 1.
+        // 2. Save As after Scan Cleanup is opened: also carries good page 1 and leaves A untouched.
+        let doc_opened = open_doc(cx);
+        cx.update(|cx| doc_opened.update(cx, |doc, cx| doc.open_scan(3, cx)));
+        cx.run_until_parked();
+        save_as(&doc_opened, &copy_opened, b"\n% save as 2\n%%EOF\n", cx);
+        cx.read(|cx| assert_eq!(doc_opened.read(cx).scan.not_stored, None));
+
+        // Original book A's entry stays untouched byte-for-byte; both copies carry good page 1.
         let text = fs::read_to_string(preferences::path(&profile)).unwrap();
         assert!(text.contains(raw_entry), "original entry must stay: {text}");
         let loaded = preferences::load(&profile, 20.0).unwrap();
         let (orig_opts, orig_unreadable) = loaded.document_read(&old_hash);
         assert!(orig_opts.unwrap().page(1).excluded);
         assert_eq!(orig_unreadable.pages, std::collections::BTreeSet::from([2]));
-        assert_ne!(crate::preview_cache::hash_file(&copy).unwrap(), old_hash);
-        assert_eq!(stored_exclusions(&profile, &copy), [1]);
+        assert_ne!(
+            crate::preview_cache::hash_file(&copy_unopened).unwrap(),
+            old_hash
+        );
+        assert_ne!(
+            crate::preview_cache::hash_file(&copy_opened).unwrap(),
+            old_hash
+        );
+        assert_eq!(stored_exclusions(&profile, &copy_unopened), [1]);
+        assert_eq!(stored_exclusions(&profile, &copy_opened), [1]);
         assert!(
             !profile.join(preferences::RECOVERY_DIR).exists(),
             "Save As must not overwrite or archive the untouched original entry"
