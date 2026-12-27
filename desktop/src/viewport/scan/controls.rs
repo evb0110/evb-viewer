@@ -5384,86 +5384,93 @@ mod tests {
     }
 
     #[gpui::test]
-    fn document_layout_and_margins_take_effect_after_copy_to_all(cx: &mut gpui::TestAppContext) {
+    fn document_choices_reach_inherited_fields_after_copy_to_all(cx: &mut gpui::TestAppContext) {
+        use crate::scan::preferences::{DocumentWrite, FileId, load, write_document};
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-copy-all-doc-reconcile", cx);
-        cx.update(|window, cx| {
+        let (layout, margin, output) = cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
-                let _ = viewer.ensure_scan_controls_ui(cx);
-                // Set Page 1 to Spread + 15 mm margins + 90 deg rotation, then Copy to All.
+                let ui = viewer.ensure_scan_controls_ui(cx);
                 viewer.scan_edit(
                     |o| {
                         o.edit_page(1, |p| {
-                            p.layout_override = PageLayout::Spread;
-                            p.margins_mm = Some(Margins::all(15.0));
+                            p.layout_override = PageLayout::KeepLeft;
+                            p.margins_mm = Some(Margins::all(15.));
+                            p.output_mode_override = Some(OutputMode::Bw);
                             p.rotate_to(90);
-                        });
+                        })
                     },
                     cx,
                 );
                 viewer.scan_copy_page_to_scope(CopyScope::All, cx);
-                // Give page 3 an explicit distinct exception that must survive document changes.
                 viewer.scan_edit(
                     |o| {
+                        o.edit_page(2, |p| p.manual_skew_degrees = Some(2.));
                         o.edit_page(3, |p| {
-                            p.layout_override = PageLayout::KeepLeft;
-                            p.margins_mm = Some(Margins::all(20.0));
+                            p.layout_override = PageLayout::KeepRight;
+                            p.margins_mm = Some(Margins::all(20.));
+                            p.output_mode_override = Some(OutputMode::Grayscale);
                         });
                     },
                     cx,
                 );
-            });
+                (ui.doc_layout, ui.doc_margin_linked, ui.doc_output)
+            })
         });
 
-        // Change Document layout to ForceSingle and Document margins to 8 mm through the controls.
+        let before = cx.read(|cx| view.read(cx).scan_options(cx));
+        assert_eq!(before.page(2).layout_override, PageLayout::KeepLeft);
+        assert_eq!(before.page(2).output_mode_override, Some(OutputMode::Bw));
         cx.update(|_, cx| {
-            let (doc_layout, doc_margin_linked) = {
-                let ui = view.read(cx).scan.controls_ui.as_ref().unwrap();
-                (ui.doc_layout.clone(), ui.doc_margin_linked.clone())
-            };
-            doc_layout.update(cx, |_, cx| {
-                cx.emit(SelectChanged(LayoutMode::ForceSingle));
-            });
-            doc_margin_linked.update(cx, |_, cx| {
-                cx.emit(NumberCommitted(Some(8.0)));
-            });
+            layout.update(cx, |_, cx| cx.emit(SelectChanged(LayoutMode::ForceSingle)))
         });
-
-        cx.read(|cx| {
-            let opts = view.read(cx).scan_options(cx);
-            assert_eq!(opts.layout_mode, LayoutMode::ForceSingle);
-            assert_eq!(opts.margins_mm, Margins::all(8.0));
-            // Inherited defaults for layout and margins are cleared, while inherited rotation stays.
+        let single = cx.read(|cx| view.read(cx).scan_options(cx));
+        cx.update(|_, cx| margin.update(cx, |_, cx| cx.emit(NumberCommitted(Some(8.)))));
+        let resized = cx.read(|cx| view.read(cx).scan_options(cx));
+        cx.update(|_, cx| {
+            output.update(cx, |_, cx| cx.emit(SelectChanged(DocOutputChoice::Color)))
+        });
+        let after = cx.read(|cx| view.read(cx).scan_options(cx));
+        assert_eq!(after.layout_mode, LayoutMode::ForceSingle);
+        assert_eq!(after.margins_mm, Margins::all(8.));
+        assert_eq!(after.output_mode, OutputMode::Color);
+        assert!(!after.preserve_original_quality);
+        for page in [2, 1] {
+            let p = after.page(page);
             assert_eq!(
-                opts.page_override_defaults.layout_override,
-                PageLayout::Auto
+                (p.layout_override, p.margins_mm, p.output_mode_override),
+                (PageLayout::Auto, None, None),
+                "page {page}"
             );
-            assert_eq!(opts.page_override_defaults.margins_mm, None);
-            assert_eq!(opts.page_override_defaults.rotation_degrees, 90);
-            // Pages 1 and 2 now resolve to Document's ForceSingle / 8 mm.
-            for page in [1, 2] {
-                let p = opts.page(page);
-                assert_eq!(p.layout_override, PageLayout::Auto);
-                assert_eq!(p.margins_mm, None);
-                assert_eq!(p.rotation_degrees, 90);
+            assert_eq!(p.rotation_degrees, 90);
+        }
+        assert_eq!(after.page(2).manual_skew_degrees, Some(2.));
+        assert_eq!(after.page(3), before.page(3));
+
+        for (redo, states) in [
+            (false, [&resized, &single, &before]),
+            (true, [&single, &resized, &after]),
+        ] {
+            for expected in states {
+                cx.update(|_, cx| view.update(cx, |v, cx| v.scan_step(redo, cx)));
+                assert_eq!(&cx.read(|cx| view.read(cx).scan_options(cx)), expected);
             }
-            // Explicit distinct exception on page 3 survives.
-            let p3 = opts.page(3);
-            assert_eq!(p3.layout_override, PageLayout::KeepLeft);
-            assert_eq!(p3.margins_mm, Some(Margins::all(20.0)));
-        });
-
-        // Undo of document margins restores the inherited 15 mm default in one step.
-        cx.update(|_, cx| view.update(cx, |v, cx| v.scan_step(false, cx)));
-        cx.read(|cx| {
-            let opts = view.read(cx).scan_options(cx);
-            assert_eq!(
-                opts.page_override_defaults.margins_mm,
-                Some(Margins::all(15.0))
-            );
-        });
-
+        }
+        let path = dir.join("sample.pdf");
+        let document = DocumentWrite {
+            file: FileId::of(&path).unwrap(),
+            path,
+            sha256: None,
+            content: None,
+            options: after.clone(),
+            base: None,
+        };
+        let stored = write_document(&dir, &document, 1.).unwrap().unwrap();
+        assert_eq!(
+            load(&dir, 2.).unwrap().document_options(&stored.sha256),
+            Some(after)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
