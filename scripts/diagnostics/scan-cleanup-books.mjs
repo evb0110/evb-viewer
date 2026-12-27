@@ -1,5 +1,5 @@
 import { createCanvas, GlobalFonts, loadImage } from '@napi-rs/canvas';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, PDFHexString, PDFOperator, PDFOperatorNames, PDFName } from 'pdf-lib';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -31,7 +31,13 @@ function leaf(width, page, rtl, kind, random) {
         groups.push({ points, tone, ink: data[4 * ((points[1] ?? y) - y) * w + 4 * ((points[0] ?? x) - x)] ?? 0 });
     }
     ctx.font = '17px ScanFixture';
-    const words = rtl ? ['שלום', 'ספר', 'שמש', 'מים', 'אור'] : ['paper', 'lines', 'morning', 'book', 'summer'];
+    const lines = [];
+    const words =
+        kind === 'arabic'
+            ? ['سلام', 'كتاب', 'شمس', 'ماء', 'نور']
+            : rtl
+              ? ['שלום', 'ספר', 'שמש', 'מים', 'אור']
+              : ['paper', 'lines', 'morning', 'book', 'summer'];
     if (!['blank', 'dust', 'dot'].includes(kind)) {
         for (let y = 75; y < 650; y += 27) {
             if (kind === 'plate' && y >= 210 && y <= 430) {
@@ -42,11 +48,15 @@ function leaf(width, page, rtl, kind, random) {
             while (ctx.measureText(line).width < limit) {
                 line += words[Math.floor(random() * words.length)] + ' ';
             }
+            if (kind === 'quotations' && y === 75) {
+                line = 'book ספר';
+            }
+            lines.push({ line, y });
             ctx.fillText(line, 36, y);
             capture(0, y - 20, width, 26);
         }
         ctx.fillStyle = kind === 'faint' ? '#999' : 'black';
-        for (const [i, digit] of [...String(page)].entries()) {
+        for (const [i, digit] of [...String(page || '')].entries()) {
             const x = width / 2 + i * 16;
             ctx.fillText(digit, x, 690);
             capture(x, 670, 15, 24);
@@ -65,20 +75,21 @@ function leaf(width, page, rtl, kind, random) {
         ctx.fillRect(260, 350, 5, 5);
         capture(260, 350, 5, 5);
     }
-    return { canvas, groups, kind };
+    return { canvas, groups, kind, lines };
 }
 
 /** @param {string} root @param {number} seed */
-export async function generatedBooks(root, seed) {
+export async function generatedBooks(root, seed, orderOnly = false) {
     let state = seed;
     const random = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32;
     if (!GlobalFonts.has('ScanFixture') && !GlobalFonts.registerFromPath('public/fonts/annotation/DejaVuSans.ttf', 'ScanFixture')) {
         throw new Error('Missing fixture font');
     }
     const books = [];
-    for (const name of ['copy', 'hebrew', 'camera', 'mixed', 'clean']) {
-        const rtl = name === 'hebrew';
-        const spread = rtl || name === 'copy';
+    const layered = ['hebrew-text', 'arabic', 'facing', 'quotations', 'titles', 'latin-text'];
+    for (const name of ['copy', 'hebrew', 'camera', 'mixed', 'clean', ...(orderOnly ? layered : [])]) {
+        const rtl = ['hebrew', 'hebrew-text', 'arabic', 'titles'].includes(name);
+        const spread = layered.includes(name) || rtl || name === 'copy';
         const pdf = await PDFDocument.create();
         const sheets = [];
         for (let i = 0; i < (spread ? 10 : 20); i++) {
@@ -109,22 +120,38 @@ export async function generatedBooks(root, seed) {
             ctx.rotate(tilt * radians);
             ctx.translate(-width / 2, -height / 2);
             const leaves = [];
+            const pageOut = pdf.addPage([(width * 72) / dpi, (height * 72) / dpi]);
             for (let side = 0; side < (spread ? 2 : 1); side++) {
-                const page = spread ? 2 * i + 1 + (rtl ? 1 - side : side) : i + 1;
-                const { canvas: ink, groups } = leaf(w, page, rtl, kind, random);
+                const page = name === 'titles' && i === 0 ? 0 : spread ? 2 * i + 1 + (rtl ? 1 - side : side) : i + 1;
+                const { canvas: ink, groups, lines } = leaf(w, page, rtl || (name === 'facing' && side === 1), kind, random);
+                if (layered.includes(name)) {
+                    for (const { line, y } of lines) {
+                        pageOut.pushOperators(
+                            PDFOperator.of(PDFOperatorNames.BeginMarkedContentSequence, [
+                                PDFName.of('Span'),
+                                pdf.context.obj({ ActualText: PDFHexString.fromText(line) }).toString(),
+                            ]),
+                        );
+                        pageOut.drawText('x', { size: 7, x: ((w * side + 36) * 72) / dpi, y: ((height - y) * 72) / dpi, opacity: 0 });
+                        pageOut.pushOperators(PDFOperator.of(PDFOperatorNames.EndMarkedContent));
+                    }
+                    if (page && name !== 'hebrew-text') {
+                        pageOut.drawText(String(page), { size: 7, x: (w * (side + 0.5) * 72) / dpi, y: (30 * 72) / dpi, opacity: 0 });
+                    }
+                }
                 ctx.drawImage(ink, w * side, 0);
                 leaves.push({ groups, offset: w * side, kind });
             }
             const image = await pdf.embedPng(canvas.toBuffer('image/png'));
             const size = image.scale(72 / dpi);
-            pdf.addPage([size.width, size.height]).drawImage(image, size);
+            pageOut.drawImage(image, size);
             sheets.push({ layout: spread ? 'two-page-spread' : 'single-uncut-page', dimensions: [width, height], tilt, rtl, leaves });
         }
         const path = join(root, name + seed + '.pdf');
         await writeFile(path, await pdf.save());
         books.push({ name, path, sheets, seed });
     }
-    return books;
+    return orderOnly ? books.filter((book) => book.sheets[0]?.leaves.length === 2) : books;
 }
 
 /** @typedef {{inputWidthPx:number,inputHeightPx:number,outputWidthPx:number,outputHeightPx:number,canvasWidthPx:number,canvasHeightPx:number,placementOffsetXPx:number,placementOffsetYPx:number,matchedCanvasContentWidthPx?:number,matchedCanvasContentHeightPx?:number,intrinsicRasterWidthPx?:number,intrinsicRasterHeightPx?:number,dewarped?:boolean,forwardTransform:{matrix:number[][]}}} Geometry */
