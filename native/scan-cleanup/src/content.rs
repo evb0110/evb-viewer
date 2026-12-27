@@ -541,6 +541,17 @@ fn detect_content_at_analysis_scale(
                     residual = residual.subtract(acq);
                 }
             }
+            // A heuristic border or picture halo cannot shorten a stroke
+            // that the original census kept. Only certified ink may do so.
+            let covered = rail_map.mask_counts_by_component(artifacts);
+            let mut partial = rail_map.retain(|c| {
+                let count = covered[c.label as usize];
+                count > 0 && count * 2 < c.area
+            });
+            if let Some(certified) = &certified_acquisition {
+                partial = partial.subtract(certified);
+            }
+            residual = residual.or(&partial);
             rail_map = ComponentMap::from_binary(&residual);
         }
         let minimum = (calibration.effective_dpi / 25.4).round() as usize;
@@ -5160,6 +5171,76 @@ mod tests {
             "the numeric margin was cropped with the rejected rail: {bounds:?}"
         );
         assert!(bounds.right() >= 335.0, "body text was cropped: {bounds:?}");
+    }
+
+    #[test]
+    fn a_rejected_picture_halo_cannot_shorten_an_independent_stroke() {
+        for scale in [1, 2, 4] {
+            let n = 480 * scale;
+            let dpi = 150. * scale as f64;
+            let mut body = GrayImage::new(n, n, 246);
+            for row in 0..10 {
+                draw_glyph_line(
+                    &mut body,
+                    100 * scale,
+                    (60 + row * 34) * scale,
+                    16,
+                    7 * scale,
+                    18 * scale,
+                    14 * scale,
+                );
+            }
+            for side in 0..4 {
+                let point = |i, j| match side {
+                    0 => (i, j),
+                    1 => (n - 1 - i, j),
+                    2 => (j, i),
+                    _ => (j, n - 1 - i),
+                };
+                let mut page = body.clone();
+                let start = 40 * scale;
+                for i in start..start + 7 * scale {
+                    let (x, y) = point(i, n / 2);
+                    page.set(x, y, 0);
+                }
+                let (x, y) = point(start, n / 2);
+                for overlap in [0, 1, 2] {
+                    let mut halo = BinaryImage::new(n, n);
+                    for i in 0..start + overlap {
+                        for j in n / 3..2 * n / 3 {
+                            let (u, v) = point(i, j);
+                            halo.set(u, v, true);
+                        }
+                    }
+                    let crop = detect_content_and_margins_calibrated_with_crop_authority(
+                        &page,
+                        Some(&halo),
+                        None,
+                        [None, None],
+                        None,
+                        dpi,
+                        None,
+                        Some([0.; 4]),
+                        PageCalibration {
+                            effective_dpi: dpi,
+                            stroke_width_px: 3. * scale as f64,
+                            x_height_px: 14. * scale as f64,
+                            valid: true,
+                            config: CalibrationConfig::default(),
+                        },
+                    )
+                    .content
+                    .unwrap();
+                    assert!(
+                        crop.x <= x as f64
+                            && crop.y <= y as f64
+                            && crop.right() > x as f64
+                            && crop.bottom() > y as f64,
+                        "{dpi} dpi side {side} overlap {overlap} stroke ({x},{y}) crop {crop:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
