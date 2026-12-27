@@ -1236,10 +1236,13 @@ fn detached_cap_row_index_excludes_textual_rows_and_keeps_clean_edge_caps() {
 fn divider_bar_preserves_joined_line_ends() {
     let mut sheet = Sheet::new().text_blocks();
     sheet.fill(592, 0, 16, HEIGHT, 0);
+    sheet.fill(608, 220, 3, 3, 0);
     for x in [586, 608] {
         sheet.fill(x, 340, 6, 11, 0);
     }
-    let (ownership, mask) = sheet.ownership(&[600.0]);
+    let (ownership, _) = sheet.ownership(&[600.0]);
+    let mask = ownership.with_fringe(&local_ink(&sheet.image, DPI).ink, DPI);
+    assert!(mask.get(610, 221));
     assert!(ownership.divider_x.is_some());
     for x in [586, 608] {
         assert!(!covers_any(&mask, x, 340, 6, 11));
@@ -1249,7 +1252,7 @@ fn divider_bar_preserves_joined_line_ends() {
 
 #[test]
 fn divider_bar_requires_more_than_a_column_rule_or_picture_edge() {
-    for case in "column newspaper table frame photo grey thin speckled".split_whitespace() {
+    for case in "column newspaper table frame photo grey thin inset speckled".split_whitespace() {
         let mut sheet = Sheet::new().text_blocks();
         match case {
             "column" => sheet.fill(594, 70, 12, 660, 0),
@@ -1267,6 +1270,7 @@ fn divider_bar_requires_more_than_a_column_rule_or_picture_edge() {
             }
             "photo" => sheet.fill(440, 50, 320, 700, 32),
             "grey" => sheet.fill(594, 0, 12, HEIGHT, 147),
+            "inset" => sheet.fill(598, 8, 4, HEIGHT - 16, 0),
             "thin" => sheet.fill(600, 0, 2, HEIGHT, 0),
             _ => {
                 for y in (0..HEIGHT).step_by(4) {

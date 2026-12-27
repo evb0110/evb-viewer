@@ -152,6 +152,10 @@ fn an_owned_rail_does_not_block_the_cut_it_runs_under() {
         .certify(500.0, (500.0, 500.0), local_corridor(500.0), 500.0)
         .unwrap();
     assert_eq!(kept.certification, CutterCertification::Kept);
+    paint(&mut binary, 490, 200, 20, 11);
+    let mut narrow = BinaryImage::new(WIDTH, HEIGHT);
+    paint(&mut narrow, 498, 0, 4, HEIGHT);
+    assert!(support(&binary, Some(&narrow)).cut_clear(500.0));
 }
 
 #[test]

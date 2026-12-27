@@ -504,7 +504,10 @@ impl ProtectedSupport {
                 previous_end = None;
             }
             if let Some(last) = previous_end {
-                if start > last + 1 && start - last <= word_gap {
+                if start > last + 1
+                    && start - last <= word_gap
+                    && !owned.is_some_and(|m| (last + 1..start).all(|x| m.get(x, y)))
+                {
                     block(last, start);
                 }
             }

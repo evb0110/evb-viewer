@@ -467,6 +467,31 @@ impl VerticalOwnership {
         rasterize_ribbons(&self.ribbons, width, height)
     }
 
+    pub(crate) fn with_fringe(&self, ink: &BinaryImage, dpi: f64) -> BinaryImage {
+        let (w, h) = (ink.width(), ink.height());
+        let mask = self.mask(w, h);
+        let margin = quantize_row(
+            (h as f64 * crate::calibration::DIVIDER_END_MARGIN) as usize,
+            h,
+        );
+        let Some(bar) = self.ribbons.iter().find(|k| {
+            k[0].y <= margin
+                && k.last().is_some_and(|p| p.y >= u16::MAX - margin)
+                && k[0].left.abs_diff(u16::MAX / 2) < u16::MAX / 10
+        }) else {
+            return mask;
+        };
+        let reach = (dpi / 50.0).round() as usize;
+        let rest = ComponentMap::from_binary(&ink.subtract(&mask));
+        let mut keep = vec![true; rest.components().len() + 1];
+        rest.for_each_run(|y, a, b, id| {
+            keep[id as usize] &= b - a <= reach
+                && a.abs_diff(w / 2) < w / 8
+                && ribbon_columns_at(bar, y, w, h).is_some_and(|(l, r)| b == l || a == r);
+        });
+        mask.or(&rest.retain(|c| keep[c.label as usize]))
+    }
+
     pub(crate) fn encoded(&self) -> Vec<OwnershipRibbon> {
         self.ribbons
             .iter()
@@ -772,7 +797,23 @@ fn divider_core(
     }
     let mut widths: Vec<_> = track.runs.iter().map(|r| r.width()).collect();
     let typical = *widths.select_nth_unstable(track.runs.len() / 2).1;
-    if typical < pixels(4.0) || typical as f64 > w * DIVIDER_MAX_WIDTH {
+    if typical <= pixels(4.0) {
+        let hits = |start| {
+            (start..start + margin)
+                .filter(|&y| search.raw.get(center(y), y) < 128)
+                .count()
+        };
+        if typical < pixels(3.0)
+            || (typical == pixels(3.0) && !widths.iter().any(|&v| v < typical))
+            || hits(0) * 10 < margin
+            || hits(height - margin) * 10 < margin
+            || (first > 0 && last + 1 < height && widths.iter().all(|&v| v == typical))
+            || core_line(search, pixels(2.0), 0.85).is_none()
+        {
+            return None;
+        }
+    }
+    if typical as f64 > w * DIVIDER_MAX_WIDTH {
         return None;
     }
     let mut glyphs = [0; 2];
@@ -800,7 +841,7 @@ fn divider_core(
         {
             return None;
         }
-        if r.left as f64 + 2.0 < l || r.right as f64 > u + 2.0 {
+        if r.left as f64 + 3.0 < l || r.right as f64 > u + 3.0 {
             joined.push(r.y);
         }
     }

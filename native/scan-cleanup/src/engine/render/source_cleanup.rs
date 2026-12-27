@@ -223,7 +223,8 @@ pub(super) fn resolve(
             split.collapse_fold_band(full_width, full_height);
         }
     }
-    let ownership_mask = (!ownership.is_empty()).then(|| Arc::new(ownership.mask(width, height)));
+    let ownership_mask =
+        (!ownership.is_empty()).then(|| Arc::new(ownership.with_fringe(&ink.ink, effective_dpi)));
     let automatic_offcut = split.classification == LayoutClassification::PageWithOffcut
         && options.manual_split_x.is_none()
         && matches!(
@@ -238,6 +239,9 @@ pub(super) fn resolve(
     {
         let binary = threshold_global(layout_plane, threshold);
         let mut cutter_owned = ownership.cutter_support_mask(width, height);
+        if let Some(mask) = &ownership_mask {
+            cutter_owned = cutter_owned.or(mask);
+        }
         if let Some(cutter) = split
             .cutter_x
             .filter(|&cutter| split.diagnostics.fold_band.has_suppression(cutter))
