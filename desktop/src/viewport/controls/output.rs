@@ -2098,10 +2098,12 @@ impl Viewer {
             } else if d.layout.imposed() || d.layout.marks {
                 body = body.child(s.text("print.composedNote").to_owned())
             }
+            let narrow = window.viewport_size().width < pad(760.);
             let mut preview = div()
                 .flex()
                 .flex_col()
-                .flex_1()
+                .when(!narrow, |el| el.flex_1())
+                .when(narrow, |el| el.flex_none().w_full())
                 .min_w_0()
                 .gap(pad(tokens::SPACE_MD));
             let mut canvas = div()
@@ -2129,6 +2131,7 @@ impl Viewer {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .child(control(Row::Previous))
@@ -2136,15 +2139,15 @@ impl Viewer {
                                 .child(control(Row::Next)),
                         )
                         .child(format!(
-                            "{:.1} × {:.1} pt · {} · {}",
-                            size[0],
-                            size[1],
+                            "{} × {} pt · {} · {}",
+                            s.format_decimal(size[0], 1),
+                            s.format_decimal(size[1], 1),
                             s.text("print.sourcePages"),
                             if let [left, right] = pages.as_slice() {
                                 format!(
                                     "{} {left} · {} {right}",
-                                    s.text("scanCleanup.margins.left"),
-                                    s.text("scanCleanup.margins.right")
+                                    s.text("scanCleanup.pages.diagnostics.trimSide.left"),
+                                    s.text("scanCleanup.pages.diagnostics.trimSide.right")
                                 )
                             } else {
                                 pages[0].to_string()
@@ -2167,7 +2170,6 @@ impl Viewer {
                 }
                 None => {}
             }
-            let narrow = window.viewport_size().width < pad(760.);
             div()
                 .flex()
                 .gap(pad(tokens::SPACE_12XL))
