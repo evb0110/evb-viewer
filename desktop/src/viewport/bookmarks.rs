@@ -290,7 +290,6 @@ struct OutlineCache {
     /// Inputs to the closed branch set and any spliced pending new bookmark, not the highlighted row.
     shown_for: (DisplayMode, BTreeSet<Path>, BTreeSet<Path>, Option<Path>),
     rows: Arc<Vec<Row>>,
-    page_index: PageIndex,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -415,6 +414,7 @@ pub(super) struct Outline {
     /// Branches the reader opened by hand (Stable's `expandedIds`).
     expanded: BTreeSet<Path>,
     pub scroll: UniformListScrollHandle,
+    followed_page: Option<usize>,
     /// The height of the drawn rows. The timers of a drag run without a window, when the current
     /// scale can be that of another one.
     row_height: f32,
@@ -477,6 +477,7 @@ impl Default for Outline {
             display: DisplayMode::default(),
             expanded: BTreeSet::new(),
             scroll: UniformListScrollHandle::new(),
+            followed_page: None,
             active: None,
             marked: None,
             held: None,
@@ -1479,31 +1480,82 @@ enum OutlineSource<'a> {
     None,
 }
 
-impl Viewer {
+/// Shared by the panel and the scroll badge, including before a sidebar exists.
+#[derive(Default)]
+pub(super) struct ReadingPlace {
+    source: Option<(u64, u64)>,
+    index: PageIndex,
+    page: usize,
+    sticky: Option<Path>,
+    paths: BTreeSet<Path>,
+    title: Option<SharedString>,
+}
+
+impl super::Document {
     fn outline_source(&self) -> OutlineSource<'_> {
-        let Some(document) = self.document.as_ref() else {
-            return OutlineSource::None;
-        };
-        match &document.source {
+        match &self.source {
             Source::Djvu(view) => OutlineSource::Djvu {
-                key: (document.id, 0),
+                key: (self.id, 0),
                 items: view.outline.as_deref().map(Vec::as_slice),
             },
             Source::Pdf(_) => {
-                let Some(edits) = document.edits.as_ref() else {
+                let Some(edits) = self.edits.as_ref() else {
                     return OutlineSource::Pdf {
-                        key: (document.id, 0),
+                        key: (self.id, 0),
                         items: None,
                         ready: false,
                     };
                 };
                 OutlineSource::Pdf {
-                    key: (document.id, edits.generation()),
+                    key: (self.id, edits.generation()),
                     items: edits.metadata().bookmarks.as_deref(),
                     ready: edits.ready(),
                 }
             }
         }
+    }
+}
+
+impl Viewer {
+    fn outline_source(&self) -> OutlineSource<'_> {
+        self.document
+            .as_ref()
+            .map_or(OutlineSource::None, super::Document::outline_source)
+    }
+
+    fn reading_place(&mut self) -> Option<&ReadingPlace> {
+        let (key, items) = match self.document.as_ref()?.outline_source() {
+            OutlineSource::Djvu { key, items } | OutlineSource::Pdf { key, items, .. } => {
+                (key, items?)
+            }
+            OutlineSource::None => return None,
+        };
+        let outline = self.tab.sidebar.as_ref().map(|s| &s.outline);
+        let sticky = outline.and_then(|o| o.active.as_ref());
+        let place = &mut self.reading;
+        let changed = place.source != Some(key);
+        if changed {
+            place.index = PageIndex::build(items);
+            place.source = Some(key);
+        }
+        if changed || place.page != self.page || place.sticky.as_ref() != sticky {
+            place.page = self.page;
+            place.sticky = sticky.cloned();
+            place.paths = place.index.active_path_set(self.page, sticky);
+            place.title = place
+                .paths
+                .last()
+                .and_then(|path| entry_at(items, path))
+                .and_then(|item| item["title"].as_str())
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(|text| text.replace(['\n', '\r'], " ").into());
+        }
+        Some(place)
+    }
+
+    pub(super) fn reading_title(&mut self) -> Option<SharedString> {
+        self.reading_place()?.title.clone()
     }
 
     pub(super) fn clear_active_bookmark(&mut self) {
@@ -1668,14 +1720,12 @@ impl Viewer {
             }
 
             if tree_changed || outline.cache.is_none() || doc_changed {
-                let page_index = PageIndex::build(&items);
                 outline.cache = Some(OutlineCache {
                     source_key,
                     parents: all_parent_paths(&items),
                     tree: items,
                     shown_for: Default::default(),
                     rows: Default::default(),
-                    page_index,
                 });
             } else if let Some(cache) = outline.cache.as_mut() {
                 // Only non-bookmark edits (e.g. annotations) bumped the generation: keep state.
@@ -1683,6 +1733,8 @@ impl Viewer {
             }
         }
 
+        let active_paths = self.reading_place()?.paths.clone();
+        let outline = self.outline()?;
         outline.marked.take_if(|(on, _)| *on != page);
         if outline.rename.is_none() {
             outline.held.take_if(|held| held.over);
@@ -1699,9 +1751,7 @@ impl Viewer {
         };
         let pending_path = pending_new.as_ref().map(|(path, _, _)| path.clone());
         let cache = outline.cache.as_mut()?;
-        let active_paths = cache
-            .page_index
-            .active_path_set(page, outline.active.as_ref());
+
         // A pending rename stays in view even when the page moves on.
         let mut current = BTreeSet::new();
         if outline.display == DisplayMode::ExpandCurrentPath {
@@ -3553,6 +3603,28 @@ impl Viewer {
         let strings = active.strings.clone();
         let tokens = crate::ui::contrast::palette(active.dark);
         let synced = self.sync_outline();
+        // A manual scroll owns the list until the reader changes page again.
+        let page = self.page;
+        if let Some((shown, paths, _)) = &synced
+            && let Some(outline) = self.outline()
+            && outline.followed_page.replace(page) != Some(page)
+            && outline.rename.is_none()
+            && outline.drag.is_none()
+            && outline.held.is_none()
+            && let Some(path) = outline.current_row(paths)
+        {
+            // Visible paths are in tree order. A closed branch stands for its children.
+            for depth in (1..=path.len()).rev() {
+                if let Ok(index) =
+                    shown.binary_search_by(|row| row.path.as_slice().cmp(&path[..depth]))
+                {
+                    outline
+                        .scroll
+                        .scroll_to_item(index, ScrollStrategy::Nearest);
+                    break;
+                }
+            }
+        }
         let Some(sidebar) = self.tab.sidebar.as_ref() else {
             return div().into_any_element();
         };
@@ -4881,14 +4953,14 @@ mod tests {
 
     #[test]
     fn large_outline_flattens_and_indexes_cleanly() {
-        let items: Vec<Value> = (0..5_000)
+        let items: Vec<Value> = (0..10_000)
             .map(|i| json!({"title": format!("Entry {i}"), "pageIndex": i % 500, "items": []}))
             .collect();
         let shown = rows(&items, &BTreeSet::new());
-        assert_eq!(shown.len(), 5_000);
+        assert_eq!(shown.len(), 10_000);
         let index = PageIndex::build(&items);
         assert_eq!(index.sorted_pages.len(), 500);
-        assert!(index.resolve_active(250, None).is_some());
+        assert_eq!(index.resolve_active(250, None), Some(vec![9749]));
     }
 
     #[test]
@@ -6681,6 +6753,53 @@ mod tests {
             !labels.contains(&edit_mode_label),
             "Edit bookmarks pencil button must be gone: {labels:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn reading_place_leaves_manual_scrolling_alone_until_the_next_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut items = vec![new_entry("Start", 0)];
+        items.extend((0..60).map(|i| new_entry(&format!("Section {i}"), 1)));
+        let (dir, view, cx) = outline_tab("bookmark-follow", items, cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(500.)));
+        let list = cx.read(|cx| {
+            view.read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .unwrap()
+                .outline
+                .scroll
+                .0
+                .borrow()
+                .base_handle
+                .clone()
+        });
+        let turn = |page, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |viewer, cx| {
+                viewer.jump(page);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        turn(2, cx);
+        let bottom = list.offset().y;
+        assert!(bottom < px(-100.));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: list.bounds().center(),
+            delta: gpui::ScrollDelta::Lines(point(0., 5.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(list.offset().y > bottom);
+        turn(3, cx);
+        assert_eq!(list.offset().y, bottom);
+        turn(1, cx);
+        assert_eq!(list.offset().y, px(0.));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -179,50 +179,72 @@ pub(crate) fn analyze_page(
         let manual_picture_crop_authority = manual_picture_crop_authority
             .as_ref()
             .map(|mask| crop_binary(mask, analysis_region));
-        let (detected_content, content_diagnostics, analysis_ink) = if let Some(manual) =
-            options.resolved_content_for(half, prepared.full_width, prepared.full_height)
+        use blankness_policy::LeafKind;
+        let kind = if options.has_leaf_manual_override(
+            half,
+            region,
+            (prepared.full_width, prepared.full_height),
+        ) || prepared.preserve_confirmed_photo_tones
         {
-            let left = manual.x.clamp(0.0, region.width.max(1.0) - 1.0);
-            let top = manual.y.clamp(0.0, region.height.max(1.0) - 1.0);
-            let right = manual.right().clamp(left + 1.0, region.width);
-            let bottom = manual.bottom().clamp(top + 1.0, region.height);
-            (
-                Some(Rect::new(left, top, right - left, bottom - top)),
-                None,
-                None,
-            )
+            LeafKind::Ordinary
         } else {
-            let detected = detect_content_and_margins_calibrated_with_crop_authority(
-                &working,
-                content_picture_mask.as_ref(),
-                manual_picture_crop_authority.as_ref(),
-                faint_stroke_masks.each_ref().map(Option::as_ref),
-                acquisition_edge_mask.as_ref(),
-                prepared.calibration.effective_dpi,
-                None,
-                Some([0.0; 4]),
-                prepared.calibration,
-            );
-            let content = detected.content.map(|content| {
-                map_analysis_rect_to_source_support(
-                    content,
-                    prepared.scale_x,
-                    prepared.scale_y,
-                    region.width,
-                    region.height,
-                    SourceContentSupport::Rectilinear {
-                        image: &support_source,
-                        sample_scale: options.dpi / options.source_dpi(),
-                        to_source: Affine::translation(region.x, region.y),
-                        acquisition_excluded: prepared
-                            .acquisition_edge_mask
-                            .as_deref()
-                            .map(|mask| (mask, prepared.scale_x, prepared.scale_y)),
-                    },
-                )
-            });
-            (content, detected.diagnostics, detected.analysis_ink)
+            blankness_policy::leaf_kind(
+                &crop_gray_cow(&prepared.canonical_routing_source, region),
+                prepared.canonical_routing_dpi,
+                prepared.source_effectively_blank,
+            )
         };
+        let blank_verdict = match kind {
+            LeafKind::Blank => BlankVerdict::Blank,
+            LeafKind::Sparse(_) | LeafKind::Ordinary => BlankVerdict::Kept,
+        };
+        let (detected_content, content_diagnostics, analysis_ink) =
+            if !matches!(kind, LeafKind::Ordinary) {
+                (None, None, None)
+            } else if let Some(manual) =
+                options.resolved_content_for(half, prepared.full_width, prepared.full_height)
+            {
+                let left = manual.x.clamp(0.0, region.width.max(1.0) - 1.0);
+                let top = manual.y.clamp(0.0, region.height.max(1.0) - 1.0);
+                let right = manual.right().clamp(left + 1.0, region.width);
+                let bottom = manual.bottom().clamp(top + 1.0, region.height);
+                (
+                    Some(Rect::new(left, top, right - left, bottom - top)),
+                    None,
+                    None,
+                )
+            } else {
+                let detected = detect_content_and_margins_calibrated_with_crop_authority(
+                    &working,
+                    content_picture_mask.as_ref(),
+                    manual_picture_crop_authority.as_ref(),
+                    faint_stroke_masks.each_ref().map(Option::as_ref),
+                    acquisition_edge_mask.as_ref(),
+                    prepared.calibration.effective_dpi,
+                    None,
+                    Some([0.0; 4]),
+                    prepared.calibration,
+                );
+                let content = detected.content.map(|content| {
+                    map_analysis_rect_to_source_support(
+                        content,
+                        prepared.scale_x,
+                        prepared.scale_y,
+                        region.width,
+                        region.height,
+                        SourceContentSupport::Rectilinear {
+                            image: &support_source,
+                            sample_scale: options.dpi / options.source_dpi(),
+                            to_source: Affine::translation(region.x, region.y),
+                            acquisition_excluded: prepared
+                                .acquisition_edge_mask
+                                .as_deref()
+                                .map(|mask| (mask, prepared.scale_x, prepared.scale_y)),
+                        },
+                    )
+                });
+                (content, detected.diagnostics, detected.analysis_ink)
+            };
         let detected_content = detected_content.map(|content| {
             options.content_over_annotations(
                 half,
@@ -337,6 +359,7 @@ pub(crate) fn analyze_page(
         Ok(AnalysisOutputMetadata {
             intact_straight_frame: clear_frame && zero,
             straight_confirmed: zero && skew.is_some_and(|s| s.accepted),
+            blank_verdict,
             half,
             source_region: region,
             content_box: content.content,

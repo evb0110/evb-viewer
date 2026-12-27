@@ -1046,19 +1046,21 @@ pub(crate) fn canvas_fit_for(
     fit_margin_axis(margin_top, margin_bottom, canvas.height_px);
     let margins_reduced = requested_margins != requested_before_fit;
     let cropped = options.crop_content && content_detected;
-    let (paper_scale, undersized_paper) = if cropped || options.original_paper.is_some() {
-        (1.0, false)
-    } else {
-        let paper_w = paper_width.max(1.0) / options.placement_dpi() * 72.0;
-        let paper_h = paper_height.max(1.0) / options.placement_dpi() * 72.0;
-        let scale = (canvas.width_points / paper_w).min(canvas.height_points / paper_h);
-        let undersized = !options.crop_content
-            && (paper_w / canvas.width_points * canvas.width_px as f64
+    // In a cropped book even a whole leaf starts at the book's native
+    // scale. The overflow fit below shrinks it only when it cannot fit.
+    let (paper_scale, undersized_paper) =
+        if options.crop_content || options.original_paper.is_some() {
+            (1.0, false)
+        } else {
+            let paper_w = paper_width.max(1.0) / options.placement_dpi() * 72.0;
+            let paper_h = paper_height.max(1.0) / options.placement_dpi() * 72.0;
+            let scale = (canvas.width_points / paper_w).min(canvas.height_points / paper_h);
+            let undersized = paper_w / canvas.width_points * canvas.width_px as f64
                 > canvas.width_px as f64 + CANVAS_GRID_TOLERANCE_PX
                 || paper_h / canvas.height_points * canvas.height_px as f64
-                    > canvas.height_px as f64 + CANVAS_GRID_TOLERANCE_PX);
-        (scale, undersized)
-    };
+                    > canvas.height_px as f64 + CANVAS_GRID_TOLERANCE_PX;
+            (scale, undersized)
+        };
     let expected_w = canvas.width_points / 72.0 * options.placement_dpi();
     let dpi_scale =
         if cropped && (canvas.width_px as f64 - expected_w).abs() <= CANVAS_GRID_TOLERANCE_PX {
