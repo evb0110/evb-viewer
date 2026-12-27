@@ -178,12 +178,33 @@ pub(crate) fn still_wanted() -> io::Result<()> {
 
 /// Those of `files` whose drive does not answer. A missing file and one that may not be read answer.
 pub(crate) fn silent(files: impl IntoIterator<Item = PathBuf>) -> BTreeSet<PathBuf> {
+    silent_with_reads(files, std::iter::empty())
+}
+
+/// Those of `files` (and `read_bytes`) whose drive does not answer. A missing file and one that may
+/// not be read answer. For files in `read_bytes`, also reads one small sample of bytes (skipping
+/// files marked online-only in the cloud) so a drive that opens files but never delivers bytes costs
+/// one wait across all recovery files on any mount path or drive alias.
+pub(crate) fn silent_with_reads(
+    files: impl IntoIterator<Item = PathBuf>,
+    read_bytes: impl IntoIterator<Item = PathBuf>,
+) -> BTreeSet<PathBuf> {
+    let read_bytes: BTreeSet<_> = read_bytes.into_iter().collect();
     let known = |file: &PathBuf| is_known_silent(file);
-    let (mut silent, ask): (BTreeSet<_>, BTreeSet<_>) = files.into_iter().partition(known);
+    let (mut silent, ask): (BTreeSet<_>, BTreeSet<_>) = files
+        .into_iter()
+        .chain(read_bytes.iter().cloned())
+        .partition(known);
     if ask.is_empty() {
         return silent;
     }
-    let found = asked_with(ask, |left| limit_for_all(left), look);
+    let found = asked_with(
+        ask,
+        |left| limit_for_all(left),
+        move |file, progress| {
+            look_file(file, read_bytes.contains(file), progress);
+        },
+    );
     for file in &found {
         leave_out(file, None, false);
     }
@@ -597,7 +618,9 @@ pub(crate) fn let_go(thread: &thread::JoinHandle<()>) {
 fn let_go(_: &thread::JoinHandle<()>) {}
 
 /// A network drive can answer the first question from memory, but it is asked again at an open.
-fn look(file: &Path, progress: &dyn Fn()) {
+/// When `sample_bytes` is true, also reads one small piece unless the file is marked online-only in
+/// the cloud, so a drive that opens files but never delivers bytes is caught in the same wait.
+fn look_file(file: &Path, sample_bytes: bool, progress: &dyn Fn()) {
     #[cfg(test)]
     drills::wait(file);
     #[cfg(target_os = "macos")]
@@ -605,9 +628,20 @@ fn look(file: &Path, progress: &dyn Fn()) {
     let is_file = std::fs::metadata(file).is_ok_and(|meta| meta.is_file());
     progress();
     // The open of a pipe or a device could wait for something else than a drive.
-    if is_file {
-        drop(open(file));
+    if !is_file {
+        return;
     }
+    let is_cloud = sample_bytes && crate::application::online::is_online_only_direct(file);
+    let Ok(mut opened) = open(file) else {
+        return;
+    };
+    if !sample_bytes || is_cloud {
+        return;
+    }
+    progress();
+    #[cfg(test)]
+    drills::read(file);
+    let _ = opened.read(&mut [0; PIECE as usize]);
 }
 
 /// This thread gets an error instead of a download for a file or folder that is only in the cloud.
@@ -1511,6 +1545,83 @@ mod tests {
         );
         assert_eq!(left, dead);
         assert_eq!(asked_limits, [(5, SILENCE), (4, SILENCE)]);
+    }
+
+    #[test]
+    fn silent_with_reads_catches_blocking_reads_in_one_wait_and_skips_cloud_files() {
+        assert_eq!(unix_mount(Path::new("/data/books/doc-0.pdf")), None);
+        assert_ne!(
+            drive_of(Path::new(r"Y:\books\a.pdf")),
+            drive_of(Path::new(r"Z:\books\b.pdf"))
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let folders = [
+            dir.path().join("data").join("books"),
+            dir.path().join("alias-a").join("books"),
+            dir.path().join("alias-b").join("books"),
+        ];
+        for folder in &folders {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let mut dead_files = Vec::new();
+        let mut drives = Vec::new();
+        for index in 0..20usize {
+            let folder = &folders[index % folders.len()];
+            let path = folder.join(format!("dead-{index:02}.pdf"));
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            drives.push(drills::Dead::in_reads(&path));
+            dead_files.push(path);
+        }
+
+        // Healthy slow file in read_bytes: finishes reading before the timeout and is not silent.
+        let slow = folders[0].join("slow.pdf");
+        std::fs::write(&slow, b"%PDF-1.4 slow\n").unwrap();
+        let slow_drive = drills::Dead::in_reads(&slow);
+        let wake_slow = thread::spawn(move || {
+            // chance-ok: simulates a slow healthy read that completes before the 1.5s limit
+            thread::sleep(Duration::from_millis(300));
+            slow_drive.answer();
+        });
+
+        // Cloud-only file in read_bytes: excluded from sample reads, so never blocks or downloads.
+        let cloud = folders[0].join("cloud.pdf");
+        std::fs::write(&cloud, b"%PDF-1.4 cloud\n").unwrap();
+        let _cloud_mark = crate::application::online::FakeOnline::mark(&cloud);
+        drives.push(drills::Dead::in_reads(&cloud));
+
+        // Plain metadata-only file (not in read_bytes): open succeeds without a sample read.
+        let metadata_only = folders[0].join("metadata-only.pdf");
+        std::fs::write(&metadata_only, b"%PDF-1.4 meta\n").unwrap();
+        drives.push(drills::Dead::in_reads(&metadata_only));
+
+        let read_bytes: Vec<_> = dead_files
+            .iter()
+            .cloned()
+            .chain([slow.clone(), cloud.clone()])
+            .collect();
+        let since = Instant::now();
+        let found = silent_with_reads([metadata_only.clone()], read_bytes);
+        let elapsed = since.elapsed();
+        wake_slow.join().unwrap();
+
+        // chance-ok: twenty blocking-read files share one 1.5s parallel wait rather than twenty serial waits
+        assert!(
+            elapsed < Duration::from_secs(8),
+            "parallel sample-read probe should cost one wait, took {elapsed:?}"
+        );
+        let expected: BTreeSet<_> = dead_files.iter().cloned().collect();
+        assert_eq!(found, expected);
+        assert!(!is_known_silent(&slow));
+        assert!(!is_known_silent(&cloud));
+        assert!(!is_known_silent(&metadata_only));
+
+        for drive in drives {
+            drive.answer();
+        }
+        for file in dead_files.iter().chain([&slow, &cloud, &metadata_only]) {
+            drills::next_start(file);
+        }
     }
 
     #[test]
