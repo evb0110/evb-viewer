@@ -3355,6 +3355,7 @@ export default {
         completeTitle: 'Your work from EVB Viewer Next is now in EVB Viewer.',
         completeDescription: 'You can delete EVB Viewer Next.',
         checkPersonalFiles: 'Check for your own files before deleting it.',
+        chooseDefaultBeforeRemoving: 'Before removing it, choose EVB Viewer for PDF files in Settings > General.',
         checkFolder: 'The folder {path} contains items the app didn’t install. Move your files out before uninstalling EVB Viewer Next.',
         unreadable: 'We could not check everything in {path}. Move your files out before uninstalling EVB Viewer Next.',
         hiddenCopy: 'An earlier update left a hidden copy of EVB Viewer Next at {path}.',

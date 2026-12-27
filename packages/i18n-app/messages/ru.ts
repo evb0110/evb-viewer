@@ -3494,6 +3494,7 @@ export default {
         completeTitle: 'Ваша работа из EVB Viewer Next теперь в EVB Viewer.',
         completeDescription: 'Можно удалить EVB Viewer Next.',
         checkPersonalFiles: 'Перед удалением проверьте, нет ли в приложении ваших файлов.',
+        chooseDefaultBeforeRemoving: 'Перед удалением выберите EVB Viewer для файлов PDF в разделе «Настройки > Общие».',
         checkFolder:
             'В папке {path} есть файлы или папки, которые не входят в состав приложения. Перед удалением EVB Viewer Next перенесите свои файлы в другую папку.',
         unreadable:

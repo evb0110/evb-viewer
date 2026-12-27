@@ -3415,6 +3415,7 @@ export default {
         completeTitle: 'Il tuo lavoro in EVB Viewer Next è ora in EVB Viewer.',
         completeDescription: 'Puoi eliminare EVB Viewer Next.',
         checkPersonalFiles: 'Prima di eliminarla, controlla se l’app contiene file personali.',
+        chooseDefaultBeforeRemoving: 'Prima di eliminarla, scegli EVB Viewer per i file PDF in Impostazioni > Generale.',
         checkFolder:
             'La cartella {path} contiene elementi estranei all’app. Sposta i tuoi file altrove prima di disinstallare EVB Viewer Next.',
         unreadable:
