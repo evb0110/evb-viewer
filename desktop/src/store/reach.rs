@@ -939,11 +939,11 @@ pub(crate) mod drills {
         wait_for(Step::Copy, source);
     }
 
-    pub(super) fn stalls_rename(target: &Path) -> bool {
+    pub(crate) fn stalls_rename(target: &Path) -> bool {
         dead().contains(&(Step::Rename, target.to_owned()))
     }
 
-    pub(super) fn rename(target: &Path) {
+    pub(crate) fn rename(target: &Path) {
         wait_for(Step::Rename, target);
     }
 
