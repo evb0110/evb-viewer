@@ -1558,16 +1558,30 @@ fn divider_bar_negative_slopes() {
 
         let geometry = result.source_cleanup_geometry.unwrap();
         let mask = crate::domain::source_geometry::rasterize_ribbons(&geometry.ribbons(), w, 1078);
-        // The first cut clears the bar. The second grazes its lower end,
+        // The first cut clears the bar. Remove its core only across clear paper.
+        // The second grazes its lower end,
         // where the independent track must remove every tap on the left leaf.
         assert_eq!(cut, if w == 1258 { 615. } else { 638. });
+        assert!(
+            (0..1078)
+                .filter(|&y| {
+                    let x = (ratio * w as f64 + slope * (y as f64 - 539.0)).round() as usize;
+                    mask.get(x, y)
+                })
+                .count()
+                > 800
+        );
         for y in 0..1078 {
             let x = (ratio * w as f64 + slope * (y as f64 - 539.0)).round() as usize;
             assert!(
                 (x - width / 2..cut as usize).all(|u| mask.get(u, y)),
                 "{w} row {y}"
             );
-            assert_eq!(mask.get(x, y), w == 1317, "{w} row {y}");
+            if w == 1317 {
+                assert!(mask.get(x, y), "{w} row {y}");
+            } else {
+                assert!((0..x - width / 2).all(|u| !mask.get(u, y)), "{w} row {y}");
+            }
             if width == 12 && (80..1000).contains(&y) && y % 28 < 11 && y / 28 % 6 == 0 {
                 let edge = x + width / 2 + if y % 5 == 1 { shoulder } else { 0 };
                 assert!((edge..edge + 8).all(|u| !mask.get(u, y)));
@@ -1729,7 +1743,7 @@ fn divider_bar_grain_is_cut_support_only() {
                 x_height_px: Some(11.),
             });
             if persistence > 1 && w == 1317 {
-                assert!(owner.same_fold);
+                assert!(owner.divider_x.is_some());
             }
             let support = owner.cutter_support_mask(w, h);
             for y in (70..h - 70).filter(|y| y % 27 < 11) {
@@ -1835,8 +1849,8 @@ fn divider_bar_narrow_grain_beside_print() {
             1222 => 720,
             _ => 742,
         };
-        if blocked.abs_diff(limit) > 3 || !owner.same_fold {
-            missed.push((w, blocked, owner.divider_x, owner.same_fold));
+        if blocked.abs_diff(limit) > 3 || owner.divider_x.is_none() {
+            missed.push((w, blocked, owner.divider_x));
         }
     }
     assert!(missed.is_empty(), "{missed:?}");
@@ -2458,7 +2472,7 @@ fn divider_rail_sealed_plan() {
     let plan = analyze_page(&sheet, &opts).unwrap();
     let cut = plan.cutter_x.unwrap() / sheet.width() as f64;
     let geometry = plan.source_cleanup_geometry.unwrap();
-    assert_eq!(geometry.ribbons().len(), 8);
+    assert_eq!(geometry.ribbons().len(), 2);
     let mask = crate::domain::source_geometry::rasterize_ribbons(
         &geometry.ribbons(),
         sheet.width(),
@@ -2466,7 +2480,7 @@ fn divider_rail_sealed_plan() {
     );
     for y in 0..sheet.height() {
         assert!(mask.get(1282, y));
-        assert_eq!(mask.get(659, y), y % 180 < 166);
+        assert!(mask.get(659, y));
     }
     geometry.validate(opts.rotation, Some(cut)).unwrap();
     opts.automatic_split = Some(NormalizedSplit {
@@ -2570,5 +2584,64 @@ fn divider_bar_grain_on_one_side_does_not_authorize_an_opposite_stem() {
         let mask = result.ownership_mask.unwrap();
         assert!((300..330).all(|y| !mask.get(stem, y)));
         assert!(mask.get(659, 150));
+    }
+}
+
+fn fragmented_bar() -> GrayImage {
+    let mut sheet = divider_sheet(14, 0., false, false);
+    for i in 1..20 {
+        for y in i * 55..i * 55 + 4 {
+            sheet.row_mut(y)[652..666].fill(255);
+        }
+    }
+    sheet
+}
+
+#[test]
+fn divider_beside_a_certified_cut_stops_at_intervening_print() {
+    for letter in [false, true] {
+        let mut sheet = uneven_newsprint();
+        for y in 0..800 {
+            sheet.row_mut(y)[605..640].fill(255);
+        }
+        if letter {
+            for y in 422..434 {
+                sheet.row_mut(y)[607..609].fill(0);
+            }
+        }
+        let (split, out) = trial_cut(&sheet, 611., LayoutMode::Auto, None, None);
+        assert_eq!(split.cutter_x, Some(611.));
+        let mask = out.ownership_mask.unwrap();
+        assert!(
+            mask.get(600, 200) && mask.get(600, 700),
+            "letter={letter} covered={}",
+            (0..800).filter(|&y| mask.get(600, y)).count()
+        );
+        for y in 422..434 {
+            assert_eq!(mask.get(600, y), !letter);
+            assert!(!mask.get(607, y) && !mask.get(608, y));
+        }
+    }
+}
+
+#[test]
+fn divider_twenty_pieces_bridge_only_empty_paper() {
+    let sheet = fragmented_bar();
+    let ink = super::local_ink(&sheet, 150.);
+    let (_, trial) = super::measure_tracks(&super::TrackSearch {
+        raw: &sheet,
+        ink: &ink,
+        dpi: 150.,
+        binding_hints: &[659.],
+        allow_divider: true,
+        seam_supported: true,
+        color: None,
+        outer_sides: [true, true],
+        manual_protected: None,
+        x_height_px: Some(11.),
+    });
+    let mask = trial.mask(sheet.width(), sheet.height());
+    for i in 0..20 {
+        assert!(mask.get(659, i * 55 + 25), "piece {i}");
     }
 }

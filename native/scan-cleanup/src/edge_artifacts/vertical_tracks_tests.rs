@@ -1387,8 +1387,7 @@ fn divider_bar_leaves_an_independent_gutter_and_its_marginal_mark() {
         sheet.fill(600 + y / 100, y, 16, 1, 0);
     }
     sheet.fill(601, 380, 2, 11, 0);
-    let (owner, mask) = sheet.ownership(&[600.0]);
-    assert!(!owner.same_fold);
+    let (_, mask) = sheet.ownership(&[600.0]);
     assert!(!covers_any(&mask, 601, 380, 2, 11));
 }
 

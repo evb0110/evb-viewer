@@ -167,7 +167,7 @@ pub(super) fn resolve(
         .as_ref()
         .or(manual_protected)
         .or(fold_print.as_deref());
-    let (mut ownership, trial) = match options
+    let (mut ownership, mut trial) = match options
         .source_cleanup_geometry
         .as_ref()
         .filter(|geometry| geometry.rotation_degrees == options.rotation)
@@ -354,12 +354,6 @@ pub(super) fn resolve(
         } else {
             None
         };
-        let same_fold = (certified.is_some() || options.manual_split_x.is_some())
-            && trial.same_fold
-            && split
-                .cutter_x
-                .is_some_and(|x| trial.core.contains(&cut_columns(x * scale_x)));
-        let mut use_trial = same_fold;
         let result = certified.or_else(|| {
             let mid = proposal
                 .filter(|_| split.classification != LayoutClassification::PageWithOffcut)?;
@@ -377,8 +371,8 @@ pub(super) fn resolve(
                     .filter(|&x| proof.cut_clear(x))
                     .min_by(|a, b| (a - mid).abs().total_cmp(&(b - mid).abs()))
             };
-            let x = nearest(&physical).or_else(|| nearest(&measure_support(&trial_mask)))?;
-            use_trial = true;
+            let x = nearest(&physical)
+                .or_else(|| nearest(&measure_support(&trial_mask.or(&cutter_owned))))?;
             *split = crate::split::observed_spread_at(full_width, full_height, x / scale_x, 0.95);
             split.decision_basis = if matches!(options.layout, LayoutMode::Auto) {
                 LayoutDecisionBasis::CohortReconciled
@@ -394,7 +388,14 @@ pub(super) fn resolve(
                 certification: CutterCertification::Kept,
             })
         });
-        if use_trial {
+        if let Some(x) = split.cutter_x.filter(|_| {
+            trial.divider_x.is_some()
+                && split.classification == LayoutClassification::TwoPageSpread
+                && (result.is_some() || options.manual_split_x.is_some())
+        }) {
+            let cut = cut_columns(x * scale_x).min(width - 1);
+            let marks = binary.or(&ink.ink);
+            trial.beside_cut(cut, &marks, effective_dpi, manual_protected);
             ownership.adopt_divider(trial, width, height);
         }
         result

@@ -434,8 +434,9 @@ pub(crate) struct VerticalOwnership {
     pub(crate) divider_x: Option<f64>,
     pub(crate) core: std::ops::Range<usize>,
     pub(crate) divider_detected: bool,
-    pub(crate) same_fold: bool,
-    continuous_grain: bool,
+    divider_rows: Vec<RowInterval>,
+    line: (f64, f64, f64),
+    retain_shoulders: bool,
     /// Rows `(y, left, right_exclusive)` of every qualified track, including
     /// rows where removal abstains beside a disjoint glyph, but never a row a
     /// glyph joins. A cut through them crosses acquisition ink only.
@@ -457,6 +458,34 @@ impl VerticalOwnership {
         self.ribbons.sort_by_key(|r| (r[0].y, r[0].left));
     }
 
+    pub(crate) fn beside_cut(
+        &mut self,
+        cut: usize,
+        ink: &BinaryImage,
+        dpi: f64,
+        keep: Option<&BinaryImage>,
+    ) {
+        let scale = Scale {
+            px_per_mm: dpi / 25.4,
+        };
+        for (y, span) in &mut self.divider_rows {
+            *span = span.filter(|&(a, b)| {
+                let stroke = run_at(ink, *y, (a + b) / 2);
+                let mut gap = cut.min(b)..cut.max(a);
+                gap.len() <= scale.px(CONTACT_MM)
+                    && gap.all(|x| {
+                        !keep.is_some_and(|m| m.get(x, *y))
+                            && (!ink.get(x, *y)
+                                || stroke.is_some_and(|r| r.left <= x && x <= r.right))
+                    })
+            });
+        }
+        fit_divider(self, ink.width(), &scale);
+        // Preserve an independently owned full track when the cut grazes its outer edge.
+        self.retain_shoulders |=
+            !self.core.contains(&cut) && (0..ink.height()).any(|y| ink.get(cut, y));
+    }
+
     pub(crate) fn adopt_divider(&mut self, trial: Self, width: usize, height: usize) {
         let ordinary = std::mem::take(&mut self.ribbons);
         let mask = trial.mask(width, height);
@@ -472,7 +501,7 @@ impl VerticalOwnership {
                     }
                 }
             }
-            separate > common || common == height && trial.continuous_grain
+            separate > common || common == height && trial.retain_shoulders
         });
         self.select(trial.ribbons.into_iter().chain(independent));
     }
@@ -688,18 +717,15 @@ pub(crate) fn measure_tracks(search: &TrackSearch<'_>) -> (VerticalOwnership, Ve
                 Ok(knots) => ribbons.push((track.priority * ribbon_rows.len() as f64, knots)),
                 Err(row) if attempts < 64 => {
                     attempts += 1;
-                    let above: Vec<RowInterval> = ribbon_rows
-                        .iter()
-                        .filter(|entry| entry.0 + pad < row)
-                        .map(|&(y, left, right)| (y, Some((left, right))))
+                    let remaining: Vec<RowInterval> = ribbon_rows
+                        .into_iter()
+                        .map(|(y, l, r)| (y, (y.abs_diff(row) > pad).then_some((l, r))))
                         .collect();
-                    let below: Vec<RowInterval> = ribbon_rows
-                        .iter()
-                        .filter(|entry| entry.0 > row + pad)
-                        .map(|&(y, left, right)| (y, Some((left, right))))
-                        .collect();
-                    pending.extend(split_ribbons(&above, &chain_gaps, &scale));
-                    pending.extend(split_ribbons(&below, &chain_gaps, &scale));
+                    // A sparse ribbon may have no sample in the excluded band.
+                    let split = remaining.partition_point(|&(y, _)| y < row);
+                    for side in [&remaining[..split], &remaining[split..]] {
+                        pending.extend(split_ribbons(side, &chain_gaps, &scale));
+                    }
                 }
                 Err(_) => {}
             }
@@ -882,12 +908,12 @@ fn divider_core(
     // An independently owned full track may keep its own shoulders
     // only when both edges vary throughout. A stable edge can carry
     // an attached rule, so the narrower trial must prevail there.
-    owner.continuous_grain = true;
+    owner.retain_shoulders = true;
     // A sustained narrower width in any height band limits the whole ribbon.
     for band in runs.chunks(height.div_ceil(16)) {
         let span = band[band.len() / 2].width();
         let stable = band.iter().filter(|a| a.width() == span).count();
-        owner.continuous_grain &= stable * 10 < band.len() * 9
+        owner.retain_shoulders &= stable * 10 < band.len() * 9
             && band.iter().any(|a| a.left != band[0].left)
             && band.iter().any(|a| a.right != band[0].right);
         if span < typical && stable * 10 >= band.len() * 9 {
@@ -902,18 +928,14 @@ fn divider_core(
     let core = |y| (l + shift(y).round()) as usize..(r + shift(y).round()) as usize;
     let envelope = trunk_quantile_envelope(track, pixels(20.), 1, 2);
     // Only exact, unprotected intervals may authorize either operation.
-    // Include the absent rows explicitly so split_ribbons never bridges one.
     let mut rows: Vec<RowInterval> = (0..height).map(|y| (y, None)).collect();
     // Texture suggests a position only. Certify individual dark
     // runs on unprotected rows, never the space between them.
     let [left, right] = grain_hint(search, &center, pixels(14.0));
-    let cut = search.binding_hints[0].round() as usize;
-    let mut overlap = 0;
     for (i, run) in track.runs.iter().enumerate() {
         let y = run.y;
         let l = center(y) - left;
         let r = center(y) + right + 1;
-        overlap += usize::from((l..r).contains(&cut) && search.raw.get(cut, y) < 128);
         let Some((start, end)) = protection.rows[i].1 else {
             continue;
         };
@@ -950,10 +972,39 @@ fn divider_core(
             }
         }
     }
-    owner.same_fold = overlap * 20 >= height;
     owner.divider_x = Some((l + r) * 0.5 + shift(height / 2));
     owner.core = core(height / 2);
-    let mut pieces = split_ribbons(&rows, &[], scale);
+    // Only blank paper can bridge a break. Recheck the decoded line
+    // against the same row limits as on either side.
+    let colors = search.color.zip(color);
+    for (y, span) in &mut rows {
+        let blank = |x| !search.ink.ink.get(x, *y) && search.raw.get(x, *y) >= 128;
+        let range = core(*y);
+        if span.is_none() && range.clone().all(blank) {
+            *span = Some((range.start, range.end));
+        }
+        *span = span.filter(|&(a, b)| {
+            (a..b).all(|x| {
+                !protection.authored[map.label_at(x, *y) as usize]
+                    && !search.manual_protected.is_some_and(|m| m.get(x, *y))
+                    && !colors.is_some_and(|(im, model)| model.is_chromatic(im.get(x, *y)))
+            })
+        });
+    }
+    owner.line = (l, r, tilt);
+    owner.divider_rows = rows;
+    fit_divider(owner, width, scale);
+    Some(())
+}
+
+fn fit_divider(owner: &mut VerticalOwnership, width: usize, scale: &Scale) {
+    let rows = &owner.divider_rows;
+    let height = rows.len();
+    let w = width as f64;
+    let (l, r, tilt) = owner.line;
+    let shift = |y: usize| tilt * y as f64 / 1000.;
+    let mut candidates = Vec::new();
+    let mut pieces = split_ribbons(rows, &[], scale);
     while let Some(mut piece) = pieces.pop() {
         if piece.len() < scale.px(MIN_RIBBON_PIECE_MM) {
             continue;
@@ -976,35 +1027,21 @@ fn divider_core(
             left: ((a + shift(y)) * 65535. / w).ceil() as u16,
             right: ((b + shift(y)) * 65535. / w).floor() as u16,
         };
-        let knots = vec![knot(piece[0].0), knot(piece.last()?.0)];
+        let knots = vec![knot(piece[0].0), knot(piece[piece.len() - 1].0)];
         let failed = piece.iter().position(|&(y, left, right)| {
-            !ribbon_columns_at(&knots, y, width, height).is_some_and(|(start, end)| {
-                left <= start
-                    && end <= right
-                    && (start..end).all(|x| {
-                        !protection.authored[map.label_at(x, y) as usize]
-                            && !search.manual_protected.is_some_and(|m| m.get(x, y))
-                            && !search
-                                .color
-                                .zip(color)
-                                .is_some_and(|(im, model)| model.is_chromatic(im.get(x, y)))
-                    })
-            })
+            !ribbon_columns_at(&knots, y, width, height)
+                .is_some_and(|(start, end)| left <= start && end <= right)
         });
         if let Some(i) = failed {
             pieces.push(piece.split_off(i + 1));
             piece.pop();
             pieces.push(piece);
         } else {
-            owner.ribbons.push(knots);
+            candidates.push(knots);
         }
     }
-    owner
-        .ribbons
-        .sort_by_key(|r| std::cmp::Reverse(r[1].y - r[0].y));
-    let candidates = std::mem::take(&mut owner.ribbons);
+    candidates.sort_by_key(|r| std::cmp::Reverse(r[1].y - r[0].y));
     owner.select(candidates);
-    Some(())
 }
 
 fn grain_hint(
