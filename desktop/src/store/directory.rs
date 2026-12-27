@@ -2534,7 +2534,12 @@ impl DocumentDirectory {
         // `None`: the destination could not be read, so the record stays.
         let mut kept_originals = Vec::new();
         let mut settle = |record: &PendingPublish, is_pending: bool| {
-            if reach::is_known_silent(Path::new(&record.destination)) {
+            if reach::is_known_silent(Path::new(&record.destination))
+                || publication::owed_files(record)
+                    .into_iter()
+                    .flatten()
+                    .any(reach::is_known_silent)
+            {
                 return None;
             }
             let mut expected = expected_content;

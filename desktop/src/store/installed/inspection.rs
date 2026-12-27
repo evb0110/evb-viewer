@@ -327,7 +327,10 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
         return Ok(());
     }
     external(destination)?;
-    external(&publication::displaced_path(destination))?;
+    let displaced = publication::displaced_path(destination);
+    if !(record.is_owed() && reach::is_known_silent(&displaced)) {
+        external(&displaced)?;
+    }
     external(&replace::journal_path(destination))?;
     replace::inspect_journal(destination)?;
     if let Some(temp) = record.temp.as_deref().map(Path::new) {
@@ -337,12 +340,14 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
             ));
         }
         if record.is_owed() && !publication::owns_source(record, temp) {
-            if let Err(error) = external(temp) {
+            if !reach::is_known_silent(temp)
+                && let Err(error) = external(temp)
+            {
                 log::warn!(
                     "recovery of an earlier version is deferred because its visible name is unavailable: {error}"
                 );
             }
-        } else {
+        } else if !(record.is_owed() && reach::is_known_silent(temp)) {
             external(temp)?;
         }
     }
@@ -353,9 +358,24 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
                 "kept version source does not belong to this publication",
             ));
         }
-        external(from)?;
+        if !(record.is_owed() && reach::is_known_silent(from)) {
+            external(from)?;
+        }
     }
     Ok(())
+}
+
+fn pending_paths(manifest: &manifest::Manifest) -> impl Iterator<Item = PathBuf> + '_ {
+    manifest
+        .pending_publish
+        .iter()
+        .chain(manifest.unsettled.iter().flatten())
+        .flat_map(|record| {
+            std::iter::once(Path::new(&record.destination))
+                .chain(publication::owed_files(record).into_iter().flatten())
+        })
+        .filter(|path| path.is_absolute())
+        .map(Path::to_path_buf)
 }
 
 /// The user's files that the document in `dir` belongs to, for a look at their drives before anything
@@ -367,17 +387,12 @@ pub(super) fn destinations(dir: &Path) -> Vec<PathBuf> {
     else {
         return Vec::new();
     };
-    let pending = manifest
-        .pending_publish
-        .iter()
-        .chain(manifest.unsettled.iter().flatten())
-        .map(|record| &record.destination);
     manifest
         .destination
         .iter()
-        .chain(pending)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
+        .chain(pending_paths(&manifest))
         .collect()
 }
 
@@ -394,13 +409,7 @@ fn bytes_needed(root: &Path, id: &str) -> Vec<PathBuf> {
     let Ok(manifest) = manifest else {
         return Vec::new();
     };
-    let mut needed: Vec<PathBuf> = manifest
-        .pending_publish
-        .iter()
-        .chain(manifest.unsettled.iter().flatten())
-        .map(|record| PathBuf::from(&record.destination))
-        .filter(|path| path.is_absolute())
-        .collect();
+    let mut needed: Vec<PathBuf> = pending_paths(&manifest).collect();
     let has_local_copy = manifest.current.is_some() || taken_copy(&dir, &manifest).is_some();
     let needs_protection = manifest.pages_missing() && signed::read(root, id).is_none();
     if (!has_local_copy || needs_protection)

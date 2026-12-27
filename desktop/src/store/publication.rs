@@ -708,6 +708,19 @@ pub(super) fn owns_temp(record: &PendingPublish, path: &Path) -> bool {
             && sibling_name(destination, path).is_some_and(|name| is_kept_name(destination, name)))
 }
 
+/// Owned recovery files (`temp` and `kept_from`) of an owed record, for drive-silence checks.
+pub(super) fn owed_files(record: &PendingPublish) -> [Option<&Path>; 2] {
+    if !record.is_owed() {
+        return [None, None];
+    }
+    let temp = record.temp.as_deref().map(Path::new);
+    let from = record.kept_from().map(|(from, _)| Path::new(from));
+    [
+        temp.filter(|path| owns_temp(record, path)),
+        from.filter(|path| owns_source(record, path)),
+    ]
+}
+
 /// Result of settling an interrupted publish (`settleInterruptedPublish`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settled {

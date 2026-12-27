@@ -4118,3 +4118,170 @@ fn obstructed_visible_name_on_owed_receipt_opens_document_and_defers_receipt() {
         assert_eq!(said[0].cause, KeptCause::FailedSave, "case={label}");
     }
 }
+
+/// When an owed hidden source stalls while the document's destination answers, startup finishes in
+/// bounded time, defers only that receipt, and opens the document cleanly; a healthy receipt (also
+/// when either the hidden source or the visible copy is missing) settles as before.
+#[test]
+fn stalled_owed_source_defers_in_bounded_time_while_missing_or_healthy_settles() {
+    use crate::store::directory::{Change, Init, Mutation, Name};
+    use crate::store::kept_notices::{self, KeptCause};
+    use crate::store::manifest::PendingPublish;
+    use crate::store::publication;
+    use crate::store::reach::drills::{Dead, next_start};
+
+    let original_bytes = b"%PDF-1.7\noriginal-doc\n";
+    let earlier_bytes = b"%PDF-1.7\nearlier-kept-copy\n";
+    let edit_a = b"%%edit-a\n";
+
+    let setup_owed = |create_source: bool, create_visible: bool| {
+        let copy = Copy::new();
+        fs::create_dir_all(copy.root.join("documents")).unwrap();
+        let files = copy.base.join("files");
+        fs::create_dir_all(&files).unwrap();
+        let book = fsio::resolve_destination(&files.join("Book.pdf")).unwrap();
+        fs::write(&book, original_bytes).unwrap();
+        let kept = book.with_file_name("Book (original).pdf");
+        let displaced = publication::displaced_path(&book);
+
+        let store = Store {
+            root: copy.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let mut doc = DocumentDirectory::create(
+            &store,
+            Name::File("Book.pdf"),
+            Some("book".into()),
+            Init::Destination(&book),
+        )
+        .unwrap();
+        let expected = doc.state().current.map(|current| current.id);
+        doc.mutate(expected, Mutation::new(Change::Append(edit_a)))
+            .unwrap();
+        drop(doc);
+
+        fs::write(&displaced, earlier_bytes).unwrap();
+        let from_witness = witness::file_witness(&displaced, true).unwrap().unwrap();
+        if create_visible {
+            fs::write(&kept, earlier_bytes).unwrap();
+        }
+        if !create_source {
+            fs::remove_file(&displaced).unwrap();
+        }
+
+        let record_path = copy.root.join("documents/book/manifest.json");
+        let mut manifest = manifest::decode_bytes(&fs::read(&record_path).unwrap()).unwrap();
+        manifest.unsettled = Some(vec![PendingPublish::owed(
+            book.to_string_lossy().into_owned(),
+            &kept,
+            KeptCause::FailedSave,
+            Some((&displaced, &from_witness)),
+        )]);
+        fs::write(&record_path, manifest::encode_bytes(&manifest)).unwrap();
+        (copy, book, kept, displaced)
+    };
+
+    // 1. Stalled hidden source (metadata stall OR read-only stall) while destination answers.
+    for (label, read_only) in [("look-stall", false), ("read-stall", true)] {
+        let (copy, book, kept, displaced) = setup_owed(true, false);
+        let dead = if read_only {
+            Dead::in_reads(&displaced)
+        } else {
+            Dead::new(&displaced)
+        };
+
+        kept_notices::begin(&copy.profile);
+        let since = Instant::now();
+        let prepared = copy.prepare(None).unwrap();
+        // chance-ok: the limit is what is tested, and one silent owed source costs only one wait
+        assert!(
+            since.elapsed() < Duration::from_secs(20),
+            "case={label}: startup must finish in bounded time"
+        );
+        assert!(
+            prepared.refused.is_empty(),
+            "case={label}: {:?}",
+            prepared.refused
+        );
+        let store = Store {
+            root: copy.root.clone(),
+            refused: prepared.refused.into(),
+            owner: None,
+        };
+        assert!(
+            !store.waits_for_drive("book"),
+            "case={label}: document with answering destination must open"
+        );
+        assert!(
+            crate::store::reach::is_known_silent(&displaced),
+            "case={label}: stalled hidden source must be marked silent"
+        );
+        assert!(
+            !crate::store::reach::is_known_silent(&book),
+            "case={label}: answering destination must stay healthy"
+        );
+
+        let mut opened = store
+            .on_drive("book", |s| DocumentDirectory::open(s, "book"))
+            .unwrap();
+        assert!(opened.state().dirty, "case={label}");
+        assert_eq!(
+            opened.snapshot().unsettled.as_ref().map(Vec::len),
+            Some(1),
+            "case={label}: owed receipt must stay deferred while hidden source is silent"
+        );
+        assert!(opened.take_kept_originals().is_empty(), "case={label}");
+        assert!(displaced.exists(), "case={label}");
+        assert!(!kept.exists(), "case={label}");
+        drop(opened);
+
+        dead.answer();
+        next_start(&displaced);
+        let mut recovered = DocumentDirectory::open(&store, "book").unwrap();
+        assert!(recovered.snapshot().unsettled.is_none(), "case={label}");
+        assert!(!displaced.exists(), "case={label}");
+        assert_eq!(fs::read(&kept).unwrap(), earlier_bytes, "case={label}");
+        let said = recovered.take_kept_originals();
+        assert_eq!(said.len(), 1, "case={label}: {said:?}");
+        assert_eq!(said[0].kept, kept, "case={label}");
+    }
+
+    // 2. Guard: missing hidden source (completed move) and missing visible copy (cut before move)
+    // are both healthy and settle immediately without being marked silent.
+    for (label, create_source, create_visible) in [
+        ("missing-visible", true, false),
+        ("missing-source", false, true),
+    ] {
+        let (copy, _book, kept, displaced) = setup_owed(create_source, create_visible);
+        kept_notices::begin(&copy.profile);
+        let prepared = copy.prepare(None).unwrap();
+        assert!(
+            prepared.refused.is_empty(),
+            "case={label}: {:?}",
+            prepared.refused
+        );
+        let store = Store {
+            root: copy.root.clone(),
+            refused: prepared.refused.into(),
+            owner: None,
+        };
+        assert!(
+            !crate::store::reach::is_known_silent(&displaced),
+            "case={label}: missing or healthy source must never be marked silent"
+        );
+        assert!(
+            !crate::store::reach::is_known_silent(&kept),
+            "case={label}: missing or healthy visible copy must never be marked silent"
+        );
+        let mut opened = store
+            .on_drive("book", |s| DocumentDirectory::open(s, "book"))
+            .unwrap();
+        assert!(opened.snapshot().unsettled.is_none(), "case={label}");
+        assert!(!displaced.exists(), "case={label}");
+        assert_eq!(fs::read(&kept).unwrap(), earlier_bytes, "case={label}");
+        let said = opened.take_kept_originals();
+        assert_eq!(said.len(), 1, "case={label}: {said:?}");
+        assert_eq!(said[0].kept, kept, "case={label}");
+    }
+}
