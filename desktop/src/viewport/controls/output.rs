@@ -2367,7 +2367,10 @@ impl Viewer {
                 _ => {}
             }
             div()
-                .min_h(pad(if d.djvu { 680. } else { 420. }))
+                .flex_none()
+                .when(!narrow, |el| {
+                    el.min_h(pad(if d.djvu { 680. } else { 420. }))
+                })
                 .flex()
                 .gap(pad(tokens::SPACE_12XL))
                 .when(narrow, |el| el.flex_col())
