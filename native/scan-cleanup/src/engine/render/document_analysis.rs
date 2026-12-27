@@ -759,6 +759,7 @@ fn prepare_leaf_evidence(input: LeafEvidenceInput<'_, '_>) -> LeafEvidence {
     let blank_scan_candidate = options.manual_content_boxes.is_empty()
         && options.manual_zones.picture.is_empty()
         && options.manual_zones.fill.is_empty()
+        && options.annotation_rects.is_empty()
         && is_blank_scan_candidate(rotated, analysis_rgb);
     let rotated_wolf = OnceCell::new();
     let layout_wolf_storage = OnceCell::new();
@@ -1659,11 +1660,13 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
             [None, None]
         }
     });
-    let light_writing =
-        (options.crop_content && render_policy.analyze_layout && !source_effectively_blank)
-            .then(|| crate::faint_core::light_writing(layout_normalized))
-            .flatten()
-            .map(Arc::new);
+    let light_writing = ((options.crop_content
+        || resolved_output_mode == ResolvedOutputMode::Grayscale)
+        && render_policy.analyze_layout
+        && !source_effectively_blank)
+        .then(|| crate::faint_core::light_writing(layout_normalized))
+        .flatten()
+        .map(Arc::new);
     let bw = resolved_output_mode == ResolvedOutputMode::Bw;
     let faint_stroke_masks = [
         preserved.filter(|_| bw),
@@ -1927,7 +1930,9 @@ fn options_for_leaf<'a>(
     page: Rect,
 ) -> Cow<'a, CleanupOptions> {
     if leaf == page
-        || (options.manual_zones.picture.is_empty() && options.manual_zones.fill.is_empty())
+        || (options.manual_zones.picture.is_empty()
+            && options.manual_zones.fill.is_empty()
+            && options.annotation_rects.is_empty())
     {
         return Cow::Borrowed(options);
     }
@@ -1950,6 +1955,24 @@ fn options_for_leaf<'a>(
         .picture
         .retain_mut(|zone| on_leaf(&mut zone.polygon));
     options.manual_zones.fill.retain_mut(on_leaf);
+    options.annotation_rects.retain_mut(|rect| {
+        let left = (rect.x * page.width - leaf.x) / leaf.width;
+        let top = (rect.y * page.height - leaf.y) / leaf.height;
+        let right = ((rect.x + rect.width) * page.width - leaf.x) / leaf.width;
+        let bottom = ((rect.y + rect.height) * page.height - leaf.y) / leaf.height;
+        if right <= 0.0 || left >= 1.0 || bottom <= 0.0 || top >= 1.0 {
+            return false;
+        }
+        let clamped_left = left.clamp(0.0, 1.0);
+        let clamped_top = top.clamp(0.0, 1.0);
+        let clamped_right = right.clamp(0.0, 1.0);
+        let clamped_bottom = bottom.clamp(0.0, 1.0);
+        rect.x = clamped_left;
+        rect.y = clamped_top;
+        rect.width = (clamped_right - clamped_left).max(0.0);
+        rect.height = (clamped_bottom - clamped_top).max(0.0);
+        rect.width > 0.0 && rect.height > 0.0
+    });
     Cow::Owned(options)
 }
 

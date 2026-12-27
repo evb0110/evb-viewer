@@ -62,24 +62,60 @@ pub(super) fn update_details(id: &'static str, detail: String, cx: &App) -> crat
     )
 }
 
-/// "/ 100" behind the page number. The width is reserved, so the field does not move; a font a
-/// little wider than it runs into the padding instead of onto a second line.
+/// "/ 100" behind the page number. Uses tabular UI figures on one line.
 fn page_total(count: usize, theme: Theme, scale: f32) -> gpui::Div {
-    let ch = 8.5 * scale;
     let count = count.to_string();
     div()
         .flex_none()
         .flex()
+        .items_baseline()
         .whitespace_nowrap()
+        .font_family(crate::ui::FONT)
+        .font_features(crate::ui::tabular_digits())
         .text_color(theme.dimmed)
-        .child(div().flex_none().w(px(2. * ch)).text_center().child("/"))
+        .child(div().flex_none().px(px(4.0 * scale)).child("/"))
         .child(
             div()
                 .flex_none()
-                .w(px((count.len() as f32).max(3.) * ch))
                 .debug_selector(|| "page-total".into())
                 .child(count),
         )
+}
+
+/// Cap on the printed page-label slot (e.g. `"xviii (18)"`) so unusually long
+/// printed labels truncate with `"…"` while short labels never shift buttons.
+const MAX_PAGE_LABEL_CHARS: usize = 14;
+
+/// Measures `text` in the toolbar's UI font with tabular figures (`tnum`).
+pub(super) fn tabular_text_width(text: &str, scale: f32, window: &Window) -> f32 {
+    let style = gpui::TextStyle {
+        font_family: crate::ui::FONT.into(),
+        font_features: crate::ui::tabular_digits(),
+        ..Default::default()
+    };
+    let run = style.to_run(text.len());
+    f32::from(
+        window
+            .text_system()
+            .shape_line(
+                text.to_owned().into(),
+                px(tokens::TEXT_SIZE_BODY * scale),
+                &[run],
+                None,
+            )
+            .width
+            .ceil(),
+    )
+}
+
+/// Reserved width of the zoom number button: fits the maximum zoom (`6400%` in
+/// the active locale) so `-` and `+` sit close and never move while zooming.
+fn zoom_field_width(strings: &crate::shell::catalog::Strings, scale: f32, window: &Window) -> f32 {
+    let max_zoom = strings
+        .text("scanCleanup.preview.zoomValue")
+        .replace("{zoom}", "6400");
+    let padding = 6.0 * scale;
+    (tabular_text_width(&max_zoom, scale, window) + 2.0 * padding + 2.0).ceil()
 }
 
 fn recent_name(entry: &Entry, cx: &App) -> String {
@@ -281,8 +317,6 @@ pub(super) struct ToolbarLayout {
     pub(super) page_edges: bool,
     pub(super) edges: bool,
     pub(super) zoom_steps: bool,
-    pub(super) page_field_width: u16,
-    pub(super) zoom_field_width: u16,
     pub(super) save: bool,
     pub(super) print: bool,
     pub(super) history: bool,
@@ -360,20 +394,6 @@ impl ToolbarLayout {
             page_edges: width >= 27.0 * em,
             edges: width >= 16.0 * em,
             zoom_steps,
-            page_field_width: if !page_total {
-                72
-            } else if wide {
-                128
-            } else {
-                92
-            },
-            zoom_field_width: if !zoom_steps {
-                72
-            } else if wide {
-                104
-            } else {
-                84
-            },
             save: width >= 17.5 * em,
             print: width >= 23.0 * em,
             history: width >= 22.0 * em,
@@ -628,6 +648,83 @@ impl Viewer {
         button.into_any_element()
     }
 
+    pub(in crate::viewport) fn split_view_control(
+        &self,
+        id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = &cx.global::<Settings>().active;
+        let scale = active.scale();
+        let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
+        let label = text(cx, "tabs.splitView");
+        let is_split = self.tab.context.is_split;
+        let open = self.tab.context.split_menu_open;
+        let disabled = (!self.tab.context.can_split && !is_split) || self.tab.context.moving;
+        let press: Press = Rc::new(cx.listener(|_, _: &ClickEvent, _, cx| {
+            cx.emit(crate::viewport::TabEvent::ToggleSplitMenu);
+        }));
+        let button = crate::ui::IconButton::new(id, "ph:square-split-horizontal", label)
+            .selected(is_split)
+            .open(open)
+            .focus_handle(toolbar_button_focus(id, !disabled, window, cx))
+            .disabled(disabled)
+            .width(px(control_h))
+            .height(px(control_h))
+            .padding_x(px(tokens::TOOLBAR_BUTTON_PADDING * scale))
+            .icon_size(px(tokens::TOOLBAR_ICON_SIZE * scale))
+            .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
+            .hover_group(press_group(id))
+            .on_click(press_with(&press));
+        let button = full_height_press(
+            track_button(button, id, cx),
+            id,
+            (!disabled).then_some(&press),
+            cx,
+        );
+        if !disabled {
+            let viewer = cx.entity().downgrade();
+            return crate::ui::menu::switch_on_press(
+                button,
+                move |cx| {
+                    viewer
+                        .upgrade()
+                        .is_some_and(|viewer| viewer.read(cx).tab.context.split_menu_open)
+                },
+                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                    cx.emit(crate::viewport::TabEvent::OpenSplitMenu);
+                }),
+            )
+            .into_any_element();
+        }
+        button.into_any_element()
+    }
+
+    pub(crate) fn split_menu_anchor_bounds(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        if self.scan_open() {
+            return self
+                .button_bounds("scan-split-view")
+                .or_else(|| self.button_bounds("menu"));
+        }
+        let toolbar = self.toolbar_state(
+            crate::ui::content_size(window).width,
+            self.focus_state(window, cx),
+            window,
+            cx,
+        );
+        let on_bar = !toolbar.has_document || toolbar.layout.edges;
+        if on_bar {
+            self.button_bounds("split-view")
+        } else {
+            None
+        }
+        .or_else(|| self.button_bounds("menu"))
+    }
+
     fn control(
         &self,
         action: Action,
@@ -787,54 +884,90 @@ impl Viewer {
         full_height_press(button, id, state.enabled.then_some(&press), cx).into_any_element()
     }
 
-    fn page_control_minimum(
+    /// Computes stable `(minimum, preferred, group_minimum, group_preferred, current_w)`
+    /// for the page control from document metadata only (page count and printed labels),
+    /// never from the current page, so navigation buttons never shift while turning pages.
+    fn page_control_widths(
         &self,
         layout: ToolbarLayout,
         scale: f32,
-    ) -> (gpui::Pixels, gpui::Pixels, gpui::Pixels) {
+        window: &Window,
+    ) -> (gpui::Pixels, gpui::Pixels, gpui::Pixels, gpui::Pixels, f32) {
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let count = self.pages().len();
-        let page = self.page_text();
-        let ordinal = if page != self.page.to_string() {
-            format!(" ({})", self.page)
-        } else {
-            String::new()
-        };
-        let show_total = layout.page_total;
         let show_edges = layout.page_edges;
-        let digits = count.to_string().len() as f32;
-        let widest_label = self
-            .document
-            .as_ref()
-            .map_or(0, |doc| doc.labels.widest_label());
-        let current_digits = if show_total && widest_label > 0 {
-            widest_label as f32 + digits + 3.0
+        let show_total = layout.page_total;
+        let count_str = count.to_string();
+        let digit_slot = "0".repeat(count_str.len().max(2));
+        let digit_w = tabular_text_width(&digit_slot, scale, window);
+        let cap_w = tabular_text_width(&"0".repeat(MAX_PAGE_LABEL_CHARS), scale, window);
+        let labels = self.document.as_ref().map(|doc| &doc.labels);
+        let labels_present = labels.is_some_and(crate::page_labels::PageLabels::present);
+        let ordinal_min_w = if show_total && labels_present {
+            tabular_text_width(&format!("… ({count_str})"), scale, window)
         } else {
-            digits
+            digit_w
         };
-        let ch = 8.5 * scale;
-        let current_w = (current_digits.max(3.0) + 0.5) * ch;
-        let total_w = digits.max(3.0) * ch;
-        let separator_w = 2.0 * ch;
-        let padding = 6.0 * scale;
-        let fixed_w = 2.0
-            + 2.0 * padding
-            + if show_total {
-                total_w + separator_w
+        let current_w = if show_total && labels_present {
+            let labels = labels.unwrap();
+            let scale_factor_bits = window.scale_factor().to_bits();
+            let mut cache = self.controls.label_width.borrow_mut();
+            let widest = if let Some((ranges, at_scale, at_dpi, width)) = cache.as_ref()
+                && *at_scale == scale
+                && *at_dpi == scale_factor_bits
+                && ranges.same_as(labels)
+            {
+                *width
             } else {
-                0.0
+                let mut width = 0.0_f32;
+                for (label, page) in labels.width_candidates() {
+                    let label = label.trim();
+                    if label.is_empty() || label == page.to_string() {
+                        continue;
+                    }
+                    width = width.max(
+                        tabular_text_width(label, scale, window)
+                            + tabular_text_width(&format!(" ({page})"), scale, window),
+                    );
+                    if width >= cap_w {
+                        break;
+                    }
+                }
+                *cache = Some((labels.clone(), scale, scale_factor_bits, width));
+                width
             };
-        let ordinal_w = if show_total && !ordinal.is_empty() {
-            (ordinal.len() as f32 + 1.0) * ch
+            widest.min(cap_w).max(ordinal_min_w).max(digit_w)
         } else {
-            (digits.max(3.0) + 0.5) * ch
+            digit_w
         };
-        let minimum = px(f32::from(layout.page_field_width) * scale).max(px(ordinal_w + fixed_w));
-        let preferred = px(current_w + fixed_w).max(minimum);
+        let min_current_w = if show_total && labels_present {
+            ordinal_min_w.min(current_w)
+        } else {
+            current_w
+        };
+        let padding = 6.0 * scale;
+        let total_part_w = if show_total {
+            tabular_text_width("/", scale, window)
+                + 2.0 * (4.0 * scale)
+                + tabular_text_width(&count_str, scale, window)
+        } else {
+            0.0
+        };
+        let fixed_w = 2.0 + 2.0 * padding + total_part_w;
+        let minimum = px((min_current_w + fixed_w).ceil());
+        let preferred = px((current_w + fixed_w).ceil()).max(minimum);
         let arrows = if show_edges { 4. } else { 2. };
-        let group_minimum =
-            minimum + px(arrows * ((control_h * 0.85).round() + tokens::TOOLBAR_GROUP_GAP * scale));
-        (minimum, preferred, group_minimum)
+        let arrows_w =
+            px(arrows * ((control_h * 0.85).round() + tokens::TOOLBAR_GROUP_GAP * scale));
+        let group_minimum = minimum + arrows_w;
+        let group_preferred = preferred + arrows_w;
+        (
+            minimum,
+            preferred,
+            group_minimum,
+            group_preferred,
+            current_w,
+        )
     }
 
     pub(super) fn toolbar_state(
@@ -844,7 +977,8 @@ impl Viewer {
         window: &Window,
         cx: &App,
     ) -> ToolbarState {
-        let scale = cx.global::<Settings>().active.scale();
+        let active = &cx.global::<Settings>().active;
+        let scale = active.scale();
         let width = reader_toolbar_inner_width(f32::from(toolbar_width), scale);
         let layout = ToolbarLayout::for_width(width, scale);
         let has_document = focus.document.is_some();
@@ -854,7 +988,7 @@ impl Viewer {
             Some(TaskTriggers::Icons)
         } else {
             let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
-            let (_, _, page_minimum) = self.page_control_minimum(layout, scale);
+            let (_, _, _, page_preferred, _) = self.page_control_widths(layout, scale, window);
             let section_gap = tokens::TOOLBAR_SECTION_GAP * scale;
             let group_gap = tokens::TOOLBAR_GROUP_GAP * scale;
             let segmented = (control_h * 0.85).round();
@@ -865,10 +999,11 @@ impl Viewer {
                 + 2. * section_gap
                 + (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round()
                 + (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round();
-            let center = f32::from(page_minimum)
-                + f32::from(layout.zoom_field_width) * scale
+            let center = f32::from(page_preferred)
+                + zoom_field_width(&active.strings, scale, window)
                 + 2. * (segmented + group_gap)
-                + section_gap
+                + 1.
+                + 8. * scale
                 + if layout.nav_history {
                     2. * segmented + group_gap + section_gap
                 } else {
@@ -880,7 +1015,7 @@ impl Viewer {
                 } else {
                     0.
                 };
-            let edge_count = if focus.assistant_enabled { 4. } else { 3. };
+            let edge_count = if focus.assistant_enabled { 5. } else { 4. };
             let right = edge_count * control_h
                 + (edge_count - 1.) * group_gap
                 + if layout.interaction {
@@ -982,7 +1117,8 @@ impl Viewer {
             .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
             .border_1()
             .border_color(theme.primary)
-            .font_family(crate::ui::mono_font(cx))
+            .font_family(crate::ui::FONT)
+            .font_features(crate::ui::tabular_digits())
             .text_size(px(tokens::TEXT_SIZE_BODY * scale))
             .text_color(theme.text)
             .cursor_text()
@@ -1033,7 +1169,7 @@ impl Viewer {
         let theme = Theme::new(active.dark);
         let scale = active.scale();
         let layout = ToolbarLayout::for_width(f32::MAX, scale);
-        let (_, width, _) = self.page_control_minimum(layout, scale);
+        let (_, width, _, _, _) = self.page_control_widths(layout, scale, window);
         let editor = self.page_editor(field, true, None, cx);
         Some(
             div()
@@ -1087,42 +1223,17 @@ impl Viewer {
         } else {
             String::new()
         };
-        let value = format!("{page}{ordinal} / {count}");
-        let show_total = layout.page_total;
-        let show_edges = layout.page_edges;
-        let digits = count.to_string().len() as f32;
-        let widest_label = self
+        let description = self
             .document
             .as_ref()
-            .map_or(0, |doc| doc.labels.widest_label());
-        let current_digits = if show_total && widest_label > 0 {
-            widest_label as f32 + digits + 3.0
-        } else {
-            digits
-        };
-        let ch = 8.5 * scale;
-        let current_w = (current_digits.max(3.0) + 0.5) * ch;
-        let total_w = digits.max(3.0) * ch;
-        let separator_w = 2.0 * ch;
+            .and_then(|doc| doc.labels.description(self.page))
+            .unwrap_or_else(|| page.clone());
+        let value = format!("{description}{ordinal} / {count}");
+        let show_edges = layout.page_edges;
+        let show_total = layout.page_total;
         let padding = 6.0 * scale;
-        let fixed_w = 2.0
-            + 2.0 * padding
-            + if show_total {
-                total_w + separator_w
-            } else {
-                0.0
-            };
-        // Keep enough room for the physical page and an ellipsis when the
-        // printed label shrinks. The parentheses and separating space also
-        // take a character each in the monospace face.
-        let ordinal_w = if show_total && !ordinal.is_empty() {
-            (ordinal.len() as f32 + 1.0) * ch
-        } else {
-            (digits.max(3.0) + 0.5) * ch
-        };
-        let minimum = px(f32::from(layout.page_field_width) * scale).max(px(ordinal_w + fixed_w));
-        let preferred = px(current_w + fixed_w).max(minimum);
-        let mono = crate::ui::mono_font(cx);
+        let (minimum, preferred, group_minimum, _, current_w) =
+            self.page_control_widths(layout, scale, window);
         let label = text(cx, page_action.descriptor().1);
         let shortcut = page_action.hint();
         let tip = if shortcut.is_empty() {
@@ -1157,7 +1268,8 @@ impl Viewer {
                 .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .font_family(mono)
+                .font_family(crate::ui::FONT)
+                .font_features(crate::ui::tabular_digits())
                 .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                 .text_color(theme.text)
                 .when(!page_state.enabled, |item| {
@@ -1209,7 +1321,7 @@ impl Viewer {
             }));
             if page_state.enabled {
                 display = display
-                    .keyboard_control(theme)
+                    .keyboard_control_fill(theme, theme.bar.hover)
                     .control_states_in_group(theme.bar, false, Some(press_group("page-navigation")))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(press_with(&press));
@@ -1222,9 +1334,6 @@ impl Viewer {
             )
         };
 
-        let arrows = if show_edges { 4. } else { 2. };
-        let group_minimum =
-            minimum + px(arrows * ((control_h * 0.85).round() + tokens::TOOLBAR_GROUP_GAP * scale));
         let group = div()
             .min_w(group_minimum)
             .flex()
@@ -1269,30 +1378,35 @@ impl Viewer {
         let scale = active.scale();
         let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
         let enabled = focus.document.is_some();
-        let label = text(cx, "zoom.actualSize");
+        let label = text(cx, "optimizePdf.preview.zoom");
         let zoom = self.zoom_text(&active.strings);
-        let tip = format!("{}  {zoom}", text(cx, "zoom.zoomIn"));
+        let tip = format!("{label}  {zoom}");
         let ink = theme.text;
         let open = self.controls.zoom_popover.is_some();
         let held = if open { Held::Open } else { Held::Off };
+        let zoom_w = zoom_field_width(&active.strings, scale, window);
         // Stable's `PdfZoomDropdown.vue` displays a bare percentage (`113%`, `113 %` in German)
         // with no chevron; clicking it still opens the zoom/view-mode popover.
         let mut display = div()
             .id("zoom-label")
             .role(Role::Button)
             .aria_label(label)
+            .aria_description(zoom.clone())
+            .aria_expanded(open)
             .track_focus(&self.controls.zoom_button_focus)
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .w(px(f32::from(layout.zoom_field_width) * scale))
+            .w(px(zoom_w))
             .h(px(control_h))
             .px(px(6.0 * scale))
             .rounded(px(tokens::TOOLBAR_SEGMENTED_INNER_RADIUS))
-            .font_family(crate::ui::mono_font(cx))
+            .font_family(crate::ui::FONT)
+            .font_features(crate::ui::tabular_digits())
             .text_size(px(tokens::TEXT_SIZE_BODY * scale))
             .text_color(ink)
+            .whitespace_nowrap()
             .child(zoom)
             .when(!enabled, |item| {
                 item.opacity(tokens::TOOLBAR_CONTROL_DISABLED_OPACITY)
@@ -1302,11 +1416,14 @@ impl Viewer {
             viewer.toggle_zoom_popover(window, cx);
         }));
         if enabled {
-            display = display
-                .keyboard_control(theme)
-                .control_states_in_group(theme.bar, held, Some(press_group("actual-size")))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(press_with(&press));
+            display = if open {
+                display.keyboard_control(theme)
+            } else {
+                display.keyboard_control_fill(theme, theme.bar.hover)
+            }
+            .control_states_in_group(theme.bar, held, Some(press_group("actual-size")))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(press_with(&press));
         }
         let display = full_height_press(
             track_button(display.app_tooltip(tip, ""), "actual-size", cx),
@@ -1903,6 +2020,7 @@ impl Viewer {
                     .flex()
                     .items_center()
                     .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
+                    .child(self.split_view_control("split-view", window, cx))
                     .when(focus.assistant_enabled, |row| {
                         row.child(self.control(ToggleAssistant, focus, window, cx))
                     })
@@ -2020,9 +2138,20 @@ impl Viewer {
             }
 
             let (page_group, _) = self.page_control_group(layout, focus, window, cx);
-            center = center
-                .child(page_group)
-                .child(self.zoom_control_group(layout, focus, window, cx));
+            center = center.child(
+                div()
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0 * scale))
+                    .child(page_group)
+                    .child(
+                        toolbar_separator(theme, scale)
+                            .debug_selector(|| "page-zoom-separator".to_owned()),
+                    )
+                    .child(self.zoom_control_group(layout, focus, window, cx)),
+            );
 
             if layout.fit {
                 center = center.child(
@@ -2124,6 +2253,9 @@ impl Viewer {
                 .items_center()
                 .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
                 .children(note.take());
+            if layout.edges {
+                edges = edges.child(self.split_view_control("split-view", window, cx));
+            }
             if layout.fullscreen {
                 edges = edges.child(self.icon_control(
                     Reader(Fullscreen),
@@ -4840,6 +4972,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn first_and_last_page_show_the_whole_page(cx: &mut gpui::TestAppContext) {
+        use crate::{layout::ViewMode, viewport::Zoom};
+        crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+            viewer.continuous = true;
+            viewer.view_mode = ViewMode::Single;
+            let bounds =
+                gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(1200.), px(800.)));
+            let last = viewer.page_count();
+            for zoom in [Zoom::FitHeight, Zoom::FitWidth] {
+                viewer.zoom = zoom;
+                viewer.prepare(bounds, 2.0, false, cx);
+                for (action, from, page) in
+                    [(Action::LastPage, 1, last), (Action::FirstPage, last, 1)]
+                {
+                    viewer.jump(page);
+                    let typed = viewer.scroll;
+                    viewer.jump(from);
+                    viewer.prepare(bounds, 2.0, false, cx);
+                    viewer.run_action(action, Origin::Toolbar, window, cx);
+                    let frame = viewer.prepare(bounds, 2.0, false, cx);
+                    assert_eq!(viewer.scroll, typed, "{action:?} lands like its number");
+                    assert_eq!(viewer.page, page);
+                    let whole = (frame.pages.iter())
+                        .any(|sheet| sheet.top() >= px(0.) && sheet.bottom() <= px(800.));
+                    assert_eq!(whole, zoom == Zoom::FitHeight, "{action:?}");
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
     fn back_names_its_destination_and_returns_to_that_page(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("back-target", cx);
         let handle = cx.update(|window, _| window.window_handle());
@@ -5395,6 +5558,35 @@ mod tests {
                 assert!(viewer.focus.is_focused(window));
             });
         }
+    }
+
+    #[gpui::test]
+    fn inline_page_editor_keeps_an_unchanged_duplicate_label(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("same-folio", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, _| {
+                let total = viewer.pages().len();
+                viewer.document.as_mut().unwrap().labels =
+                    crate::page_labels::PageLabels::from_report(
+                        serde_json::json!([{"pageIndex": 0, "prefix": "Plate"}]),
+                        total,
+                    );
+                viewer.jump(2);
+                assert_eq!(viewer.page_text(), "Plate");
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        let button = cx.debug_bounds("page-navigation").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).controls.page_editor_field().is_some()));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.read(|cx| view.read(cx).controls.page_editor_field().is_none()));
+        assert_eq!(cx.read(|cx| view.read(cx).page), 2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
@@ -6590,21 +6782,26 @@ mod tests {
 
                         let eff = reader_toolbar_inner_width(w, scale_factor) / scale_factor;
                         let pos = |id: &str| btns.iter().find(|(k, _)| *k == id).map(|(_, b)| *b);
-                        let reserved = match (w, scale_factor) {
-                            (560.0, _) => Some((72.0, 72.0)),
-                            (900.0, 1.25) => Some((92.0, 72.0)),
-                            (1600.0, 1.0) => Some((128.0, 104.0)),
-                            (900.0 | 1200.0 | 1600.0, _) => Some((92.0, 84.0)),
-                            _ => None,
-                        };
-                        if let Some((page, zoom)) = reserved {
-                            assert_eq!(
-                                pos("page-navigation").unwrap().size.width,
-                                px(page * scale_factor),
-                            );
-                            assert_eq!(
-                                pos("actual-size").unwrap().size.width,
-                                px(zoom * scale_factor),
+                        let page_nav = pos("page-navigation").expect("page-navigation present");
+                        let zoom_btn = pos("actual-size").expect("actual-size present");
+                        assert!(
+                            f32::from(page_nav.size.width) < 120.0 * scale_factor,
+                            "4-page doc must not reserve oversized arbitrary page width ({loc}, {scale_factor}, {w}): {:?}",
+                            page_nav.size.width
+                        );
+                        assert!(
+                            f32::from(zoom_btn.size.width) < 96.0 * scale_factor,
+                            "zoom button must fit 6400% tightly ({loc}, {scale_factor}, {w}): {:?}",
+                            zoom_btn.size.width
+                        );
+                        if let Some(zoom_out) = pos("zoom-out") {
+                            let page_right = pos("last-page")
+                                .or_else(|| pos("next-page"))
+                                .unwrap_or(page_nav)
+                                .right();
+                            assert!(
+                                page_right < zoom_out.left(),
+                                "page and zoom groups must stay visually separated ({loc}, {scale_factor}, {w})"
                             );
                         }
                         if eff >= 36.0 * crate::ui::tokens::TOOLBAR_CONTROL_SIZE {
@@ -8123,5 +8320,162 @@ fn damaged_open_notice_is_localized_and_keeps_technical_reason(cx: &mut gpui::Te
             );
         })
     });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn design4_page_and_zoom_buttons_stay_fixed_and_separated_across_preface_body_and_zoom(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::history::metadata::LabelRange;
+    use crate::page_labels::PageLabels;
+    use crate::viewport::Zoom;
+    use gpui::{Bounds, Pixels, size};
+
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("design4-stable", cx);
+    let handle = cx.update(|window, _| window.window_handle());
+    cx.simulate_window_resize(handle, size(px(1440.), px(820.)));
+    let preface_labels = PageLabels::from_ranges(
+        &[
+            LabelRange {
+                start_page: 1,
+                style: Some("r".into()),
+                prefix: String::new(),
+                start_number: 1,
+            },
+            LabelRange {
+                start_page: 19,
+                style: Some("D".into()),
+                prefix: String::new(),
+                start_number: 1,
+            },
+        ],
+        134,
+    );
+    let page_box = crate::layout::PageBox {
+        view_box: [0., 0., 595., 842.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![page_box; 134];
+            doc.labels = preface_labels;
+            viewer.zoom_to(Zoom::Manual(1.0), viewer.centre());
+            viewer.jump(18);
+            cx.notify();
+        });
+    });
+
+    let snapshot = |cx: &mut gpui::VisualTestContext| -> Vec<(&'static str, Bounds<Pixels>)> {
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, _| viewer.buttons.clear());
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let ids = [
+            "icon-button:first-page",
+            "previous-page",
+            "page-navigation",
+            "next-page",
+            "icon-button:last-page",
+            "page-zoom-separator",
+            "zoom-out",
+            "actual-size",
+            "zoom-in",
+        ];
+        ids.into_iter()
+            .map(|id| {
+                (
+                    id,
+                    cx.debug_bounds(id)
+                        .unwrap_or_else(|| panic!("missing {id}")),
+                )
+            })
+            .collect()
+    };
+
+    let at_preface = snapshot(cx);
+    let find = |list: &[(&'static str, Bounds<Pixels>)], id: &str| {
+        list.iter().find(|(k, _)| *k == id).unwrap().1
+    };
+    let sep = find(&at_preface, "page-zoom-separator");
+    assert!(
+        find(&at_preface, "icon-button:last-page").right() <= sep.left() + px(0.5)
+            && sep.right() <= find(&at_preface, "zoom-out").left() + px(0.5),
+        "thin vertical separator must sit between page group and zoom group"
+    );
+
+    // Turning from Roman preface ("xviii (18)") to body ("1 (19)") to last ("116 (134)")
+    // and zooming from 50% to 6400% must leave every button in the exact same position.
+    for (page, zoom) in [
+        (19usize, Zoom::Manual(1.0)),
+        (134, Zoom::Manual(1.0)),
+        (1, Zoom::Manual(0.5)),
+        (18, Zoom::Manual(64.0)),
+    ] {
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.zoom_to(zoom, viewer.centre());
+                viewer.jump(page);
+                cx.notify();
+            });
+        });
+        let now = snapshot(cx);
+        assert_eq!(
+            now, at_preface,
+            "page and zoom buttons must not move at page={page} zoom={zoom:?}"
+        );
+    }
+
+    // Opening the inline page editor must also keep navigation buttons stationary.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let target = viewer.document.as_ref().map(|d| d.id);
+            viewer.dispatch(
+                Action::Reader(Command::PageNavigation),
+                Origin::Toolbar,
+                target,
+                window,
+                cx,
+            );
+        });
+    });
+    let while_editing = snapshot(cx);
+    assert_eq!(
+        while_editing, at_preface,
+        "editing the page number must not shift adjacent buttons"
+    );
+
+    // Cancel editing and verify an overlong printed label caps its width around 14 chars
+    // rather than expanding indefinitely.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.cancel_page_editor(super::FocusReturn::Page, window, cx);
+            let doc = viewer.document.as_mut().unwrap();
+            doc.labels = PageLabels::from_ranges(
+                &[LabelRange {
+                    start_page: 1,
+                    style: Some("D".into()),
+                    prefix: "Appendix Section Folio ".into(),
+                    start_number: 1,
+                }],
+                134,
+            );
+            viewer.jump(18);
+            cx.notify();
+        });
+    });
+    let long_snap = snapshot(cx);
+    let long_width = f32::from(find(&long_snap, "page-navigation").size.width);
+    let uncapped = cx.update(|window, _| {
+        tabular_text_width("Appendix Section Folio 18 (18) / 134", 1.0, window)
+    });
+    assert!(
+        long_width < uncapped,
+        "very long printed label must cap width instead of growing to {uncapped}: got {long_width}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

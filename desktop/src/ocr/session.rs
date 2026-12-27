@@ -76,6 +76,7 @@ pub enum Origin {
     #[default]
     Default,
     Manual,
+    Accepted,
     Suggested(Vec<&'static str>),
     Uncertain,
 }
@@ -145,7 +146,7 @@ impl Session {
         if let Origin::Suggested(previous) = &mut self.origin {
             self.settings.languages = std::mem::take(previous);
         }
-        if self.origin != Origin::Manual {
+        if !matches!(self.origin, Origin::Manual | Origin::Accepted) {
             self.origin = Origin::Default;
         }
     }
@@ -167,6 +168,14 @@ impl Session {
         } else if report == "Uncertain" {
             self.origin = Origin::Uncertain;
         }
+    }
+
+    pub fn description(&self, strings: &Strings) -> Option<String> {
+        matches!(self.origin, Origin::Suggested(_)).then(|| {
+            strings
+                .text("ocr.languagePicker.suggestionDetail")
+                .to_owned()
+        })
     }
 
     pub fn summary(&self, strings: &Strings) -> String {
@@ -202,6 +211,12 @@ impl Session {
 
     /// Admits a run and shows it from its first phase.
     pub fn begin(&mut self, run: Arc<Run>) {
+        self.stop_suggesting();
+        self.origin = if matches!(self.origin, Origin::Suggested(_) | Origin::Accepted) {
+            Origin::Accepted
+        } else {
+            Origin::Manual
+        };
         self.run = Some(run);
         self.stopping = false;
         self.unseen = false;
@@ -320,7 +335,7 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
 
 const MAX_NO_TEXT_PAGE_RUNS: usize = 6;
 
-fn format_page_ranges(pages: &[u32], strings: &Strings) -> (String, usize) {
+fn format_page_ranges(pages: &[u32], limit: usize, strings: &Strings) -> (String, usize) {
     let mut runs: Vec<(u32, u32)> = Vec::new();
     for &page in pages {
         match runs.last_mut() {
@@ -329,7 +344,7 @@ fn format_page_ranges(pages: &[u32], strings: &Strings) -> (String, usize) {
             _ => runs.push((page, page)),
         }
     }
-    let visible = runs.len().min(MAX_NO_TEXT_PAGE_RUNS);
+    let visible = runs.len().min(limit);
     let formatted = runs[..visible]
         .iter()
         .map(|&(start, end)| {
@@ -370,7 +385,7 @@ fn no_text_line(pages: &[u32], total: usize, strings: &Strings) -> Option<String
             &[("count", strings.format_uint(total as u64))],
         ));
     }
-    let (listed, shown) = format_page_ranges(pages, strings);
+    let (listed, shown) = format_page_ranges(pages, MAX_NO_TEXT_PAGE_RUNS, strings);
     let more = total.saturating_sub(shown);
     if more == 0 {
         Some(fill(
@@ -389,6 +404,30 @@ fn no_text_line(pages: &[u32], total: usize, strings: &Strings) -> Option<String
                 ("more", strings.format_uint(more as u64)),
             ],
         ))
+    }
+}
+
+impl Outcome {
+    pub fn empty_detail(&self, strings: &Strings) -> Option<String> {
+        let pages: Vec<_> = self.empty_pages().into_iter().collect();
+        (!pages.is_empty()).then(|| {
+            fill(
+                strings.text("ocr.emptyPages"),
+                &[("pages", format_page_ranges(&pages, usize::MAX, strings).0)],
+            )
+        })
+    }
+
+    pub fn empty_pages(&self) -> std::collections::BTreeSet<u32> {
+        let Self::Applied { outline } = self else {
+            return Default::default();
+        };
+        outline
+            .diagnostics
+            .iter()
+            .filter(|d| d.info && d.code == "OCR_NO_TEXT_RECOGNIZED")
+            .filter_map(|d| d.page.filter(|p| *p > 0))
+            .collect()
     }
 }
 
@@ -414,7 +453,9 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             Vec::new(),
         ),
         Outcome::Applied { outline } => {
-            let no_text = outline.no_text_pages();
+            let empty = outcome.empty_pages();
+            let mut no_text = outline.no_text_pages();
+            no_text.retain(|page| !empty.contains(page));
             let mut lines: Vec<String> = outline
                 .errors
                 .iter()
@@ -427,7 +468,9 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
                 )
                 .collect();
             let warn = !lines.is_empty();
-            if let Some(line) = no_text_line(&no_text, outline.no_text_total(), strings) {
+            if let Some(line) =
+                no_text_line(&no_text, outline.no_text_total() - empty.len(), strings)
+            {
                 lines.push(line);
             }
             let kept = outline.kept_pages();
@@ -647,6 +690,46 @@ mod tests {
             info: false,
             page: Some(page),
         };
+
+        let mixed = super::super::run::Outline {
+            diagnostics: vec![
+                super::super::run::Diagnostic {
+                    info: true,
+                    ..no_text_diag(5)
+                },
+                no_text_diag(12),
+                super::super::run::Diagnostic {
+                    info: true,
+                    ..no_text_diag(251)
+                },
+            ],
+            ..Default::default()
+        };
+        let mixed = Outcome::Applied { outline: mixed };
+        assert_eq!(outcome(&mixed, &strings).2, ["No text found on page 12."]);
+        assert_eq!(
+            mixed.empty_detail(&strings).unwrap(),
+            "Empty pages: \u{2068}5, 251\u{2069}"
+        );
+        let capped = Outcome::Applied {
+            outline: Outline {
+                diagnostics: vec![super::super::run::Diagnostic {
+                    info: true,
+                    ..no_text_diag(5)
+                }],
+                no_text_count: 10_003,
+                omitted: 10_002,
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            outcome(&capped, &strings).2,
+            ["Pages without recognized text: 10,002"]
+        );
+        assert_eq!(
+            capped.empty_detail(&strings).unwrap(),
+            "Empty pages: \u{2068}5\u{2069}"
+        );
 
         // Single page without recognized text: calm success tone (warn == false), names page 4,
         // placed ahead of existingTextKept so the completion toast always shows it.

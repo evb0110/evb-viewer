@@ -16,7 +16,9 @@ mod wasm;
 
 pub use djvu_rs::{DjVuBookmark, DjVuPage};
 pub use index::{Document, File};
-pub use render::{dimensions, render, Mode, PixelFormat, Raster, Rectangle, RenderOptions};
+pub use render::{
+    dimensions, render, render_cancellable, Mode, PixelFormat, Raster, Rectangle, RenderOptions,
+};
 pub use tiles::{Tile, TileCache, TileKey};
 pub use viewer::{page_has_text, page_info, page_text, PageInfo, PageText, Session, TextZoneInfo};
 

@@ -108,16 +108,14 @@ impl SharedDocument {
             crate::app_log::error(&format!("cannot start OCR worker: {error}"));
             "errors.ocr.start"
         })?;
-        self.ocr.stop_suggesting();
-        if !matches!(self.ocr.origin, ocr_session::Origin::Suggested(_)) {
-            self.ocr.manual();
+        let run = Run::new(self.ocr.settings.clone(), pages, handle.clone());
+        self.ocr.begin(run.clone());
+        if self.ocr.origin == ocr_session::Origin::Manual {
             crate::shell::settings::Settings::remember_ocr_languages(
                 &self.ocr.settings.languages,
                 cx,
             );
         }
-        let run = Run::new(self.ocr.settings.clone(), pages, handle.clone());
-        self.ocr.begin(run.clone());
         crate::app_log::job(cx.entity_id(), "ocr", "started");
         let admitted = run.clone();
         session::log(
@@ -732,10 +730,14 @@ mod tests {
             .unwrap();
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
+                doc.ocr.origin = ocr_session::Origin::Suggested(vec!["fra"]);
+                doc.ocr.settings.languages = vec!["deu"];
                 let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
                 let before = doc.edits.as_ref().unwrap().content();
                 doc.ocr_committed(&run, adopted, run::Outline::default(), cx);
                 let edits = doc.edits.as_ref().unwrap();
+                doc.ocr.offer_languages(cx);
+                assert_eq!(doc.ocr.settings.languages, ["deu"]);
                 let after = edits.content();
                 assert_ne!(before, after);
                 assert_eq!(run.commit.get(), Some(&Committed { before, after }));

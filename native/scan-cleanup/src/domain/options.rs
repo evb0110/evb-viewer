@@ -1389,6 +1389,55 @@ impl CleanupOptions {
             )
         })
     }
+
+    /// Whether the operator placed a manual content box, manual picture/fill
+    /// zone, or annotation rectangle intersecting this leaf `region` on a sheet
+    /// of `(full_width, full_height)` pixels.
+    pub(crate) fn has_leaf_manual_override(
+        &self,
+        half: PageHalf,
+        region: Rect,
+        (full_width, full_height): (usize, usize),
+    ) -> bool {
+        if self
+            .resolved_manual_content_for(half, full_width, full_height)
+            .is_some()
+        {
+            return true;
+        }
+        let full_w = full_width as f64;
+        let full_h = full_height as f64;
+        if self.annotation_rects.iter().any(|rect| {
+            let left = (rect.x * full_w - region.x).max(0.0);
+            let top = (rect.y * full_h - region.y).max(0.0);
+            let right = ((rect.x + rect.width) * full_w - region.x).min(region.width);
+            let bottom = ((rect.y + rect.height) * full_h - region.y).min(region.height);
+            right > left && bottom > top
+        }) {
+            return true;
+        }
+        let polygon_on_region = |polygon: &NormalizedZonePolygon| {
+            if polygon.points.is_empty() {
+                return false;
+            }
+            let (mut left, mut top) = (f64::INFINITY, f64::INFINITY);
+            let (mut right, mut bottom) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for point in &polygon.points {
+                let x = point.x * full_w;
+                let y = point.y * full_h;
+                left = left.min(x);
+                right = right.max(x);
+                top = top.min(y);
+                bottom = bottom.max(y);
+            }
+            left < region.right() && right > region.x && top < region.bottom() && bottom > region.y
+        };
+        self.manual_zones
+            .picture
+            .iter()
+            .any(|zone| polygon_on_region(&zone.polygon))
+            || self.manual_zones.fill.iter().any(polygon_on_region)
+    }
 }
 
 #[derive(Debug)]

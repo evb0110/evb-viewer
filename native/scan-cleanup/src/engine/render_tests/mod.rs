@@ -103,8 +103,9 @@ fn compose_mixed(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn filter_fold_edge_fragments(
+fn filter_fold_edge_fragments_with_source(
     binary: &BinaryImage,
+    spread_source: Option<&GrayImage>,
     picture_mask: Option<&BinaryImage>,
     text_mask: Option<&BinaryImage>,
     text_vicinity_mask: Option<&BinaryImage>,
@@ -118,6 +119,7 @@ fn filter_fold_edge_fragments(
 ) -> BinaryImage {
     super::fold_edge_filtering::run(super::fold_edge_filtering::Input {
         binary: Cow::Borrowed(binary),
+        spread_source,
         picture_mask,
         text_mask,
         text_vicinity_mask,
@@ -136,8 +138,39 @@ fn filter_fold_edge_fragments(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn filter_fold_edge_fragments_with_removed(
+fn filter_fold_edge_fragments(
     binary: &BinaryImage,
+    picture_mask: Option<&BinaryImage>,
+    text_mask: Option<&BinaryImage>,
+    text_vicinity_mask: Option<&BinaryImage>,
+    half: PageHalf,
+    split: &SplitResult,
+    region: Rect,
+    render_plan: &ComposedRenderPlan,
+    source_content_box: Option<Rect>,
+    blank_leaf: bool,
+    dpi: f64,
+) -> BinaryImage {
+    filter_fold_edge_fragments_with_source(
+        binary,
+        None,
+        picture_mask,
+        text_mask,
+        text_vicinity_mask,
+        half,
+        split,
+        region,
+        render_plan,
+        source_content_box,
+        blank_leaf,
+        dpi,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_fold_edge_fragments_with_removed_and_source(
+    binary: &BinaryImage,
+    spread_source: Option<&GrayImage>,
     picture_mask: Option<&BinaryImage>,
     text_mask: Option<&BinaryImage>,
     text_vicinity_mask: Option<&BinaryImage>,
@@ -151,6 +184,7 @@ fn filter_fold_edge_fragments_with_removed(
 ) -> (BinaryImage, BinaryImage) {
     let output = super::fold_edge_filtering::run(super::fold_edge_filtering::Input {
         binary: Cow::Borrowed(binary),
+        spread_source,
         picture_mask,
         text_mask,
         text_vicinity_mask,
