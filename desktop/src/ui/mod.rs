@@ -58,7 +58,7 @@ pub use markdown::{
     CodeCopyHandler, MarkdownLabels, PageLinks, PageTarget, linkify_page_references, markdown,
 };
 pub use menu::{
-    Menu, MenuAnchor, MenuChosen, MenuColorSwatch, MenuEntry, MenuIconButton, MenuItem, MenuSearch,
+    Menu, MenuAnchor, MenuChosen, MenuColorSwatch, MenuEntry, MenuItem, MenuSearch,
     MenuStyleFlagState, MenuStyleToggle, menu_layer,
 };
 #[allow(unused_imports)]
@@ -180,6 +180,11 @@ pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
 /// Stable's UI family (`--app-font-ui`), embedded as static faces made by
 /// desktop/scripts/ui-font.py from Stable's own Noto Sans subsets.
 pub const FONT: &str = tokens::FONT_UI[0];
+
+/// OpenType tabular figures (`tnum`) so digits share equal advance widths in the UI font.
+pub fn tabular_digits() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}
 
 const MONO_LINUX_FALLBACKS: &[&str] = &[
     "DejaVu Sans Mono",

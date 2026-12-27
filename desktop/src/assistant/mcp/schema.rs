@@ -37,7 +37,10 @@ fn check(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
     if let Some(options) = schema.get("enum").and_then(Value::as_array)
         && !options.contains(value)
     {
-        return Err(format!("{path}/ Invalid option"));
+        return Err(format!(
+            "{path}/ Invalid option: Expected one of {}",
+            schema["enum"]
+        ));
     }
     match schema.get("type") {
         Some(Value::String(kind)) if !kind_matches(kind, value) => {
@@ -49,7 +52,10 @@ fn check(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
                 .filter_map(Value::as_str)
                 .any(|k| kind_matches(k, value)) =>
         {
-            return Err(format!("{path}/ Invalid type"));
+            return Err(format!(
+                "{path}/ Invalid type: Expected one of {}",
+                schema["type"]
+            ));
         }
         _ => {}
     }
@@ -103,8 +109,12 @@ fn check(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
             .filter_map(Value::as_str)
         {
             if !object.contains_key(required) {
+                let expected = properties
+                    .and_then(|p| p.get(required)?.get("type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("value");
                 return Err(format!(
-                    "{path}/{required} Invalid key: Expected \"{required}\""
+                    "{path}/{required} Missing field: Expected {expected}"
                 ));
             }
         }
@@ -113,7 +123,15 @@ fn check(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
                 Some(property) => check(item, property, &format!("{path}/{key}"))?,
                 None => match schema.get("additionalProperties") {
                     Some(Value::Bool(false)) => {
-                        return Err(format!("{path}/{key} Invalid key: Expected never"));
+                        let allowed = properties
+                            .into_iter()
+                            .flat_map(|p| p.keys())
+                            .map(String::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        return Err(format!(
+                            "{path}/{key} Unknown field `{key}`. Allowed: {allowed}."
+                        ));
                     }
                     Some(extra @ Value::Object(_)) => check(item, extra, &format!("{path}/{key}"))?,
                     _ => {}
@@ -153,7 +171,7 @@ mod tests {
         assert!(
             validate("t", &json!({"page": 1, "path": "/etc"}), &schema)
                 .unwrap_err()
-                .contains("/path")
+                .contains("/path Unknown field `path`. Allowed: page, tabId.")
         );
     }
 }
