@@ -1373,3 +1373,72 @@ fn moving_the_divider_preserves_uncertain_ink_in_fold_band_and_replays_identical
         }
     }
 }
+
+fn divider_sheet(bar: usize, slope: f64, broken: bool, sparse: bool) -> GrayImage {
+    let mut image = GrayImage::new(1290, 1101, 255);
+    for y in 0..1101 {
+        let center = (659.0 + slope * (y as f64 - 550.0)).round() as usize;
+        if !broken || y % 180 < 166 {
+            for x in center - bar / 2..center + bar.div_ceil(2) {
+                image.set(x, y, if broken { 28 } else { 0 });
+            }
+        }
+        for side in 0..2 {
+            if sparse && side == 0 {
+                if (200..850).contains(&y) {
+                    for x in 90..530 {
+                        image.set(x, y, (65 + (x * y) % 130) as u8);
+                    }
+                }
+            } else if (100..1000).contains(&y)
+                && y % 32 < 12
+                && (!sparse || (310..380).contains(&y))
+            {
+                for i in 0..if sparse { 14 } else { 42 } {
+                    let start = 70 + side * 670 + i * 12;
+                    for x in start..start + 6 {
+                        image.set(x, y, 0);
+                    }
+                }
+            }
+        }
+    }
+    image
+}
+
+#[test]
+fn divider_bar_splits_and_cleans_both_inner_edges() {
+    for (bar, slope, broken, sparse) in [
+        (10, 0.0, false, false),
+        (15, 0.0, true, false),
+        (23, 0.02618, false, false),
+        (15, 0.0, false, true),
+    ] {
+        let sheet = divider_sheet(bar, slope, broken, sparse);
+        for layout in [LayoutMode::Auto, LayoutMode::TwoPage] {
+            let mut request = options(None, None);
+            request.layout = layout;
+            request.crop_content = false;
+            request.output_mode = if broken {
+                OutputMode::Grayscale
+            } else {
+                OutputMode::Bw
+            };
+            let page = clean_page(&sheet, &request, 0).unwrap();
+            assert_eq!(page.outputs.len(), 2, "{bar} {layout:?} sparse={sparse}");
+            for leaf in page.outputs {
+                let image = leaf.image;
+                let left = leaf.metadata.half == PageHalf::Left;
+                let w = image.width();
+                let edge = if left { w - w / 18..w } else { 0..w / 18 };
+                let ink = (image.height() / 10..image.height() * 9 / 10)
+                    .filter(|&y| edge.clone().any(|x| image.get(x, y) < 128))
+                    .count();
+                assert!(
+                    ink < image.height() / 20,
+                    "{bar} {layout:?} left={left} retained {ink} rows"
+                );
+            }
+        }
+    }
+}
