@@ -85,6 +85,14 @@ fn check_discovery(tools: &Value, strict: &[Value]) {
 }
 
 #[test]
+fn page_capture_accepts_reads_and_legacy_runs() {
+    let args = json!({"id":"document.capture_page_image","input":{"page":2,"region":"right"}});
+    for name in ["evb_read_action", "evb_run_action"] {
+        assert_eq!(validate_tool(name, &args).unwrap(), args);
+    }
+}
+
+#[test]
 fn compact_discovery_does_not_allow_invalid_actions() {
     let cx = Context {
         identity: &identity(),

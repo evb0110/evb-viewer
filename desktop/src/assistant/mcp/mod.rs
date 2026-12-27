@@ -33,6 +33,7 @@ const UNAVAILABLE: &[(&str, &str)] = &[];
 
 /// Read actions that never bring their tab to the front (`useAgentWorkspaceSnapshot` `passive`).
 pub(crate) const PASSIVE: &[&str] = &[
+    "document.capture_page_image",
     "ocr.status",
     "bookmarks.preview_tree",
     "page_labels.preview",
@@ -53,7 +54,6 @@ pub(crate) const DIALOG: &[&str] = &[
 
 /// An embedded turn runs these only while its tab is shown in a pane; it never takes the focus.
 pub(crate) const VISUAL: &[&str] = &[
-    "document.capture_page_image",
     "ui.close_popups",
     "ocr.open_popup",
     "annotation.open_note",
@@ -135,6 +135,22 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
             "page_ops.rotate_cw_selected" | "page_ops.rotate_ccw_selected"
         )
     };
+    // Keep the run branch for existing clients. New clients can use the read tool.
+    if let Some(capture) = tools
+        .iter()
+        .find(|t| t["name"] == "evb_run_action")
+        .and_then(|t| t["inputSchema"]["oneOf"].as_array())
+        .and_then(|branches| {
+            branches
+                .iter()
+                .find(|b| b["properties"]["id"]["const"] == "document.capture_page_image")
+        })
+        .cloned()
+        && let Some(read) = tools.iter_mut().find(|t| t["name"] == "evb_read_action")
+        && let Some(branches) = read["inputSchema"]["oneOf"].as_array_mut()
+    {
+        branches.push(capture);
+    }
     for tool in tools {
         let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_owned) else {
             continue;
@@ -186,6 +202,12 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
     }
 
     for capability in capabilities {
+        if capability["id"] == "document.capture_page_image" {
+            capability["risk"] = "read".into();
+            capability["title"] = "Capture PDF image".into();
+            capability["summary"] =
+                "Render a PDF page or normalized crop as PNG without changing the view.".into();
+        }
         if capability["id"].as_str().is_some_and(rotates) {
             capability["inputSchema"]["properties"] = rotation.clone();
             capability["title"] = if capability["id"] == "page_ops.rotate_cw_selected" {
