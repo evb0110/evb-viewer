@@ -154,8 +154,16 @@ fn a_notice_of_an_earlier_build_is_told_until_it_is_dismissed() {
     let key = earlier(&plain.original);
     let named = format!("{key}\nfailed-save\n{}", failed.kept.display());
     write_list(&dir, &[(key, &plain), (named, &failed)]);
-    // The same copy does not get a second entry.
+    let found = find(&dir, &plain.original);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.contains(&plain) && found.contains(&failed));
+    // An unverified new receipt beside an earlier receipt-less entry keeps both until each is dismissed.
     remember(&dir, &plain).unwrap();
+    let found = find(&dir, &plain.original);
+    assert_eq!(found.len(), 2, "{found:?}");
+    let unverified = KeptOriginal::new(&plain.original, plain.kept.clone(), KeptCause::Unverified);
+    assert!(found.contains(&unverified) && found.contains(&failed));
+    forget(&dir, &plain).unwrap();
     let found = find(&dir, &plain.original);
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found.contains(&plain) && found.contains(&failed));

@@ -2539,7 +2539,8 @@ fn dismissed_kept_notice_stays_gone_before_write_and_after_late_lookup(
 /// keeps its ID, and a fresher lookup still replaces an earlier lookup after removals.
 #[gpui::test]
 fn captured_dismiss_action_of_earlier_receipt_keeps_replacement(cx: &mut gpui::TestAppContext) {
-    let root = crate::store::testing::scratch("ed24-toast-id-per-receipt");
+    let root =
+        std::fs::canonicalize(crate::store::testing::scratch("ed24-toast-id-per-receipt")).unwrap();
     let pdf = root.join("book.pdf");
     let kept = root.join("book (original).pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
@@ -2649,7 +2650,7 @@ fn captured_dismiss_action_of_earlier_receipt_keeps_replacement(cx: &mut gpui::T
     );
     assert_eq!(
         crate::store::kept_notices::find(&root, &pdf),
-        [second.clone()],
+        std::slice::from_ref(&second),
         "B must remain persisted on disk"
     );
 

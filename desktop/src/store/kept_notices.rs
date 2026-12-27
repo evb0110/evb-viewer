@@ -741,13 +741,13 @@ impl Copy {
     }
 }
 
-/// Whether an entry with a cause tells of `kept`, the copy under the plain key `pdf`.
+/// Whether an entry with a cause records `kept` as the copy under the plain key `pdf`.
 fn is_recorded(notices: &Notices, pdf: &str, kept: &str) -> bool {
     let named = |name: &str| RECORDS.iter().any(|(known, _)| *known == name);
     notices.iter().any(|(key, its)| {
         let (its_pdf, name) = parts(key, its);
         (its_pdf, its.as_str()) == (pdf, kept)
-            && name.is_some_and(|name| named(name) || record(name).is_some())
+            && name.is_some_and(|name| named(name) || record(name).is_some_and(|r| r.plain))
     })
 }
 
@@ -784,11 +784,11 @@ fn resolved_version(
     current: Option<&str>,
     has_other: bool,
 ) -> Option<String> {
-    match (recorded, current) {
+    match (recorded, current.filter(|_| !has_other)) {
         (Some(before), Some(now)) if witness::is_version(now, &before) => Some(now.to_owned()),
         (Some(before), _) => Some(before),
-        (None, Some(now)) if !has_other => Some(now.to_owned()),
-        (None, _) => None,
+        (None, Some(now)) => Some(now.to_owned()),
+        (None, None) => None,
     }
 }
 
@@ -822,8 +822,9 @@ fn dismiss(notices: &mut Notices, copy: &Copy) {
     notices.insert(key_of(&copy.pdf, &name, &copy.kept), copy.kept.clone());
 }
 
-/// Takes `copy` out, and the plain entry that no other copy of its name has.
+/// Takes `copy` out, and the plain entry that belonged to it if no other record owns that plain key.
 fn remove(notices: &mut Notices, copy: &Copy) {
+    let was_recorded = is_recorded(notices, &copy.pdf, &copy.kept);
     notices.retain(|key, kept| {
         let (pdf, name) = parts(key, kept);
         let Some(name) = name else {
@@ -840,7 +841,10 @@ fn remove(notices: &mut Notices, copy: &Copy) {
                 .any(|(known, _)| *known == name),
         }
     });
-    if notices.get(&copy.pdf) == Some(&copy.kept) && !is_recorded(notices, &copy.pdf, &copy.kept) {
+    if (copy.held == Held::Plain || was_recorded)
+        && notices.get(&copy.pdf) == Some(&copy.kept)
+        && !is_recorded(notices, &copy.pdf, &copy.kept)
+    {
         notices.remove(&copy.pdf);
     }
 }
@@ -1232,29 +1236,20 @@ pub fn remember_noted(profile: &Path, notice: &KeptOriginal, noted: &Noted) -> i
         let Some(mut own) = copies(notices).into_iter().find(is_it) else {
             return;
         };
-        notices.retain(|key, its| {
-            let record = parts(key, its).1.and_then(record);
-            record.is_none_or(|record| record.receipt != noted.0)
-        });
+        remove(notices, &own);
         wanted.settle(notices, &kept);
         let existing = wanted.copies(notices);
-        let has_other_receipt = existing
-            .iter()
-            .any(|copy| copy.kept == kept && copy.receipt.is_some());
-        let current = if own.version.is_none() && has_other_receipt {
+        let has_other = existing.iter().any(|copy| copy.kept == kept);
+        let current = if own.version.is_none() && has_other {
             FileState::Unknown
         } else {
             FileState::of(&notice.kept)
         };
         let current_fact = current.fact();
-        own.version = resolved_version(own.version.take(), current_fact, has_other_receipt);
-        let (mut told, retired): (Vec<_>, Vec<_>) = existing.into_iter().partition(|copy| {
-            !supersedes(&own, copy, &kept, current_fact)
-                && !(!has_other_receipt
-                    && own.matches_fact(current_fact)
-                    && copy.kept == kept
-                    && copy.receipt.is_none())
-        });
+        own.version = resolved_version(own.version.take(), current_fact, has_other);
+        let (mut told, retired): (Vec<_>, Vec<_>) = existing
+            .into_iter()
+            .partition(|copy| !supersedes(&own, copy, &kept, current_fact));
         told.push(own);
         tell(notices, &wanted, told);
         retired.iter().for_each(|copy| dismiss(notices, copy));
