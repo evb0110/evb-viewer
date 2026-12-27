@@ -2888,14 +2888,18 @@ impl Viewer {
         crate::ui::dismiss_active_tooltips(cx);
         if !grace.is_zero() {
             // A continuous gesture follows the fingers with the stretched picture.
-            self.clear_page_turn_hold();
-            self.zoom_settles = Some(cx.background_executor().now() + grace);
-            let wait = cx.background_executor().timer(grace);
-            self.zoom_timer = Some(cx.spawn(async move |this, cx| {
-                wait.await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            }));
+            self.arm_zoom_grace(grace, cx);
         }
+    }
+
+    fn arm_zoom_grace(&mut self, grace: Duration, cx: &mut Context<Self>) {
+        self.clear_page_turn_hold();
+        self.zoom_settles = Some(cx.background_executor().now() + grace);
+        let wait = cx.background_executor().timer(grace);
+        self.zoom_timer = Some(cx.spawn(async move |this, cx| {
+            wait.await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }));
     }
 
     fn end_selection(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -3223,7 +3227,12 @@ impl Viewer {
     }
 
     /// Fits the pages to `viewport`. The top edge keeps what it shows.
-    fn fit(&mut self, viewport: (f64, f64), scale_factor: f32, cx: &gpui::App) -> Arc<Geometry> {
+    fn fit(
+        &mut self,
+        viewport: (f64, f64),
+        scale_factor: f32,
+        cx: &mut Context<Self>,
+    ) -> Arc<Geometry> {
         let first_layout = self.geometry.is_none();
         if first_layout {
             let same_area = viewport == self.viewport;
@@ -3247,7 +3256,9 @@ impl Viewer {
             {
                 self.resize_anchor = None;
             }
-            if viewport != self.viewport || scale_factor != self.scale_factor {
+            let width_changed = (viewport.0 - self.viewport.0).abs() > 0.5;
+            let scale_changed = scale_factor != self.scale_factor;
+            if viewport != self.viewport || scale_changed {
                 // Capture the committed reading anchor once at the start of the
                 // resize burst so intermediate clamps near the end of a document
                 // do not drift the reading point when the window shrinks back (L03).
@@ -3258,6 +3269,18 @@ impl Viewer {
                 self.land(&anchor);
                 self.clear_page_turn_hold();
                 self.rested = false;
+                let has_picture = self.document.as_ref().is_some_and(|doc| {
+                    self.planned
+                        .iter()
+                        .any(|key| doc.tiles.image(key).is_some())
+                });
+                if matches!(self.status, Status::Open)
+                    && matches!(self.zoom, Zoom::FitWidth)
+                    && (width_changed || scale_changed)
+                    && has_picture
+                {
+                    self.arm_zoom_grace(ZOOM_GRACE, cx);
+                }
             }
         }
         self.show_changed_places(cx);
@@ -3289,7 +3312,7 @@ impl Viewer {
 
     /// The toolbar draws before the pages. When the page area changes, fit the pages first, so the
     /// toolbar shows the zoom and page of this frame.
-    fn fit_before_toolbar(&mut self, window: &Window, cx: &gpui::App) {
+    fn fit_before_toolbar(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.sync_whiteboard_flow(cx);
         if self.document.is_none() || self.pane.width <= px(0.0) {
             return;
@@ -8798,6 +8821,120 @@ mod tests {
         draw(cx);
         view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
         assert!(draw(cx).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn fit_width_resize_uses_zoom_grace_and_only_requests_final_width(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("fit-width-resize-grace", cx);
+        let mut generation = 2000;
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |viewer, _| {
+                let doc = viewer.document.as_ref().unwrap();
+                let unrendered_planned = viewer
+                    .planned
+                    .iter()
+                    .filter(|key| doc.tiles.image(key).is_none())
+                    .count();
+                (
+                    viewer.zoom_settles.is_some(),
+                    viewer.zoom_timer.is_some(),
+                    unrendered_planned,
+                    viewer.planned.first().map(|key| f64::from_bits(key.scale)),
+                    viewer.viewport.0,
+                )
+            })
+        };
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+        };
+
+        // Start in FitWidth and settle the initial picture at 800x600.
+        view.update(cx, |viewer, _| {
+            viewer.zoom = Zoom::FitWidth;
+            viewer.status = Status::Open;
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        draw(cx);
+        let (settling, _, pending, initial_scale, _) = state(cx);
+        assert!(!settling, "initial layout must not delay first paint");
+        assert!(pending > 0);
+        let initial_scale = initial_scale.expect("initial plan");
+        view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+        draw(cx);
+        let (_, _, pending, _, _) = state(cx);
+        assert_eq!(pending, 0);
+
+        // Five-step FitWidth drag: every intermediate width stretches the old
+        // picture and plans zero new tiles.
+        for width in [840.0_f32, 880., 920., 960., 1000.] {
+            cx.executor().advance_clock(ZOOM_GRACE / 2);
+            cx.simulate_resize(size(px(width), px(600.)));
+            let images = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                view.update(cx, |viewer, cx| {
+                    let bounds = viewer.page_hitbox.as_ref().unwrap().bounds;
+                    viewer
+                        .prepare(bounds, viewer.scale_factor, false, cx)
+                        .images
+                        .len()
+                })
+            });
+            let (settling, has_timer, pending, planned_scale, _) = state(cx);
+            assert!(settling, "FitWidth resize to {width} must arm ZOOM_GRACE");
+            assert!(has_timer, "FitWidth resize must arm a settle timer");
+            assert_eq!(pending, 0, "no mid-drag tile requests at width {width}");
+            assert!(images > 0, "old picture must stretch during resize drag");
+            assert_eq!(planned_scale, Some(initial_scale));
+        }
+
+        // Once ZOOM_GRACE elapses after the last width, tiles are planned and
+        // requested only for the final width (1000).
+        cx.executor().advance_clock(ZOOM_GRACE);
+        cx.run_until_parked();
+        draw(cx);
+        let (settling, _, pending, final_scale, _) = state(cx);
+        assert!(!settling, "grace must expire after ZOOM_GRACE");
+        assert!(pending > 0, "final width must request sharp tiles");
+        let final_scale = final_scale.expect("final plan");
+        assert!(
+            final_scale > initial_scale * 1.1,
+            "final plan must match width 1000 (initial={initial_scale}, final={final_scale})"
+        );
+        view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+        draw(cx);
+        let (_, _, pending, _, _) = state(cx);
+        assert_eq!(pending, 0);
+
+        // Controls: height-only resize in FitWidth, Manual width resize, and
+        // Presenting-state resize must NOT arm ZOOM_GRACE.
+        cx.simulate_resize(size(px(1000.), px(760.)));
+        draw(cx);
+        assert!(!state(cx).0, "height-only FitWidth resize must not wait");
+
+        view.update(cx, |viewer, _| viewer.zoom = Zoom::Manual(1.0));
+        cx.simulate_resize(size(px(900.), px(760.)));
+        draw(cx);
+        assert!(
+            !state(cx).0,
+            "Manual zoom resize must not arm FitWidth grace"
+        );
+
+        view.update(cx, |viewer, _| {
+            viewer.zoom = Zoom::FitWidth;
+            viewer.status = Status::Presenting;
+        });
+        cx.simulate_resize(size(px(950.), px(760.)));
+        draw(cx);
+        assert!(
+            !state(cx).0,
+            "Presenting tab must not delay initial picture"
+        );
+
         let _ = std::fs::remove_dir_all(dir);
     }
 
