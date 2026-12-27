@@ -2437,9 +2437,7 @@ impl Viewer {
     /// Scope switcher ("This document" / "All open") rendered beneath the search options row.
     pub(super) fn search_scope_control(&self, cx: &mut Context<Self>) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
         let strings = active.strings.clone();
-        let scale = active.scale();
         let scope = self.search_scope();
         let entity = cx.entity();
         let segmented = SegmentedControl::new(
@@ -2462,13 +2460,8 @@ impl Viewer {
                 }
             });
         });
-        div()
-            .flex_none()
-            .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-            .pb(px(tokens::SPACE_6XL * scale))
-            .border_b_1()
-            .border_color(theme.border)
-            .child(segmented)
+        crate::ui::panel::control(segmented)
+            .max_w_full()
             .into_any_element()
     }
 

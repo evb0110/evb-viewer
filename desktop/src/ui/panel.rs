@@ -3,13 +3,14 @@
 use super::tokens;
 use gpui::{AnyElement, Div, div, prelude::*, px};
 
-const COLUMN_WIDTH: f32 = 400.0;
+pub(crate) const INSET: f32 = tokens::SPACE_12XL;
+pub(crate) const COLUMN_WIDTH: f32 = 400.0;
 
 pub(crate) fn column(scale: f32) -> Div {
     div()
         .w_full()
         .max_w(px(COLUMN_WIDTH * scale))
-        .px(px(tokens::SPACE_12XL * scale))
+        .px(px(INSET * scale))
         .min_w_0()
 }
 

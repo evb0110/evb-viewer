@@ -1468,14 +1468,13 @@ impl Viewer {
             };
 
         Some(
-            div()
+            crate::ui::panel::column(scale)
                 .id("page-selection-bar")
                 .flex()
                 .flex_col()
                 .flex_none()
                 .w_full()
                 .gap(px(tokens::SPACE_3XS * scale))
-                .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                 .pt(px(tokens::SPACE_SM * scale))
                 .pb(px(tokens::SPACE_3XL * scale))
                 .mb_2()

@@ -2228,6 +2228,8 @@ pub(super) struct Found {
     pub(super) truncated: bool,
     /// What the index could not take, known once the index answers.
     pub(super) coverage: Option<search::Coverage>,
+    /// Measured line counts in the current result window. Zero means not yet drawn.
+    pub(super) excerpt_lines: Vec<u8>,
     /// The texts that are painted cut short: hovering one shows it whole.
     pub(super) cut: std::collections::HashSet<String>,
     /// Known once a non-provisional window reaches the end. Keep the count
@@ -2695,6 +2697,7 @@ impl Viewer {
             visuals: Default::default(),
             truncated: false,
             coverage: None,
+            excerpt_lines: Vec::new(),
             cut: Default::default(),
             total: None,
             current: None,
@@ -2809,6 +2812,7 @@ impl Viewer {
                 found.searching = provisional;
                 found.truncated = window.truncated;
                 found.coverage = window.coverage;
+                found.excerpt_lines.clear();
                 found.results = window.results;
                 found.visuals = visuals.unwrap_or_default();
                 if !provisional && !found.truncated {
@@ -3041,6 +3045,7 @@ impl Viewer {
             visuals: Default::default(),
             truncated: false,
             coverage: None,
+            excerpt_lines: Vec::new(),
             cut: Default::default(),
             total: None,
             current: None,
@@ -3200,7 +3205,7 @@ impl Viewer {
         // The list has document-wide ends. Unlike Next/Previous, arrows
         // stop there, but the engine's window boundary is not an end.
         let earlier = !found.cancelled && found.results[0].match_index > 0;
-        let (rows, _) = super::results::rows(&found.results, &found.folded);
+        let (rows, _) = super::results::rows(&found.results, &found.folded, &found.excerpt_lines);
         let at = rows.iter().position(|&(row, _)| match (found.header, row) {
             (Some(page), Row::Page { page: p, .. }) => p == page,
             (None, Row::Hit(i)) => i == index,
@@ -3409,8 +3414,7 @@ impl Viewer {
             .flex_row()
             .items_center()
             .gap(px(crate::ui::tokens::SPACE_3XS * scale))
-            .px(px(crate::ui::tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-            .pb(px(crate::ui::tokens::SPACE_3XL * scale));
+            .flex_none();
         for (index, (id, key, glyph)) in options.into_iter().enumerate() {
             let on = flags[index];
             let label = strings.text(key).to_owned();
@@ -3524,10 +3528,9 @@ impl Viewer {
             });
         let entity = cx.entity();
         controls = controls
-            .child(div().flex_1())
             .child(run_button)
             .on_children_prepainted(move |bounds, _, cx| {
-                let ids = ["search-case", "search-word", "search-regex", "", action_id];
+                let ids = ["search-case", "search-word", "search-regex", action_id];
                 entity.update(cx, |viewer, _| {
                     for (id, bounds) in ids.into_iter().zip(bounds) {
                         viewer.sidebar_bounds.insert(id, bounds);
@@ -3546,8 +3549,19 @@ impl Viewer {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(controls)
-                .child(scope)
+                .child(
+                    crate::ui::panel::column(scale)
+                        .flex_none()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(crate::ui::tokens::SPACE_3XL * scale))
+                        .pb(px(crate::ui::tokens::SPACE_3XL * scale))
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(controls)
+                        .child(scope),
+                )
                 .children(body)
                 .into_any_element(),
         )

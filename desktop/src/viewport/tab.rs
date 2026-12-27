@@ -2526,7 +2526,7 @@ impl Viewer {
             .unwrap_or_default();
 
         Some(
-            div()
+            crate::ui::panel::column(scale)
                 .id("sidebar-number-pages")
                 .debug_selector(|| "sidebar-number-pages".into())
                 .flex()
@@ -2535,7 +2535,6 @@ impl Viewer {
                 .border_t_1()
                 .border_color(theme.border)
                 .bg(theme.chrome)
-                .px_2()
                 .py_1p5()
                 .gap_1p5()
                 .child(
@@ -2883,9 +2882,9 @@ impl Viewer {
                         .min_h_0()
                         // The list runs the sidebar's width (`DocumentSearchPanel.vue`).
                         .child(
-                            div()
+                            crate::ui::panel::column(scale)
+                                .debug_selector(|| "search-query-column".into())
                                 .flex_none()
-                                .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                                 .py(px(tokens::SPACE_3XL * scale))
                                 .child(search_input),
                         )
@@ -2899,7 +2898,6 @@ impl Viewer {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .px_2()
                         .pb_2()
                         .child(notes),
                 )
@@ -2911,7 +2909,6 @@ impl Viewer {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .px_2()
                         .pb_2()
                         .child(outline),
                 )
@@ -3318,14 +3315,7 @@ pub(super) mod tests {
                 reused: false,
                 pixels: vec![200; (width * height * 4) as usize],
             };
-            viewer.reply(
-                id,
-                crate::viewport::reader::RequestKind::Tile,
-                None,
-                Ok(crate::engine::Reply::Tile(tile)),
-                None,
-                cx,
-            );
+            viewer.reply(id, None, Ok(crate::engine::Reply::Tile(tile)), None, cx);
         });
         cx.run_until_parked();
         view.update_in(cx, |viewer, _, cx| {

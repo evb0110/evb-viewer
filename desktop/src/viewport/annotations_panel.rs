@@ -208,6 +208,7 @@ impl Viewer {
         let scale = active.scale();
         let labels = active.strings.clone();
 
+        let sidebar_width = sidebar_width.min(ui::panel::COLUMN_WIDTH * scale);
         let tools = self.annotations_tools_section(sidebar_width, scale, theme, &labels, cx);
         let list = self.notes_element(cx);
         let inspector = self.annotations_inspector_section(
@@ -227,7 +228,7 @@ impl Viewer {
             .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
             .pt(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
             .child(
-                div()
+                ui::panel::column(scale)
                     .debug_selector(|| "annotations-tools-slot".into())
                     .flex_none()
                     .child(tools),
@@ -242,7 +243,7 @@ impl Viewer {
                     .overflow_hidden()
                     .child(list),
             )
-            .child(inspector)
+            .child(ui::panel::column(scale).flex_none().child(inspector))
             .into_any_element()
     }
 
@@ -255,7 +256,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let inner_width = (sidebar_width - 2.0 * tokens::SIDEBAR_CONTENT_PADDING * scale).max(0.0);
+        let inner_width = (sidebar_width - 2.0 * ui::panel::INSET * scale).max(0.0);
         // Stable `@container (max-width: 12rem)` switches 6 columns -> 4 columns.
         let cols: usize = if inner_width <= 192.0 * scale { 4 } else { 6 };
         let visual_busy = self.visual_busy_shown(cx);
@@ -635,8 +636,7 @@ impl Viewer {
             let color_prefix = labels.text("annotationProperties.color").to_owned();
             // Swatches stay at least 24×24; narrow panels show two balanced rows of 5
             // sized against the actual interior width inside `tab.rs`'s `.px_2()` + overlay border.
-            let inspector_inner =
-                (sidebar_width - 2.0 * tokens::SIDEBAR_CONTENT_PADDING - 1.0).max(0.0);
+            let inspector_inner = (sidebar_width - 2.0 * ui::panel::INSET - 1.0).max(0.0);
             let desired_size = tokens::ANNOTATION_COLOR_CONTROL_SIZE * scale;
             let single_row_gap = tokens::SPACE_XS * scale;
             let two_rows = inspector_inner < 10.0 * desired_size + 9.0 * single_row_gap;

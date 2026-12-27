@@ -1,6 +1,6 @@
 //! The Search panel's results (Stable `DocumentSearchResults.vue` and
 //! `DocumentSearchResultItem.vue`): a summary line, then the current window's
-//! matches under page headers that fold. Rows have one height per kind, so
+//! matches under page headers that fold. Visible excerpts report their line counts so
 //! only the ones in view are built.
 use super::{Viewer, find::Found};
 use crate::shell::status::{Message as _, Voice};
@@ -45,10 +45,15 @@ pub(super) enum Row {
 }
 
 impl Row {
-    fn height(self) -> f32 {
+    fn height(self, measured: &[u8]) -> f32 {
         match self {
             Self::Page { .. } => PAGE_ROW,
-            Self::Hit(_) => HIT_ROW,
+            Self::Hit(index) => match measured.get(index) {
+                Some(lines @ 1..=3) => {
+                    16. + tokens::SPACE_SM + 2. * tokens::SPACE_2XL + 2. + 18. * f32::from(*lines)
+                }
+                _ => HIT_ROW,
+            },
         }
     }
 }
@@ -83,12 +88,12 @@ impl Folds {
 
 /// The list's rows with their tops, unscaled: one header per page of `results`
 /// (which are in page order), each followed by its matches unless folded.
-pub(super) fn rows(results: &[Hit], folded: &Folds) -> (Vec<(Row, f32)>, f32) {
+pub(super) fn rows(results: &[Hit], folded: &Folds, measured: &[u8]) -> (Vec<(Row, f32)>, f32) {
     let mut rows = Vec::new();
     let mut top = 0.;
     let mut push = |row: Row| {
         rows.push((row, top));
-        top += row.height();
+        top += row.height(measured);
     };
     let mut start = 0;
     for group in results.chunk_by(|a, b| a.page_number == b.page_number) {
@@ -123,15 +128,16 @@ pub(super) fn preview(excerpt: &search::Excerpt) -> (String, Range<usize>) {
 }
 
 fn preview_element(
-    excerpt: &search::Excerpt,
+    hit: &Hit,
     highlight: Hsla,
     theme: Theme,
     scale: f32,
     viewer: Entity<Viewer>,
-    ordinal: usize,
+    index: usize,
     cut: &HashSet<String>,
 ) -> impl IntoElement {
-    let (text, matched) = preview(excerpt);
+    let ordinal = hit.match_index;
+    let (text, matched) = preview(&hit.excerpt);
     let key = format!("hit-{ordinal}");
     let tip = cut.contains(&key).then(|| text.clone());
     let block = div()
@@ -157,7 +163,7 @@ fn preview_element(
             .map(|part| (SharedString::from(part.to_owned()), 0..0))
             .collect();
         return block
-            .child(cut_probe(viewer, key, parts, 1))
+            .child(cut_probe(viewer, key, parts, 1, Some(index)))
             .when(!before.is_empty(), |d| {
                 d.child(
                     div()
@@ -182,7 +188,7 @@ fn preview_element(
     }
     let parts = vec![(SharedString::from(text.clone()), matched.clone())];
     block
-        .child(cut_probe(viewer, key, parts, 3))
+        .child(cut_probe(viewer, key, parts, 3, Some(index)))
         .whitespace_normal()
         .line_clamp(3)
         .text_ellipsis()
@@ -227,11 +233,13 @@ fn cut_probe(
     key: String,
     parts: Vec<(SharedString, Range<usize>)>,
     lines: usize,
+    index: Option<usize>,
 ) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
             let style = window.text_style();
             let size = style.font_size.to_pixels(window.rem_size());
+            let mut count = parts.iter().filter(|(text, _)| !text.is_empty()).count();
             let cut = parts.iter().any(|(text, bold)| {
                 let plain = style.to_run(text.len());
                 let mut runs = Vec::with_capacity(3);
@@ -261,6 +269,7 @@ fn cut_probe(
                             .iter()
                             .map(|line| line.wrap_boundaries().len() + 1)
                             .sum();
+                        count = painted.min(lines);
                         painted > lines
                     })
             });
@@ -273,7 +282,16 @@ fn cut_probe(
                 } else {
                     found.cut.remove(&key)
                 };
-                if changed {
+                let mut resized = false;
+                if let Some(index) = index
+                    && index < found.results.len()
+                {
+                    found.excerpt_lines.resize(found.results.len(), 0);
+                    let measured = count.clamp(1, 3) as u8;
+                    resized = found.excerpt_lines[index] != measured;
+                    found.excerpt_lines[index] = measured;
+                }
+                if changed || resized {
                     window.request_animation_frame();
                 }
             });
@@ -590,6 +608,7 @@ impl Viewer {
                                     "summary".into(),
                                     vec![(query.clone().into(), 0..0)],
                                     1,
+                                    None,
                                 ))
                                 .child(query),
                         )
@@ -709,15 +728,16 @@ impl Viewer {
         sidebar.focuses.rows_scale.set(scale);
         let handle = sidebar.focuses.scroll.clone();
         let list_focus = sidebar.focuses.list.clone();
-        let (rows, total) = rows(&found.results, &found.folded);
+        let (rows, total) = rows(&found.results, &found.folded, &found.excerpt_lines);
         // The handle knows its height after the first frame.
         let height = match f32::from(handle.bounds().size.height) {
             h if h > 0. => h,
             _ => 1200.,
         };
         let scrolled = (-f32::from(handle.offset().y)).clamp(0., (total * scale - height).max(0.));
-        let from =
-            rows.partition_point(|(row, top)| (top + row.height()) * scale < scrolled - OVERSCAN);
+        let from = rows.partition_point(|(row, top)| {
+            (top + row.height(&found.excerpt_lines)) * scale < scrolled - OVERSCAN
+        });
         let to = rows.partition_point(|(_, top)| top * scale <= scrolled + height + OVERSCAN);
         let built: Vec<AnyElement> = rows[from..to]
             .iter()
@@ -740,7 +760,7 @@ impl Viewer {
                     .top(px(top * scale))
                     .left_0()
                     .right_0()
-                    .h(px(row.height() * scale))
+                    .h(px(row.height(&found.excerpt_lines) * scale))
                     .when(top > 0. && matches!(row, Row::Page { .. }), |slot| {
                         slot.pt(px(tokens::SPACE_SM * scale))
                     })
@@ -876,6 +896,7 @@ impl Viewer {
                         key,
                         vec![(title.clone().into(), 0..0)],
                         1,
+                        None,
                     ))
                     .child(title)
             })
@@ -959,12 +980,12 @@ impl Viewer {
                     .child(title),
             )
             .child(preview_element(
-                &hit.excerpt,
+                hit,
                 highlight,
                 theme,
                 scale,
                 cx.entity(),
-                ordinal,
+                index,
                 &found.cut,
             ))
             // The list takes the keys after a click.
@@ -1005,14 +1026,16 @@ impl Viewer {
             return;
         };
         let scale = sidebar.focuses.rows_scale.get();
-        let (rows, _) = rows(&found.results, &found.folded);
+        let (rows, _) = rows(&found.results, &found.folded, &found.excerpt_lines);
         let mut span = rows.iter().filter(|(row, _)| wanted(*row, &found.results));
         let Some(&(first, start)) = span.next() else {
             return;
         };
         let end = span
             .last()
-            .map_or(start + first.height(), |&(row, top)| top + row.height());
+            .map_or(start + first.height(&found.excerpt_lines), |&(row, top)| {
+                top + row.height(&found.excerpt_lines)
+            });
         let handle = &sidebar.focuses.scroll;
         let height = f32::from(handle.bounds().size.height);
         // A list not yet laid out starts at its top.
@@ -1069,7 +1092,7 @@ mod tests {
     #[test]
     fn matches_group_under_their_pages_and_folding_takes_them_out() {
         let results = [hit(1, 0), hit(1, 1), hit(4, 2)];
-        let (open, total) = rows(&results, &Folds::default());
+        let (open, total) = rows(&results, &Folds::default(), &[]);
         let kinds: Vec<Row> = open.iter().map(|(row, _)| *row).collect();
         assert_eq!(
             kinds,
@@ -1088,6 +1111,7 @@ mod tests {
                 collapsed: false,
                 exceptions: BTreeSet::from([1]),
             },
+            &[],
         );
         assert_eq!(folded.len(), 3);
         assert_eq!(total, 36. * 2. + 100.);
@@ -1124,14 +1148,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn wide_search_keeps_options_action_and_scope_together(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-width", cx);
+        cx.simulate_resize(gpui::size(px(1960.), px(900.)));
+        cx.update(|window, cx| {
+            cx.global_mut::<Settings>().active.sidebar_width = 1000.;
+            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+        });
+        cx.run_until_parked();
+        let query = cx.debug_bounds("search-query-column").unwrap();
+        let scope = cx.debug_bounds("search-scope-0").unwrap();
+        let option = cx.read(|cx| view.read(cx).sidebar_bounds["search-case"]);
+        assert!(query.size.width <= px(400.));
+        assert!((scope.center().y - option.center().y).abs() <= px(2.));
+        assert!(scope.right() <= query.right());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn only_rows_in_view_are_built_and_selection_moves_none(cx: &mut gpui::TestAppContext) {
         cx.executor().allow_parking();
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-rows", cx);
         panel(&view, cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
         let first = cx.debug_bounds("search-hit-0").expect("the first match");
         let second = cx.debug_bounds("search-hit-1").expect("the second match");
         let header = cx.debug_bounds("search-page-1").expect("a page header");
-        assert_eq!((header.size.height, first.size.height), (px(36.), px(100.)));
+        assert_eq!(header.size.height, px(36.));
+        assert!(first.size.height < px(100.));
+        assert!((second.top() - first.bottom()).abs() <= px(1.));
         assert!(cx.debug_bounds("search-hit-400").is_none());
         let list = cx.debug_bounds("search-results-rows").unwrap();
         assert_eq!(header.top(), list.top(), "the first page's header shows");
