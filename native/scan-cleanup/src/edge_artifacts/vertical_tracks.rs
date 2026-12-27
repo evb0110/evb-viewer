@@ -655,8 +655,8 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
     let inside = |zone: &[Knot], knots: &[Knot]| {
         let (first, last) = (zone[0], zone[zone.len() - 1]);
         knots.iter().all(|knot| {
-            knot.left >= first.left
-                && knot.right <= first.right
+            knot.left >= first.left.saturating_sub(1)
+                && knot.right <= first.right.saturating_add(1)
                 && knot.y >= first.y
                 && knot.y <= last.y
         })
@@ -704,7 +704,19 @@ fn outer_zones(
     let unauthored = vec![false; components.components().len() + 1];
     let fit = |(x0, x1, y0, y1): (usize, usize, usize, usize)| {
         let rows = [(y0, x0, x1), (y1 - 1, x0, x1)];
-        fit_knots(search, color_model, components, &unauthored, &rows).ok()
+        let mut knots = fit_knots(search, color_model, components, &unauthored, &rows).ok()?;
+        // Decoding rounds outward. Round the inner edge inward on the wire
+        // so the measured strip does not gain a second halo.
+        for knot in &mut knots {
+            if y0 == top && y1 == bottom + 1 {
+                if x0 == left {
+                    knot.right = quantize_left(x1, width);
+                } else {
+                    knot.left = quantize_right(x0, width);
+                }
+            }
+        }
+        Some(knots)
     };
     let sides: Vec<(usize, usize, usize, usize)> = [Side::Left, Side::Right]
         .into_iter()

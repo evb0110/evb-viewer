@@ -1304,3 +1304,49 @@ fn binding_bundle_preserves_touching_and_separate_letters() {
         assert_eq!(support.and(&print).count_black(), 0, "cut at {dpi} dpi");
     }
 }
+
+#[test]
+fn outer_rail_does_not_own_a_bridged_zero() {
+    for s in [1, 2, 4] {
+        let w = 480 * s;
+        let dpi = 150. * s as f64;
+        for mirror in [false, true] {
+            let mut image = GrayImage::new(w, w, 255);
+            let x = |d| if mirror { w - 1 - d } else { d };
+            for y in 0..w {
+                for d in 0..12 * s {
+                    let (u, v) = (d / s, y / s);
+                    if u < 2
+                        || (u < 4 && v == 240)
+                        || (u >= 4
+                            && (240..252).contains(&v)
+                            && (!(6..10).contains(&u) || !(242..250).contains(&v)))
+                    {
+                        image.set(x(d), y, 0);
+                    }
+                }
+            }
+            let ink = local_ink(&image, dpi);
+            let mask = detect_vertical_tracks(&TrackSearch {
+                raw: &image,
+                ink: &ink,
+                dpi,
+                binding_hints: &[],
+                seam_supported: false,
+                outer_sides: [true, true],
+                manual_protected: None,
+                color: None,
+                x_height_px: None,
+            })
+            .mask(w, w);
+            assert!(mask.get(x(0), 60 * s));
+            for y in 0..w {
+                assert!(
+                    (2 * s..w).all(|d| !mask.get(x(d), y)),
+                    "{dpi} {mirror} y={y} {:?}",
+                    mask.black_bounds()
+                );
+            }
+        }
+    }
+}
