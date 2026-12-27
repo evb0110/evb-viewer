@@ -407,11 +407,17 @@ pub(crate) fn whiten_unmarked_paper_protected(
         }
         group.area += c.area;
     }
+    // The crop census keeps print-sized strokes. A thin stem may have
+    // less ink than a compact dust spot even at the same resolution.
+    let minimum_stroke = (dpi / 25.4).round() as usize;
     let keep_ordinary = |component: &scan_primitives::Component| {
         let label = component.label as usize;
         component.area > speck_area
             || speck_groups[group_of[label]].area > speck_area
             || speck_groups[group_of[label]].colon
+            || ((component.right + 1 - component.left).max(component.bottom + 1 - component.top)
+                >= minimum_stroke
+                && !crate::content::filled_spot(component))
             || touches_near_large[label]
     };
     let ruled_dots = if components
