@@ -13784,6 +13784,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn continuous_turn_withdraws_passed_work_before_layout_and_keeps_overlapping_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            let page = |height| PageBox {
+                view_box: [0., 0., 480., height],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            doc.pages = vec![page(1702.), page(250.), page(1702.)];
+            doc.pages_generation += 1;
+            let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+            doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+            doc.session = doc.reader.subscribe().0;
+            let reader = doc.reader.clone();
+            viewer.ledger = Pool::for_memory(Some(8 << 30)).join();
+            viewer.geometry = None;
+            viewer.continuous = true;
+            viewer.view_mode = layout::ViewMode::Single;
+            viewer.zoom = Zoom::Manual(1.);
+            let area = Bounds::new(point(px(0.), px(0.)), size(px(900.), px(650.)));
+            viewer.prepare(area, 1., false, cx);
+            assert_eq!(reader.queued_tiles(), vec![(1, false); 2]);
+
+            // A reply in the gap before paint must not refill the old plan.
+            viewer.turn(true);
+            viewer.send_requests(cx);
+            assert!(reader.queued_tiles().is_empty());
+            viewer.prepare(area, 1., false, cx);
+            let queued = reader.queued_tiles();
+            assert!(queued.contains(&(2, false)) && queued.contains(&(3, false)));
+
+            viewer.turn(true);
+            assert_eq!(reader.queued_tiles(), vec![(3, false)]);
+            // Reversing before paint lands on the short page with page 3 still visible.
+            viewer.turn(false);
+            assert_eq!(reader.queued_tiles(), vec![(3, false)]);
+            viewer.turn(false);
+            assert!(reader.queued_tiles().is_empty());
+        });
+    }
+
+    #[gpui::test]
     fn paged_turn_immediately_invalidates_old_plan_and_allows_new_visible_requests(
         cx: &mut gpui::TestAppContext,
     ) {
