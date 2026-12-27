@@ -5979,15 +5979,17 @@ mod tests {
             layout: crate::LayoutMode::Single,
             ..Default::default()
         };
-        let intact = |image: &GrayImage| {
-            crate::engine::render::analyze_page(image, &options)
-                .unwrap()
-                .outputs[0]
-                .intact_straight_frame
+        let check = |image: &GrayImage| {
+            let page = crate::engine::render::analyze_page(image, &options).unwrap();
+            let leaf = &page.outputs[0];
+            assert!(leaf.intact_straight_frame);
+            assert!(leaf.trim_margin_specks);
+            leaf.crop_rect
         };
-        assert!(!intact(&image));
+        assert!(check(&image).right() < 920.);
         draw_glyph_line(&mut image, 540, 1360, 1, 6, 12, 10);
-        assert!(intact(&image));
+        let crop = check(&image);
+        assert!(crop.right() < 920. && crop.bottom() >= 1372.);
     }
 
     #[test]

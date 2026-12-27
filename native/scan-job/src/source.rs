@@ -1226,10 +1226,20 @@ impl MatchedCanvas {
             }
             return;
         }
-        p.options.crop_content = false;
-        p.options.margins_mm = None;
+        let full = &record["pagePlanEvidence"]["outputs"]["full"];
+        let crop = p.options.automatic_content_boxes.full;
+        p.options.margins_mm = crop.filter(|_| full["trimMarginSpecks"] == true).map(|b| {
+            evb_scan_cleanup::MarginsMm {
+                left_mm: b.x * w * 25.4 / 72.,
+                top_mm: b.y * h * 25.4 / 72.,
+                right_mm: 0.,
+                bottom_mm: 0.,
+            }
+        });
+        p.options.crop_content = p.options.margins_mm.is_some();
+        p.options.cropped_margin_scale = Some(1.);
         p.options.page_alignment = evb_scan_cleanup::PageAlignment::TopLeft;
-        if record["pagePlanEvidence"]["outputs"]["full"]["straightConfirmed"] == true {
+        if full["straightConfirmed"] == true {
             p.options.automatic_skew_degrees.full = Some(0.);
         }
     }
@@ -1939,6 +1949,28 @@ mod tests {
             acc.add(&p, &r, &json!({"layoutMode":"auto","pageAlignment":"ink"}));
         }
         acc.finish_with_review(true).0.unwrap()
+    }
+
+    #[test]
+    fn automatic_paper_replaces_only_trimmed_speck_margins_at_the_same_origin() {
+        let (mut p, mut record) = leaf(0, 600., 20);
+        p.geometry.height_points = 800.;
+        record["pagePlanEvidence"]["outputs"]["full"]["trimMarginSpecks"] = json!(true);
+        book(|_| {}).place(
+            &mut p,
+            &record,
+            &json!({"layoutMode":"auto","pageAlignment":"ink"}),
+        );
+        let margins = p.options.margins_mm.unwrap();
+        assert!(p.options.crop_content);
+        assert_eq!(
+            p.options.page_alignment,
+            evb_scan_cleanup::PageAlignment::TopLeft
+        );
+        // The automatic box begins at (10%, 15%) of the 600 × 800 pt sheet.
+        assert_eq!(margins.left_mm, 60. * 25.4 / 72.);
+        assert_eq!(margins.top_mm, 120. * 25.4 / 72.);
+        assert_eq!((margins.right_mm, margins.bottom_mm), (0., 0.));
     }
 
     #[test]

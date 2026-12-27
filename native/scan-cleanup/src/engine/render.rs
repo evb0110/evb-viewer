@@ -1062,6 +1062,8 @@ pub struct AnalysisOutputMetadata {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub intact_straight_frame: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trim_margin_specks: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub straight_confirmed: bool,
     #[serde(default)]
     pub blank_verdict: BlankVerdict,

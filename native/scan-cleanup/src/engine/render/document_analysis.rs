@@ -326,19 +326,19 @@ pub(crate) fn analyze_page(
             })
             && acquisition_edge_mask
                 .as_ref()
-                .is_none_or(|mask| mask.count_black() == 0)
-            && analysis_ink.is_none_or(|ink| {
-                // Only specks outside the actual rounded crop justify moving
-                // the print. A larger mark could be a detached page number.
+                .is_none_or(|mask| mask.count_black() == 0);
+        // Trim only dust at the original position. A larger outside mark may be print.
+        let trim_margin_specks = clear_frame
+            && analysis_ink.is_some_and(|ink| {
                 let outside = |l: usize, t: usize, r: usize, b: usize| {
                     (l as f64) < local_crop.x * prepared.scale_x
                         || (t as f64) < local_crop.y * prepared.scale_y
                         || (r + 1) as f64 > local_crop.right() * prepared.scale_x
                         || (b + 1) as f64 > local_crop.bottom() * prepared.scale_y
                 };
-                !ink.black_bounds()
+                ink.black_bounds()
                     .is_some_and(|(l, t, r, b)| outside(l, t, r, b))
-                    || ComponentMap::from_binary(&ink)
+                    && !ComponentMap::from_binary(&ink)
                         .components()
                         .iter()
                         .any(|c| {
@@ -358,6 +358,7 @@ pub(crate) fn analyze_page(
         let zero = skew.is_some_and(|s| s.angle_degrees == 0.);
         Ok(AnalysisOutputMetadata {
             intact_straight_frame: clear_frame && zero,
+            trim_margin_specks: trim_margin_specks && zero,
             straight_confirmed: zero && skew.is_some_and(|s| s.accepted),
             blank_verdict,
             half,
