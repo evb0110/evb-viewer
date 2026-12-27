@@ -972,6 +972,7 @@ impl SharedDocument {
         // revision's directory, lease, or flush acknowledgement.
         self.drafts.reset();
         self.generation += 1;
+        self.ocr.revised();
         self.scan.expire_queued_run(self.generation);
         if let (Some(offer), Some(edits)) = (&mut self.scan.ocr_offer, &self.edits) {
             offer.revised(edits.file_revision(), map);
@@ -1579,6 +1580,7 @@ impl SharedDocument {
             // The document moved to a working copy (for example after the opened file moved or
             // changed): every view must reopen it without discarding this settled draft receipt.
             self.generation += 1;
+            self.ocr.revised();
             self.scan.expire_queued_run(self.generation);
         }
         match result {

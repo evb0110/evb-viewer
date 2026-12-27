@@ -790,6 +790,8 @@ export default {
             makePrimaryAria: 'Сделать основным: {language}',
             multiLanguageNote:
                 'Основной язык задаёт разметку и порядок чтения. Для каждой дополнительной письменности нужен отдельный проход распознавания.',
+            suggested: '{language}, предложен по тексту двух страниц',
+            uncertain: '{language}, язык определён неточно, проверьте',
             inventoryLoading: 'Проверка…',
             inventoryUnavailable: 'Не удалось проверить языковые данные. Повторите попытку перед запуском OCR.',
             downloadAndStart: 'Скачать и запустить OCR',

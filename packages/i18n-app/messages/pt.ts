@@ -1411,6 +1411,8 @@ export default {
             makePrimaryAria: 'Tornar principal: {language}',
             multiLanguageNote:
                 'O idioma principal orienta a disposição e a ordem de leitura. Cada sistema de escrita adicional exige uma passagem de reconhecimento extra.',
+            suggested: '{language}, sugestão baseada no texto de 2 páginas',
+            uncertain: '{language}, idioma incerto, confirme',
             inventoryLoading: 'A verificar…',
             inventoryUnavailable: 'A disponibilidade dos dados de idioma não está disponível. Tente novamente antes de iniciar o OCR.',
             downloadAndStart: 'Transferir e iniciar OCR',

@@ -177,6 +177,7 @@ pub(in crate::viewport) struct OcrDialog {
     /// Keeps the initial open state visually calm (no focus ring until Tab/Arrows).
     keyboard_nav: bool,
     reveal_language: std::cell::Cell<bool>,
+    _suggestion: Option<session::Request>,
     _changes: Vec<Subscription>,
 }
 
@@ -208,7 +209,7 @@ impl Viewer {
         let Some(document) = self.ocr_document() else {
             return;
         };
-        let (settings, cached_states) = document.update(cx, |doc, cx| {
+        let (settings, cached_states, suggestion) = document.update(cx, |doc, cx| {
             // The notice told a clean result already: the choices for the next run come first.
             if let Status::Finished(
                 outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. }),
@@ -219,7 +220,16 @@ impl Viewer {
                 doc.ocr.unseen = false;
             }
             doc.ocr.offer_languages(cx);
-            (doc.ocr.settings.clone(), doc.ocr.cached_states.clone())
+            let request = self
+                .document
+                .as_ref()
+                .filter(|view| view.path == doc.view_path() && view.pages.len() >= 2)
+                .and_then(|view| doc.suggest_ocr(view.revision.clone(), cx));
+            (
+                doc.ocr.settings.clone(),
+                doc.ocr.cached_states.clone(),
+                request,
+            )
         });
         let search_label = text(cx, "ocr.languagePicker.searchPlaceholder");
         let custom_label = text(cx, "ocr.customRange");
@@ -318,6 +328,7 @@ impl Viewer {
                 refusal: None,
                 keyboard_nav: false,
                 reveal_language: Default::default(),
+                _suggestion: suggestion,
                 _changes: changes,
             })),
             window,
@@ -604,7 +615,9 @@ impl Viewer {
                 if !document.ocr.active() {
                     let before = document.ocr.settings.languages.clone();
                     change(&mut document.ocr.settings);
-                    document.ocr.own_languages |= document.ocr.settings.languages != before;
+                    if document.ocr.settings.languages != before {
+                        document.ocr.manual();
+                    }
                     cx.notify();
                 }
             });
@@ -616,6 +629,17 @@ impl Viewer {
             .ocr_document()
             .map(|document| document.read(cx).ocr.settings.clone())
             .unwrap_or_default();
+        if page == Page::Languages
+            && let Some(document) = self.ocr_document()
+        {
+            document.update(cx, |doc, cx| {
+                doc.ocr.stop_suggesting();
+                if !matches!(doc.ocr.origin, session::Origin::Suggested(_)) {
+                    doc.ocr.manual();
+                }
+                cx.notify();
+            });
+        }
         let Some(dialog) = self.ocr_dialog_mut() else {
             return;
         };
@@ -1574,7 +1598,7 @@ impl Viewer {
                 body = body.child(self.ocr_link_row(
                     Act::Languages,
                     t("ocr.languages"),
-                    form.summary(&strings),
+                    session.summary(&strings),
                     false,
                     active_target == Some(Act::Languages),
                     theme,
@@ -2260,6 +2284,69 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn opening_languages_in_either_pane_blocks_a_late_suggestion(cx: &mut gpui::TestAppContext) {
+        let (pair, cx) = linked(cx, "ocr-language-touch");
+        let (a, b, shared, dir) = cx.update(|_, cx| {
+            let pair = pair.read(cx);
+            (
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.shared.clone(),
+                pair.dir.clone(),
+            )
+        });
+        open(&a, cx);
+        open(&b, cx);
+        cx.update(|window, cx| {
+            let request = shared.read(cx).ocr.pending.clone();
+            assert!(request.strong_count() > 0);
+            b.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Languages, window, cx)
+            });
+            shared.update(cx, |doc, _| {
+                doc.ocr
+                    .accept(&request, &serde_json::json!({"Suggested":"deu"}))
+            });
+            assert_eq!(shared.read(cx).ocr.settings.languages, ["eng"]);
+            b.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::EditorCancel, window, cx)
+            });
+            assert_eq!(shared.read(cx).ocr.settings.languages, ["eng"]);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn starting_with_suggested_german_does_not_set_the_next_books_language(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-suggestion", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        cx.update(|_, cx| {
+            let shared = view.read(cx).ocr_document().unwrap();
+            Settings::remember_ocr_languages(&["fra"], cx);
+            shared.update(cx, |doc, cx| {
+                doc.ocr.accept(
+                    &doc.ocr.pending.clone(),
+                    &serde_json::json!({"Suggested":"deu"}),
+                );
+                assert_eq!(
+                    doc.ocr.summary(&crate::shell::catalog::Strings::default()),
+                    "German, suggested from the text of 2 pages"
+                );
+                crate::ocr::run::HOLD_UNTIL_CANCELLED.set(true);
+                let run = doc.start_ocr(chooser::Pages::All { count: 4 }, cx).unwrap();
+                assert_eq!(run.settings.languages, ["deu"]);
+                doc.cancel_ocr(cx);
+            });
+            assert_eq!(cx.global::<Settings>().active.ocr_languages, ["fra"]);
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

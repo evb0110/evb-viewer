@@ -1417,6 +1417,8 @@ export default {
             makePrimaryAria: 'Als primär festlegen: {language}',
             multiLanguageNote:
                 'Die primäre Sprache bestimmt Layout und Lesereihenfolge. Jedes weitere Schriftsystem erfordert einen zusätzlichen Erkennungsdurchlauf.',
+            suggested: '{language}, anhand des Textes von 2 Seiten vorgeschlagen',
+            uncertain: '{language}, Sprache unsicher, bitte prüfen',
             inventoryLoading: 'Pakete prüfen…',
             inventoryUnavailable: 'Die Verfügbarkeit der Sprachdaten ist unbekannt. Versuchen Sie es vor dem OCR-Start erneut.',
             downloadAndStart: 'Herunterladen und OCR starten',

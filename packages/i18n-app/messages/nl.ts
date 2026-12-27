@@ -1409,6 +1409,8 @@ export default {
             makePrimary: 'Primair maken',
             makePrimaryAria: 'Primair maken: {language}',
             multiLanguageNote: 'De primaire taal bepaalt de indeling en leesvolgorde. Elk extra schrift vraagt een extra herkenningsronde.',
+            suggested: '{language}, voorgesteld op basis van de tekst van 2 pagina’s',
+            uncertain: '{language}, taal onzeker, controleer de keuze',
             inventoryLoading: 'Controleren…',
             inventoryUnavailable: 'De beschikbaarheid van taalgegevens is onbekend. Probeer het opnieuw voordat u OCR start.',
             downloadAndStart: 'Downloaden en OCR starten',

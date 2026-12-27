@@ -71,12 +71,24 @@ impl Run {
     }
 }
 
+#[derive(Default, PartialEq)]
+pub enum Origin {
+    #[default]
+    Default,
+    Manual,
+    Suggested(Vec<&'static str>),
+    Uncertain,
+}
+
+/// Dialogs hold the request alive. A linked editor or Start can retire it immediately.
+pub type Request = Arc<std::sync::atomic::AtomicBool>;
+
 #[derive(Default)]
 pub struct Session {
     /// What the dialog edits: the next run's settings, never the last one's.
     pub settings: Settings,
-    /// The languages were chosen or used in this file. Until then it offers those of the last OCR.
-    pub own_languages: bool,
+    pub origin: Origin,
+    pub pending: Weak<std::sync::atomic::AtomicBool>,
     pub status: Status,
     /// The last admitted run, running or finished.
     pub run: Option<Arc<Run>>,
@@ -104,7 +116,7 @@ impl Session {
     /// Languages for a file that has none of its own yet: those of the last OCR in any file, else
     /// the language of the app.
     pub fn offer_languages(&mut self, cx: &App) {
-        if self.own_languages || self.active() {
+        if self.origin != Origin::Default || self.active() {
             return;
         }
         let active = &cx.global::<crate::shell::settings::Settings>().active;
@@ -115,6 +127,56 @@ impl Session {
         {
             self.settings.languages = vec![code];
         }
+    }
+
+    pub fn stop_suggesting(&mut self) {
+        if let Some(active) = std::mem::take(&mut self.pending).upgrade() {
+            active.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    pub fn manual(&mut self) {
+        self.stop_suggesting();
+        self.origin = Origin::Manual;
+    }
+
+    pub fn revised(&mut self) {
+        self.stop_suggesting();
+        if let Origin::Suggested(previous) = &mut self.origin {
+            self.settings.languages = std::mem::take(previous);
+        }
+        if self.origin != Origin::Manual {
+            self.origin = Origin::Default;
+        }
+    }
+
+    pub fn accept(
+        &mut self,
+        request: &Weak<std::sync::atomic::AtomicBool>,
+        report: &serde_json::Value,
+    ) {
+        if !self.pending.ptr_eq(request) || request.strong_count() == 0 {
+            return;
+        }
+        self.stop_suggesting();
+        if let Some(language) = report["Suggested"].as_str().and_then(registry::language) {
+            self.origin = Origin::Suggested(std::mem::replace(
+                &mut self.settings.languages,
+                vec![language.code],
+            ));
+        } else if report == "Uncertain" {
+            self.origin = Origin::Uncertain;
+        }
+    }
+
+    pub fn summary(&self, strings: &Strings) -> String {
+        let language = self.settings.summary(strings);
+        let key = match self.origin {
+            Origin::Suggested(_) => "ocr.languagePicker.suggested",
+            Origin::Uncertain => "ocr.languagePicker.uncertain",
+            _ => return language,
+        };
+        fill(strings.text(key), &[("language", language)])
     }
 
     pub fn applying(&self) -> bool {

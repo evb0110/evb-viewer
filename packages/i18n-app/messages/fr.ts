@@ -1415,6 +1415,8 @@ export default {
             makePrimaryAria: 'Définir comme principale : {language}',
             multiLanguageNote:
                 'La langue principale guide la mise en page et l’ordre de lecture. Chaque système d’écriture supplémentaire demande une passe de reconnaissance en plus.',
+            suggested: '{language}, suggestion basée sur le texte de 2 pages',
+            uncertain: '{language}, langue incertaine, à vérifier',
             inventoryLoading: 'Vérification…',
             inventoryUnavailable: 'La disponibilité des données linguistiques est inconnue. Réessayez avant de lancer l’OCR.',
             downloadAndStart: 'Télécharger et démarrer l’OCR',

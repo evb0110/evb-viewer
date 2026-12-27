@@ -461,6 +461,7 @@ impl Viewer {
         if let Some(custom) = options.custom {
             settings.custom = custom;
         }
+        let explicit = options.languages.is_some();
         if let Some(languages) = options.languages {
             settings.languages = languages;
         }
@@ -489,9 +490,18 @@ impl Viewer {
         }
         let started = shared.update(cx, |document, cx| {
             let before = std::mem::replace(&mut document.ocr.settings, settings);
+            let origin = explicit.then(|| {
+                std::mem::replace(
+                    &mut document.ocr.origin,
+                    crate::ocr::session::Origin::Manual,
+                )
+            });
             let started = document.start_ocr(pages, cx);
             if started.is_err() {
                 document.ocr.settings = before;
+                if let Some(origin) = origin {
+                    document.ocr.origin = origin;
+                }
             }
             started.map(|run| {
                 let request = Arc::new(run);
