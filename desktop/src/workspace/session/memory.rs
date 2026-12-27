@@ -233,7 +233,7 @@ fn finish_speculative_recovery(cx: &mut App) {
             .1
             .into_iter()
             .filter(|(_, _, shown, _)| *shown)
-            .map(|(_, _, _, viewer)| viewer)
+            .map(|(_, _, _, viewer)| viewer.clone())
             .collect();
         for viewer in viewers {
             viewer.update(cx, |v, cx| v.resume_speculative_read_ahead(cx));
