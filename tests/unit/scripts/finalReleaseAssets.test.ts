@@ -1,9 +1,15 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+    assertDesktopAssetSize,
+    assertReleaseRecordSize,
+    readDesktopFeed,
+    shippedUpdaterLimits,
+} from '@scripts/release/desktopReleaseFiles.mjs';
 
 const stable = '0.2.0';
 const nightly = '0.2.1-nightly.20261226.1';
@@ -56,10 +62,16 @@ function release(product: TProduct, version: string): TFiles {
     return files;
 }
 
-async function check(files: TFiles, version = stable, env: Record<string, string> = {}) {
+async function check(
+    files: TFiles,
+    version = stable,
+    env: Record<string, string> = {},
+    sparseSizes: Readonly<Record<string, number>> = {},
+) {
     const directory = await mkdtemp(join(tmpdir(), 'evb-final-assets-'));
     directories.push(directory);
     await Promise.all([...files].map(([name, content]) => writeFile(join(directory, name), content)));
+    await Promise.all(Object.entries(sparseSizes).map(([name, size]) => truncate(join(directory, name), size)));
     const { status, stderr } = spawnSync(
         process.execPath,
         ['scripts/release/assert-final-release-assets.mjs', directory, version, 'true'],
@@ -117,6 +129,16 @@ describe('final release files', () => {
         ['a native Windows feed with another oldest Windows', 'native', x64, line(/17134/u, '19041'), 'minimumSystemVersion'],
         ['an Electron Windows feed with an oldest Windows', 'electron', x64, (text) => `${text}${floor}\n`, 'minimumSystemVersion'],
         ['a macOS feed with an oldest system', 'native', mac, (text) => `${text}minimumSystemVersion: 14.0.0\n`, 'minimumSystemVersion'],
+        [
+            'an Electron macOS feed with an oldest system',
+            'electron',
+            mac,
+            (text) => `${text}minimumSystemVersion: 14.0.0\n`,
+            'minimumSystemVersion',
+        ],
+        ['a native Windows feed with top-level size', 'native', x64, (text) => `${text}size: 22\n`, 'size'],
+        ['a native macOS feed with top-level size', 'native', mac, (text) => `${text}size: 18\n`, 'size'],
+        ['an Electron feed with top-level size', 'electron', x64, (text) => `${text}size: 22\n`, 'size'],
         ['a feed without the size', 'native', x64, line(/^ {4}size.*\n/mu), 'size'],
         ['a feed without the hash of the entry', 'native', x64, line(/^ {4}sha512.*\n/mu), 'sha512'],
         ['a feed without the second hash', 'native', x64, line(/^sha512.*\n/mu), 'sha512'],
@@ -194,5 +216,94 @@ describe('final release files', () => {
             expect(result.status).toBe(1);
             expect(result.stderr).toContain(`ordered with the ${ordered} desktop app`);
         }
+    });
+
+    describe('shipped 0.2.0 updater size limits', () => {
+        const padFeedToBytes = (text: string, targetBytes: number) => {
+            const pad = targetBytes - Buffer.byteLength(text, 'utf8');
+            expect(pad).toBeGreaterThanOrEqual(0);
+            const padded = text + '\n'.repeat(pad);
+            expect(Buffer.byteLength(padded, 'utf8')).toBe(targetBytes);
+            return padded;
+        };
+
+        it('keeps one limits table matching v0.2.0 desktop/updater/src/selector.rs', () => {
+            expect(shippedUpdaterLimits).toEqual({
+                landingBytes: 64 * 1024,
+                releaseRecordBytes: 2 * 1024 * 1024,
+                feedBytes: 64 * 1024,
+                artifactBytes: 1024 * 1024 * 1024,
+            });
+        });
+
+        it('accepts sizes at the shipped 0.2.0 ceiling and refuses one byte over', () => {
+            const { artifactBytes, feedBytes, releaseRecordBytes } = shippedUpdaterLimits;
+            for (const name of [
+                `EVB-Viewer-${stable}-x64-setup.exe`,
+                `EVB-Viewer-${stable}-arm64.zip`,
+                `EVB-Viewer-${stable}-arm64.dmg`,
+                `EVB-Viewer-${stable}-amd64.deb`,
+            ]) {
+                expect(() => assertDesktopAssetSize(name, artifactBytes - 1)).not.toThrow();
+                expect(() => assertDesktopAssetSize(name, artifactBytes)).not.toThrow();
+                expect(() => assertDesktopAssetSize(name, artifactBytes + 1)).toThrow(String(artifactBytes));
+                expect(() => assertDesktopAssetSize(name, 0)).toThrow(name);
+            }
+            for (const name of ['latest-win-x64.yml', 'latest-mac.yml', marker]) {
+                expect(() => assertDesktopAssetSize(name, feedBytes - 1)).not.toThrow();
+                expect(() => assertDesktopAssetSize(name, feedBytes)).not.toThrow();
+                expect(() => assertDesktopAssetSize(name, feedBytes + 1)).toThrow(String(feedBytes));
+                expect(() => assertDesktopAssetSize(name, 0)).toThrow(name);
+            }
+            expect(() => assertReleaseRecordSize('release', Buffer.alloc(releaseRecordBytes - 1, 0x20))).not.toThrow();
+            expect(() => assertReleaseRecordSize('release', Buffer.alloc(releaseRecordBytes, 0x20))).not.toThrow();
+            expect(() => assertReleaseRecordSize('release', Buffer.alloc(releaseRecordBytes + 1, 0x20))).toThrow(
+                String(releaseRecordBytes),
+            );
+        });
+
+        it('enforces artifact and feed ceilings inside readDesktopFeed', () => {
+            const { artifactBytes, feedBytes } = shippedUpdaterLimits;
+            const files = release('native', stable);
+            const winFeed = files.get(x64) ?? '';
+            const setSize = (text: string, size: number) => text.replace(/size: \d+/u, `size: ${size}`);
+
+            expect(readDesktopFeed(x64, setSize(winFeed, artifactBytes), stable, 'native')[0]?.size).toBe(artifactBytes);
+            expect(() => readDesktopFeed(x64, setSize(winFeed, artifactBytes + 1), stable, 'native')).toThrow(String(artifactBytes));
+
+            expect(readDesktopFeed(x64, padFeedToBytes(winFeed, feedBytes), stable, 'native')).toHaveLength(1);
+            expect(() => readDesktopFeed(x64, padFeedToBytes(winFeed, feedBytes + 1), stable, 'native')).toThrow(String(feedBytes));
+        });
+
+        it('accepts final feed files up to 64 KiB and refuses 64 KiB + 1 byte', async () => {
+            const { feedBytes } = shippedUpdaterLimits;
+            const atLimit = edit(release('native', stable), x64, (text) => padFeedToBytes(text, feedBytes));
+            expect(await check(atLimit, stable)).toEqual({ status: 0, stderr: '' });
+
+            const overLimit = edit(release('native', stable), x64, (text) => padFeedToBytes(text, feedBytes + 1));
+            const result = await check(overLimit, stable);
+            expect(result.status).toBe(1);
+            expect(result.stderr).toContain(x64);
+            expect(result.stderr).toContain(String(feedBytes));
+        });
+
+        it.skipIf(process.platform === 'win32')('accepts 1 GiB final installers and refuses 1 GiB + 1 byte on disk', async () => {
+            const { artifactBytes } = shippedUpdaterLimits;
+            const deb = `EVB-Viewer-${stable}-amd64.deb`;
+            const zip = `EVB-Viewer-${stable}-arm64.zip`;
+            const exe = `EVB-Viewer-${stable}-x64-setup.exe`;
+
+            expect(await check(release('native', stable), stable, {}, { [deb]: artifactBytes, [dmg]: artifactBytes })).toEqual({
+                status: 0,
+                stderr: '',
+            });
+
+            for (const oversized of [deb, dmg, zip, exe]) {
+                const result = await check(release('native', stable), stable, {}, { [oversized]: artifactBytes + 1 });
+                expect(result.status, oversized).toBe(1);
+                expect(result.stderr).toContain(oversized);
+                expect(result.stderr).toContain(String(artifactBytes));
+            }
+        });
     });
 });

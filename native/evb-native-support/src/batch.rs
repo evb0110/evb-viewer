@@ -215,6 +215,12 @@ where
     )
 }
 
+#[cfg(all(test, not(target_family = "wasm")))]
+std::thread_local! {
+    static ON_WORKER_ERROR_RECORDED: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Prepare items on the calling thread, run `work` continuously across a
 /// dynamic pool of worker threads without wave barriers (so fast items keep
 /// moving behind a slow straggler), and deliver outputs to `finish` on the
@@ -392,6 +398,12 @@ where
                             Ok(out) => output_bytes(out),
                             Err(_) => {
                                 *worker_errored = true;
+                                #[cfg(test)]
+                                ON_WORKER_ERROR_RECORDED.with(|hook| {
+                                    if let Some(cb) = hook.borrow_mut().as_mut() {
+                                        cb();
+                                    }
+                                });
                                 0
                             }
                         };
@@ -944,17 +956,45 @@ mod tests {
     }
 
     #[cfg(not(target_family = "wasm"))]
+    struct OnWorkerErrorRecordedGuard;
+
+    #[cfg(not(target_family = "wasm"))]
+    impl OnWorkerErrorRecordedGuard {
+        fn install(cb: impl FnMut() + 'static) -> Self {
+            ON_WORKER_ERROR_RECORDED.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(cb));
+            });
+            Self
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    impl Drop for OnWorkerErrorRecordedGuard {
+        fn drop(&mut self) {
+            ON_WORKER_ERROR_RECORDED.with(|hook| {
+                *hook.borrow_mut() = None;
+            });
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     #[test]
     fn stream_stops_preparing_and_surfaces_earlier_worker_error_in_order() {
         #[derive(Default)]
         struct Gate {
             started: usize,
-            err2_returned: bool,
+            err2_recorded: bool,
             release_0: bool,
         }
         let gate = Arc::new((Mutex::new(Gate::default()), Condvar::new()));
         let mut finished = Vec::new();
         let prepared = Arc::new(AtomicUsize::new(0));
+        let hook_gate = Arc::clone(&gate);
+        let _err_recorded_guard = OnWorkerErrorRecordedGuard::install(move || {
+            let (lock, cv) = &*hook_gate;
+            lock.lock().unwrap().err2_recorded = true;
+            cv.notify_all();
+        });
 
         let result = run_ordered_stream(
             0usize..4,
@@ -994,21 +1034,20 @@ mod tests {
                     1 => {
                         let (g, _) = cv
                             .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(5), |g| {
-                                !g.err2_returned
+                                !g.err2_recorded
                             })
                             .unwrap();
-                        assert!(g.err2_returned, "item 1 timed out waiting for item 2 error");
+                        assert!(g.err2_recorded, "item 1 timed out waiting for item 2 error");
                         Ok(1)
                     }
                     2 => {
-                        let (mut g, _) = cv
+                        let (g, _) = cv
                             .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(5), |g| {
                                 g.started < 3
                             })
                             .unwrap();
                         assert!(g.started >= 3);
-                        g.err2_returned = true;
-                        cv.notify_all();
+                        drop(g);
                         Err("worker-2-err".into())
                     }
                     _ => Ok(idx),

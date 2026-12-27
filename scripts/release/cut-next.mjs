@@ -12,6 +12,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { assertNoReleaseInFlight, bumpReleaseVersion, readLatestStableTag, releaseVersionParts, run } from './cut-release.mjs';
 import { isTransientGitHubCliError } from './github-workflow-run.mjs';
 import { ACTIVE_RELEASE_RUN_STATUSES, assertNoLiveReleaseInFlight } from './live-release-freeze.mjs';
+import { assertReleaseRecordSize } from './desktopReleaseFiles.mjs';
 import { nativeInstallerNames, nativeTargets } from './nativeArtifacts.ts';
 import { requireAncestor, requireGreenPush, withdrawnTags } from './nightly-releases.mjs';
 import { compareSemverTags, parseNightlyTag } from './releaseTag.mjs';
@@ -214,7 +215,9 @@ export function verifyNextRelease({ execute = run, tag, sha, version, releaseId,
         'Expected Next asset names do not match nativeInstallerNames',
     );
 
-    const remote = parseJson(execute('gh', ['api', `${API}/releases/${releaseId}`]), `GitHub release ${releaseId}`);
+    const remoteRaw = execute('gh', ['api', `${API}/releases/${releaseId}`]);
+    assertReleaseRecordSize(`GitHub release ${releaseId} record`, remoteRaw);
+    const remote = parseJson(remoteRaw, `GitHub release ${releaseId}`);
     if (
         !isPlainObject(remote) ||
         !isPositiveInt(remote.id) ||

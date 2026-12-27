@@ -505,9 +505,14 @@ fn below(dir: &Path, path: &str) -> PathBuf {
 }
 
 /// What arrived and the user has not seen yet, from this start or from one that ended too soon.
-fn untold(next: &Path, profile: &Path, pending: Option<Notice>) -> io::Result<Import> {
+fn untold(
+    next: &Path,
+    profile: &Path,
+    found: &[Receipt],
+    pending: Option<Notice>,
+) -> io::Result<Import> {
     let mut kept: Option<Vec<PathBuf>> = None;
-    for receipt in receipts(profile)? {
+    for receipt in found {
         if receipt.placed
             && (receipt.has_work() || !receipt.left.is_empty())
             && !receipt.told(profile).try_exists()?
@@ -528,7 +533,16 @@ fn untold(next: &Path, profile: &Path, pending: Option<Notice>) -> io::Result<Im
             }
             _ => pending,
         },
+        takeover_receipt: latest_placed(found),
     })
+}
+
+fn latest_placed(receipts: &[Receipt]) -> Option<String> {
+    receipts
+        .iter()
+        .filter(|r| r.placed)
+        .max_by(|a, b| a.moved_at.cmp(&b.moved_at).then_with(|| a.id.cmp(&b.id)))
+        .map(|r| r.id.clone())
 }
 
 /// The user saw `Notice::Moved`.
@@ -565,6 +579,7 @@ fn next_profile() -> io::Result<PathBuf> {
 pub(crate) struct Import {
     pub notice: Option<Notice>,
     pub ready: bool,
+    pub takeover_receipt: Option<String>,
 }
 
 impl Import {
@@ -572,6 +587,7 @@ impl Import {
         Self {
             notice: Some(notice),
             ready: false,
+            takeover_receipt: None,
         }
     }
 }
@@ -628,8 +644,8 @@ pub(super) fn run_in(
             aside.display()
         );
     }
-    let mut receipts = receipts(profile)?;
-    for receipt in &mut receipts {
+    let mut existing = receipts(profile)?;
+    for receipt in &mut existing {
         if !receipt.app_removed {
             receipt.app_removed = true;
             if let Err(error) = receipt.write(profile) {
@@ -637,26 +653,24 @@ pub(super) fn run_in(
             }
         }
     }
-    let asides: Vec<_> = receipts
+    let asides: Vec<_> = existing
         .iter()
         .map(|receipt| aside(next, &receipt.id))
         .collect();
     settle_exports(asides.iter().map(PathBuf::as_path), exports);
-    let pending: Vec<_> = receipts
-        .into_iter()
-        .filter(|receipt| !receipt.placed)
-        .collect();
-    let absent = || {
+    let absent = |found: &[Receipt]| {
         let linked = next.is_dir() && !fsio::leads_to_one_file(next, profile);
         untold(
             next,
             profile,
+            found,
             linked.then(|| Notice::Linked(next.to_owned())),
         )
     };
-    if pending.is_empty() && !is_folder(next)? {
-        return absent();
+    if existing.iter().all(|r| r.placed) && !is_folder(next)? {
+        return absent(&existing);
     }
+    let pending: Vec<_> = existing.into_iter().filter(|r| !r.placed).collect();
     let root = chosen.root.clone();
     let namespace = root.parent().expect("namespace contains document-store");
     let staging = namespace.join(STAGING);
@@ -701,9 +715,10 @@ pub(super) fn run_in(
     let _ = fs::remove_dir(&staging);
     let unfinished = unfinished.into_values().next().map(Notice::Unfinished);
     if !is_folder(next)? {
+        let found = receipts(profile)?;
         return match unfinished {
-            Some(notice) => untold(next, profile, Some(notice)),
-            None => absent(),
+            Some(notice) => untold(next, profile, &found, Some(notice)),
+            None => absent(&found),
         };
     }
     let Some(lock) = claim(next)? else {
@@ -726,7 +741,7 @@ pub(super) fn run_in(
         return Ok(Import::postponed(Notice::Unfinished(aside(next, &id))));
     }
     // What arrived is told once, what is missing at every start.
-    untold(next, profile, unfinished)
+    untold(next, profile, &receipts(profile)?, unfinished)
 }
 
 /// Whether there is a folder and no link. An error on the way there says neither.

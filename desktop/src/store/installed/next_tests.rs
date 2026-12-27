@@ -377,6 +377,47 @@ fn everything_moves_beside_what_is_there() {
 }
 
 #[test]
+fn run_reports_newest_placed_takeover_receipt() {
+    let empty = Pair::at(scratch("next-empty"));
+    fs::create_dir(&empty.profile).unwrap();
+    let mut chosen = Chosen::find_in(&empty.profile, None, &empty.state).unwrap();
+    let none = run_in(
+        &empty.next,
+        &empty.profile,
+        &mut chosen,
+        plenty,
+        &mut Recovered::default(),
+    )
+    .unwrap();
+    assert_eq!(none.takeover_receipt, None);
+
+    let pair = Pair::filled();
+    let mut chosen = Chosen::find_in(&pair.profile, None, &pair.state).unwrap();
+    let first = run_in(
+        &pair.next,
+        &pair.profile,
+        &mut chosen,
+        plenty,
+        &mut Recovered::default(),
+    )
+    .unwrap();
+    let id = pair.records()[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(first.takeover_receipt.as_deref(), Some(id.as_str()));
+    drop(chosen);
+
+    let mut chosen = Chosen::find_in(&pair.profile, None, &pair.state).unwrap();
+    let later = run_in(
+        &pair.next,
+        &pair.profile,
+        &mut chosen,
+        plenty,
+        &mut Recovered::default(),
+    )
+    .unwrap();
+    assert_eq!(later.takeover_receipt.as_deref(), Some(id.as_str()));
+}
+
+#[test]
 fn a_failure_at_any_step_leaves_the_work_with_one_owner_and_the_next_start_completes_it() {
     for step in [
         "next-file",
