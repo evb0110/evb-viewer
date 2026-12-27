@@ -3792,6 +3792,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn export_current_open_note_once_and_filter_on_its_live_text(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("export-open-note", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let saved = entity("r1", 0, Kind::Note, json!({"contents": "Version"}));
+                edits.import(vec![saved], "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert_eq!(viewer.annotations_to_take_out(cx)[0].note, "Version");
+                viewer.activate_note_row("r1".into(), true, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" corrected");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert_eq!(
+                    viewer.editor.note_draft(cx).unwrap().text,
+                    "Version corrected"
+                );
+                viewer.take_out_annotations(TakeOut::Copy, cx);
+                let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+                assert_eq!(copied, "Version corrected\np. 1");
+                assert_eq!(viewer.note_rows("corrected", cx).unwrap().0.len(), 1);
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn deleting_open_sticky_note_from_list_keeps_focus_on_neighbor_row(
         cx: &mut gpui::TestAppContext,
     ) {
