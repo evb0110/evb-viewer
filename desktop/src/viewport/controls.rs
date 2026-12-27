@@ -649,12 +649,17 @@ impl Viewer {
     pub(crate) fn is_changing(&self, cx: &App) -> bool {
         self.editor.annotation_button().is_some()
             || self.scan_dragging()
+            || self.rail.dropping_slot().is_some()
             || self
                 .tab
                 .sidebar
                 .as_ref()
                 .is_some_and(|sidebar| sidebar.outline.is_dragging())
             || crate::field::any_composing(cx)
+    }
+
+    pub(crate) fn cancel_rail_drag(&mut self) {
+        self.rail.cancel_drag();
     }
 
     /// Dismisses an update-restart confirmation dialog when the restart is

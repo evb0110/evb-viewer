@@ -562,6 +562,16 @@ impl Rail {
         self.dropping
     }
 
+    #[cfg(test)]
+    pub(super) fn set_thumb_drag_for_test(&mut self, grab: Option<f64>) {
+        self.thumb_drag = grab;
+    }
+
+    #[cfg(test)]
+    pub(super) fn thumb_drag_for_test(&self) -> Option<f64> {
+        self.thumb_drag
+    }
+
     pub(super) fn blank_rows(&self) -> usize {
         self.blank_rows
     }

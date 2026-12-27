@@ -4270,6 +4270,9 @@ impl WorkspaceWindow {
     pub(super) fn seal_for_update_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.middle_press = None;
         self.seal_cancel_focused = false;
+        for viewer in self.tabs.values() {
+            viewer.update(cx, |viewer, _| viewer.cancel_rail_drag());
+        }
         cx.stop_active_drag(window);
         if self.seal_return.is_none() {
             self.seal_return = Some(window.focused(cx).filter(|h| h != &self.seal_focus));

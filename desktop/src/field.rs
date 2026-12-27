@@ -8,9 +8,9 @@ use gpui::{
     Animation, AnimationExt as _, App, Bounds, ClipboardItem, Context, CursorStyle, Element,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable,
     GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Role, ShapedLine, SharedString, Style, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, WindowTextSystem, actions, div, fill, font, point,
-    prelude::*, px, rgba, size,
+    MouseUpEvent, Pixels, Point, Role, ShapedLine, SharedString, Style, Subscription, TextAlign,
+    TextRun, UTF16Selection, UnderlineStyle, Window, WindowId, WindowTextSystem, actions, div,
+    fill, font, point, prelude::*, px, rgba, size,
 };
 use std::{borrow::Cow, collections::HashSet, ops::Range, rc::Rc, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
@@ -322,6 +322,8 @@ pub struct Field {
     pdf_password: bool,
     /// The most UTF-8 bytes the reader can make the text; what does not fit is left out.
     max_bytes: Option<usize>,
+    /// Window-bound blur listener settling any abandoned IME composition on focus loss.
+    blur: Option<(WindowId, Subscription)>,
 }
 
 impl Drop for Field {
@@ -791,6 +793,7 @@ impl Field {
         self.disabled = disabled;
         if disabled {
             self.drag = DragMode::None;
+            self.commit_composition();
         }
         self.focus_handle = self.focus_handle.clone().tab_stop(!disabled);
         if disabled
@@ -975,6 +978,7 @@ impl Field {
             password_too_long: false,
             pdf_password: false,
             max_bytes: None,
+            blur: None,
         }
     }
 
@@ -2192,6 +2196,7 @@ impl EntityInputHandler for Field {
             return;
         }
         let marked = range.start..range.start + new_text.len();
+        self.ensure_blur_subscription(window, cx);
         if let Some(composition) = &mut self.composition {
             composition.marked = marked;
         } else {
@@ -2310,6 +2315,27 @@ impl Field {
             self.redo.clear();
         }
     }
+
+    fn ensure_blur_subscription(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = window.window_handle().window_id();
+        if self.blur.as_ref().is_some_and(|(w, _)| *w == id) {
+            return;
+        }
+        let sub = cx.on_blur(&self.focus_handle, window, |field, window, cx| {
+            field.settle_abandoned_composition(window, cx);
+        });
+        self.blur = Some((id, sub));
+    }
+
+    fn settle_abandoned_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composition.is_none() {
+            return;
+        }
+        self.commit_composition();
+        window.notify_text_input_changed(&self.focus_handle);
+        window.invalidate_character_coordinates();
+        cx.notify();
+    }
 }
 
 impl Focusable for Field {
@@ -2360,6 +2386,7 @@ impl Render for Field {
         if !self.inline_label() {
             self.ink = colors.text;
         }
+        self.ensure_blur_subscription(window, cx);
         let focused = !self.disabled && self.focus_handle.is_focused(window);
         if focused {
             cx.set_global(ActiveField(Some(cx.entity().downgrade())));

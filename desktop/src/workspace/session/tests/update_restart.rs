@@ -1715,3 +1715,317 @@ fn preservation_during_scan_number_field_composition_holds_restart(cx: &mut gpui
 
     std::fs::remove_dir_all(&profile.root).unwrap();
 }
+
+/// An IME composition left open when focus moves to another field (without an explicit
+/// `unmark_text`, as on Wayland IME disable) and the original field is hidden while
+/// retained in memory (such as the search sidebar query field) must settle cleanly,
+/// preserve its typed text, and allow subsequent update restarts to proceed.
+#[gpui::test]
+fn abandoned_composition_in_hidden_search_field_settles_and_allows_restart(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::update::{StateSummary, test_support};
+    use crate::viewport::RestartState;
+    use gpui::{EntityInputHandler as _, Focusable as _};
+
+    let profile = Profile::new("w45-seal-abandoned-ime");
+    let writes = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        test_support::install_mock(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        let (_, seed) = profile.changed("one.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        writes
+    });
+    settle(&writes, &profile.checkpoints, cx);
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+
+    // Activate the window first so focus events run as in a real active window, then
+    // open the search sidebar, draw so its query field is painted/focused and its
+    // blur listener activates, and start an IME composition inside it.
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let search_field = view.update(|window, cx| {
+        let field = viewer.update(cx, |v, cx| v.open_search_field_for_test(window, cx));
+        window.draw(cx).clear(cx);
+        field
+    });
+    view.run_until_parked();
+    view.update(|window, cx| {
+        search_field.update(cx, |f, cx| {
+            f.replace_and_mark_text_in_range(None, "検索", Some(0..2), window, cx);
+        });
+    });
+    assert!(view.read(|cx| search_field.read(cx).is_composing()));
+    assert!(view.read(is_changing));
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).restart_state(cx)),
+        RestartState::Busy,
+        "active composition in the focused search field must hold restart"
+    );
+
+    // Move keyboard focus to another field without calling unmark_text (Wayland IME
+    // disable path), then hide the search sidebar while it retains its query Field.
+    let other_field = view.update(|window, cx| {
+        let other = viewer.update(cx, |v, cx| v.scan_margin_field_for_test(window, cx));
+        window.focus(&other.focus_handle(cx), cx);
+        window.draw(cx).clear(cx);
+        other
+    });
+    view.run_until_parked();
+    let _ = other_field;
+    view.update(|window, cx| {
+        viewer.update(cx, |v, cx| v.toggle_sidebar(window, cx));
+        window.draw(cx).clear(cx);
+    });
+    view.run_until_parked();
+
+    assert!(
+        !view.read(|cx| search_field.read(cx).is_composing()),
+        "blurring and hiding the search field must settle its abandoned composition"
+    );
+    assert_eq!(
+        view.read(|cx| search_field.read(cx).text().to_owned()),
+        "検索",
+        "settling an abandoned composition must keep the typed text"
+    );
+    assert!(
+        !view.read(is_changing),
+        "settled hidden field must no longer hold is_changing"
+    );
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).restart_state(cx)),
+        RestartState::Ready
+    );
+
+    let ready = gpui::TestAppContext::update(&view, |cx| {
+        let ready = Rc::new(Cell::new(None));
+        let done = ready.clone();
+        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        ready
+    });
+    for _ in 0..10 {
+        view.run_until_parked();
+        write_queued(&writes, &profile.checkpoints);
+    }
+    assert_eq!(
+        ready.get(),
+        Some(true),
+        "restart must go through once focus leaves the hidden composing field"
+    );
+
+    std::fs::remove_dir_all(&profile.root).unwrap();
+}
+
+/// Real preservation completing during a thumbnail rail page reorder drag must hold
+/// the restart and keep the drag intact so releasing performs the page reorder; a
+/// scrollbar-only drag in the rail must not hold restart.
+#[gpui::test]
+fn preservation_completing_during_thumbnail_page_reorder_holds_restart(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::viewport::RestartState;
+    use gpui::{Modifiers, MouseButton, point, px};
+
+    let profile = Profile::new("w45-seal-thumb-reorder");
+    let (writes, shared) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        test_support::install_mock(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        let shown = profile.root.join("three.pdf");
+        {
+            let mut pdf = b"%PDF-1.7\n".to_vec();
+            let mut offsets = Vec::new();
+            for (index, object) in [
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>",
+            ]
+            .iter()
+            .enumerate()
+            {
+                offsets.push(pdf.len());
+                pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+            }
+            let xref = pdf.len();
+            pdf.extend(b"xref\n0 6\n0000000000 65535 f \n");
+            for offset in offsets {
+                pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+            }
+            pdf.extend(
+                format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes(),
+            );
+            std::fs::write(&shown, pdf).unwrap();
+        }
+        let revision = crate::engine::file_revision(&shown).unwrap();
+        let mut edits = PilotEdit::new(shown.clone(), Some(profile.store.clone()));
+        read(&mut edits, &revision);
+        open_at(&mut edits, 1);
+        let shared = cx.new(|cx| SharedDocument::new(shown.clone(), revision, Some(edits), cx));
+        register(&shared, cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(shown, vec![PAGE; 3]);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        (writes, shared)
+    });
+    settle(&writes, &profile.checkpoints, cx);
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let log_path = profile.root.join("session.jsonl");
+    view.update(|window, cx| {
+        cx.global_mut::<Session>().log = Trace::open(&log_path);
+        window.activate_window();
+        viewer.update(cx, |v, cx| v.toggle_sidebar(window, cx));
+        window.draw(cx).clear(cx);
+    });
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    // A scrollbar-only drag in the thumbnail rail must NOT hold restart, and sealing cancels it.
+    view.update(|_, cx| {
+        viewer.update(cx, |v, _| v.set_rail_thumb_drag_for_test(Some(4.0)));
+    });
+    assert!(
+        !view.read(is_changing),
+        "scrollbar thumb drag must not count as a document-changing gesture"
+    );
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).restart_state(cx)),
+        RestartState::Ready
+    );
+    gpui::TestAppContext::update(&view, |cx| {
+        test_support::set_state(
+            StateSummary::Rechecking {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        seal_for_update_restart(cx);
+    });
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).rail_thumb_drag_for_test()),
+        None,
+        "sealing must cancel a scrollbar drag in the rail"
+    );
+    gpui::TestAppContext::update(&view, |cx| {
+        clear_update_restart(cx);
+        test_support::set_state(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+
+    // Start real preservation (waiting on checkpoint write), then begin a real page
+    // reorder drag in the thumbnail rail before preservation settles.
+    let ready = gpui::TestAppContext::update(&view, |cx| {
+        let ready = Rc::new(Cell::new(None));
+        let done = ready.clone();
+        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        ready
+    });
+    assert_eq!(
+        ready.get(),
+        None,
+        "preservation must still be in flight before writes drain"
+    );
+
+    let first = view
+        .debug_bounds("thumb-label-1")
+        .expect("thumb-label-1")
+        .center();
+    let second = view
+        .debug_bounds("thumb-label-2")
+        .expect("thumb-label-2")
+        .center()
+        + point(px(0.), px(20.));
+    view.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
+    view.simulate_mouse_move(second, MouseButton::Left, Modifiers::none());
+    assert!(
+        view.read(|cx| viewer.read(cx).rail_dropping_slot_for_test().is_some()),
+        "dragging page 1 past page 2 must start a rail reorder drag"
+    );
+    assert!(view.read(is_changing));
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).restart_state(cx)),
+        RestartState::Busy,
+        "rail page reorder drag must report Busy in restart_state"
+    );
+
+    // Let preservation finish while the page reorder drag is still held.
+    for _ in 0..10 {
+        view.run_until_parked();
+        write_queued(&writes, &profile.checkpoints);
+    }
+    assert_eq!(
+        ready.get(),
+        Some(false),
+        "preservation completing during a thumbnail page reorder must hold the restart"
+    );
+    assert!(!view.read(sealed));
+    assert!(
+        view.read(|cx| viewer.read(cx).rail_dropping_slot_for_test().is_some()),
+        "held page reorder drag must stay intact when preservation holds"
+    );
+
+    // Release the pointer to perform the real page reorder, then start a new restart.
+    view.simulate_mouse_up(second, MouseButton::Left, Modifiers::none());
+    view.run_until_parked();
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).rail_dropping_slot_for_test()),
+        None,
+        "releasing the pointer must end the rail reorder drag"
+    );
+    let logged = std::fs::read_to_string(&log_path).unwrap_or_default();
+    let events: Vec<serde_json::Value> = logged
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["event"] == "page-operation-started" && e["operation"] == "reorder"),
+        "releasing the held thumbnail drag must start the real PageOp::Move, log={logged:?}"
+    );
+    let _ = shared;
+
+    let ready2 = gpui::TestAppContext::update(&view, |cx| {
+        let ready = Rc::new(Cell::new(None));
+        let done = ready.clone();
+        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        ready
+    });
+    for _ in 0..10 {
+        view.run_until_parked();
+        write_queued(&writes, &profile.checkpoints);
+    }
+    assert_eq!(
+        ready2.get(),
+        Some(true),
+        "a new restart must succeed once the thumbnail page reorder settles"
+    );
+
+    std::fs::remove_dir_all(&profile.root).unwrap();
+}

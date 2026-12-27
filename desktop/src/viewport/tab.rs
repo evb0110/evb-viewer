@@ -1144,6 +1144,35 @@ impl Viewer {
         self.stroke_end(cx)
     }
 
+    #[cfg(test)]
+    pub(crate) fn open_search_field_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::field::Field> {
+        self.focus_search(window, cx);
+        self.tab
+            .sidebar
+            .as_ref()
+            .and_then(|s| s.query.clone())
+            .expect("search query field")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_dropping_slot_for_test(&self) -> Option<u32> {
+        self.rail.dropping_slot()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rail_thumb_drag_for_test(&mut self, grab: Option<f64>) {
+        self.rail.set_thumb_drag_for_test(grab);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_thumb_drag_for_test(&self) -> Option<f64> {
+        self.rail.thumb_drag_for_test()
+    }
+
     pub fn note_draft(&self, cx: &gpui::App) -> Option<NoteDraft> {
         self.editor.note_draft(cx)
     }
