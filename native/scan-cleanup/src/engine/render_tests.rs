@@ -176,6 +176,33 @@ mod tests {
     }
 
     #[test]
+    fn diagonal_corner_contact_does_not_crop_an_inset_rule() {
+        for paper in [225, 240, 250] {
+            let mut page = grainy_sheet(1200, 2000, paper);
+            for y in (200..1700).step_by(30) {
+                for x in (150..1050).step_by(16) {
+                    for j in y..y + 14 {
+                        page.set(x, j, 0);
+                        page.set(x + 8, j, 0);
+                    }
+                    page.row_mut(y)[x..x + 9].fill(0);
+                }
+            }
+            page.set(2, 2, 0);
+            page.set(3, 3, 0);
+            for y in 4..10 {
+                page.row_mut(y)[4..904].fill(0);
+            }
+            let output = render_grayscale_crop(&page);
+            assert_eq!(
+                dark_pixels_in_source_rect(&output, Rect::new(4., 4., 900., 6.)),
+                5400,
+                "rule on paper {paper}"
+            );
+        }
+    }
+
+    #[test]
     fn sparse_marks_keep_their_tone_and_whole_leaf_on_white_paper() {
         for scale in [1usize, 2, 4] {
             let dpi = (150 * scale) as f64;

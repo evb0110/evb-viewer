@@ -522,9 +522,12 @@ fn detect_content_at_analysis_scale(
     if matches!(purpose, ContentAnalysisPurpose::Crop { .. }) {
         let minimum = (calibration.effective_dpi / 25.4).round() as usize;
         let (w, h) = (working.width(), working.height());
-        let qualifies = |component: &Component| {
+        let qualifies = |map: &ComponentMap, component: &Component| {
             let rect = component_bounds(component);
             let long = rect.width().max(rect.height());
+            if long >= minimum && crate::edge_artifacts::corner_connected_rule(map, component, h) {
+                return true;
+            }
             if long < minimum || touches_raster_edge(component, w, h) {
                 return false;
             }
@@ -571,8 +574,8 @@ fn detect_content_at_analysis_scale(
             residual = residual.or(&partial);
             // Keep the original census outside certified ink. Inferred rim and
             // grain evidence may reject only newly recovered marks.
-            let counted =
-                rail_map.retain(|c| covered[c.label as usize] * 2 < c.area && qualifies(c));
+            let counted = rail_map
+                .retain(|c| covered[c.label as usize] * 2 < c.area && qualifies(&rail_map, c));
             rail_map = ComponentMap::from_binary(&residual);
             original = rail_map.mask_counts_by_component(&counted);
         }
@@ -583,7 +586,7 @@ fn detect_content_at_analysis_scale(
                 .is_some_and(|&n| n > 0)
             {
                 conserved_marks.push(mark);
-            } else if qualifies(component) {
+            } else if qualifies(&rail_map, component) {
                 detached.push(mark);
             }
         }
