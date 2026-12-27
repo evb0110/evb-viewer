@@ -2457,6 +2457,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn selecting_facing_pages_locks_marks_until_original_single_returns(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-settings", cx);
+        cx.update(|w, cx| view.update(cx, |v, cx| v.open_output(Action::ExportPdf, w, cx)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab tab enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("select-listbox").is_some());
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        let forced = |expected: bool, cx: &App| {
+            let Panel::Output(d) = &view.read(cx).controls.dialog.as_ref().unwrap().panel else {
+                panic!("missing export")
+            };
+            let marks = d.selects.iter().find(|f| f.row == Row::Marks).unwrap();
+            assert!(marks.field.read(cx).selected() == Some(&Setting::Marks(expected)));
+            assert_eq!(d.rows().contains(&Row::Marks), !expected);
+            assert_eq!(d.rows().contains(&Row::Order), expected);
+        };
+        cx.read(|cx| forced(true, cx));
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        cx.read(|cx| forced(false, cx));
+    }
+
+    #[gpui::test]
     fn pdf_export_returns_to_the_same_range_and_layout(cx: &mut gpui::TestAppContext) {
         let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-layout", cx);
         cx.update(|w, cx| {
