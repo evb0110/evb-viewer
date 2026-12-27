@@ -105,16 +105,16 @@ describe('desktop-test-shards', () => {
             'Lane shard-2 failed or ran zero tests',
         );
 
-        const missingOne = base.map((r) => (r.lane === 'shard-4' ? { ...r, passed: (r.passed ?? []).slice(1) } : r));
+        const missingOne = base.map((r) => (r.lane === 'shard-4' && 'passed' in r ? { ...r, passed: r.passed.slice(1) } : r));
         expect(() => verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: missingOne })).toThrow('Missing 1 test(s)');
 
         const dupTest = plan.lanes['shard-1']?.[0] ?? '';
-        const doubled = base.map((r) => (r.lane === 'shard-2' ? { ...r, passed: [...(r.passed ?? []), dupTest] } : r));
+        const doubled = base.map((r) => (r.lane === 'shard-2' && 'passed' in r ? { ...r, passed: [...r.passed, dupTest] } : r));
         expect(() => verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: doubled })).toThrow('Doubled test');
 
         const badRtSha = base.map((r) => (r.lane === ROUNDTRIP_LANE ? { ...r, mainSha256: 'deadbeef' } : r));
         expect(() => verifyReceipts({ allTests: plan.allTests, mainSha256: MAIN_SHA, receipts: badRtSha })).toThrow(
-            'Roundtrip SHA mismatch',
+            'Invalid roundtrip receipt or SHA',
         );
 
         const badShardSha = base.map((r) => (r.lane === 'shard-1' ? { ...r, mainSha256: 'deadbeef' } : r));

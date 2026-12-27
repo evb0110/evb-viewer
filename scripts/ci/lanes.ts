@@ -851,7 +851,6 @@ export function buildCiRunLaneSummary(options: {
         if (
             lane.id === 'desktop_native_linux_build' ||
             lane.id === 'desktop_native_linux_tests' ||
-            lane.id === 'desktop_native_linux_layout' ||
             lane.id === 'desktop_native_linux_roundtrip'
         ) {
             return options.selected.includes('desktop_native');

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import * as v from 'valibot';
@@ -248,11 +249,10 @@ export async function runRoundtrip(options: {
     if (options.nativeReader) {
         directions.push({ label: 'legacy-to-native', reader: resolve(options.nativeReader) });
     }
-    const runs = [];
+    const tasks: Array<{ direction: IDirection; scenario: TScenario; late: TLate | null; root: string }> = [];
     for (const direction of directions) {
         const { label } = direction;
         for (const scenario of scenarios) {
-            // Deliberately incompatible controls are for the legacy reader only.
             if (expectation(scenario).block && label !== 'legacy-control') {
                 continue;
             }
@@ -261,17 +261,33 @@ export async function runRoundtrip(options: {
             }
             const hasLateRun = LATE.has(scenario) && isTestBinary(direction.writer);
             for (const late of hasLateRun ? ([null, 'writer', 'return'] as const) : [null]) {
-                const root = join(work, `${label}-${scenario}${late ? `-late-${late}` : ''}`);
-                try {
-                    const run = await runScenario(root, scenario, direction, late);
-                    runs.push({ scenario, label, root, late, ...run });
-                } catch (error) {
-                    const message = error instanceof Error ? error.message : String(error);
-                    runs.push({ scenario, label, root, late, status: 'fail', error: message });
-                }
+                tasks.push({ direction, scenario, late, root: join(work, `${label}-${scenario}${late ? `-late-${late}` : ''}`) });
             }
         }
     }
+    const runTask = async ({ direction, scenario, late, root }: (typeof tasks)[number]) => {
+        try {
+            return { scenario, label: direction.label, root, late, ...(await runScenario(root, scenario, direction, late)) };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return { scenario, label: direction.label, root, late, status: 'fail' as const, error: message };
+        }
+    };
+    const runs: Array<Awaited<ReturnType<typeof runTask>>> = [];
+    let nextTask = 0;
+    const workers = Math.max(1, Math.min(4, availableParallelism(), tasks.length));
+    await Promise.all(
+        Array.from({ length: workers }, async () => {
+            for (;;) {
+                const index = nextTask++;
+                const task = tasks[index];
+                if (!task) {
+                    return;
+                }
+                runs[index] = await runTask(task);
+            }
+        }),
+    );
     const report = {
         generatedAt: new Date().toISOString(),
         revision: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim(),

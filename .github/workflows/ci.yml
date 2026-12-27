@@ -1173,6 +1173,7 @@ jobs:
           sparse-checkout: |
             /*
             !/*/
+            /.github/actions/setup-desktop-linux-libs/
             /.github/actions/setup-desktop-cargo-cache/
             /.github/actions/save-desktop-cargo-cache/
             /desktop/
@@ -1206,52 +1207,9 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
-      - name: Restore desktop Linux build libraries
+      - name: Setup desktop Linux build libraries
         if: ${{ runner.os == 'Linux' }}
-        id: desktop_apt_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .cache/apt-desktop-debs
-          key: apt-desktop-v2-${{ runner.os }}-${{ runner.arch }}-ubuntu-22.04-fontconfig-freetype-wayland-xkbcommon-lld
-
-      - name: Install Linux build libraries and lld
-        if: ${{ runner.os == 'Linux' }}
-        working-directory: .
-        run: |
-          set -euo pipefail
-          pkgs=(libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld)
-          cache_dir="$PWD/.cache/apt-desktop-debs"
-          mkdir -p "$cache_dir"
-          pin_fontconfig_dir_mtime() {
-            # yeslogic-fontconfig-sys emits cargo:rerun-if-changed=/usr/lib/x86_64-linux-gnu.
-            # Pinning the dir mtime to fontconfig.pc makes it identical across runners from
-            # the same Ubuntu image while still rebuilding if libfontconfig-dev upgrades.
-            if [ -f /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc ] && [ -d /usr/lib/x86_64-linux-gnu ]; then
-              sudo touch -r /usr/lib/x86_64-linux-gnu/pkgconfig/fontconfig.pc /usr/lib/x86_64-linux-gnu
-            fi
-          }
-          dl_dir=""
-          trap 'if [ -n "$dl_dir" ]; then sudo rm -rf "$dl_dir"; fi' EXIT
-          if [ -f "$cache_dir/checksums.sha256" ] && (cd "$cache_dir" && sha256sum -c checksums.sha256 >/dev/null); then
-            if sudo NEEDRESTART_SUSPEND=1 dpkg --force-unsafe-io --skip-same-version -i "$cache_dir"/*.deb; then
-              pin_fontconfig_dir_mtime
-              exit 0
-            fi
-          fi
-          rm -f "$cache_dir"/*.deb "$cache_dir/checksums.sha256"
-          dl_dir="$(mktemp -d)"
-          chmod 755 "$dl_dir"
-          sudo apt-get update -q
-          sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get \
-            -o "Dir::Cache::archives=$dl_dir" -o "Dir::Cache::archives::partial=$dl_dir/partial" \
-            install -y -q --download-only --no-install-recommends "${pkgs[@]}"
-          cp "$dl_dir"/*.deb "$cache_dir/"
-          (cd "$cache_dir" && LC_ALL=C sha256sum -- *.deb > checksums.sha256)
-          sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get \
-            -o "Dir::Cache::archives=$dl_dir" -o "Dir::Cache::archives::partial=$dl_dir/partial" \
-            -o Dpkg::Options::=--force-unsafe-io \
-            install -y -q --no-download --no-install-recommends "${pkgs[@]}"
-          pin_fontconfig_dir_mtime
+        uses: ./.github/actions/setup-desktop-linux-libs
 
       - name: Disable Windows Defender real-time scanning on ephemeral runner
         if: ${{ runner.os == 'Windows' }}
@@ -1470,19 +1428,14 @@ jobs:
       test_binary_sha256: ${{ steps.plan.outputs.test_binary_sha256 }}
       has_extras: ${{ steps.plan.outputs.has_extras }}
       build_timing: ${{ steps.timing.outputs.summary }}
-    defaults:
-      run:
-        shell: bash
-        working-directory: desktop
-    env:
-      TARGET: x86_64-unknown-linux-gnu
-      CARGO_PROFILE_DEV_DEBUG: '0'
+    defaults: { run: { shell: bash, working-directory: desktop } }
+    env: { TARGET: x86_64-unknown-linux-gnu, CARGO_PROFILE_DEV_DEBUG: '0' }
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           filter: blob:none
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
             !/*/
@@ -1498,48 +1451,28 @@ jobs:
             /scripts/checkDesktopLocales.ts
             /scripts/ci/desktop-cargo-cache.mjs
             /scripts/ci/desktop-test-shards.mjs
-            /scripts/win-system-dll-pattern.sh
-            /scripts/release/windows-pe-dependencies.mjs
-            /scripts/lib/cli-error.mjs
-          sparse-checkout-cone-mode: false
-      - name: Setup build environment
-        working-directory: .
-        run: echo "BUILD_T0=$(date +%s)" >> "$GITHUB_ENV"
+      - run: echo "BUILD_T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-desktop-linux-libs
-        with:
-          save-on-main: 'true'
-      - name: Install toolchain and fast linker
-        run: |
+        with: { save-on-main: 'true' }
+      - run: |
           rustup toolchain install --profile minimal
           command -v ld.lld >/dev/null 2>&1 && echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV" || true
-      - name: Restore desktop Cargo dependency cache
-        id: desktop_cache
+      - id: desktop_cache
         uses: ./.github/actions/setup-desktop-cargo-cache
-        with:
-          cache-name: desktop-test
-          target: x86_64-unknown-linux-gnu
-          profile: debug
-      - name: Resolve locked dependencies offline
-        if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
+        with: { cache-name: desktop-test, target: x86_64-unknown-linux-gnu, profile: debug }
+      - if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
         run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
-      - name: Compile desktop tests once and plan shards
-        id: plan
-        env:
-          DESKTOP_CRATES: ${{ needs.changed_areas.outputs.desktop_crates }}
-          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - id: plan
+        env: { DESKTOP_CRATES: '${{ needs.changed_areas.outputs.desktop_crates }}' }
         run: |
           set -euo pipefail
-          t_compile_start="$(date +%s)"
-          echo "SETUP_S=$((t_compile_start - BUILD_T0))" >> "$GITHUB_ENV"
-          pkg_args=()
-          while IFS= read -r crate; do [ -n "$crate" ] && pkg_args+=(-p "$crate"); done < <(jq -er '.[]' <<< "${DESKTOP_CRATES:-[]}" 2>/dev/null | tr -d '\r' || true)
+          t0="$(date +%s)"; echo "SETUP_S=$((t0 - BUILD_T0))" >> "$GITHUB_ENV"
+          pkg_args=(); while IFS= read -r c; do [ -n "$c" ] && pkg_args+=(-p "$c"); done < <(jq -er '.[]' <<< "${DESKTOP_CRATES:-[]}" 2>/dev/null | tr -d '\r' || true)
           ((${#pkg_args[@]} == 0)) && pkg_args=(--workspace)
           cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples --message-format=json > "$RUNNER_TEMP/ex.jsonl"
           cargo test --no-run --locked --offline --target "$TARGET" "${pkg_args[@]}" --message-format=json > "$RUNNER_TEMP/tests.jsonl"
-          compile_s="$(($(date +%s) - t_compile_start))"
-          echo "COMPILE_S=$compile_s" >> "$GITHUB_ENV"
-          cd ..
-          node scripts/ci/desktop-test-shards.mjs plan desktop "$RUNNER_TEMP/stage" "$GITHUB_OUTPUT" "$RUNNER_TEMP/ex.jsonl" "$RUNNER_TEMP/tests.jsonl"
+          echo "COMPILE_S=$(($(date +%s) - t0))" >> "$GITHUB_ENV"
+          cd .. && node scripts/ci/desktop-test-shards.mjs plan desktop "$RUNNER_TEMP/stage" "$GITHUB_OUTPUT" "$RUNNER_TEMP/ex.jsonl" "$RUNNER_TEMP/tests.jsonl"
           echo "UPLOAD_T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with: { name: desktop-test-program-Linux, path: '${{ runner.temp }}/stage/program/desktop-tests', compression-level: 1, if-no-files-found: error, retention-days: 1 }
@@ -1548,24 +1481,13 @@ jobs:
       - if: ${{ steps.plan.outputs.has_extras == 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with: { name: desktop-test-extras-Linux, path: '${{ runner.temp }}/stage/extras', compression-level: 1, if-no-files-found: error, retention-days: 1 }
-      - name: Record build timing
-        id: timing
-        working-directory: .
+      - id: timing
         run: |
-          upload_s="$(($(date +%s) - UPLOAD_T0))"
-          summary="setup=${SETUP_S}s, compile=${COMPILE_S}s, upload=${upload_s}s"
-          echo "summary=$summary" >> "$GITHUB_OUTPUT"
-          echo "TIMING lane=build $summary"
-      - name: Save desktop Cargo dependency cache on main
-        if: ${{ github.ref == 'refs/heads/main' && (steps.desktop_cache.outputs.target-hit != 'true' || steps.desktop_cache.outputs.registry-hit != 'true') }}
+          s="setup=${SETUP_S}s, compile=${COMPILE_S}s, upload=$(($(date +%s) - UPLOAD_T0))s"
+          echo "summary=$s" >> "$GITHUB_OUTPUT"; echo "TIMING lane=build $s"
+      - if: ${{ github.ref == 'refs/heads/main' && (steps.desktop_cache.outputs.target-hit != 'true' || steps.desktop_cache.outputs.registry-hit != 'true') }}
         uses: ./.github/actions/save-desktop-cargo-cache
-        with:
-          cache-key: ${{ steps.desktop_cache.outputs.cache-key }}
-          save-target: ${{ steps.desktop_cache.outputs.target-hit != 'true' }}
-          registry-key: ${{ steps.desktop_cache.outputs.registry-key }}
-          save-registry: ${{ steps.desktop_cache.outputs.registry-hit != 'true' }}
-          target: x86_64-unknown-linux-gnu
-          profile: debug
+        with: { cache-key: '${{ steps.desktop_cache.outputs.cache-key }}', save-target: '${{ steps.desktop_cache.outputs.target-hit != ''true'' }}', registry-key: '${{ steps.desktop_cache.outputs.registry-key }}', save-registry: '${{ steps.desktop_cache.outputs.registry-hit != ''true'' }}', target: x86_64-unknown-linux-gnu, profile: debug }
 
   desktop_native_linux_tests:
     name: Desktop Native Tests Linux (${{ matrix.lane }})
@@ -1573,16 +1495,13 @@ jobs:
     needs: [changed_areas, desktop_native_linux_build]
     runs-on: ubuntu-22.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        lane: [shard-1, shard-2, shard-3, shard-4, layout]
+    strategy: { fail-fast: false, matrix: { lane: [shard-1, shard-2, shard-3, shard-4, layout] } }
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           filter: blob:none
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
             !/*/
@@ -1594,13 +1513,9 @@ jobs:
             /packages/i18n-core/
             /packages/contracts/
             /scripts/ci/desktop-test-shards.mjs
-          sparse-checkout-cone-mode: false
       - run: echo "LANE_T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-desktop-linux-libs
-      - run: |
-          now="$(date +%s)"
-          echo "SETUP_S=$((now - LANE_T0))" >> "$GITHUB_ENV"
-          echo "DL_T0=$now" >> "$GITHUB_ENV"
+      - run: now="$(date +%s)"; echo "SETUP_S=$((now - LANE_T0))" >> "$GITHUB_ENV"; echo "DL_T0=$now" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with: { name: desktop-test-program-Linux, path: '${{ runner.temp }}/program' }
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -1608,13 +1523,8 @@ jobs:
       - if: ${{ matrix.lane == 'shard-1' && needs.desktop_native_linux_build.outputs.has_extras == 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with: { name: desktop-test-extras-Linux, path: '${{ runner.temp }}/extras' }
-      - name: Run ${{ matrix.lane }}
-        env:
-          EXPECTED_SHA: ${{ needs.desktop_native_linux_build.outputs.test_binary_sha256 }}
-        run: |
-          set -euo pipefail
-          export DOWNLOAD_S="$(($(date +%s) - DL_T0))"
-          node scripts/ci/desktop-test-shards.mjs run "${{ matrix.lane }}" "$RUNNER_TEMP/plan" desktop "$RUNNER_TEMP/program/desktop-tests" "$RUNNER_TEMP/receipt/${{ matrix.lane }}.json" "$EXPECTED_SHA" "${RUNNER_TEMP}/extras"
+      - env: { EXPECTED_SHA: '${{ needs.desktop_native_linux_build.outputs.test_binary_sha256 }}' }
+        run: DOWNLOAD_S="$(($(date +%s) - DL_T0))" node scripts/ci/desktop-test-shards.mjs run "${{ matrix.lane }}" "$RUNNER_TEMP/plan" desktop "$RUNNER_TEMP/program/desktop-tests" "$RUNNER_TEMP/receipt/${{ matrix.lane }}.json" "$EXPECTED_SHA" "${RUNNER_TEMP}/extras"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with: { name: 'desktop-test-receipt-${{ matrix.lane }}', path: '${{ runner.temp }}/receipt/${{ matrix.lane }}.json', compression-level: 1, if-no-files-found: error, retention-days: 1 }
 
@@ -1625,45 +1535,30 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           filter: blob:none
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
             /*
             !/landing/public/films/
-          sparse-checkout-cone-mode: false
       - run: echo "LANE_T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-desktop-linux-libs
       - uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          skip-install-scripts: 'true'
-          runtime-data-cache: 'false'
-      - run: |
-          now="$(date +%s)"
-          echo "SETUP_S=$((now - LANE_T0))" >> "$GITHUB_ENV"
-          echo "DL_T0=$now" >> "$GITHUB_ENV"
+        with: { node-version: '${{ env.NODE_VERSION }}', skip-install-scripts: 'true', runtime-data-cache: 'false' }
+      - run: now="$(date +%s)"; echo "SETUP_S=$((now - LANE_T0))" >> "$GITHUB_ENV"; echo "DL_T0=$now" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with: { name: desktop-test-program-Linux, path: '${{ runner.temp }}/program' }
-      - name: Exchange unsaved work with the released Electron app
-        env:
-          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          EXPECTED_SHA: ${{ needs.desktop_native_linux_build.outputs.test_binary_sha256 }}
+      - env: { EXPECTED_SHA: '${{ needs.desktop_native_linux_build.outputs.test_binary_sha256 }}' }
         run: |
           set -euo pipefail
-          dl_s="$(($(date +%s) - DL_T0))"
-          bin="$RUNNER_TEMP/program/desktop-tests"; chmod +x "$bin"
+          dl_s="$(($(date +%s) - DL_T0))"; bin="$RUNNER_TEMP/program/desktop-tests"; chmod +x "$bin"
           actual="$(sha256sum "$bin" | awk '{print $1}')"
           [ "$actual" = "$EXPECTED_SHA" ] || { echo "SHA mismatch: $actual != $EXPECTED_SHA" >&2; exit 1; }
-          t0="$(date +%s)"
-          node --import tsx scripts/release/roundtrip/roundtrip.ts --work .devkit/roundtrip --native-store-tests "$bin"
-          run_s="$(($(date +%s) - t0))"
+          t0="$(date +%s)"; node --import tsx scripts/release/roundtrip/roundtrip.ts --work .devkit/roundtrip --native-store-tests "$bin"; run_s="$(($(date +%s) - t0))"
           mkdir -p "$RUNNER_TEMP/receipt"
-          jq -nc --arg sha "$actual" --argjson setup "$SETUP_S" --argjson dl "$dl_s" --argjson run "$run_s" --slurpfile rep .devkit/roundtrip/report.json \
-            '{lane:"roundtrip",mainSha256:$sha,scenarios:($rep[0].runs|length),failedCount:([$rep[0].runs[]|select(.status=="fail")]|length),timing:{setupSeconds:$setup,downloadSeconds:$dl,compileSeconds:0,runSeconds:$run}}' \
-            > "$RUNNER_TEMP/receipt/roundtrip.json"
+          jq -nc --arg sha "$actual" --argjson setup "$SETUP_S" --argjson dl "$dl_s" --argjson run "$run_s" --slurpfile rep .devkit/roundtrip/report.json '{lane:"roundtrip",mainSha256:$sha,scenarios:($rep[0].runs|length),failedCount:([$rep[0].runs[]|select(.status=="fail")]|length),timing:{setupSeconds:$setup,downloadSeconds:$dl,compileSeconds:0,runSeconds:$run}}' > "$RUNNER_TEMP/receipt/roundtrip.json"
           echo "TIMING lane=roundtrip setup=${SETUP_S}s download=${dl_s}s compile=0s run=${run_s}s sha256=${actual:0:12}"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with: { name: desktop-test-receipt-roundtrip, path: '${{ runner.temp }}/receipt/roundtrip.json', compression-level: 1, if-no-files-found: error, retention-days: 1 }

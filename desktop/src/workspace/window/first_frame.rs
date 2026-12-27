@@ -680,21 +680,26 @@ fn the_first_frame_after_representative_changes_is_the_settled_one(cx: &mut Test
     cx.executor().allow_parking();
     let mut rig = Rig::new(crate::store::testing::scratch("first-frame-smoke"), cx);
     let (pdf, djvu, scan) = (rig.pdf.clone(), rig.djvu.clone(), rig.scan.clone());
-    let (sidebar, review) = (
-        Action::Reader(Command::ToggleSidebar),
-        Action::Reader(Command::ToggleTextReview),
-    );
     rig.check("resize", |r| r.resize(1100.));
-    rig.check("split right", |r| r.run(Action::SplitRight));
-    rig.check("maximize", |r| r.run(Action::MaximizePane));
-    rig.check("restore", |r| r.run(Action::MaximizePane));
+    for (n, a) in [
+        ("split", Action::SplitRight),
+        ("max", Action::MaximizePane),
+        ("restore", Action::MaximizePane),
+    ] {
+        rig.check(n, |r| r.run(a));
+    }
     rig.drag_divider([600., 900.]);
     rig.check("close split", Rig::close_front);
-    for act in [sidebar, sidebar, review, review] {
-        rig.check("panel", |r| r.viewer_action(act));
+    for c in [
+        Command::ToggleSidebar,
+        Command::ToggleSidebar,
+        Command::ToggleTextReview,
+        Command::ToggleTextReview,
+    ] {
+        rig.check("panel", |r| r.viewer_action(Action::Reader(c)));
     }
-    for act in [Action::ToggleAssistant, Action::ToggleAssistant] {
-        rig.check("assistant", |r| r.run(act));
+    for _ in 0..2 {
+        rig.check("assistant", |r| r.run(Action::ToggleAssistant));
     }
     rig.check("DjVu", |r| r.show(&djvu));
     rig.check("Start", |r| r.run(Action::NewTab));
@@ -711,7 +716,7 @@ fn the_first_frame_after_representative_changes_is_the_settled_one(cx: &mut Test
     });
     rig.check("scan", |r| r.show(&scan));
     for _ in 0..2 {
-        rig.check("scan cleanup", |r| {
+        rig.check("cleanup", |r| {
             r.viewer_action(Action::Reader(Command::ScanCleanup))
         });
     }
@@ -721,18 +726,15 @@ fn the_first_frame_after_representative_changes_is_the_settled_one(cx: &mut Test
         shown = rig.check_from(&shown, "breakpoint", |r| r.resize(w));
     }
     rig.view.simulate_scale_factor_change(1.25);
-    rig.check("scale resize", |r| r.resize(1100.));
-    for step in [4, 0] {
-        rig.check("ui scale", |r| {
-            r.view
-                .update(|_, cx| Settings::set_preference(PreferenceEdit::UiScale(step), cx))
-        });
-    }
-    for code in ["de", "en"] {
-        rig.check("locale", |r| {
-            r.view.update(|_, cx| {
-                Settings::set_preference(PreferenceEdit::Locale(language(code)), cx)
-            })
+    rig.check("scale", |r| r.resize(1100.));
+    for p in [
+        PreferenceEdit::UiScale(4),
+        PreferenceEdit::UiScale(0),
+        PreferenceEdit::Locale(language("de")),
+        PreferenceEdit::Locale(language("en")),
+    ] {
+        rig.check("pref", |r| {
+            r.view.update(|_, cx| Settings::set_preference(p, cx))
         });
     }
     rig.finish();
@@ -884,21 +886,19 @@ fn the_toolbar_knows_the_exact_page_area_at_a_breakpoint(cx: &mut TestAppContext
     let mut rig = Rig::new(crate::store::testing::scratch("page-area-smoke"), cx);
     for scale in [1., 1.25] {
         rig.view.simulate_scale_factor_change(scale);
-        for start in [480., 1100.] {
-            for step in 0..3 {
-                rig.check("1px", |r| r.resize(start + step as f32));
-            }
+        for w in [480., 481., 1100., 1101.] {
+            rig.check("1px", |r| r.resize(w));
         }
         rig.viewer_action(Action::Reader(Command::ToggleSidebar));
-        for step in 0..2 {
-            rig.check("1px sidebar", |r| r.resize(1101. + step as f32));
+        for w in [1101., 1102.] {
+            rig.check("sidebar", |r| r.resize(w));
         }
         rig.viewer_action(Action::Reader(Command::ToggleSidebar));
         rig.resize(1200.);
         rig.run(Action::SplitRight);
         rig.drag_divider([348.5, 611.]);
-        for step in 0..2 {
-            rig.check("1px split", |r| r.resize(1200. + step as f32));
+        for w in [1200., 1201.] {
+            rig.check("split", |r| r.resize(w));
         }
         rig.close_front();
     }

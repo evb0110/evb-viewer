@@ -1273,7 +1273,7 @@ describe('changed-area classifier', () => {
                     env?: Record<string, unknown>;
                     outputs?: Record<string, string>;
                     permissions?: Record<string, string>;
-                    strategy?: { 'fail-fast'?: boolean; matrix: { include?: string; shard?: number[] | string } };
+                    strategy?: { 'fail-fast'?: boolean; matrix: { include?: string; lane?: string[]; shard?: number[] | string } };
                     steps: {
                         name: string;
                         id?: string;
