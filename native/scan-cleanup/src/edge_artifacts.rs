@@ -5,7 +5,7 @@
 
 use crate::engine::render::PageHalf;
 use scan_primitives::{
-    morphology::{dilate, open, reconstruct_binary},
+    morphology::{dilate, open},
     threshold::{otsu_threshold, threshold_global, threshold_local, LocalThreshold},
     BinaryImage, Component, ComponentMap, GrayImage, Rect,
 };
@@ -354,22 +354,20 @@ pub(crate) fn border_artifact_mask_from_binary_without_horizontal_rails(
     let (width, height) = (working.width(), working.height());
     let horizontal_seed = open(binary, 40, 2);
     let vertical_seed = open(binary, 2, 40);
-    let has_horizontal = horizontal_seed.count_black() > 0;
-    let has_vertical = vertical_seed.count_black() > 0;
-    if !has_horizontal && !has_vertical {
+    let seeds = horizontal_seed.or(&vertical_seed);
+    if seeds.count_black() == 0 {
         return BinaryImage::new(width, height);
     }
-    let border_candidates = match (has_horizontal, has_vertical) {
-        (true, true) => reconstruct_binary(&horizontal_seed, binary)
-            .or(&reconstruct_binary(&vertical_seed, binary)),
-        (true, false) => reconstruct_binary(&horizontal_seed, binary),
-        (false, true) => reconstruct_binary(&vertical_seed, binary),
-        (false, false) => unreachable!(),
-    };
-    let retained = ComponentMap::from_binary(&border_candidates).retain(|component| {
+    // Use the same eight-connected ink as the crop census. A stippled
+    // fringe continues diagonally from the bed. The coverage measurement
+    // below still limits how far the bed can reach into the page.
+    let components = ComponentMap::from_binary(binary);
+    let support = components.mask_counts_by_component(&seeds);
+    let retained = components.retain(|component| {
         let comp_width = component.right - component.left + 1;
         let comp_height = component.bottom - component.top + 1;
-        touches_raster_edge(component, width, height)
+        support[component.label as usize] != 0
+            && touches_raster_edge(component, width, height)
             && (comp_width * 2 >= width || comp_height * 2 >= height)
     });
     if retained.count_black() == 0 {

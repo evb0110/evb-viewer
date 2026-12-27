@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn a_stippled_bed_ends_before_a_connected_printed_stem() {
+    let page = GrayImage::new(400, 600, 255);
+    let ink = BinaryImage::from_fn_parallel(400, 600, |x, y| {
+        y < 40 || (y < 50 && (x + y).is_multiple_of(3)) || (x == 200 && (50..57).contains(&y))
+    });
+    let bed = border_artifact_mask_from_binary_without_horizontal_rails(&page, &ink);
+    assert!(bed.get(200, 49));
+    assert!((50..57).all(|y| !bed.get(200, y)));
+}
+
+#[test]
 fn a_fore_edge_rail_reports_the_column_its_inner_edge_reaches() {
     let mut page = BinaryImage::new(800, 1000);
     let mut fill = |x: Range<usize>, y: Range<usize>| {
