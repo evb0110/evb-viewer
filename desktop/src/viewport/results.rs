@@ -307,12 +307,14 @@ pub(super) fn empty_state(
     description: String,
     theme: Theme,
     scale: f32,
+    column: crate::ui::panel::Column,
 ) -> AnyElement {
-    div()
+    column
+        .element()
+        .debug_selector(|| "search-explanation".into())
         .flex()
         .items_start()
         .gap(px(tokens::SPACE_3XL * scale))
-        .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
         .py(px(tokens::SPACE_12XL * scale))
         .child(
             svg()
@@ -412,6 +414,7 @@ impl Viewer {
     pub(super) fn search_results(
         &self,
         ring: bool,
+        column: crate::ui::panel::Column,
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -431,7 +434,7 @@ impl Viewer {
                             .id("search-status")
                             .message(voice, format!("{title}. {description}"))
                             .debug_selector(|| "search-status".into())
-                            .child(empty_state(icon, title, description, theme, scale)),
+                            .child(empty_state(icon, title, description, theme, scale, column)),
                     )
                     .children(way_on)
                     .into_any_element(),
@@ -1141,6 +1144,8 @@ mod tests {
         let scope = cx.debug_bounds("search-scope-0").unwrap();
         let option = cx.read(|cx| view.read(cx).sidebar_bounds["search-case"]);
         assert!(query.size.width <= px(400.));
+        let help = cx.debug_bounds("search-explanation").unwrap();
+        assert_eq!((help.left(), help.right()), (query.left(), query.right()));
         assert!((scope.center().y - option.center().y).abs() <= px(2.));
         assert!(scope.right() <= query.right());
         let _ = std::fs::remove_dir_all(dir);

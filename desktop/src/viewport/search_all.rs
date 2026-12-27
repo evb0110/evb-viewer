@@ -2469,6 +2469,7 @@ impl Viewer {
     pub(super) fn all_search_results(
         &self,
         ring: bool,
+        column: crate::ui::panel::Column,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let active = &cx.global::<Settings>().active;
@@ -2483,7 +2484,14 @@ impl Viewer {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(results::empty_state(icon, title, description, theme, scale))
+                    .child(results::empty_state(
+                        icon,
+                        title,
+                        description,
+                        theme,
+                        scale,
+                        column,
+                    ))
                     .into_any_element(),
             )
         };

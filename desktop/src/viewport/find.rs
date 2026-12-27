@@ -3540,9 +3540,9 @@ impl Viewer {
             });
         let scope = self.search_scope_control(cx);
         let body = if in_all {
-            self.all_search_results(ring, cx)
+            self.all_search_results(ring, column, cx)
         } else {
-            self.search_results(ring, window, cx)
+            self.search_results(ring, column, window, cx)
         };
         Some(
             div()
