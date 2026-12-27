@@ -583,11 +583,7 @@ fn read_records(
         file.read_exact(&mut data).map_err(io)?;
         let value: Value = serde_json::from_slice(&data).map_err(|_| invalid("record JSON"))?;
         if index == 0 {
-            book_order = match value["bookReadingOrder"].as_str() {
-                Some("ltr") => Some(ReadingOrder::Ltr),
-                Some("rtl") => Some(ReadingOrder::Rtl),
-                _ => None,
-            };
+            book_order = serde_json::from_value(value["bookReadingOrder"].clone()).ok();
         }
         pages.push(PageRecord::read(&value, index as u32 + 1)?);
     }

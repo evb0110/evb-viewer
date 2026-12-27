@@ -498,11 +498,12 @@ const SYNC_PARTS: [(Part, SyncImporter); 4] = [
 ];
 
 /// The files `merge_profile` reads, relative to a profile.
-pub(crate) const PROFILE_FILES: [&str; 6] = [
+pub(crate) const PROFILE_FILES: [&str; 7] = [
     "settings.json",
     recent::FILE,
     recent::OLDER_FILE,
     scan::preferences::FILE_NAME,
+    scan::preferences::ORDER_FILE,
     "assistant/providers.json",
     "assistant/preferences.json",
 ];
@@ -1343,10 +1344,22 @@ fn import_recent_files(stable_dir: &Path, next_dir: &Path) -> StepResult {
 // ---- Part 3: Scan cleanup general choices (`scan-cleanup-settings.json`, no per-document overrides)
 
 fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
+    use scan::preferences::{ORDER_FILE, WRITE, publish};
+    let _held = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let record = match read_stable_file(&stable_dir.join(ORDER_FILE), 1024) {
+        ReadStable::Missing => None,
+        ReadStable::Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(record) => Some(record),
+            Err(_) => return StepResult::Refused,
+        },
+        ReadStable::Unsupported => return StepResult::Refused,
+        ReadStable::Retry => return StepResult::Retry { copied: false },
+    };
     let bytes = match read_stable_file(
         &stable_dir.join(scan::preferences::FILE_NAME),
         MAX_JSON_BYTES,
     ) {
+        ReadStable::Missing if record.is_some() => br#"{"schemaVersion":2}"#.to_vec(),
         ReadStable::Missing => return StepResult::Done { copied: false },
         ReadStable::Unsupported => return StepResult::Refused,
         ReadStable::Retry => return StepResult::Retry { copied: false },
@@ -1356,81 +1369,61 @@ fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
         Ok(value) => value,
         Err(_) => return StepResult::Refused,
     };
-    let Some(stable_general) = scan::preferences::decode_general(&parsed, false) else {
+    let Some(stable_general) = scan::preferences::decode_general(&parsed, record) else {
         return StepResult::Refused;
     };
-    let default_options = scan::settings::Options::default();
-    if stable_general == default_options {
-        return StepResult::Done { copied: false };
-    }
-    let stable_settings_val = scan::preferences::preferences_value(&stable_general);
-    let default_settings_val = scan::preferences::preferences_value(&default_options);
-    let Some(stable_settings) = stable_settings_val.as_object() else {
-        return StepResult::Done { copied: false };
+    let Value::Object(stable_settings) = scan::preferences::preferences_value(&stable_general)
+    else {
+        return StepResult::Refused;
     };
-    let Some(default_settings) = default_settings_val.as_object() else {
-        return StepResult::Done { copied: false };
-    };
-
+    let defaults = scan::preferences::preferences_value(&Default::default());
     let next_path = scan::preferences::path(next_dir);
-    let (mut next_value, was_pre_ink) = match read_next_json(&next_path) {
-        ReadNextJson::Missing => (
-            json!({
-                "schemaVersion": 2,
-                "settings": {},
-                "documentOverrides": {},
-            }),
-            false,
-        ),
-        ReadNextJson::Ok(value) => {
-            let schema = value.get("schemaVersion").and_then(Value::as_u64);
-            if !matches!(schema, Some(1 | 2)) {
-                return StepResult::Refused;
-            }
-            (value, schema == Some(1))
-        }
-        ReadNextJson::Corrupt => return StepResult::Refused,
+    let mut next_value = match read_next_json(&next_path) {
+        ReadNextJson::Missing => json!({"schemaVersion": 2}),
+        ReadNextJson::Ok(value) if matches!(value["schemaVersion"].as_u64(), Some(1 | 2)) => value,
+        ReadNextJson::Ok(_) | ReadNextJson::Corrupt => return StepResult::Refused,
         ReadNextJson::IoError => return StepResult::Retry { copied: false },
     };
-    let Some(next_obj) = next_value.as_object_mut() else {
-        return StepResult::Refused;
-    };
-    let mut next_settings = next_obj
-        .get("settings")
-        .and_then(Value::as_object)
+    let mut next_settings = next_value["settings"]
+        .as_object()
         .cloned()
         .unwrap_or_default();
-    if was_pre_ink {
+    if next_value["schemaVersion"] == 1 {
         scan::preferences::migrate_pre_ink_settings(&mut next_settings);
     }
 
-    let mut changed = false;
+    let target_has_order = match read_next_json(&next_dir.join(ORDER_FILE)) {
+        ReadNextJson::Missing => next_settings.contains_key("readingOrder"),
+        ReadNextJson::Ok(_) => true,
+        ReadNextJson::Corrupt => return StepResult::Refused,
+        ReadNextJson::IoError => return StepResult::Retry { copied: false },
+    };
+    let order = (!target_has_order
+        && (record.is_some() || stable_settings.contains_key("readingOrder")))
+    .then_some(stable_general.reading_order);
+    let mut changed = order.is_some();
     for (key, value) in stable_settings {
-        if next_settings.contains_key(key) {
+        if next_settings.contains_key(&key) || (key == "readingOrder" && target_has_order) {
             continue;
         }
-        if default_settings.get(key) != Some(value) {
-            next_settings.insert(key.clone(), value.clone());
+        if defaults.get(&key) != Some(&value) {
+            next_settings.insert(key, value);
             changed = true;
         }
     }
-
     if !changed {
         return StepResult::Done { copied: false };
     }
-    next_obj.insert("schemaVersion".into(), json!(2));
-    next_obj.insert("settings".into(), Value::Object(next_settings));
-    if !next_obj
-        .get("documentOverrides")
-        .is_some_and(Value::is_object)
-    {
-        next_obj.insert("documentOverrides".into(), json!({}));
+    next_value["schemaVersion"] = json!(2);
+    next_value["settings"] = Value::Object(next_settings);
+    if !next_value["documentOverrides"].is_object() {
+        next_value["documentOverrides"] = json!({});
     }
     let Ok(mut bytes) = serde_json::to_vec_pretty(&next_value) else {
         return StepResult::Done { copied: false };
     };
     bytes.push(b'\n');
-    match fsio::write_atomic(&next_path, &bytes) {
+    match publish(next_dir, order, &bytes) {
         Ok(()) => StepResult::Done { copied: true },
         Err(_) => StepResult::Retry { copied: false },
     }
@@ -1439,6 +1432,9 @@ fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
 /// The Scan Cleanup choices of single documents, by the SHA-256 of the file. An entry that is here
 /// wins, and the ones used last come first while there is room.
 fn import_scan_documents(from: &Path, profile: &Path) -> StepResult {
+    let _held = scan::preferences::WRITE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     const DOCUMENTS: &str = "documentOverrides";
     const MAX_DOCUMENTS: usize = 50;
     let source = match read_next_json(&scan::preferences::path(from)) {

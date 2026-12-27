@@ -2862,10 +2862,8 @@ impl Viewer {
                     active_alignment: crate::scan::settings::Alignment,
                 }
 
-                let ordered_outputs = ordered_cleaned_outputs(
-                    &shown.outputs,
-                    self.scan_display_order(options.reading_order, cx),
-                );
+                let order = self.scan_display_order(options.reading_order, cx);
+                let ordered_outputs = ordered_cleaned_outputs(&shown.outputs, order);
                 let mut canvas_sizes: Vec<(f32, f32)> = Vec::with_capacity(ordered_outputs.len());
                 let mut output_halves: Vec<Half> = Vec::with_capacity(ordered_outputs.len());
                 let mut paint_outputs: Vec<CleanedOutputPaint> =
@@ -2958,10 +2956,7 @@ impl Viewer {
                     focused: self.scan_cutter_handle_focused(window),
                     quiet: true,
                 };
-                let cutter_sign = if self.scan_display_order(options.reading_order, cx)
-                    == ReadingOrder::Rtl
-                    && shown.outputs.len() > 1
-                {
+                let cutter_sign = if order == ReadingOrder::Rtl && shown.outputs.len() > 1 {
                     -1.0_f32
                 } else {
                     1.0_f32

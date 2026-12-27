@@ -591,6 +591,14 @@ enum Place {
     AdvancedImages,
 }
 
+fn order_label(order: ReadingOrder) -> &'static str {
+    match order {
+        ReadingOrder::Auto => "scanCleanup.settings.automatic",
+        ReadingOrder::Ltr => "scanCleanup.layout.leftToRight",
+        ReadingOrder::Rtl => "scanCleanup.layout.rightToLeft",
+    }
+}
+
 /// Every document setting that differs from its default, as the reader sees it
 /// (`resolveScanCleanupNonDefaultSettings`), and its place.
 fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)> {
@@ -662,11 +670,7 @@ fn changed_settings(options: &Options, strings: &Strings) -> Vec<(Place, String)
             options.reading_order != defaults.reading_order,
             item(
                 "scanCleanup.layout.readingOrder",
-                strings.text(match options.reading_order {
-                    ReadingOrder::Auto => "scanCleanup.settings.automatic",
-                    ReadingOrder::Ltr => "scanCleanup.layout.leftToRight",
-                    ReadingOrder::Rtl => "scanCleanup.layout.rightToLeft",
-                }),
+                strings.text(order_label(options.reading_order)),
             ),
         ),
         (
@@ -3031,13 +3035,11 @@ impl Viewer {
         let direction = self
             .scan_preview_records(cx)
             .filter(|_| options.reading_order == ReadingOrder::Auto)
-            .map(|records| {
-                t(if records.book_order == Some(ReadingOrder::Rtl) {
-                    "scanCleanup.layout.rightToLeft"
-                } else {
-                    "scanCleanup.layout.leftToRight"
-                })
-            });
+            .map(|r| t(order_label(r.book_order.unwrap_or(ReadingOrder::Ltr))));
+        let orders = ReadingOrder::ALL
+            .iter()
+            .map(|&order| SegmentOption::new(order, t(order_label(order))))
+            .collect();
         let viewer_ro = cx.entity();
         let viewer_blank = cx.entity();
         let doc_rotation_options = [0u16, 90, 180, 270]
@@ -3122,20 +3124,7 @@ impl Viewer {
                             SegmentedControl::new(
                                 "scan-doc-reading-order",
                                 t("scanCleanup.layout.readingOrder"),
-                                vec![
-                                    SegmentOption::new(
-                                        ReadingOrder::Auto,
-                                        t("scanCleanup.settings.automatic"),
-                                    ),
-                                    SegmentOption::new(
-                                        ReadingOrder::Ltr,
-                                        t("scanCleanup.layout.leftToRight"),
-                                    ),
-                                    SegmentOption::new(
-                                        ReadingOrder::Rtl,
-                                        t("scanCleanup.layout.rightToLeft"),
-                                    ),
-                                ],
+                                orders,
                                 options.reading_order,
                             )
                             .on_change(move |order, _, cx| {
