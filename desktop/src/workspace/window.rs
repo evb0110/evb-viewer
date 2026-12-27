@@ -4255,7 +4255,9 @@ impl WorkspaceWindow {
 
     pub(super) fn commit_inline_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for viewer in self.tabs.values().cloned().collect::<Vec<_>>() {
-            viewer.update(cx, |viewer, cx| viewer.commit_inline_editors(window, cx));
+            viewer.update(cx, |viewer, cx| {
+                viewer.commit_inline_editors_for_restart(window, cx)
+            });
         }
     }
 
