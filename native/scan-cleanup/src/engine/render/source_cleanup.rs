@@ -207,7 +207,8 @@ pub(super) fn resolve(
     if let Some(x) = ownership.divider_x.filter(|_| {
         sealed.is_none()
             && !options.has_split_evidence()
-            && (split.classification != LayoutClassification::TwoPageSpread
+            && (ownership.same_fold
+                || split.classification != LayoutClassification::TwoPageSpread
                 || split.decision_basis == LayoutDecisionBasis::AbstentionFallback)
             && matches!(options.layout, LayoutMode::Auto | LayoutMode::TwoPage)
     }) {

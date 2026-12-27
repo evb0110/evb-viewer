@@ -1531,3 +1531,41 @@ fn divider_bar_partial_core_cannot_claim_a_certain_single() {
         result.classification != LayoutClassification::SingleUncutPage || result.confidence <= 0.5
     );
 }
+
+#[test]
+fn divider_bar_prefers_the_core_to_its_own_shadow() {
+    for (w, mid, drift, spans) in [
+        (1258, 634, 5, [10, 11, 11, 11, 12, 13, 13, 15, 18, 19]),
+        (1317, 648, 4, [11, 17, 17, 15, 16, 16, 15, 16, 16, 17]),
+    ] {
+        let mut sheet = GrayImage::new(w, 1078, 255);
+        for y in 0..1078 {
+            let x = (mid as f64 + drift as f64 * (539.0 - y as f64) / 539.0).round() as usize;
+            let span = spans[y * 10 / 1078];
+            let l = x - span / 2;
+            let row = sheet.row_mut(y);
+            // 33 ragged shoulders over the last 15%, all under 5 mm.
+            let width = if w == 1258 && y >= 913 && (y - 913) % 5 <= ((y - 913) / 5) % 4 {
+                29
+            } else {
+                span
+            };
+            row[l..l + width].fill(0);
+            if (80..1000).contains(&y) && y % 28 < 11 {
+                for i in 0..39 {
+                    for start in [60 + i * 12, w - 70 - i * 12] {
+                        row[start..start + 6].fill(0);
+                    }
+                }
+            }
+        }
+        let result = analyze_page(&sheet, &options(None, None)).unwrap();
+        assert_eq!(
+            result.classification,
+            LayoutClassification::TwoPageSpread,
+            "{w}"
+        );
+        let cut = result.cutter_x.unwrap();
+        assert!((cut - mid as f64).abs() <= 2.0, "{w} cut {cut}");
+    }
+}

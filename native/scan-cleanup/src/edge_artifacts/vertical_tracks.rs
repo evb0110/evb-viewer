@@ -432,6 +432,7 @@ pub(crate) struct VerticalOwnership {
     pub(crate) ribbons: Vec<Vec<Knot>>,
     pub(crate) divider_x: Option<f64>,
     pub(crate) uncertain_divider: bool,
+    pub(crate) same_fold: bool,
     /// Rows `(y, left, right_exclusive)` of every qualified track, including
     /// rows where removal abstains beside a disjoint glyph, but never a row a
     /// glyph joins. A cut through them crosses acquisition ink only.
@@ -589,6 +590,16 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
     let mut candidate = false;
     let divider = divider_core(search, &components, x_height, &scale, &mut candidate);
     let divider_x = divider.as_ref().map(|(x, _)| *x);
+    // An inclined rail may put a projected fold just beyond the core.
+    // Preserve an independent gutter, including a clean vertical cut.
+    let same_fold = divider.as_ref().is_some_and(|(x, knots)| {
+        let Some((l, r)) = ribbon_columns_at(knots, height / 2, width, height) else {
+            return false;
+        };
+        let drift = knots[0].left.abs_diff(knots.last().unwrap().left) as usize * width / 65535;
+        drift >= scale.px(0.5)
+            && (search.binding_hints[0] - x).abs() <= (r - l + scale.px(0.5)) as f64
+    });
     if let Some((x, knots)) = divider {
         accepted.retain(|t| {
             t.track.kind != TrackKind::Binding
@@ -686,6 +697,7 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
         ribbons,
         track_support,
         divider_x,
+        same_fold,
         uncertain_divider: candidate && divider_x.is_none(),
     }
 }
@@ -808,6 +820,8 @@ fn divider_core(
         return None;
     }
     let envelope = trunk_quantile_envelope(&track, pixels(20.0), 1, 2);
+    let (left, right) = envelope[track.runs.partition_point(|r| r.y < height / 2)];
+    let x = (left + right + 1.0) * 0.5;
     let mut joined = Vec::new();
     for (r, &(l, u)) in track.runs.iter().zip(&envelope) {
         if search
@@ -1674,7 +1688,21 @@ fn has_junction_rule(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> 
             );
         }
     }
-    row_groups(&wide, 1).into_iter().any(|(top, bottom)| {
+    // A dense train of short shoulders in the binding flare is a ragged
+    // edge only while the entire run stays within the normal trunk limit.
+    let groups = row_groups(&wide, 1);
+    let tail = ink.height() - (ink.height() as f64 * BINDING_FLARE_ZONE_FRACTION) as usize;
+    let ragged = track.kind == TrackKind::Binding
+        && track.combined_span() == ink.height()
+        && track
+            .runs
+            .iter()
+            .all(|r| r.width() <= scale.px(MAX_TRUNK_RUN_MM))
+        && groups.iter().filter(|(a, _)| *a >= tail).count() >= 4;
+    groups.into_iter().any(|(top, bottom)| {
+        if ragged && top >= tail {
+            return false;
+        }
         ((bottom + 1 - top) as f64) <= thin
             && wide
                 .iter()
