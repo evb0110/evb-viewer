@@ -1629,6 +1629,77 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn stalled_picture_leaves_the_others_in_picker_order(cx: &mut gpui::TestAppContext) {
+        check_stalled_picture(cx, &["z.png", "slow.png", "a.png"], false);
+    }
+
+    #[gpui::test]
+    fn stalled_picture_cancel_ignores_a_late_answer(cx: &mut gpui::TestAppContext) {
+        check_stalled_picture(cx, &["z.png", "slow.png"], true);
+    }
+
+    fn check_stalled_picture(cx: &mut gpui::TestAppContext, chosen: &[&str], cancel_slow: bool) {
+        use crate::workspace::window::{self, Seed};
+        let dir = tempfile::tempdir().unwrap();
+        let files: Vec<_> = chosen.iter().map(|name| dir.path().join(name)).collect();
+        for path in &files {
+            std::fs::write(path, b"\x89PNG\r\n\x1a\n").unwrap();
+        }
+        let options = cx.update(session::tests::test_session);
+        cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+        cx.run_until_parked();
+        let names = |cx: &gpui::TestAppContext| {
+            cx.read(|cx| {
+                let window = session::workspaces(cx)[0].read(cx).unwrap();
+                window
+                    .active_viewer()
+                    .unwrap()
+                    .read(cx)
+                    .combine_names_for_test()
+            })
+        };
+        let slow = cx.update(|cx| {
+            submit(files.clone(), cx);
+            // The test workspace reserves the probe slots. Return real probes in reverse
+            // order, withholding just the second until after the batch deadline.
+            let workspace = cx.global_mut::<Workspace>();
+            workspace.presenting = false;
+            let queue = &mut workspace.queue;
+            queue.probing = 0;
+            let mut probes = queue.start_probes();
+            let slow = probes.remove(1);
+            for (id, path) in probes.into_iter().rev() {
+                queue.identified(id, probe(path));
+            }
+            pump(cx);
+            slow
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(FIRST_BATCH_BUDGET);
+        cx.run_until_parked();
+        let mut ready = chosen.to_vec();
+        ready.remove(1);
+        assert_eq!(names(cx), ready);
+        cx.read(|cx| assert_eq!(pending_file(cx), files[1].file_name()));
+        cx.update(|cx| {
+            if cancel_slow {
+                cancel(cx);
+            }
+            cx.global_mut::<Workspace>()
+                .queue
+                .identified(slow.0, probe(slow.1));
+            pump(cx);
+        });
+        cx.run_until_parked();
+        if cancel_slow {
+            assert_eq!(names(cx), ready);
+        } else {
+            assert_eq!(names(cx), chosen);
+        }
+        cx.read(|cx| assert_eq!(pending(cx), 0));
+    }
+
     #[test]
     fn a_readable_fifth_path_can_start_while_four_grants_are_stalled() {
         let mut queue = Queue::default();
