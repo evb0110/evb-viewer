@@ -3152,15 +3152,15 @@ impl Viewer {
         self.jump_landing = self.continuous.then_some(self.scroll);
         self.resize_anchor = None;
         self.rested = false;
-        if !self.continuous && self.page != previous {
-            self.publish_paged_turn(previous);
+        if self.page != previous {
+            self.publish_turn(previous);
         }
     }
 
-    /// Publishes a paged row change to the reader immediately at click time so
+    /// Publishes a page change to the reader immediately at click time so
     /// abandoned decodes cancel without waiting for the next paint frame, and
     /// stale replies cannot dispatch more tiles for the old row.
-    fn publish_paged_turn(&mut self, previous: usize) {
+    fn publish_turn(&mut self, previous: usize) {
         let Some(document) = self.document.as_mut() else {
             return;
         };
@@ -3168,10 +3168,22 @@ impl Viewer {
         if total == 0 {
             return;
         }
-        let next = self.view_mode.row_bounds(self.page, total);
-        if self.view_mode.row_bounds(previous, total) == next {
-            return;
-        }
+        let next = if self.continuous {
+            // A continuous landing can still show part of the previous row.
+            let (Source::Pdf(_), Some(geometry)) = (&document.source, &self.geometry) else {
+                return;
+            };
+            let Some(range) = geometry.visibility(self.scroll, 0.).range else {
+                return;
+            };
+            range
+        } else {
+            let row = self.view_mode.row_bounds(self.page, total);
+            if self.view_mode.row_bounds(previous, total) == row {
+                return;
+            }
+            row
+        };
         let keep = document
             .tiles
             .invalidate_for_turn(next.0 as u32..=next.1 as u32, &mut self.ledger);
@@ -4455,13 +4467,13 @@ impl Viewer {
                 }
             }
         }
-        let (rail_wanted, rail_overscan, ahead, near, primary_ahead, bases) = if speculative {
+        let (rail_wanted, rail_overscan, ahead, near, ahead_mode, bases) = if speculative {
             let rail_wanted = self.rail.wanted().to_vec();
             let rail_overscan = self.rail.wanted_overscan().to_vec();
             let mut wanted = viewport_wanted.clone();
             wanted.extend(rail_wanted.iter().cloned());
-            let (ahead, near, primary_ahead) =
-                self.plan_read_ahead(placed, viewport, scale_factor, &wanted, driven);
+            let (ahead, near, ahead_mode) =
+                self.plan_read_ahead(placed, viewport, scale_factor, &wanted, driven, cx);
             let other: Vec<_> = wanted
                 .iter()
                 .chain(&rail_overscan)
@@ -4476,16 +4488,16 @@ impl Viewer {
                     .filter_map(|page| self.page_base(page, &viewport_wanted, &other))
                     .collect()
             };
-            (
-                rail_wanted,
-                rail_overscan,
-                ahead,
-                near,
-                primary_ahead,
-                bases,
-            )
+            (rail_wanted, rail_overscan, ahead, near, ahead_mode, bases)
         } else {
-            (Vec::new(), Vec::new(), Vec::new(), 0, 0, Vec::new())
+            (
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                0,
+                tiles::ReadAhead::Continuous,
+                Vec::new(),
+            )
         };
         self.near_ahead = near;
         let mut wanted = viewport_wanted.clone();
@@ -4495,7 +4507,8 @@ impl Viewer {
             self.generation += 1;
             self.planned = wanted.clone();
         }
-        let retry = self.document.as_ref().is_some_and(|document| {
+        let retry = self.document.as_mut().is_some_and(|document| {
+            document.tiles.set_read_ahead(ahead_mode);
             // Retired tiles gave their bytes back, or another window joined
             // and this one must shed down to its share.
             document.tiles.needs_plan()
@@ -4521,9 +4534,6 @@ impl Viewer {
                 };
                 keep.retain(|key| !document.tiles.refused(key));
                 document.session.plan(&keep);
-                document
-                    .tiles
-                    .set_paged_ahead((!self.continuous).then_some(primary_ahead));
                 document.tiles.plan_with_bases(
                     viewport_wanted,
                     rail_wanted,
@@ -4544,13 +4554,14 @@ impl Viewer {
         scale_factor: f32,
         wanted: &[TileKey],
         active_motion: bool,
-    ) -> (Vec<TileKey>, usize, usize) {
+        cx: &gpui::App,
+    ) -> (Vec<TileKey>, usize, tiles::ReadAhead) {
         let Some(geometry) = &self.geometry else {
-            return (Vec::new(), 0, 0);
+            return (Vec::new(), 0, tiles::ReadAhead::Continuous);
         };
         let budget_pages = self.ledger.policy().read_ahead_pages;
         if budget_pages == 0 {
-            return (Vec::new(), 0, 0);
+            return (Vec::new(), 0, tiles::ReadAhead::Continuous);
         }
         let sf = f64::from(scale_factor);
         let device = (
@@ -4638,9 +4649,51 @@ impl Viewer {
                 }
             }
             let near = ahead.len();
-            return (ahead, near, primary);
+            return (ahead, near, tiles::ReadAhead::Paged(Some(primary)));
         }
 
+        // A button lands at the page start, even when travelling backwards.
+        // Only predict a turn at a landing. A scroll needs the nearest strips
+        // instead, including those remaining on this page.
+        let sharp_first = budget_pages >= 2
+            && cx.power_mode() != gpui::PowerMode::LowPower
+            && self.zoom_hold_before().is_none()
+            && self.view_mode == layout::ViewMode::Single
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| matches!(doc.source, Source::Pdf(_)))
+            && placed.iter().any(|p| i64::from(p.raster.1) > device.1)
+            && placed.iter().all(|p| i64::from(p.raster.0) <= device.0);
+        let mut room = if sharp_first {
+            tiles::continuous_ahead_cap(
+                wanted.iter().map(TileKey::bytes).sum(),
+                self.ledger.policy(),
+            )
+        } else {
+            0
+        };
+        if sharp_first && !active_motion && self.jump_landing == Some(self.scroll) {
+            let (previous, next) = self.view_mode.turn_targets(self.page, self.pages().len());
+            if let Some(target) = if dir_y < 0 { previous } else { next } {
+                let scroll =
+                    geometry.settled(geometry.scroll_for_anchor(&Anchor::page_start(target), None));
+                let landing = self.place_at(geometry, scroll, scale_factor);
+                let keys: Vec<_> = self
+                    .visible_keys(&landing, false)
+                    .into_iter()
+                    .filter(|k| !seen.contains(k))
+                    .collect();
+                // A partial click destination cannot replace a held frame.
+                let bytes = keys.iter().map(TileKey::bytes).sum::<u64>();
+                if bytes <= room {
+                    room -= bytes;
+                    seen.extend(keys.iter().cloned());
+                    ahead = keys;
+                }
+            }
+        }
+        let landing_len = ahead.len();
         let mut near = 0;
         let mut push_placed = |candidates: &[Placed], immediate: bool| {
             for page in candidates {
@@ -4717,6 +4770,24 @@ impl Viewer {
             }
         }
 
+        if sharp_first {
+            // Bound the plan before keeping old reader interests. A distant
+            // reservation must not consume the next row's space on reversal.
+            let mut count = landing_len;
+            for row in
+                ahead[landing_len..].chunk_by(|a, b| a.page == b.page && a.rect[1] == b.rect[1])
+            {
+                let bytes = row.iter().map(TileKey::bytes).sum::<u64>();
+                if bytes > room {
+                    break;
+                }
+                room -= bytes;
+                count += row.len();
+            }
+            ahead.truncate(count);
+            return (ahead, near.min(count), tiles::ReadAhead::SharpFirst);
+        }
+
         // 3. Additional leading-edge pages in scroll direction up to tier depth
         // (1 / 2 / 4 pages; O(budget_pages) page lookups).
         let pages = self.pages();
@@ -4770,7 +4841,7 @@ impl Viewer {
                 }
             }
         }
-        (ahead, near, 0)
+        (ahead, near, tiles::ReadAhead::Continuous)
     }
 
     /// The one answer for every request, while something moves or after it.
@@ -4922,7 +4993,7 @@ impl Viewer {
                 started_text = true;
             }
         }
-        // Priority 3: one whole-page underlay, ahead of read-ahead and rail.
+        // Priority 3: one optional underlay unless the sharp lead takes precedence.
         // Do not queue speculative work behind the optional call.
         if failed.is_none()
             && asks.speculative
@@ -4953,7 +5024,6 @@ impl Viewer {
             && let Some(document) = self.document.as_mut()
             && document.tiles.wanted_in_flight() == 0
             && document.tiles.visible_work_done()
-            && !document.tiles.base_pending()
         {
             while document.tiles.in_flight_len() < max_in_flight {
                 let next_id = self.tile_request_id.wrapping_add(1);
@@ -9451,6 +9521,187 @@ mod tests {
             );
             assert!(viewer.ledger.used() <= viewer.ledger.share());
         });
+    }
+
+    fn tall_scan(viewer: &mut Viewer, memory: u64) -> Bounds<Pixels> {
+        let doc = viewer.document.as_mut().unwrap();
+        doc.tiles.close(&mut viewer.ledger);
+        doc.tiles.frame_painted(&mut viewer.ledger);
+        doc.tiles.frame_painted(&mut viewer.ledger);
+        doc.pages = vec![
+            PageBox {
+                view_box: [0., 0., 1256., 1702.],
+                rotation: 0,
+                user_unit: 1.,
+            };
+            20
+        ];
+        doc.pages_generation += 1;
+        viewer.ledger = Pool::for_mode(
+            crate::shell::settings::PerformanceMode::Auto,
+            Some(memory),
+            None,
+        )
+        .join();
+        viewer.geometry = None;
+        viewer.set_current_page(1);
+        viewer.planned.clear();
+        viewer.ahead.clear();
+        viewer.view_mode = layout::ViewMode::Single;
+        viewer.continuous = true;
+        viewer.zoom = Zoom::FitWidth;
+        Bounds::new(point(px(0.), px(0.)), size(px(1910.), px(1120.)))
+    }
+
+    #[gpui::test]
+    fn continuous_turn_lands_sharp_in_either_direction_before_the_zoom_base(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for forward in [true, false] {
+            tab::tests::with_reader(cx, |viewer, _, cx| {
+                let bounds = tall_scan(viewer, 16 << 30);
+                viewer.prepare(bounds, 2., false, cx);
+                viewer.jump(10);
+                viewer.prepare(bounds, 2., false, cx);
+                viewer.turn(forward);
+                viewer.prepare(bounds, 2., false, cx);
+                let mut id = 1000;
+                deliver_tiles(viewer, &mut id);
+                let current = viewer.prepare(bounds, 2., false, cx);
+                assert!(!current.waiting && !current.held);
+                let target = if forward { 12 } else { 8 };
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                assert!(!tiles.base_plan().is_empty());
+                assert!(tiles.next_base_request(id).is_none());
+                let mut prepared = Vec::new();
+                while let Some(key) = tiles.next_ahead_request(id, &viewer.ledger) {
+                    assert_eq!(
+                        tiles.delivered(id, true, &mut viewer.ledger),
+                        Delivery::Ready(key.clone())
+                    );
+                    tiles.uploaded(
+                        &key,
+                        page_picture(image::RgbaImage::new(4, 4)).unwrap(),
+                        &mut viewer.ledger,
+                    );
+                    prepared.push(key);
+                    id += 1;
+                }
+                assert!(prepared.iter().map(TileKey::bytes).sum::<u64>() <= 48 << 20);
+                assert!(tiles.next_base_request(id).is_some());
+                viewer.turn(forward);
+                let frame = viewer.prepare(bounds, 2., false, cx);
+                assert!(!frame.held && !frame.waiting && !frame.images.is_empty());
+                let plan = viewer.document.as_ref().unwrap().tiles.viewport_plan();
+                assert_eq!(plan.len(), 40);
+                assert!(prepared.len() >= plan.len());
+                assert!(
+                    plan.iter()
+                        .all(|k| k.page == target && prepared[..plan.len()].contains(k))
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn scrolling_a_tall_scan_replaces_the_turn_with_the_nearest_rows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let area = tall_scan(viewer, 16 << 30);
+            viewer.prepare(area, 2., false, cx);
+            let mut id = 1000;
+            deliver_tiles(viewer, &mut id);
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            let predicted = tiles.next_ahead_request(id, &viewer.ledger).unwrap();
+            assert_eq!(predicted.page, 2);
+            let abandoned = id;
+            id += 1;
+            viewer.scroll_by(0., 200.);
+            viewer.prepare(area, 2., false, cx);
+            deliver_tiles(viewer, &mut id);
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            assert_eq!(
+                tiles.delivered(abandoned, true, &mut viewer.ledger),
+                Delivery::Stale
+            );
+            let next = tiles.next_ahead_request(id, &viewer.ledger).unwrap();
+            assert_eq!((next.page, next.rect[1]), (1, 6 * 512));
+            viewer.scroll_by(0., -100.);
+            viewer.prepare(area, 2., false, cx);
+            assert_eq!(
+                viewer
+                    .document
+                    .as_mut()
+                    .unwrap()
+                    .tiles
+                    .delivered(id, true, &mut viewer.ledger),
+                Delivery::Stale
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn continuous_click_drops_passed_tiles_before_layout_and_preserves_the_destination(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let area = tall_scan(viewer, 16 << 30);
+            viewer.prepare(area, 2., false, cx);
+            deliver_tiles(viewer, &mut 1000);
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            let next = tiles.next_ahead_request(2000, &viewer.ledger).unwrap();
+            viewer.turn(true);
+            viewer.prepare(area, 2., false, cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.tiles.viewport_plan().contains(&next));
+            assert_eq!(doc.tiles.visible_in_flight_len(), 1);
+            let (wake, _asked) = std::sync::mpsc::sync_channel(1);
+            let doc = viewer.document.as_mut().unwrap();
+            doc.reader = reader::Reader::stopped(doc.grant.clone(), doc.pages.clone(), wake);
+            doc.session = doc.reader.subscribe().0;
+            viewer.send_requests(cx);
+            let queued = viewer.document.as_ref().unwrap().reader.queued_tiles();
+            assert!(queued.contains(&(2, false)));
+            viewer.turn(false);
+            let doc = viewer.document.as_mut().unwrap();
+            assert!(doc.reader.queued_tiles().is_empty());
+            assert_eq!(doc.tiles.visible_in_flight_len(), 0);
+            assert_eq!(
+                doc.tiles.delivered(2000, true, &mut viewer.ledger),
+                Delivery::Stale
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn pressure_withdraws_a_tall_scan_prediction_and_small_hosts_keep_base_priority(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for memory in [4, 16] {
+            tab::tests::with_reader(cx, |viewer, _, cx| {
+                let area = tall_scan(viewer, memory << 30);
+                viewer.prepare(area, 2., false, cx);
+                deliver_tiles(viewer, &mut 1000);
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                if memory == 4 {
+                    assert!(tiles.next_ahead_request(2000, &viewer.ledger).is_none());
+                    assert!(tiles.next_base_request(2000).is_some());
+                    return;
+                }
+                let predicted = tiles.next_ahead_request(2000, &viewer.ledger).unwrap();
+                assert_eq!(predicted.page, 2);
+                assert!(viewer.ledger.pool().note_low_memory_pressure());
+                let frame = viewer.prepare(area, 2., false, cx);
+                assert!(!frame.waiting);
+                let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+                assert_eq!(
+                    tiles.delivered(2000, true, &mut viewer.ledger),
+                    Delivery::Stale
+                );
+                assert!(tiles.next_ahead_request(2001, &viewer.ledger).is_none());
+            });
+        }
     }
 
     #[gpui::test]
