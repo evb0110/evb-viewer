@@ -14479,19 +14479,19 @@ fn keep_copy_deduplicates_while_waiting_behind_three_held_folder_calls(
 ) {
     cx.executor().allow_parking();
     let root = crate::store::testing::scratch("keep-copy-folder");
-    let root = std::fs::canonicalize(&root).unwrap_or(root);
     let store_root = crate::store::testing::scratch("keep-copy-store");
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
         rotation: 0,
         user_unit: 1.,
     };
-    let path = root.join("doc4.pdf");
+    let path = full_name(&root.join("doc4.pdf"));
+    let folder = path.parent().unwrap().to_path_buf();
     std::fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
     let revision = crate::engine::file_revision(&path).unwrap();
     let store = crate::store::Store::open(&store_root.join("store")).unwrap();
     let checkpoints = Checkpoints::new(store.clone());
-    let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), Some(store));
+    let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), Some(store.clone()));
     edits.import(vec![], &revision).unwrap();
 
     let shared = cx.update(|cx| {
@@ -14510,20 +14510,56 @@ fn keep_copy_deduplicates_while_waiting_behind_three_held_folder_calls(
     let mut guard =
         crate::jobs::files::testing::Guard::new(4, std::time::Duration::from_secs(3600));
     for n in 1..=3 {
-        guard.hold(root.join(format!("{n}.pdf")));
+        guard.hold(folder.join(format!("{n}.pdf")));
     }
 
-    // Store three drafts in a row while the folder lane is congested: at most one keep_copy waits.
+    // Store three distinct drafts in a row while the folder lane is congested: each round
+    // must persist its new draft, yet at most one keep_copy may wait in the folder lane.
     for round in 1..=3u64 {
-        cx.update(|cx| {
+        let expected = format!("draft {round}");
+        let mut flushed = cx.update(|cx| {
             shared.update(cx, |doc, cx| {
                 let mut note =
                     crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
-                note.text = format!("draft {round}");
+                note.text = expected.clone();
                 doc.set_note("tab-1", Some(note), cx);
-            });
+                doc.flush_drafts(cx)
+            })
         });
-        cx.run_until_parked();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let stored = loop {
+            cx.run_until_parked();
+            match flushed.try_recv() {
+                Ok(Some(ok)) => break ok,
+                Ok(None) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "draft round {round} did not finish storing in time"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => panic!("draft round {round} flush channel closed"),
+            }
+        };
+        assert!(stored, "draft round {round} must store successfully");
+        let directory = cx
+            .read(|cx| shared.read(cx).directory())
+            .expect("stored draft must bind a document directory");
+        let persisted = DocumentDirectory::open(&store, &directory)
+            .unwrap()
+            .drafts()
+            .unwrap()
+            .expect("drafts must be readable from the store")
+            .to_string();
+        assert!(
+            persisted.contains(&expected),
+            "draft round {round} must write {expected:?} to the store, got {persisted}"
+        );
+        assert_eq!(
+            cx.read(|cx| shared.read(cx).destination()).parent(),
+            Some(folder.as_path()),
+            "document destination folder must match the held folder lane"
+        );
         assert_eq!(
             guard.waiting_count(),
             1,
@@ -14532,11 +14568,9 @@ fn keep_copy_deduplicates_while_waiting_behind_three_held_folder_calls(
     }
 
     guard.release();
-    for _ in 0..200 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while guard.waiting_count() > 0 && std::time::Instant::now() < deadline {
         cx.run_until_parked();
-        if guard.waiting_count() == 0 {
-            break;
-        }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(guard.waiting_count(), 0);
