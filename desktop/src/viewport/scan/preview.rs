@@ -603,7 +603,7 @@ impl Rendered {
             .collect();
         Self {
             key,
-            edition: None,
+            source: None,
             original,
             turned,
             rotation,
@@ -945,6 +945,7 @@ impl Viewer {
         if replaced {
             self.scan_drop_gestures();
             self.scan.clear_detail();
+            let _ = self.scan.preview.take_shown();
             self.scan.preview_cache = super::LruCache::new();
             let _ = self.scan_clear_loading_original();
         } else if let Some(held) = self.scan.preview_ui.loading_original.as_mut() {
@@ -1175,12 +1176,23 @@ impl Viewer {
 
     /// The shown preview when it is of the page and document generation the workspace shows.
     pub(super) fn scan_current_preview(&self, cx: &gpui::App) -> Option<&Rendered> {
-        let generation = self.shared().map(|shared| shared.read(cx).generation);
-        self.scan.shown_rendered().map(Arc::as_ref).filter(|shown| {
-            shown.key.page == self.scan.page
-                && Some(shown.key.generation) == generation
-                && shown.edition == self.scan.preview_ui.latest_raw_edition
-        })
+        let doc = self.shared()?.read(cx);
+        let shown = self.scan.shown_rendered()?.as_ref();
+        if shown.key.page != self.scan.page || shown.key.generation != doc.generation {
+            return None;
+        }
+        if let Some((basis, alternate_view)) = &shown.source {
+            let records = doc.scan.current(doc.generation);
+            if records.is_some_and(|r| !r.basis.same_bytes(basis))
+                || *alternate_view
+                    != records
+                        .and_then(|r| r.page(self.scan.page))
+                        .is_some_and(|r| r.alternate_view)
+            {
+                return None;
+            }
+        }
+        Some(shown)
     }
 
     /// Whether only the rest of the document can tell how the shown page is cut, and that is still
@@ -1524,6 +1536,12 @@ impl Viewer {
         let (records, settings, _) = self.scan_preview_plan(cx);
         let generation = shared.read(cx).generation;
         let records_ptr = records.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize);
+        if self.scan_dragging()
+            && self.scan.shown_rendered().is_some()
+            && self.scan_current_preview(cx).is_none()
+        {
+            self.scan_drop_gestures();
+        }
         self.scan.measured = records
             .as_ref()
             .and_then(|records| records.page(self.scan.page))
@@ -1535,24 +1553,6 @@ impl Viewer {
             .preview_cache
             .retain(|k| k.generation == generation);
 
-        // A request for another page can discover a replacement file before it
-        // finishes. Returning to the previous page must not satisfy the request
-        // from that file's retained answer, even if its settings are identical.
-        if self
-            .scan
-            .preview
-            .shown_entry()
-            .is_some_and(|((key, _), answer)| {
-                key.page == self.scan.page
-                    && answer.error.is_none()
-                    && answer
-                        .rendered
-                        .as_ref()
-                        .is_some_and(|r| r.edition != self.scan.preview_ui.latest_raw_edition)
-            })
-        {
-            self.scan.preview.forget();
-        }
         if self.scan.preview.shown_entry().is_some_and(|((k, _), s)| {
             k.page == self.scan.page
                 && k.generation == generation
@@ -1670,14 +1670,14 @@ impl Viewer {
                     drop(lease);
                     Ok::<_, Option<crate::engine::Error>>((raw, turned, rotation, cleaned))
                 })();
-                (raw_key, reused_raw, res)
+                (basis, raw_key, reused_raw, res)
             },
-            move |viewer, (key, _), (raw_key, reused_raw, rendered), cx| {
+            move |viewer, (key, _), (basis, raw_key, reused_raw, rendered), cx| {
                 let page = key.page;
                 match rendered {
                     Ok((raw, turned, rotation, cleaned)) => {
                         let _ = viewer.scan_clear_loading_original();
-                        let edition = RawEdition::from_raw_key(&raw_key);
+                        let alternate_view = raw_key.alternate_view;
                         viewer.scan_store_raw(raw_key, raw, &turned, rotation);
                         let limit = viewer.ledger.policy().cpu_bytes / 2;
                         if let Some(size_review) = cleaned.matched_size_review {
@@ -1711,7 +1711,7 @@ impl Viewer {
                             cleaned.outputs,
                             cleaned.detected,
                         );
-                        built.edition = Some(edition);
+                        built.source = Some((basis, alternate_view));
                         let built = Arc::new(built);
                         viewer.scan.preview_cache.insert(
                             key.clone(),
@@ -3995,7 +3995,7 @@ mod loading_original_tests {
                 let settings = viewer.scan_options(cx).engine_settings().to_string();
                 let cleaned_img = image_of(image::RgbaImage::new(1600, 2000), 0);
                 viewer.scan.set_shown_rendered(Arc::new(Rendered {
-                    edition: None,
+                    source: None,
                     key: Key {
                         page: 1,
                         settings,
@@ -4277,6 +4277,115 @@ mod loading_original_tests {
         });
         cx.notify();
         records
+    }
+
+    #[gpui::test]
+    fn a_replacement_edition_finishes_its_first_request_after_repaint(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-edition-request", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                let (records, settings, _) = viewer.scan_preview_plan(cx);
+                let key = Key {
+                    page: 1,
+                    generation,
+                    settings: settings.to_string(),
+                    records: records.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize),
+                };
+                let old = test_raw_key(&dir, generation, "rev-1", 1, false, true);
+                let new = test_raw_key(&dir, generation, "rev-2", 1, false, true);
+                viewer.scan_note_raw_edition(&old);
+                let mut previous = key.clone();
+                previous.settings.clear();
+                let picture = |key| {
+                    Arc::new(Rendered::from_turned_parts(
+                        key,
+                        image_of(image::RgbaImage::new(4, 4), 0),
+                        0,
+                        &json!({}),
+                        Vec::new(),
+                        true,
+                    ))
+                };
+                viewer.scan.set_shown_rendered(picture(previous));
+                let request = (key.clone(), viewer.scan.preview_retry);
+                let stop = Stop::default();
+                let cancel = stop.clone();
+                viewer.scan.preview.load_staged(
+                    request.clone(),
+                    Some(SETTLE),
+                    Some(Box::new(move || cancel.stop())),
+                    cx,
+                    |v| Some(&mut v.scan.preview),
+                    |_, _, _| crate::ui::kept::Stage::Cancel,
+                    |(): ()| (),
+                    |_, _, _, _| None,
+                );
+                viewer.scan_note_raw_edition(&new);
+                viewer.scan_refresh_preview(cx);
+                assert!(viewer.scan_current_preview(cx).is_none());
+                assert!(!stop.stopped());
+                assert!(viewer.scan.preview.land(
+                    request,
+                    ScanPreview {
+                        rendered: Some(picture(key)),
+                        error: None
+                    }
+                ));
+                assert!(viewer.scan_current_preview(cx).is_some());
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn detection_changes_the_editable_page_box_even_on_a_private_copy(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-page-box", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let records = settle_page1_detection(
+                    viewer,
+                    &dir,
+                    "rev-1",
+                    job::Layout::Spread,
+                    None,
+                    false,
+                    cx,
+                );
+                let mut copy = records.basis.clone();
+                copy.input = dir.join("working.pdf");
+                copy.copy_of = copy.file_revision.take();
+                let key = Key {
+                    page: 1,
+                    generation: copy.generation,
+                    settings: viewer.scan_options(cx).engine_settings().to_string(),
+                    records: 0,
+                };
+                let mut picture = Rendered::from_turned_parts(
+                    key,
+                    image_of(image::RgbaImage::new(8, 4), 0),
+                    0,
+                    &json!({}),
+                    Vec::new(),
+                    true,
+                );
+                picture.source = Some((copy, false));
+                viewer.scan.set_shown_rendered(Arc::new(picture));
+                let own = viewer.scan_options(cx).page(1);
+                assert!(viewer.scan_geometry_matches(&own, cx));
+                settle_page1_detection(viewer, &dir, "rev-1", job::Layout::Spread, None, true, cx);
+                assert!(viewer.scan_current_preview(cx).is_none());
+                assert!(!viewer.scan_geometry_matches(&own, cx));
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

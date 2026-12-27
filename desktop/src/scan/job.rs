@@ -316,7 +316,7 @@ pub struct Basis {
 
 impl Basis {
     /// Whether both name the same bytes of the document, in its file or in the private copy of it.
-    fn same_bytes(&self, other: &Self) -> bool {
+    pub fn same_bytes(&self, other: &Self) -> bool {
         let opened = |basis: &Self| basis.file_revision.clone().or(basis.copy_of.clone());
         self == other
             || (self.generation == other.generation
