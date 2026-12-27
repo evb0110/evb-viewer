@@ -3237,12 +3237,12 @@ impl Viewer {
             // A restored, moved or linked view starts at its semantic anchor.
             if let Some(anchor) = self.tab.anchor.take() {
                 self.land(&anchor);
-                self.finish_landing();
-                // This size may not show all of it: the next one starts from it again.
-                self.resize_anchor = Some(anchor);
                 if let Some(scroll) = self.tab.reopen_at.take().filter(|_| same_area) {
                     self.scroll = scroll;
                 }
+                self.finish_landing();
+                // This size may not show all of it: the next one starts from it again.
+                self.resize_anchor = Some(anchor);
             }
         } else {
             // Any scroll or navigation since the last frame commits a new

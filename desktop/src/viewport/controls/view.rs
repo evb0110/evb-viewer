@@ -5318,6 +5318,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             let viewer = view.read(cx);
+            assert!(viewer.can_navigate(crate::workspace::navigation::Step::Back, cx));
             assert_eq!(viewer.page, 2);
             assert!(viewer.controls.page_editor_field().is_none());
             assert!(
