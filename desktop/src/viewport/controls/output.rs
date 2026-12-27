@@ -2517,7 +2517,11 @@ mod tests {
 
     #[gpui::test]
     fn save_requires_a_valid_plan_but_not_a_preview_image(cx: &mut gpui::TestAppContext) {
-        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-preview", cx);
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-preview", cx);
+        let store = crate::store::Store::open(&dir.join("profile")).unwrap();
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store = Some(store);
+        });
         cx.update(|w, cx| view.update(cx, |v, cx| v.open_output(Action::ExportPdf, w, cx)));
         for (result, allowed) in [
             (Err("Plan failed".to_owned()), false),
