@@ -2160,10 +2160,18 @@ impl Viewer {
         self.shared().map(|shared| shared.read(cx).key)
     }
 
-    pub(super) fn history_anchor(&self) -> navigation::Target {
-        navigation::Target {
+    pub(super) fn displayed_box(&self, number: usize) -> Option<crate::layout::PageBox> {
+        let mut page = *self.pages().get(number.checked_sub(1)?)?;
+        page.rotation = (page.rotation + self.rotation) % 360;
+        Some(page)
+    }
+
+    pub(super) fn history_anchor(&self) -> navigation::Position {
+        let sheet = self.live_anchor().page;
+        navigation::Position {
             page: self.page,
-            ..self.live_anchor().into()
+            sheet,
+            point: self.reading_point(sheet, false),
         }
     }
 
@@ -2253,10 +2261,24 @@ impl Viewer {
         };
         self.clear_quiet();
         self.wheel.fence();
-        self.position_anchor(target, None);
+        let mut anchor = Anchor::page_start(target.sheet);
+        if let (Some(point), Some(page)) = (target.point, self.displayed_box(target.sheet)) {
+            let [x, y] = crate::pilot_edit::geometry::marker_point(page, point);
+            anchor.page_x_fraction = x;
+            anchor.page_y_fraction = y;
+            anchor.viewport_x_fraction = 0.;
+            anchor.affinity = crate::layout::Affinity::Center;
+        }
+        self.position_anchor(
+            super::NavigationTarget {
+                page: target.page,
+                ..anchor.into()
+            },
+            None,
+        );
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
-            "pageY": target.anchor.page_y_fraction}),
+            "pageY": anchor.page_y_fraction}),
         );
         cx.notify();
     }
