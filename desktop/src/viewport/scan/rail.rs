@@ -125,16 +125,16 @@ impl ScanRail {
 }
 
 /// Computes the ordered 1-based pages shown in the scan-cleanup rail (PR-S14).
-pub(super) fn scan_rail_displayed_pages(
+pub(super) fn scan_rail_displayed_pages<'a>(
     total: u32,
-    flagged: &[u32],
+    pages: impl IntoIterator<Item = &'a u32>,
     needs_review_only: bool,
 ) -> Vec<u32> {
     if !needs_review_only {
         return (1..=total).collect();
     }
     let mut set = BTreeSet::new();
-    for &page in flagged {
+    for &page in pages {
         if page >= 1 && page <= total {
             set.insert(page);
         }
@@ -229,14 +229,34 @@ impl Viewer {
         self.scan.open && self.scan.rail.wanted_visible.contains(key)
     }
 
-    pub(super) fn scan_rail_displayed(&mut self, cx: &App) -> (Vec<u32>, std::sync::Arc<Vec<u32>>) {
-        let total = self.scan_page_count();
+    fn scan_rail_findings(&mut self, cx: &App) -> std::sync::Arc<Vec<u32>> {
         let flagged = self.scan_flagged_pages(cx);
-        let detecting = self
-            .shared()
-            .is_some_and(|shared| shared.read(cx).scan.detecting.is_some());
-        let filtered = self.scan.rail.needs_review_only && (!flagged.is_empty() || detecting);
-        let displayed = scan_rail_displayed_pages(total, &flagged, filtered);
+        if self.scan.rail.needs_review_only
+            && flagged.is_empty()
+            && let Some(shared) = self.shared()
+        {
+            let doc = shared.read(cx);
+            let review = &doc.scan;
+            if review.detecting.is_none()
+                && review.current(doc.generation).is_some()
+                && (!review.options.match_page_size
+                    || review.has_settled_matched_size(doc.generation))
+            {
+                self.scan.rail.needs_review_only = false;
+            }
+        }
+        flagged
+    }
+
+    pub(super) fn scan_rail_displayed(&mut self, cx: &App) -> (Vec<u32>, std::sync::Arc<Vec<u32>>) {
+        let flagged = self.scan_rail_findings(cx);
+        // A resolved page can still receive the next edit until the selection changes.
+        let pages = flagged
+            .iter()
+            .chain(self.scan.selected.iter())
+            .chain([&self.scan.page]);
+        let total = self.scan_page_count();
+        let displayed = scan_rail_displayed_pages(total, pages, self.scan.rail.needs_review_only);
         (displayed, flagged)
     }
 
@@ -336,13 +356,7 @@ impl Viewer {
             f64::from(f32::from(bounds.size.width) - 2.0 * SCAN_RAIL_INSET).clamp(1.0, 240.0);
         self.scan.rail.label_height =
             ScanRail::label_height_at(inner as f32, cx.global::<Settings>().active.scale());
-        let (displayed, flagged) = self.scan_rail_displayed(cx);
-        let detecting = self
-            .shared()
-            .is_some_and(|shared| shared.read(cx).scan.detecting.is_some());
-        if self.scan.rail.needs_review_only && flagged.is_empty() && !detecting {
-            self.scan.rail.needs_review_only = false;
-        }
+        let (displayed, _) = self.scan_rail_displayed(cx);
 
         let visible = f64::from(f32::from(bounds.size.height));
         let inner_quarter_px = (inner * 4.0).round().max(1.0) as u32;
@@ -669,7 +683,7 @@ impl Viewer {
         let s = move |v: f32| px(v * scale);
 
         let (records, _, _) = self.scan_preview_plan(cx);
-        let flagged = self.scan_flagged_pages(cx);
+        let flagged = self.scan_rail_findings(cx);
         let (size_warnings, detecting, running) = self
             .shared()
             .map(|shared| {
@@ -683,12 +697,8 @@ impl Viewer {
             .unwrap_or_default();
         let total = self.scan_page_count();
         let flagged_count = flagged.len();
-        let filtered = self.scan.rail.needs_review_only && (!flagged.is_empty() || detecting);
-        let displayed_len = if filtered {
-            flagged_count
-        } else {
-            total as usize
-        };
+        let filtered = self.scan.rail.needs_review_only;
+        let displayed_len = self.scan.rail.displayed_pages.len();
         let needs_review_label = fill(
             strings.text("scanCleanup.pages.needsReview"),
             &[("count", flagged_count.to_string())],

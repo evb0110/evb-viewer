@@ -363,19 +363,131 @@ fn scan_filter_starts_at_first_finding_and_omits_clean_pages(cx: &mut TestAppCon
     checked(&view, &dir, cx, &[3, 5]);
     click(cx, "scan-page-filter-1");
     cx.read(|cx| assert_eq!(view.read(cx).scan.page, 3));
+    cx.read(|cx| assert_eq!(view.read(cx).scan.rail.displayed_pages, [3, 5]));
     click(cx, "icon-button:scan-last");
     cx.read(|cx| {
         let scan = &view.read(cx).scan;
         assert_eq!(scan.page, PAGES as u32);
-        assert_eq!(scan.rail.displayed_pages, [3, 5]);
+        assert!(!scan.rail.needs_review_only);
+        assert_eq!(scan.rail.displayed_pages.len(), PAGES);
     });
-    click(cx, "scan-page-filter-0");
+    click(cx, "scan-page-filter-1");
     click(cx, "icon-button:scan-first");
     cx.read(|cx| {
         let scan = &view.read(cx).scan;
         assert_eq!(scan.page, 1);
         assert_eq!(scan.rail.displayed_pages.len(), PAGES);
     });
+    click(cx, "scan-page-filter-1");
+    click(cx, "scan-page-number");
+    cx.simulate_keystrokes("up enter");
+    draw(cx);
+    cx.read(|cx| {
+        let scan = &view.read(cx).scan;
+        assert_eq!(scan.page, 4);
+        assert!(!scan.rail.needs_review_only);
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn scan_filter_keeps_resolved_selection_until_plain_click(cx: &mut TestAppContext) {
+    let (dir, view, cx) = open("scan-filter-resolved", PAGES, cx);
+    checked(&view, &dir, cx, &[2, 4]);
+    click(cx, "scan-page-filter-1");
+    scan(&view, cx, |review, generation| {
+        review.edit(|o| o.edit_page(2, |p| p.layout_override = PageLayout::Single));
+        let serial = review.begin(basis(generation), PAGES as u32).serial;
+        let updated = records(&dir, review, generation, &[2, 4]);
+        assert!(review.settle(serial, Ok(updated)));
+    });
+    draw(cx);
+    cx.read(|cx| assert_eq!(view.read(cx).scan.rail.displayed_pages, [2, 4]));
+    let row = cx.debug_bounds("scan-row-label-4").unwrap();
+    cx.simulate_click(
+        row.center(),
+        Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+    draw(cx);
+    let margin = |cx: &mut VisualTestContext, mm| {
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.scan_edit_scope(|p| p.margins_mm = Some(Margins::all(mm)), cx);
+            })
+        });
+        draw(cx);
+    };
+    margin(cx, 12.);
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert_eq!(v.scan_scope_pages(), [2, 4]);
+        assert_eq!(v.scan.rail.displayed_pages, [2, 4]);
+        assert_eq!(v.scan.scope, EditScope::Selected);
+    });
+    click(cx, "scan-row-label-4");
+    margin(cx, 17.);
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert_eq!(v.scan.rail.displayed_pages, [4]);
+        assert_eq!(v.scan_scope_pages(), [4]);
+        let options = v.scan_options(cx);
+        assert_eq!(options.page(2).margins_mm, Some(Margins::all(12.)));
+        assert_eq!(options.page(4).margins_mm, Some(Margins::all(17.)));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn scan_filter_waits_for_current_alignment_measurement(cx: &mut TestAppContext) {
+    use crate::scan::job::{
+        MatchedSizeEntry, MatchedSizeReview, SizeReviewAxes, SizeReviewRole, matched_size_signature,
+    };
+    let (dir, view, cx) = open("scan-filter-measure", PAGES, cx);
+    checked(&view, &dir, cx, &[]);
+    scan(&view, cx, |r, generation| {
+        r.record_matched_size_review(
+            generation,
+            matched_size_signature(&r.options),
+            MatchedSizeReview {
+                settled: true,
+                total_count: 1,
+                entries: vec![MatchedSizeEntry {
+                    page: 2,
+                    half: Half::Full,
+                    role: SizeReviewRole::FittedToCanvas,
+                    axes: SizeReviewAxes::Both,
+                    width_points: 500.,
+                    height_points: 750.,
+                }],
+                ..Default::default()
+            },
+        );
+    });
+    click(cx, "scan-page-filter-1");
+    cx.read(|cx| assert_eq!(view.read(cx).scan.page, 2));
+    scan(&view, cx, |r, generation| {
+        r.edit(|o| o.page_alignment = Alignment::Center);
+        assert!(!r.has_settled_matched_size(generation));
+    });
+    cx.read(|cx| {
+        let rail = &view.read(cx).scan.rail;
+        assert!(rail.needs_review_only);
+        assert_eq!(rail.displayed_pages, [2]);
+    });
+    scan(&view, cx, |r, generation| {
+        r.record_matched_size_review(
+            generation,
+            matched_size_signature(&r.options),
+            MatchedSizeReview {
+                settled: true,
+                ..Default::default()
+            },
+        );
+    });
+    cx.read(|cx| assert!(!view.read(cx).scan.rail.needs_review_only));
     let _ = std::fs::remove_dir_all(dir);
 }
 
