@@ -177,6 +177,7 @@ pub(in crate::viewport) struct OcrDialog {
     /// Keeps the initial open state visually calm (no focus ring until Tab/Arrows).
     keyboard_nav: bool,
     reveal_language: std::cell::Cell<bool>,
+    selected_scroll: gpui::ScrollHandle,
     _changes: Vec<Subscription>,
 }
 
@@ -318,6 +319,7 @@ impl Viewer {
                 refusal: None,
                 keyboard_nav: false,
                 reveal_language: Default::default(),
+                selected_scroll: Default::default(),
                 _changes: changes,
             })),
             window,
@@ -623,6 +625,7 @@ impl Viewer {
         dialog.announce_result = false;
         dialog.keyboard_nav = false;
         dialog.edited.clear();
+        dialog.selected_scroll = Default::default();
         dialog.draft = (page != Page::Main).then_some(settings);
         let search = dialog.search.clone();
         search.update(cx, |field, cx| {
@@ -1713,6 +1716,7 @@ impl Viewer {
                             ),
                         ],
                     );
+                    let at_limit = form.languages.len() >= registry::MAX_LANGUAGES_PER_PAGE;
                     let selected_section = div()
                         .id("ocr-selected-languages")
                         .role(Role::Group)
@@ -1733,13 +1737,35 @@ impl Viewer {
                                 .child(t("ocr.languagePicker.groups.selected"))
                                 .child(
                                     div()
+                                        .id("ocr-language-limit")
+                                        .min_w_0()
+                                        .when(!at_limit, |el| el.invisible())
+                                        .when(at_limit, |el| {
+                                            el.message(
+                                                Voice::Status,
+                                                t("ocr.languagePicker.atLimit"),
+                                            )
+                                        })
+                                        .whitespace_normal()
+                                        .child(t("ocr.languagePicker.atLimit")),
+                                )
+                                .child(
+                                    div()
                                         .font_family(tokens::FONT_MONO[0])
                                         .flex_none()
                                         .child(selected_count_text),
                                 ),
                         );
 
+                    let reveal = ocr.reveal_language.replace(false);
+                    if reveal
+                        && let Some(Act::Promote(code) | Act::Remove(code)) = active_target
+                        && let Some(index) = form.languages.iter().position(|c| *c == code)
+                    {
+                        ocr.selected_scroll.scroll_to_item(index);
+                    }
                     let mut slots = ui::focus_ring_scroll_y("ocr-selected-slots", scale)
+                        .track_scroll(&ocr.selected_scroll)
                         .h(pad(
                             tokens::CONTROL_HEIGHT_MD * registry::MAX_LANGUAGES_PER_PAGE as f32
                         ))
@@ -1867,33 +1893,12 @@ impl Viewer {
                     }
                     body = body.child(selected_section.child(slots));
 
-                    let at_limit = form.languages.len() >= registry::MAX_LANGUAGES_PER_PAGE;
-                    body = body.child(
-                        div()
-                            .id("ocr-language-limit")
-                            .flex_none()
-                            .when(!at_limit, |el| el.invisible())
-                            .when(at_limit, |el| {
-                                el.message(Voice::Status, t("ocr.languagePicker.atLimit"))
-                            })
-                            .pt(pad(tokens::SPACE_3XL))
-                            .pb(pad(tokens::SPACE_LG))
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .text_size(pad(tokens::TEXT_SIZE_KICKER))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted)
-                            .whitespace_normal()
-                            .child(t("ocr.languagePicker.atLimit")),
-                    );
-
                     // Bounded scrollable available list with real Checkboxes and muted codes.
                     let mut available = ui::focus_ring_scroll_y("ocr-language-available", scale)
                         .track_scroll(&dialog.scroll)
                         .debug_selector(|| "ocr-language-available".into())
                         .h(pad(tokens::OCR_LANGUAGE_LIST_HEIGHT + tokens::SPACE_19XL))
                         .min_h(pad(tokens::CONTROL_HEIGHT_MD * 2.));
-                    let reveal = ocr.reveal_language.replace(false);
                     let mut child_index = 0;
                     let mut any = false;
                     for (group, heading_key) in [
@@ -1910,7 +1915,8 @@ impl Viewer {
                             child_index += 1;
                             available = available.child(
                                 div()
-                                    .pt(pad(tokens::SPACE_9XL))
+                                    .flex_none()
+                                    .pt(pad(tokens::SPACE_SM))
                                     .pb(pad(tokens::SPACE_LG))
                                     .border_b_1()
                                     .border_color(theme.border)
@@ -2763,6 +2769,22 @@ mod tests {
         cx.simulate_input("zzz");
         assert_eq!(bounds(cx), initial);
         assert!(cx.debug_bounds("ocr-language-deu-box").is_none());
+        press("escape", cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(850.)));
+        for scale in [1.5, 2.] {
+            cx.update(|window, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(Some(scale));
+                window.refresh();
+            });
+            let scaled = bounds(cx);
+            let row = cx.debug_bounds("ocr-language-deu-box").unwrap();
+            assert!(row.bottom() <= scaled[3].top(), "{row:?} vs {scaled:?}");
+            assert!(scaled[3].bottom() <= px(850.));
+            activate(Act::Toggle("fra"), cx);
+            assert_eq!(bounds(cx), scaled);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
