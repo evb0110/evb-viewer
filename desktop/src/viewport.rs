@@ -1391,7 +1391,6 @@ impl Viewer {
         retired.extend(self.rail.stretched.left.drain(..).map(|(_, i)| i));
         self.scan.rail.stretched.clear();
         retired.extend(self.scan.rail.stretched.left.drain(..).map(|(_, i)| i));
-        retired.append(&mut self.retired_stand_ins);
         let before = self.ledger.used();
         for mut tiles in self.closing.drain(..) {
             retired.extend(tiles.release_hidden(&mut self.ledger));
