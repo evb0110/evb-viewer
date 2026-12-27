@@ -1145,6 +1145,13 @@ impl Viewer {
         {
             return Decision::Prompted;
         }
+        if scope != Scope::UpdateRestart
+            && (!survives || self.review_applying())
+            && let Some(shared) = self.shared().cloned()
+            && (shared.update(cx, |d, cx| d.cancel_correction(cx)) || !shared.read(cx).correcting)
+        {
+            self.review.applying = false;
+        }
         let blocked = if scope == Scope::UpdateRestart {
             !self.can_restart(cx) || cx.global::<Settings>().saving
         } else {
@@ -1165,7 +1172,7 @@ impl Viewer {
                         && (doc.saving && !leaves_save
                             || doc.paging
                             || doc.correcting
-                            || doc.ocr.applying_now())
+                            || doc.ocr_writing())
                 })
         };
         if blocked || !self.finish_image(true, cx) {
@@ -1336,8 +1343,7 @@ impl Viewer {
                 || cx.global::<Settings>().saving
                 || self.shared().is_some_and(|shared| {
                     let doc = shared.read(cx);
-                    !survives
-                        && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying_now())
+                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr_writing())
                 })
         }
     }

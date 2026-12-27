@@ -2814,6 +2814,8 @@ export default {
             temporaryFull: 'Der Datenträger für temporäre Dateien ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.',
             waitingForSpace:
                 'Fertig, aber der Datenträger, auf dem EVB Viewer seine Daten speichert, ist voll. Geben Sie Speicherplatz frei, dann geht es automatisch weiter. Abbrechen verwirft das Ergebnis.',
+            ocrWaitingForSpace:
+                'OCR wartet auf Speicherplatz, um das Ergebnis zu speichern. Geben Sie Speicherplatz frei oder brechen Sie OCR ab, bevor Sie fortfahren.',
         },
         capture: {
             smallerPixels: 'Wählen Sie einen kleineren Bereich (höchstens {limit} Pixel pro Seite).',

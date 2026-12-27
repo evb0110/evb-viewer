@@ -239,6 +239,9 @@ impl SharedDocument {
                 "errors.pageOps.prepare"
             });
         }
+        if self.ocr.waiting_for_space() {
+            return Some("errors.disk.ocrWaitingForSpace");
+        }
         if self.saving || self.paging || self.correcting || self.ocr.applying() {
             return Some("pageOps.operationInProgress");
         }
@@ -306,6 +309,7 @@ impl SharedDocument {
             .with_reason(crate::engine::UserReason::FinishPicture));
         }
         let name = op.name();
+        let local = !self.published_destination && !matches!(op, PageOp::Insert { .. });
         let revision = self.revision.clone();
         let prior_agent_removals = by_agent.then(|| self.agent_removed_count());
         let edits = self.edits.as_mut().expect("checked above");
@@ -321,7 +325,7 @@ impl SharedDocument {
             cx,
         );
         cx.notify();
-        let task = files::run(self.destination(), cx.background_executor(), move || {
+        let task = files::run(self.work_lane(local), cx.background_executor(), move || {
             ticket.run_cancellable(&stop, on_progress)
         });
         Ok(cx.spawn(async move |this, cx| {
@@ -385,6 +389,13 @@ impl SharedDocument {
         agent: Option<Commit>,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<(), Error>>, Error> {
+        if self.ocr.waiting_for_space() {
+            return Err(Error::new(
+                "busy",
+                "OCR is waiting for disk space. Free up space or cancel OCR before continuing.",
+            )
+            .with_reason(crate::engine::UserReason::OcrWaitingForSpace));
+        }
         let held = self.saving || self.paging || self.correcting || self.ocr.applying();
         let removed = self.agent_removed_after_step(&ticket, agent.is_some());
         let Some(edits) = self
@@ -402,9 +413,8 @@ impl SharedDocument {
         self.paging = true;
         cx.notify();
         ticket.set_review(self.review.snapshot());
-        let task = files::run(self.destination(), cx.background_executor(), move || {
-            ticket.run()
-        });
+        let place = self.work_lane(!self.published_destination);
+        let task = files::run(place, cx.background_executor(), move || ticket.run());
         Ok(cx.spawn(async move |this, cx| {
             let done = task.await;
             this.update(cx, |document, cx| document.finish_step(done, cx))

@@ -233,7 +233,10 @@ fn ocr_snapshot(
     cx: &App,
 ) -> Value {
     let strings = strings(cx);
-    let active = matches!(status, Status::Running(_) | Status::Applying);
+    let active = matches!(
+        status,
+        Status::Running(_) | Status::Applying | Status::WaitingForSpace
+    );
     let (label, _) = ocr_session::progress(status, strings);
     let (phase, done, total) = match status {
         Status::Running(crate::ocr::run::Phase::Processing { done, total }) => {
@@ -243,6 +246,7 @@ fn ocr_snapshot(
         Status::Running(crate::ocr::run::Phase::Models(_)) => ("models", 0, 0),
         Status::Running(crate::ocr::run::Phase::Validating) => ("validating", 0, 0),
         Status::Applying => ("applying", 0, 0),
+        Status::WaitingForSpace => ("waiting-for-space", 0, 0),
         _ => ("idle", 0, 0),
     };
     let (outcome, error) = match status {
@@ -425,6 +429,11 @@ impl Viewer {
         let mut ocr = self.agent_ocr_snapshot(cx);
         ocr["isOpen"] = self.agent_ocr_open().into();
         json!({"ocrPopupOpen": self.agent_ocr_open(), "ocr": ocr})
+    }
+
+    #[cfg(test)]
+    pub(crate) fn agent_ocr_snapshot_for_test(&self, cx: &App) -> Value {
+        self.agent_ocr_snapshot(cx)
     }
 
     /// `runOcrForAgent`: the options over the document's settings, then the run, answered when it ends.

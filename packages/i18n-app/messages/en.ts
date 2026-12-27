@@ -2754,6 +2754,7 @@ export default {
             temporaryFull: 'The disk for temporary files is full. Free up space and try again.',
             waitingForSpace:
                 'Finished, but the disk where EVB Viewer stores its data is full. Free up space and it will continue automatically. Cancel discards the result.',
+            ocrWaitingForSpace: 'OCR is waiting for disk space to store its result. Free up space or cancel OCR before continuing.',
         },
         capture: {
             smallerPixels: 'Select a smaller region (at most {limit} pixels per side).',

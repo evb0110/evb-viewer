@@ -143,7 +143,7 @@ pub(super) struct Review {
     /// Transient toast routed to `Viewer::collect_toasts` (no inline layout shift).
     toast: Option<ReviewToast>,
     toast_seq: u64,
-    applying: bool,
+    pub(super) applying: bool,
     draft_popover: Option<Entity<ui::Popover>>,
     _draft_popover_obs: Option<Subscription>,
     direction_select: Option<Entity<ui::Select<Choice>>>,
@@ -1383,6 +1383,7 @@ impl Viewer {
             Ok(()) => {
                 self.push_review_toast("textReview.applied", false);
             }
+            Err(reason) if reason == "cancelled" => {}
             Err(reason) => {
                 crate::app_log::error(&format!("text review apply failed: {reason}"));
                 self.push_review_toast_with_detail("textReview.failed", true, Some(reason));
@@ -1420,7 +1421,7 @@ impl Viewer {
         };
         self.begin_review_apply(cx);
         cx.spawn(async move |viewer, cx| {
-            let result = task.await;
+            let result = task.await.unwrap_or_else(|_| Err("cancelled".into()));
             let _ = viewer.update(cx, |viewer, cx| {
                 viewer.finish_review_apply(result, cx);
             });

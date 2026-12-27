@@ -40,6 +40,8 @@ pub enum Status {
     Running(Phase),
     /// The validated copy is being committed. A stop that reaches the store before the commit wins.
     Applying,
+    /// Adoption is waiting for free space on the app's data disk before trying the store again.
+    WaitingForSpace,
     Finished(Outcome),
 }
 
@@ -91,8 +93,6 @@ pub struct Session {
     pub estimate: Estimate,
     /// A stop was asked for and the run has not ended yet.
     pub stopping: bool,
-    /// Adoption is waiting for disk space before trying the store again.
-    pub waiting_for_space: bool,
     /// The run's outcome has not been shown in a dialog yet.
     pub unseen: bool,
     /// Bumped when a run ends, so dialogs read model states again.
@@ -104,7 +104,10 @@ pub struct Session {
 
 impl Session {
     pub fn active(&self) -> bool {
-        matches!(self.status, Status::Running(_) | Status::Applying)
+        matches!(
+            self.status,
+            Status::Running(_) | Status::Applying | Status::WaitingForSpace
+        )
     }
 
     /// Languages for a file that has none of its own yet: those of the last OCR in any file, else
@@ -127,13 +130,12 @@ impl Session {
         self.status == Status::Applying
     }
 
-    /// Actively writing to the store (not paused waiting for disk space).
-    pub fn applying_now(&self) -> bool {
-        self.applying() && !self.waiting_for_space
+    pub fn waiting_for_space(&self) -> bool {
+        self.status == Status::WaitingForSpace
     }
 
     pub fn can_cancel(&self) -> bool {
-        matches!(self.status, Status::Running(_)) || self.waiting_for_space
+        matches!(self.status, Status::Running(_) | Status::WaitingForSpace)
     }
 
     /// Stops a run before its result is committed; a committed result stays and says so.
@@ -157,7 +159,6 @@ impl Session {
     pub fn begin(&mut self, run: Arc<Run>) {
         self.run = Some(run);
         self.stopping = false;
-        self.waiting_for_space = false;
         self.unseen = false;
         self.status = Status::Running(Phase::Preparing);
         self.estimate = Estimate::default();
@@ -172,7 +173,6 @@ impl Session {
         self.unseen = true;
         self.status = Status::Finished(outcome);
         self.stopping = false;
-        self.waiting_for_space = false;
         self.generation += 1;
     }
 
@@ -208,6 +208,9 @@ pub fn progress(status: &Status, strings: &Strings) -> (String, Option<f32>) {
     let phase = match status {
         Status::Running(phase) => phase,
         Status::Applying => return (strings.text("ocr.progressStage.applying").to_owned(), None),
+        Status::WaitingForSpace => {
+            return (strings.text("errors.disk.waitingForSpace").to_owned(), None);
+        }
         _ => return (String::new(), None),
     };
     match phase {

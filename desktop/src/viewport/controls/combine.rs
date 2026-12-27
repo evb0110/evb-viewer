@@ -117,24 +117,25 @@ fn store_combined(
     stop: &Stop,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<CombinedResult, Option<Error>> {
-    const STEP: std::time::Duration = if cfg!(test) {
-        std::time::Duration::from_millis(10)
-    } else {
-        std::time::Duration::from_millis(100)
-    };
+    const STEP: std::time::Duration =
+        std::time::Duration::from_millis(if cfg!(test) { 10 } else { 100 });
     const STEPS: usize = if cfg!(test) { 10 } else { 50 };
+    let stopped = || stop.stopped() || crate::store::gate::is_closed();
     let mut waited = false;
     let edits = loop {
+        if stopped() {
+            return Err(None);
+        }
         match PilotEdit::generated_in(store, name.clone(), &combined.output.path) {
             Ok(edits) => break edits,
-            Err(_) if stop.stopped() => return Err(None),
-            Err(error) if crate::shell::catalog::disk_full_key(&error).is_some() => {
+            Err(_) if stopped() => return Err(None),
+            Err(error) if crate::shell::catalog::is_app_disk_full(&error) => {
                 if !waited {
                     waited = true;
                     progress(Progress::waiting_for_space(files));
                 }
                 for _ in 0..STEPS {
-                    if stop.stopped() || crate::store::gate::is_closed() {
+                    if stopped() {
                         return Err(None);
                     }
                     std::thread::sleep(STEP);
@@ -144,7 +145,7 @@ fn store_combined(
         }
     };
     // A Cancel that came while the result was being kept still wins: nothing opens.
-    if stop.stopped() {
+    if stopped() {
         let _ = edits.retire(true);
         return Err(None);
     }

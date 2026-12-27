@@ -89,6 +89,7 @@ pub enum UserReason {
     SaveReadingAnnotations,
     AnnotationsUnreadable,
     SaveApplyingOcr,
+    OcrWaitingForSpace,
     BookmarkDepth(usize),
     RecoveryNoteTooLong,
     OutputNameTaken,

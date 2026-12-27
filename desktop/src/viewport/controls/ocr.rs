@@ -494,10 +494,10 @@ impl Viewer {
         let total = self.pages().len() as u32;
         let mut targets = Vec::new();
         match (&session.status, dialog.page) {
-            (Status::Running(_) | Status::Applying, _) => {
+            (Status::Running(_) | Status::Applying | Status::WaitingForSpace, _) => {
                 // The first one is what Enter does in a window that was only opened to look.
                 targets.push(Act::Hide);
-                if session.can_cancel() && !session.stopping {
+                if (session.can_cancel() || document.ocr_adopt_queued()) && !session.stopping {
                     targets.push(Act::Stop);
                 }
             }
@@ -1202,7 +1202,7 @@ impl Viewer {
             .flatten();
 
         let title = match (&session.status, ocr.page) {
-            (Status::Running(_) | Status::Applying, _)
+            (Status::Running(_) | Status::Applying | Status::WaitingForSpace, _)
             | (Status::Finished(Outcome::Applied { .. } | Outcome::NothingToDo { .. }), _)
             | (_, Page::Main) => t("ocr.runTitle"),
             (_, Page::Languages) => t("ocr.recognitionLanguages"),
@@ -1228,13 +1228,9 @@ impl Viewer {
         let mut show_document_subtitle = false;
 
         match (&session.status, ocr.page) {
-            (Status::Running(_) | Status::Applying, _) => {
+            (Status::Running(_) | Status::Applying | Status::WaitingForSpace, _) => {
                 show_document_subtitle = true;
-                let (line, percent) = if session.waiting_for_space {
-                    (strings.text("errors.disk.waitingForSpace").to_owned(), None)
-                } else {
-                    session::progress(&session.status, &strings)
-                };
+                let (line, percent) = session::progress(&session.status, &strings);
                 let progress_caption: AnyElement = match &session.status {
                     Status::Running(Phase::Processing { done, total }) => {
                         let template = strings.text("ocr.processingPages");
@@ -1317,7 +1313,7 @@ impl Viewer {
                     ButtonKind::Ghost,
                     t("common.hide"),
                 ));
-                if session.can_cancel() {
+                if session.can_cancel() || document.ocr_adopt_queued() {
                     if matches!(session.status, Status::Running(_)) {
                         body = body.child(
                             div()
@@ -2150,11 +2146,8 @@ impl Viewer {
         let strings = &cx.global::<Settings>().active.strings;
         let details = ToastAction::new("ocr-status-open", text(cx, "activity.details"), open);
         match &session.status {
-            Status::Running(_) | Status::Applying => {
+            Status::Running(_) | Status::Applying | Status::WaitingForSpace => {
                 let line = match &session.status {
-                    _ if session.waiting_for_space => {
-                        strings.text("errors.disk.waitingForSpace").to_owned()
-                    }
                     Status::Running(Phase::Processing { done, total }) => {
                         let count = session::fill(
                             strings.text("activity.count"),
@@ -2167,7 +2160,7 @@ impl Viewer {
                     }
                     status => session::progress(status, strings).0,
                 };
-                let tone = if session.waiting_for_space {
+                let tone = if session.waiting_for_space() {
                     ToastTone::Warning
                 } else {
                     ToastTone::Info
@@ -2178,7 +2171,9 @@ impl Viewer {
                     .dismissible(false)
                     .action(details);
                 toast.spinning = true;
-                if session.can_cancel() && !session.stopping {
+                if (session.can_cancel() || document.read(cx).ocr_adopt_queued())
+                    && !session.stopping
+                {
                     let document = document.downgrade();
                     toast = toast.action(ToastAction::new(
                         "ocr-status-cancel",

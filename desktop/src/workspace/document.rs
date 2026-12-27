@@ -29,6 +29,7 @@ use crate::{
 use futures::StreamExt as _;
 use gpui::{App, AppContext, Context, Entity};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "document_ocr.rs"]
 mod ocr;
@@ -185,14 +186,20 @@ pub struct SharedDocument {
     inventory: Option<AnnotationInventory>,
     /// The document's OCR settings and run (M20).
     pub ocr: crate::ocr::session::Session,
+    pub(super) ocr_adopt: QueuedTask,
+    pub(super) ocr_adopt_pending: Option<PendingOcrAdopt>,
+    #[cfg(test)]
+    pub(super) ocr_adopt_hook: Option<AdoptTestHook>,
     /// The working revision's search index is shared by its linked panes.
     pub search: crate::search::Pool,
     /// The text review's drafts, by page (A25).
     pub review: crate::ocr::review::Drafts,
     /// A review's corrections are being written.
     pub correcting: bool,
+    pub(super) correction: QueuedTask,
     /// The scan cleanup review and its detection (M21).
     pub scan: Review,
+    pub(super) scan_run: QueuedTask,
     /// Throttles scan progress notifications so rapid per-page updates do not force full-window repaints.
     scan_progress: scan::ProgressThrottle,
     /// A page operation runs (M18): editing, Save and OCR wait.
@@ -210,6 +217,33 @@ pub struct SharedDocument {
     pub protected: bool,
     unprotected_ok: bool,
     unprotected_copy_ok: bool,
+}
+
+pub(super) type QueuedTask = Option<(std::sync::Arc<AtomicBool>, gpui::Task<()>)>;
+
+#[cfg(test)]
+pub(super) type AdoptTestHook = std::sync::Arc<std::sync::Mutex<Box<dyn FnMut() + Send>>>;
+
+pub(super) struct PendingOcrAdopt {
+    pub(super) run: std::sync::Arc<crate::ocr::session::Run>,
+    pub(super) candidate: std::sync::Arc<std::sync::Mutex<Option<crate::ocr::run::Candidate>>>,
+}
+
+impl Drop for PendingOcrAdopt {
+    fn drop(&mut self) {
+        if let Some(candidate) = self
+            .candidate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            crate::worker::run("evb-ocr-drop", move |_| drop(candidate));
+        }
+    }
+}
+
+pub(super) fn cancel_queued(slot: &mut QueuedTask) -> bool {
+    matches!(slot, Some((s, _)) if !s.swap(true, Ordering::AcqRel)) && slot.take().is_some()
 }
 
 /// A picture a view is placing. The view owns the lease; the document keeps the picture as it is
@@ -377,9 +411,15 @@ impl SharedDocument {
             preview_pages_generation: 0,
             inventory: None,
             ocr: Default::default(),
+            ocr_adopt: None,
+            ocr_adopt_pending: None,
+            #[cfg(test)]
+            ocr_adopt_hook: None,
             search: Default::default(),
             correcting: false,
+            correction: None,
             scan: Review::of_file(on_disk),
+            scan_run: None,
             scan_progress: Default::default(),
             paging: false,
             moves: Vec::new(),
@@ -393,6 +433,24 @@ impl SharedDocument {
     /// The place of work on this document's own store: what hangs in the folder of its file does not hold it.
     fn lane(&self) -> PathBuf {
         PathBuf::from(format!("document-{}/store", self.key))
+    }
+
+    pub(super) fn work_lane(&self, local: bool) -> PathBuf {
+        if local {
+            self.lane()
+        } else {
+            self.destination()
+        }
+    }
+
+    pub fn ocr_adopt_queued(&self) -> bool {
+        self.ocr_adopt
+            .as_ref()
+            .is_some_and(|(claimed, _)| !claimed.load(Ordering::Acquire))
+    }
+
+    pub fn ocr_writing(&self) -> bool {
+        self.ocr.applying() && !self.ocr_adopt_queued()
     }
 
     /// Whether a Save has run for so long that its drive may never answer. A Quit can leave it behind once
@@ -880,18 +938,15 @@ impl SharedDocument {
         self.views = self.views.saturating_sub(1);
         if self.views == 0 {
             self.cancel_import(cx);
-            self.ocr.cancel();
+            self.cancel_ocr(cx);
+            self.cancel_correction(cx);
+            self.stop_scan_run(cx);
             self.scan.stop_all();
             self.search.clear();
             self.flush_scan_preferences_sync(cx);
         }
         // An OCR result being committed settles like a Save: its directory stays for the next start.
-        if self.views > 0
-            || self.saving
-            || self.paging
-            || self.ocr.applying_now()
-            || self.correcting
-        {
+        if self.views > 0 || self.saving || self.paging || self.ocr.applying() || self.correcting {
             return;
         }
         let discarded = discarded && !self.leaves_waiting();
@@ -1544,7 +1599,7 @@ impl SharedDocument {
                 self.drafts.failure = None;
                 self.drafts.retry = None;
                 if let Some(edits) = self.edits.clone() {
-                    files::run_detached(self.lane(), cx.background_executor(), move || {
+                    files::run_detached(self.destination(), cx.background_executor(), move || {
                         edits.keep_copy()
                     });
                 }
@@ -1615,6 +1670,13 @@ impl SharedDocument {
                 "Finish reading the annotations before saving.",
             )
             .with_reason(crate::engine::UserReason::SaveReadingAnnotations)));
+        }
+        if self.ocr.waiting_for_space() {
+            return Some(Err(Error::new(
+                "busy",
+                "OCR is waiting for disk space. Free up space or cancel OCR before continuing.",
+            )
+            .with_reason(crate::engine::UserReason::OcrWaitingForSpace)));
         }
         if self.ocr.applying() || self.correcting || self.paging {
             return Some(Err(Error::new(

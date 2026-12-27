@@ -179,9 +179,9 @@ fn ocr_waits_on_full_disk_then_adopts_without_second_run(cx: &mut gpui::TestAppC
         cx.read(|cx| {
             let doc = shared.read(cx);
             assert!(doc.ocr.active());
-            assert_eq!(doc.ocr.status, Status::Applying);
-            assert!(doc.ocr.waiting_for_space);
-            assert!(!doc.ocr.applying_now());
+            assert_eq!(doc.ocr.status, Status::WaitingForSpace);
+            assert!(doc.ocr.waiting_for_space());
+            assert!(!doc.ocr.applying());
             assert!(doc.ocr.can_cancel());
             assert!(
                 candidate_path.exists(),
@@ -211,6 +211,60 @@ fn ocr_waits_on_full_disk_then_adopts_without_second_run(cx: &mut gpui::TestAppC
                 crate::viewport::RestartState::Busy,
                 "update restart must wait while OCR is waiting for space"
             );
+            assert_eq!(
+                doc.pages_blocked(),
+                Some("errors.disk.ocrWaitingForSpace"),
+                "page operations must explain that OCR is waiting for disk space"
+            );
+            let agent = viewer.read(cx).agent_ocr_snapshot_for_test(cx);
+            assert_eq!(agent["isRunning"], true);
+            assert_eq!(agent["phase"], "waiting-for-space");
+            assert_eq!(
+                agent["phaseLabel"],
+                strings.text("errors.disk.waitingForSpace")
+            );
+        });
+
+        // Save and Save As stay refused while waiting, naming the waiting OCR and Cancel option.
+        let rev = crate::engine::file_revision(&pdf).unwrap();
+        cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                let save_err = doc
+                    .begin_save(
+                        crate::workspace::document::FailedSave::Save,
+                        &rev,
+                        Arc::from([]),
+                        cx,
+                    )
+                    .expect("save result")
+                    .err()
+                    .expect("Save must be refused while OCR waits for space");
+                assert_eq!(
+                    save_err.user_reason,
+                    Some(crate::engine::UserReason::OcrWaitingForSpace)
+                );
+                assert_eq!(
+                    crate::shell::catalog::NoticeText::from_error(&save_err, "fallback"),
+                    crate::shell::catalog::NoticeText::Key("errors.disk.ocrWaitingForSpace")
+                );
+                let save_as_err = doc
+                    .begin_save(
+                        crate::workspace::document::FailedSave::SaveAs {
+                            path: root.join("copy.pdf"),
+                            fact: None,
+                        },
+                        &rev,
+                        Arc::from([]),
+                        cx,
+                    )
+                    .expect("save-as result")
+                    .err()
+                    .expect("Save As must be refused while OCR waits for space");
+                assert_eq!(
+                    save_as_err.user_reason,
+                    Some(crate::engine::UserReason::OcrWaitingForSpace)
+                );
+            });
         });
 
         // A second OCR run is blocked while waiting.
@@ -232,7 +286,7 @@ fn ocr_waits_on_full_disk_then_adopts_without_second_run(cx: &mut gpui::TestAppC
         cx.simulate_keystrokes(handle.window(), "escape");
         cx.run_until_parked();
         assert_eq!(cx.read(workspaces).len(), 1);
-        assert!(cx.read(|cx| shared.read(cx).ocr.waiting_for_space));
+        assert!(cx.read(|cx| shared.read(cx).ocr.waiting_for_space()));
 
         // Quitting also asks; Escape keeps the window open and waiting.
         cx.update(quit);
@@ -255,7 +309,7 @@ fn ocr_waits_on_full_disk_then_adopts_without_second_run(cx: &mut gpui::TestAppC
             doc.ocr.status,
             Status::Finished(Outcome::Applied { .. })
         ));
-        assert!(!doc.ocr.waiting_for_space);
+        assert!(!doc.ocr.waiting_for_space());
         assert!(!doc.ocr.active());
         let current = std::fs::read(&doc.edits.as_ref().unwrap().working().unwrap().path).unwrap();
         assert!(
@@ -296,7 +350,7 @@ fn ocr_cancel_while_waiting_stops_promptly_and_drops_candidate(cx: &mut gpui::Te
         });
     });
     cx.run_until_parked();
-    assert!(cx.read(|cx| shared.read(cx).ocr.waiting_for_space));
+    assert!(cx.read(|cx| shared.read(cx).ocr.waiting_for_space()));
 
     cx.update(|cx| {
         shared.update(cx, |doc, cx| doc.cancel_ocr(cx));
@@ -308,7 +362,7 @@ fn ocr_cancel_while_waiting_stops_promptly_and_drops_candidate(cx: &mut gpui::Te
     cx.read(|cx| {
         let doc = shared.read(cx);
         assert_eq!(doc.ocr.status, Status::Finished(Outcome::Cancelled));
-        assert!(!doc.ocr.waiting_for_space);
+        assert!(!doc.ocr.waiting_for_space());
         assert!(!doc.ocr.active());
     });
     wait_until(|| !candidate_path.exists());
@@ -343,13 +397,13 @@ fn ocr_confirmed_quit_with_linked_views_stops_waiting_and_drops_candidate(
         });
     });
     cx.run_until_parked();
-    assert!(cx.read(|cx| shared.read(cx).ocr.waiting_for_space));
+    assert!(cx.read(|cx| shared.read(cx).ocr.waiting_for_space()));
 
     // Closing one of the two linked views does not ask and keeps OCR waiting.
     close_first_tab(cx);
     assert!(asking_window(cx).is_none());
     assert_eq!(cx.read(|cx| shared.read(cx).views()), 1);
-    assert!(cx.read(|cx| shared.read(cx).ocr.waiting_for_space));
+    assert!(cx.read(|cx| shared.read(cx).ocr.waiting_for_space()));
     assert!(candidate_path.exists());
 
     // Open a second linked view again, then confirm whole-app Quit.
@@ -402,7 +456,7 @@ fn ocr_other_error_while_waiting_ends_as_on_main(cx: &mut gpui::TestAppContext) 
             });
         });
         cx.run_until_parked();
-        assert!(cx.read(|cx| shared.read(cx).ocr.waiting_for_space));
+        assert!(cx.read(|cx| shared.read(cx).ocr.waiting_for_space()));
 
         drill::on("commit", || {
             Err(io::Error::from(io::ErrorKind::PermissionDenied))
@@ -415,7 +469,7 @@ fn ocr_other_error_while_waiting_ends_as_on_main(cx: &mut gpui::TestAppContext) 
             doc.ocr.status,
             Status::Finished(Outcome::Failed { .. })
         ));
-        assert!(!doc.ocr.waiting_for_space);
+        assert!(!doc.ocr.waiting_for_space());
     });
     assert!(
         !path1.exists(),
@@ -442,7 +496,7 @@ fn ocr_other_error_while_waiting_ends_as_on_main(cx: &mut gpui::TestAppContext) 
             });
         });
         cx.run_until_parked();
-        assert!(cx.read(|cx| shared.read(cx).ocr.waiting_for_space));
+        assert!(cx.read(|cx| shared.read(cx).ocr.waiting_for_space()));
     }
     let mut external = blank_pdf();
     external.extend_from_slice(b"\n% EXTERNAL_EDIT\n");
@@ -451,10 +505,438 @@ fn ocr_other_error_while_waiting_ends_as_on_main(cx: &mut gpui::TestAppContext) 
     cx.read(|cx| {
         let doc = shared.read(cx);
         assert_eq!(doc.ocr.status, Status::Finished(Outcome::FileChanged));
-        assert!(!doc.ocr.waiting_for_space);
+        assert!(!doc.ocr.waiting_for_space());
     });
     assert!(!path2.exists(), "candidate must be dropped on file-changed");
 
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn ocr_second_attempt_in_flight_blocks_close_quit_and_cancel_then_applies_once(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = crate::store::testing::scratch("full-disk-ocr-second-attempt");
+    let pdf = root.join("book.pdf");
+    std::fs::write(&pdf, blank_pdf()).unwrap();
+    let (store, options) = open_profile(&root, cx);
+    let shared = open_doc_window(&pdf, &store, &options, cx);
+    cx.run_until_parked();
+
+    let output = make_output_pdf(&root, b"OCR_SECOND_ATTEMPT_MARKER");
+    let candidate_path = output.path.clone();
+    let candidate = Candidate { output };
+    let basis =
+        Arc::new(cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().ocr_basis().unwrap()));
+    let bytes_before = cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().bytes());
+    let _lanes = crate::jobs::files::testing::Guard::new(4, Duration::from_secs(3600));
+
+    let attempt = Arc::new(AtomicU8::new(0));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+    cx.update(|cx| {
+        shared.update(cx, |doc, _| {
+            doc.set_adopt_test_hook(move || {
+                let n = attempt.fetch_add(1, Ordering::SeqCst) + 1;
+                if n == 1 {
+                    drill::on("commit", || {
+                        Err(io::Error::from(io::ErrorKind::StorageFull))
+                    });
+                } else {
+                    // `s2-revision-written` fires inside `document.mutate`, past `if stopped()`,
+                    // while holding the store directory lock.
+                    let entered_tx = entered_tx.clone();
+                    let release_rx = release_rx.clone();
+                    drill::on("s2-revision-written", move || {
+                        let _ = entered_tx.send(());
+                        let _ = release_rx.lock().unwrap().recv();
+                        Ok(())
+                    });
+                }
+            });
+        });
+    });
+
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
+            doc.adopt_ocr_candidate(candidate, basis, Outline::default(), run, cx);
+        });
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !cx.read(|cx| shared.read(cx).ocr.waiting_for_space()) {
+        assert!(
+            Instant::now() < deadline,
+            "first attempt did not enter wait"
+        );
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Space is back: advance past the 5s wait so the second attempt enters `mutate`.
+    let mut entered = false;
+    for _ in 0..55 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        if entered_rx.try_recv().is_ok() {
+            entered = true;
+            break;
+        }
+    }
+    if !entered {
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("second attempt must enter commit");
+    }
+    // Confirm the second worker is holding the store directory lock at `commit`.
+    let (_, _, viewer) = first_tab(cx);
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert_eq!(doc.ocr.status, Status::Applying);
+        assert!(doc.ocr.applying());
+        assert!(!doc.ocr.waiting_for_space());
+        assert!(!doc.ocr.can_cancel());
+        let strings = &cx
+            .global::<crate::shell::settings::Settings>()
+            .active
+            .strings;
+        let toast = viewer
+            .read(cx)
+            .ocr_toast(|_, _| {}, cx)
+            .expect("applying OCR toast");
+        assert_eq!(toast.tone, ToastTone::Info);
+        assert_eq!(
+            toast.description.as_deref(),
+            Some(strings.text("ocr.progressStage.applying"))
+        );
+        assert!(
+            !toast.actions.iter().any(|a| a.id == "ocr-status-cancel"),
+            "Cancel must not be offered while the second attempt is committing"
+        );
+    });
+
+    // Close and Quit are both blocked while the second attempt commits (window thread does not hang).
+    close_first_tab(cx);
+    assert_eq!(cx.read(workspaces).len(), 1);
+    assert_eq!(cx.read(|cx| shared.read(cx).views()), 1);
+    assert!(asking_window(cx).is_none());
+
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 1);
+    assert!(!cx.read(is_quitting));
+    assert!(asking_window(cx).is_none());
+
+    // Even a programmatic Cancel during the live commit must not discard a committed result.
+    cx.update(|cx| shared.update(cx, |doc, cx| doc.cancel_ocr(cx)));
+    cx.run_until_parked();
+
+    // Release the second attempt: result is applied exactly once.
+    release_tx.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cx.read(|cx| shared.read(cx).ocr.active()) {
+        assert!(Instant::now() < deadline, "second attempt did not settle");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert!(matches!(
+            doc.ocr.status,
+            Status::Finished(Outcome::Applied { .. })
+        ));
+        let edits = doc.edits.as_ref().unwrap();
+        assert_eq!(edits.bytes(), bytes_before + 1, "must be applied once");
+        let current = std::fs::read(&edits.working().unwrap().path).unwrap();
+        assert!(
+            current
+                .windows(b"OCR_SECOND_ATTEMPT_MARKER".len())
+                .any(|w| w == b"OCR_SECOND_ATTEMPT_MARKER")
+        );
+    });
+    assert!(!candidate_path.exists());
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn only_positively_known_app_disk_full_triggers_wait() {
+    use crate::engine::{Error, UserReason};
+    use crate::shell::catalog::is_app_disk_full;
+    use std::path::PathBuf;
+
+    assert!(is_app_disk_full(
+        &Error::new("app-disk-full", "full")
+            .with_reason(UserReason::AppDiskFull(PathBuf::from("s")))
+    ));
+    assert!(is_app_disk_full(&Error::new("app-disk-full", "full")));
+    assert!(!is_app_disk_full(
+        &Error::new("temporary-disk-full", "full")
+            .with_reason(UserReason::TemporaryDiskFull(PathBuf::from("t")))
+    ));
+    assert!(!is_app_disk_full(&Error::new("disk-full", "full")));
+    assert!(!is_app_disk_full(&Error::new(
+        "temporary-disk-full",
+        "full"
+    )));
+}
+
+#[gpui::test]
+fn ocr_retry_on_local_working_copy_finishes_behind_taken_folder_places(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = crate::store::testing::scratch("full-disk-ocr-local-lane");
+    let pdf = root.join("book.pdf");
+    let seed_pdf = root.join("seed.pdf");
+    std::fs::write(&pdf, blank_pdf()).unwrap();
+    std::fs::write(&seed_pdf, blank_pdf()).unwrap();
+    let (store, options) = open_profile(&root, cx);
+    let shared = open_doc_window(&pdf, &store, &options, cx);
+    cx.run_until_parked();
+
+    // Give the document a local working copy in the store so `basis.file_revision.is_none()`.
+    let rev = crate::engine::file_revision(&pdf).unwrap();
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            let edits = doc.edits.clone().unwrap();
+            let initial = edits.ocr_basis().unwrap();
+            let adopted = edits
+                .adopt_ocr(&initial, &rev, &seed_pdf, &Default::default(), &|| false)
+                .unwrap();
+            doc.bytes_committed(adopted, cx);
+        });
+    });
+    let basis =
+        Arc::new(cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().ocr_basis().unwrap()));
+    assert!(
+        basis.file_revision.is_none(),
+        "working copy must live in the local store"
+    );
+
+    let mut lanes = crate::jobs::files::testing::Guard::new(4, Duration::from_secs(3600));
+    let fail = Arc::new(AtomicU8::new(1));
+    let worker_fail = fail.clone();
+    cx.update(|cx| {
+        shared.update(cx, |doc, _| {
+            doc.set_adopt_test_hook(move || {
+                let worker_fail = worker_fail.clone();
+                drill::on("commit", move || {
+                    if worker_fail.load(Ordering::SeqCst) == 1 {
+                        Err(io::Error::from(io::ErrorKind::StorageFull))
+                    } else {
+                        Ok(())
+                    }
+                });
+            });
+        });
+    });
+
+    let output = make_output_pdf(&root, b"OCR_LOCAL_LANE_MARKER");
+    let candidate_path = output.path.clone();
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
+            doc.adopt_ocr_candidate(Candidate { output }, basis, Outline::default(), run, cx);
+        });
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !cx.read(|cx| shared.read(cx).ocr.waiting_for_space()) {
+        assert!(Instant::now() < deadline, "did not enter wait");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Take all three folder places on the document's folder, then restore disk space.
+    for n in 1..=3 {
+        lanes.hold(root.join(format!("held-{n}.pdf")));
+    }
+    fail.store(0, Ordering::SeqCst);
+    for _ in 0..55 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        if !cx.read(|cx| shared.read(cx).ocr.active()) {
+            break;
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cx.read(|cx| shared.read(cx).ocr.active()) {
+        assert!(
+            Instant::now() < deadline,
+            "local store retry must finish on doc.lane() despite taken folder places"
+        );
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.read(|cx| {
+        assert!(matches!(
+            shared.read(cx).ocr.status,
+            Status::Finished(Outcome::Applied { .. })
+        ));
+    });
+    assert!(!candidate_path.exists());
+    drop(lanes);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui::test]
+fn ocr_cancel_of_queued_adoption_ends_run_frees_candidate_and_never_runs_later(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = crate::store::testing::scratch("full-disk-ocr-queued-cancel");
+    let pdf = root.join("book.pdf");
+    std::fs::write(&pdf, blank_pdf()).unwrap();
+    let (store, options) = open_profile(&root, cx);
+    let shared = open_doc_window(&pdf, &store, &options, cx);
+    cx.run_until_parked();
+
+    let basis =
+        Arc::new(cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().ocr_basis().unwrap()));
+    assert!(
+        basis.file_revision.is_some(),
+        "unedited file checks destination folder on adoption"
+    );
+    let bytes_before = cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().bytes());
+
+    let mut lanes = crate::jobs::files::testing::Guard::new(4, Duration::from_secs(3600));
+    let fail = Arc::new(AtomicU8::new(1));
+    let worker_fail = fail.clone();
+    cx.update(|cx| {
+        shared.update(cx, |doc, _| {
+            doc.set_adopt_test_hook(move || {
+                let worker_fail = worker_fail.clone();
+                drill::on("commit", move || {
+                    if worker_fail.load(Ordering::SeqCst) == 1 {
+                        Err(io::Error::from(io::ErrorKind::StorageFull))
+                    } else {
+                        Ok(())
+                    }
+                });
+            });
+        });
+    });
+
+    // Attempt 1 fails with full app disk and enters WaitingForSpace.
+    let output = make_output_pdf(&root, b"OCR_QUEUED_CANCEL_MARKER");
+    let candidate_path = output.path.clone();
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
+            doc.adopt_ocr_candidate(
+                Candidate { output },
+                basis.clone(),
+                Outline::default(),
+                run,
+                cx,
+            );
+        });
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !cx.read(|cx| shared.read(cx).ocr.waiting_for_space()) {
+        assert!(Instant::now() < deadline, "did not enter wait");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Occupy all folder places on the document's folder, then let the retry queue behind them.
+    for n in 1..=3 {
+        lanes.hold(root.join(format!("silent-{n}.pdf")));
+    }
+    fail.store(0, Ordering::SeqCst);
+    for _ in 0..55 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        if cx.read(|cx| shared.read(cx).ocr_adopt_queued()) {
+            break;
+        }
+    }
+    let (_, _, viewer) = first_tab(cx);
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert!(
+            doc.ocr_adopt_queued(),
+            "retry must be queued on taken folder places"
+        );
+        assert!(!doc.ocr_writing());
+        let toast = viewer
+            .read(cx)
+            .ocr_toast(|_, _| {}, cx)
+            .expect("queued OCR toast");
+        assert!(
+            toast.actions.iter().any(|a| a.id == "ocr-status-cancel"),
+            "Cancel must remain available while adoption is only queued"
+        );
+    });
+
+    // Cancel while queued: ends the run immediately and frees the candidate BEFORE places release.
+    cx.update(|cx| shared.update(cx, |doc, cx| doc.cancel_ocr(cx)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert_eq!(doc.ocr.status, Status::Finished(Outcome::Cancelled));
+        assert!(!doc.ocr.active());
+        assert!(!doc.ocr_adopt_queued());
+    });
+    wait_until(|| !candidate_path.exists());
+
+    // A second OCR is not blocked by the cancelled queued run.
+    cx.update(|cx| {
+        shared.update(cx, |doc, _| {
+            let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
+            assert!(doc.ocr.active());
+            doc.ocr.end(&run, Outcome::Cancelled);
+        });
+    });
+
+    // Releasing the held folder places must NEVER run the cancelled adoption later.
+    lanes.release();
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert_eq!(doc.ocr.status, Status::Finished(Outcome::Cancelled));
+        assert_eq!(
+            doc.edits.as_ref().unwrap().bytes(),
+            bytes_before,
+            "cancelled queued adoption must never commit after places free up"
+        );
+    });
+
+    // Part 2: Confirmed Quit while queued also cancels immediately and drops candidate before release.
+    for n in 1..=3 {
+        lanes.hold(root.join(format!("silent-quit-{n}.pdf")));
+    }
+    let output2 = make_output_pdf(&root, b"OCR_QUEUED_QUIT_MARKER");
+    let candidate_path2 = output2.path.clone();
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
+            doc.adopt_ocr_candidate(
+                Candidate { output: output2 },
+                basis,
+                Outline::default(),
+                run,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.read(|cx| shared.read(cx).ocr_adopt_queued()));
+
+    cx.update(quit);
+    cx.run_until_parked();
+    let asking = asking_window(cx).expect("Quit must ask while adoption is queued");
+    cx.simulate_keystrokes(asking.window(), "down enter");
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 0);
+    wait_until(|| !candidate_path2.exists());
+
+    lanes.release();
+    std::thread::sleep(Duration::from_millis(50));
+    cx.run_until_parked();
     let _ = std::fs::remove_dir_all(root);
 }
 

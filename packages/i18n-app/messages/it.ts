@@ -2791,6 +2791,8 @@ export default {
             temporaryFull: 'Il disco per i file temporanei è pieno. Libera spazio e riprova.',
             waitingForSpace:
                 'Completato, ma il disco in cui EVB Viewer salva i propri dati è pieno. Libera spazio e continuerà automaticamente. Annulla scarta il risultato.',
+            ocrWaitingForSpace:
+                'L’OCR è in attesa di spazio su disco per salvare il risultato. Libera spazio o annulla l’OCR prima di continuare.',
         },
         capture: {
             smallerPixels: 'Seleziona un’area più piccola (al massimo {limit} pixel per lato).',

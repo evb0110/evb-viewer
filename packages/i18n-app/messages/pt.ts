@@ -2792,6 +2792,8 @@ export default {
             temporaryFull: 'O disco para ficheiros temporários está cheio. Liberte espaço e tente novamente.',
             waitingForSpace:
                 'Concluído, mas o disco onde o EVB Viewer guarda os seus dados está cheio. Liberte espaço e continuará automaticamente. Cancelar descarta o resultado.',
+            ocrWaitingForSpace:
+                'O OCR está a aguardar espaço em disco para guardar o resultado. Liberte espaço ou cancele o OCR antes de continuar.',
         },
         capture: {
             smallerPixels: 'Selecione uma área mais pequena (no máximo {limit} píxeis por lado).',

@@ -536,6 +536,9 @@ impl Viewer {
                 self.editor
                     .feedback_key("annotations.inventoryIncompleteDocumentParseFailure")
             }
+            "busy" if error.message == "errors.disk.ocrWaitingForSpace" => {
+                self.editor.feedback_key("errors.disk.ocrWaitingForSpace")
+            }
             "busy" => self.editor.feedback_key("pageOps.operationInProgress"),
             "stale" => self.editor.feedback_key("errors.pageOps.changed"),
             "note" => self
@@ -739,6 +742,7 @@ impl Viewer {
         }
         match shared.read(cx).pages_blocked() {
             Some("errors.pageOps.prepare") => Some("errors.pageOps.prepare"),
+            Some("errors.disk.ocrWaitingForSpace") => Some("errors.disk.ocrWaitingForSpace"),
             Some(_) => Some("errors.annotation.historyBusy"),
             None => None,
         }

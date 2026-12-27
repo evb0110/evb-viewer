@@ -33,6 +33,13 @@ pub struct Strings {
     entries: Arc<HashMap<String, Value>>,
 }
 
+pub(crate) fn is_app_disk_full(error: &crate::engine::Error) -> bool {
+    matches!(
+        (&error.user_reason, error.code.as_str()),
+        (Some(crate::engine::UserReason::AppDiskFull(_)), _) | (_, "app-disk-full")
+    )
+}
+
 /// Only a known write location identifies the full volume. A child process
 /// can also run out of space while reading an evicted input.
 pub(crate) fn disk_full_key(error: &crate::engine::Error) -> Option<&'static str> {
@@ -207,6 +214,7 @@ impl NoticeText {
                 Self::Key("annotations.inventoryIncompleteDocumentParseFailure")
             }
             UserReason::SaveApplyingOcr => Self::Key("errors.save.applyingOperation"),
+            UserReason::OcrWaitingForSpace => Self::Key("errors.disk.ocrWaitingForSpace"),
             UserReason::BookmarkDepth(limit) => {
                 Self::Limit("errors.annotation.bookmarkDepth", *limit)
             }
@@ -760,6 +768,7 @@ mod tests {
             UserReason::SaveReadingAnnotations,
             UserReason::AnnotationsUnreadable,
             UserReason::SaveApplyingOcr,
+            UserReason::OcrWaitingForSpace,
             UserReason::BookmarkDepth(128),
             UserReason::RecoveryNoteTooLong,
             UserReason::OutputNameTaken,

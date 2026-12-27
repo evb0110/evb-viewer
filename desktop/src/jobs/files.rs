@@ -302,6 +302,10 @@ pub(crate) fn run<T: Send + 'static>(
     executor: &BackgroundExecutor,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Answer<T> {
+    #[cfg(test)]
+    if let Some(lanes) = TEST_LANES.with(std::cell::Cell::get) {
+        return run_on(lanes, file, work);
+    }
     // GPUI's test scheduler does not wait for other threads.
     if cfg!(test) {
         return Answer(Box::pin(executor.spawn(async move { work() })));
@@ -390,6 +394,11 @@ pub(crate) fn run_detached(
     executor: &BackgroundExecutor,
     work: impl FnOnce() + Send + 'static,
 ) {
+    #[cfg(test)]
+    if let Some(lanes) = TEST_LANES.with(std::cell::Cell::get) {
+        submit(lanes, file, Box::new(work));
+        return;
+    }
     if cfg!(test) {
         executor.spawn(async move { work() }).detach();
         return;
@@ -427,6 +436,64 @@ pub(crate) fn let_go() {
     }
     // What these wait for can be a question on a thread of its own.
     crate::store::reach::let_all_go();
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_LANES: std::cell::Cell<Option<&'static Mutex<Lanes>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use std::sync::mpsc;
+
+    pub(crate) struct Guard {
+        lanes: &'static Mutex<Lanes>,
+        previous: Option<&'static Mutex<Lanes>>,
+        held: Vec<mpsc::Sender<()>>,
+    }
+
+    impl Guard {
+        pub(crate) fn new(places: usize, long: Duration) -> Self {
+            let lanes = Box::leak(Box::new(Mutex::new(Lanes::new(places, long, |_| true))));
+            let previous = TEST_LANES.with(|cell| cell.replace(Some(lanes)));
+            Self {
+                lanes,
+                previous,
+                held: Vec::new(),
+            }
+        }
+
+        pub(crate) fn hold(&mut self, file: PathBuf) {
+            let (begun, begins) = mpsc::channel();
+            let (end, ended) = mpsc::channel::<()>();
+            submit(
+                self.lanes,
+                file,
+                Box::new(move || {
+                    let _ = begun.send(());
+                    let _ = ended.recv();
+                }),
+            );
+            begins
+                .recv_timeout(Duration::from_secs(10))
+                .expect("held folder call began");
+            self.held.push(end);
+        }
+
+        pub(crate) fn release(&mut self) {
+            self.held.clear();
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.held.clear();
+            TEST_LANES.with(|cell| cell.set(self.previous));
+        }
+    }
 }
 
 #[cfg(test)]
