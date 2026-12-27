@@ -1583,7 +1583,14 @@ fn process_region_output(
         canonical_routing_dpi,
         force_clean_blank,
         content_present,
-        leaf_manual_override: matches!(kind, blankness_policy::LeafKind::Sparse(_))
+        // Continuous-tone detail already carries the finished base tones,
+        // including white on blank leaves. A crop cannot vote again.
+        leaf_manual_override: (!analyze_layout
+            && matches!(
+                resolved_output_mode,
+                ResolvedOutputMode::Grayscale | ResolvedOutputMode::Color
+            ))
+            || matches!(kind, blankness_policy::LeafKind::Sparse(_))
             || options.has_leaf_manual_override(
                 half,
                 region,
@@ -5942,7 +5949,13 @@ fn render_leaf_output(
         inverse_transform,
         dewarp_mapping,
     } = prepare_render_planes(RasterPlaneInput {
-        normalized,
+        normalized: if matches!(kind, blankness_policy::LeafKind::Sparse(None))
+            && resolved_output_mode == ResolvedOutputMode::Grayscale
+        {
+            routing_source
+        } else {
+            normalized
+        },
         routing_source,
         routing_paper_reference,
         color_source,

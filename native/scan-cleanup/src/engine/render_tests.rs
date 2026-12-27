@@ -3397,6 +3397,115 @@ mod tests {
     }
 
     #[test]
+    fn light_strokes_survive_large_coverage_and_nearby_dark_ink() {
+        for (length, tone) in [(300, 240), (5, 240), (20, 237)] {
+            let mut page = GrayImage::new(300, 400, 230);
+            for y in 60..60 + length {
+                page.row_mut(y)[10..13].fill(tone);
+            }
+            page.row_mut(62)[14..17].fill(90);
+            let options = CleanupOptions {
+                dpi: 150.,
+                output_mode: OutputMode::Bw,
+                layout: crate::LayoutMode::Single,
+                crop_content: false,
+                match_page_size: false,
+                ..CleanupOptions::default()
+            };
+            let out = clean_page_on_own_grid(&page, &options);
+            let gray = out.image.to_gray();
+            assert_eq!(
+                (gray.get(11, 62), gray.get(24, 62)),
+                (tone, 230),
+                "{length}"
+            );
+        }
+    }
+
+    #[test]
+    fn detail_replays_retained_light_ink_and_blank_paper() {
+        for (blank, output_mode) in [
+            (true, OutputMode::Grayscale),
+            (false, OutputMode::Bw),
+            (false, OutputMode::Grayscale),
+        ] {
+            let mut source = GrayImage::new(300, 400, 230);
+            if !blank {
+                for y in 80..100 {
+                    source.row_mut(y)[40..43].fill(240);
+                }
+                source.row_mut(120)[74..77].fill(140);
+            }
+            let options = CleanupOptions {
+                dpi: 150.,
+                output_mode,
+                layout: crate::LayoutMode::Single,
+                crop_content: false,
+                match_page_size: false,
+                manual_skew_degrees: Some(0.),
+                ..CleanupOptions::default()
+            };
+            let base = clean_page_on_own_grid(&source, &options);
+            let gray = base.image.to_gray();
+            assert_eq!(base.effectively_blank, blank);
+            assert_eq!(gray.get(41, 90), if blank { 255 } else { 240 });
+            for size in [100, 180] {
+                let region = crate::protocol::manifest_v3::DetailPixelRect {
+                    x_px: 40.,
+                    y_px: 120.,
+                    width_px: size as f64,
+                    height_px: size as f64,
+                };
+                let mut crop = GrayImage::new(size, size, 230);
+                for y in 0..size {
+                    for x in 0..size {
+                        crop.set(x, y, source.get(20 + x / 2, 60 + y / 2));
+                    }
+                }
+                let tile = clean_detail_page_with_color(
+                    DetailRenderSources {
+                        source_crop: &crop,
+                        color_source_crop: None,
+                        base_source: &source,
+                        base_color_source: None,
+                        base_cleaned: Some((&gray, None)),
+                    },
+                    &CleanupOptions {
+                        dpi: 300.,
+                        output_mode: base.metadata.output_mode,
+                        ..options.clone()
+                    },
+                    0,
+                    &DetailRenderGeometry {
+                        source_crop: region.clone(),
+                        full_source_width_px: 600,
+                        full_source_height_px: 800,
+                        scale: 2.,
+                        render_region: region.clone(),
+                        sampled_region: region,
+                    },
+                    &base.metadata,
+                    &mut PageStageTimings::default(),
+                )
+                .unwrap();
+                let detail = tile.outputs[0].image.to_gray();
+                if blank {
+                    assert!(detail.data().iter().all(|&p| p == 255));
+                } else {
+                    assert_eq!(
+                        (detail.get(42, 60), detail.get(60, 60)),
+                        (240, 230),
+                        "{size}"
+                    );
+                    if size == 180 {
+                        assert_eq!(detail.get(110, 120), 140);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pale_plate_detail_replays_the_base_tones_once() {
         let mut source = pale_photo_plate_fixture();
         for y in 500..505 {

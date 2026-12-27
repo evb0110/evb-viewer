@@ -96,24 +96,39 @@ pub(super) fn leaf_kind(raw: &GrayImage, dpi: f64, candidate: bool) -> LeafKind 
         .iter()
         .sum::<usize>();
     if uniform && low <= data.len() / 200 {
-        // Light ink would saturate along with the lifted paper. Look for
-        // bright strokes away from the bright ringing of dark JPEG edges.
-        let high = histogram[(usize::from(paper) + 10).min(256)..]
-            .iter()
-            .sum::<usize>();
-        if high > 0
-            && high <= data.len() / 200
-            && (0..raw.height()).any(|y| {
-                raw.row(y).iter().enumerate().any(|(x, &v)| {
-                    v.saturating_sub(paper) >= 10
-                        && (y.saturating_sub(7)..(y + 8).min(raw.height())).all(|row| {
-                            raw.row(row)[x.saturating_sub(7)..(x + 8).min(raw.width())]
-                                .iter()
-                                .all(|&p| paper.saturating_sub(p) <= 10)
-                        })
+        // A paper lift clips light strokes regardless of their area. JPEG
+        // edges can have bright spikes, but a sustained plateau is evidence
+        // even beside dark ink. Require longer runs for weaker contrast.
+        let bright = rank(data.len() * 9 / 10).max(paper.saturating_add(5));
+        if data.iter().enumerate().any(|(i, &v)| {
+            if v <= bright {
+                return false;
+            }
+            let (x, y) = (i % raw.width(), i / raw.width());
+            let strong = v - paper >= 10;
+            [(1, 0), (0, 1), (1, 1), (-1, 1)]
+                .into_iter()
+                .any(|(dx, dy)| {
+                    let (mut lo, mut hi) = (v, v);
+                    (1..if strong { 3 } else { 7 }).all(|k| {
+                        let xx = x.wrapping_add_signed(k * dx);
+                        let yy = y.wrapping_add_signed(k * dy);
+                        if xx >= raw.width() || yy >= raw.height() {
+                            return false;
+                        }
+                        let p = raw.get(xx, yy);
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                        lo > bright && (!strong || lo - paper >= 10) && hi - lo <= 2
+                    })
                 })
-            })
-        {
+                || (strong
+                    && (y.saturating_sub(7)..(y + 8).min(raw.height())).all(|row| {
+                        raw.row(row)[x.saturating_sub(7)..(x + 8).min(raw.width())]
+                            .iter()
+                            .all(|&p| paper.saturating_sub(p) <= 10)
+                    }))
+        }) {
             return LeafKind::Sparse(None);
         }
     }
