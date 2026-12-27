@@ -368,10 +368,11 @@ impl Viewer {
             Grip::Resize(handle) => resize_cursor(&placed, frame, handle),
             Grip::Rotate => CursorStyle::OpenHand,
             Grip::Move => {
-                let inside = doc
-                    .text
-                    .pdf_point_on(entity.page_index as usize + 1, position)
-                    .is_some_and(|pdf| frame.contains(marker_point(placed.page, pdf), 0.));
+                let inside = handle_in_painted_area(doc, entity, position)
+                    && doc
+                        .text
+                        .pdf_point_on(entity.page_index as usize + 1, position)
+                        .is_some_and(|pdf| frame.contains(marker_point(placed.page, pdf), 0.));
                 if inside {
                     CursorStyle::OpenHand
                 } else if self.hand {
@@ -418,7 +419,10 @@ impl Viewer {
         };
         let page = doc.pages[page_index as usize];
         let at = marker_point(page, pdf);
-        if grip == Grip::Move && !Frame::of(entity, page).is_some_and(|f| f.contains(at, 0.)) {
+        if grip == Grip::Move
+            && (!handle_in_painted_area(doc, entity, position)
+                || !Frame::of(entity, page).is_some_and(|f| f.contains(at, 0.)))
+        {
             return false;
         }
         let cursor = match (grip, Placed::of(doc, entity), Frame::of(entity, page)) {
@@ -1152,6 +1156,8 @@ impl Viewer {
     /// Paints the pending annotations the engine does not draw, the carried one where the pointer holds
     /// it, and the selection's outline.
     pub(super) fn paint_annotations(&self, window: &mut Window, cx: &gpui::App) -> Vec<usize> {
+        #[cfg(test)]
+        self.painted_resize_handles.borrow_mut().clear();
         let Some(doc) = &self.document else {
             return Vec::new();
         };
@@ -1219,6 +1225,8 @@ impl Viewer {
                     None,
                     dark,
                     keyboard_focused,
+                    #[cfg(test)]
+                    &self.painted_resize_handles,
                     cx,
                 );
                 continue;
@@ -1240,6 +1248,8 @@ impl Viewer {
                 active_handle,
                 dark,
                 keyboard_focused,
+                #[cfg(test)]
+                &self.painted_resize_handles,
                 cx,
             );
         }
@@ -1879,6 +1889,38 @@ fn frame_corners(placed: &Placed, frame: Frame) -> [Point<Pixels>; 4] {
     [0, 2, 4, 6].map(|i| placed.window(frame.at(HANDLES[i])))
 }
 
+/// Whether a handle at window `center` sits in the painted area of `entity`'s
+/// page. On a complete page, any handle on a painted page is admitted (even on
+/// the right or bottom edge where half-open `Bounds::contains` is false). On a
+/// partly revealed page, only handles inside a painted sharp band are drawn and
+/// accepted.
+fn handle_in_painted_area(doc: &Document, entity: &Entity, center: Point<Pixels>) -> bool {
+    let number = entity.page_index as usize + 1;
+    if let Some(partial) = doc.text.partial_painted_bounds(number) {
+        partial.iter().any(|band| band.contains(&center))
+    } else {
+        !doc.text.painted_bounds(number).is_empty()
+    }
+}
+
+/// Resize handles of `entity` that lie in its page's painted area. Shared by
+/// drawing (`outline`) and pointer hit-testing (`grip_at`) so every handle is
+/// visible and interactive by the exact same rule.
+fn painted_resize_handles(
+    doc: &Document,
+    entity: &Entity,
+    placed: &Placed,
+    frame: Frame,
+) -> Vec<(Handle, Point<Pixels>)> {
+    HANDLES
+        .into_iter()
+        .filter_map(|handle| {
+            let center = placed.window(frame.at(handle));
+            handle_in_painted_area(doc, entity, center).then_some((handle, center))
+        })
+        .collect()
+}
+
 fn grip_at(doc: &Document, entity: &Entity, position: Point<Pixels>, placing: bool) -> Grip {
     let Some(placed) = Placed::of(doc, entity) else {
         return Grip::Move;
@@ -1886,12 +1928,15 @@ fn grip_at(doc: &Document, entity: &Entity, position: Point<Pixels>, placing: bo
     let Some(frame) = Frame::of(entity, placed.page) else {
         return Grip::Move;
     };
-    if placing && placement::rotate_handle(&placed, frame).contains(&position) {
-        return Grip::Rotate;
+    if placing {
+        let rotate = placement::rotate_handle(&placed, frame);
+        if rotate.contains(&position) && handle_in_painted_area(doc, entity, rotate.center()) {
+            return Grip::Rotate;
+        }
     }
-    HANDLES
+    painted_resize_handles(doc, entity, &placed, frame)
         .into_iter()
-        .map(|handle| (handle, distance(position, placed.window(frame.at(handle)))))
+        .map(|(handle, center)| (handle, distance(position, center)))
         .filter(|(_, d)| *d <= crate::ui::handle::CATCH_RADIUS)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map_or(Grip::Move, |(handle, _)| Grip::Resize(handle))
@@ -1919,6 +1964,7 @@ fn outline(
     active_handle: Option<Handle>,
     dark: bool,
     keyboard_focused: bool,
+    #[cfg(test)] drawn_handles: &std::cell::RefCell<Vec<[f64; 2]>>,
     cx: &gpui::App,
 ) {
     let number = entity.page_index as usize + 1;
@@ -1932,6 +1978,15 @@ fn outline(
                 return;
             }
             let radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5;
+            let outer_radius = if keyboard_focused {
+                radius + 3.0
+            } else {
+                radius + 1.0
+            };
+            let pin_bounds = Bounds::centered_at(
+                center,
+                gpui::size(px(outer_radius * 2.0), px(outer_radius * 2.0)),
+            );
             let note_theme =
                 crate::shell::theme::Theme::note(dark, kinds::rgb(entity.fields.get("color")));
             let circle: Vec<Point<Pixels>> = (0..24)
@@ -1943,27 +1998,9 @@ fn outline(
                     )
                 })
                 .collect();
-            // Match Stable `.pdf-annotation-editor-note.is-selected`: richer fill and
-            // border in the note's own colour, with a focus ring only on keyboard focus.
-            fill(window, &circle, note_theme.pin_selected_bg.opacity(0.92));
-            stroke_path(
-                window,
-                &circle,
-                1.5,
-                true,
-                note_theme.pin_selected_border.opacity(0.92),
-            );
-            let _ = window.paint_svg(
-                Bounds::centered_at(center, gpui::size(px(10.), px(10.))),
-                "ph:chat-circle-text".into(),
-                None,
-                gpui::TransformationMatrix::default(),
-                note_theme.pin_fg.opacity(0.92),
-                cx,
-            );
-            if keyboard_focused {
+            let ring = keyboard_focused.then(|| {
                 let ring_radius = radius + 2.0;
-                let ring: Vec<Point<Pixels>> = (0..24)
+                (0..24)
                     .map(|i| {
                         let angle = std::f32::consts::TAU * i as f32 / 24.0;
                         point(
@@ -1971,8 +2008,35 @@ fn outline(
                             center.y + px(angle.sin() * ring_radius),
                         )
                     })
-                    .collect();
-                stroke_path(window, &ring, 2.0, true, selection_color());
+                    .collect::<Vec<Point<Pixels>>>()
+            });
+            for &clip in clips {
+                if !clip.intersects(&pin_bounds) {
+                    continue;
+                }
+                window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                    // Match Stable `.pdf-annotation-editor-note.is-selected`: richer fill and
+                    // border in the note's own colour, with a focus ring only on keyboard focus.
+                    fill(window, &circle, note_theme.pin_selected_bg.opacity(0.92));
+                    stroke_path(
+                        window,
+                        &circle,
+                        1.5,
+                        true,
+                        note_theme.pin_selected_border.opacity(0.92),
+                    );
+                    let _ = window.paint_svg(
+                        Bounds::centered_at(center, gpui::size(px(10.), px(10.))),
+                        "ph:chat-circle-text".into(),
+                        None,
+                        gpui::TransformationMatrix::default(),
+                        note_theme.pin_fg.opacity(0.92),
+                        cx,
+                    );
+                    if let Some(ring) = &ring {
+                        stroke_path(window, ring, 2.0, true, selection_color());
+                    }
+                });
             }
         }
         return;
@@ -1988,7 +2052,8 @@ fn outline(
     if !clips.iter().any(|clip| clip.intersects(&frame_bounds)) {
         return;
     }
-    if let Some(partial) = doc.text.partial_painted_bounds(number) {
+    let partial = doc.text.partial_painted_bounds(number);
+    if let Some(partial) = partial {
         for &clip in partial {
             if !clip.intersects(&frame_bounds) {
                 continue;
@@ -2001,25 +2066,38 @@ fn outline(
                 }
             });
         }
-        return;
-    }
-    let mut path = PathBuilder::stroke(px(SELECTION_OUTLINE_WIDTH));
-    path.add_polygon(&corners, true);
-    if let Ok(path) = path.build() {
-        window.paint_path(path, selection_color());
+    } else {
+        let mut path = PathBuilder::stroke(px(SELECTION_OUTLINE_WIDTH));
+        path.add_polygon(&corners, true);
+        if let Ok(path) = path.build() {
+            window.paint_path(path, selection_color());
+        }
     }
     if handles && kinds::resizable(entity) {
         let handle_border = selection_color();
         let mouse = window.mouse_position();
-        let centers: Vec<(Handle, Point<Pixels>)> = HANDLES
-            .into_iter()
-            .map(|handle| (handle, placed.window(frame.at(handle))))
-            .collect();
+        let centers = painted_resize_handles(doc, entity, &placed, frame);
+        if centers.is_empty() {
+            return;
+        }
         let hovered_now = centers.iter().position(|(handle, center)| {
             active_handle == Some(*handle) || crate::ui::handle::hits(*center, mouse)
         });
-        for (index, (_, center)) in centers.iter().enumerate() {
-            crate::ui::handle::paint(window, *center, handle_border, hovered_now == Some(index));
+        for (index, (_handle, center)) in centers.iter().enumerate() {
+            let hovered = hovered_now == Some(index);
+            if let Some(partial) = partial {
+                if let Some(&clip) = partial.iter().find(|band| band.contains(center)) {
+                    #[cfg(test)]
+                    drawn_handles.borrow_mut().push(*_handle);
+                    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                        crate::ui::handle::paint(window, *center, handle_border, hovered);
+                    });
+                }
+            } else {
+                #[cfg(test)]
+                drawn_handles.borrow_mut().push(*_handle);
+                crate::ui::handle::paint(window, *center, handle_border, hovered);
+            }
         }
         if active_handle.is_none() {
             let watch: Vec<Point<Pixels>> = centers.into_iter().map(|(_, c)| c).collect();

@@ -988,6 +988,9 @@ pub struct Viewer {
     /// One-based pages whose GPUI-painted annotations were drawn on the last paint.
     #[cfg(test)]
     painted_annotation_pages: Vec<usize>,
+    /// Resize handles drawn by `outline` on the last paint.
+    #[cfg(test)]
+    painted_resize_handles: std::cell::RefCell<Vec<[f64; 2]>>,
 }
 
 /// How long a turn may keep the previous page. A heavy scan can take seconds,
@@ -1179,6 +1182,8 @@ impl Viewer {
             painted_marks: 0,
             #[cfg(test)]
             painted_annotation_pages: Vec::new(),
+            #[cfg(test)]
+            painted_resize_handles: std::cell::RefCell::new(Vec::new()),
         };
         viewer.tab.id = tab_id;
         viewer.scan_init_focus(window, cx);
@@ -4634,51 +4639,41 @@ impl Viewer {
                 .tiles
                 .prepare_base_paint(&frame_keys, &mut self.ledger);
         }
-        struct PageReady {
-            page_bounds: Bounds<Pixels>,
-            ready: Option<(bool, usize)>,
-        }
         let count_rows = cfg!(test) || self.pilot.is_some() || evb_pointer::frames::on();
+        let summary_inputs: Vec<Option<(&TileKey, &[TileKey])>> = page_plans
+            .iter()
+            .map(|(_, probe, page_keys)| {
+                let probe = probe.as_ref()?;
+                (!document.tiles.refused(probe)).then_some((probe, page_keys.as_slice()))
+            })
+            .collect();
+        let summaries = document.tiles.summarize_frame(&summary_inputs);
         let mut all_complete = !page_plans.is_empty();
         let mut cannot_draw = false;
-        let mut page_states = Vec::with_capacity(page_plans.len());
-        for (page, probe, page_keys) in &page_plans {
+        let mut page_bounds_list = Vec::with_capacity(page_plans.len());
+        for ((page, probe, _), summary) in page_plans.iter().zip(&summaries) {
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
             let page_bounds = to_logical(x, y, f64::from(page.raster.0), f64::from(page.raster.1));
             frame.pages.push(page_bounds);
+            page_bounds_list.push(page_bounds);
             let Some(probe) = probe else {
                 all_complete = false;
                 cannot_draw = true;
-                page_states.push(PageReady {
-                    page_bounds,
-                    ready: None,
-                });
                 continue;
             };
-            if document.tiles.refused(probe) {
+            let Some(summary) = summary else {
                 all_complete = false;
                 cannot_draw = true;
                 frame.refused.push((probe.page, page_bounds));
-                page_states.push(PageReady {
-                    page_bounds,
-                    ready: None,
-                });
                 continue;
-            }
-            let (page_all_ready, page_ready_rows) = if count_rows {
-                document.tiles.page_ready_summary(page_keys)
-            } else {
-                (document.tiles.all_ready(page_keys), 0)
             };
-            frame.counts.ready_rows += page_ready_rows;
-            if !page_all_ready {
+            if count_rows {
+                frame.counts.ready_rows += summary.ready_rows;
+            }
+            if !summary.all_ready {
                 all_complete = false;
                 frame.waiting = true;
             }
-            page_states.push(PageReady {
-                page_bounds,
-                ready: Some((page_all_ready, page_ready_rows)),
-            });
         }
         let pressed = self
             .page_turn_hold
@@ -4692,15 +4687,17 @@ impl Viewer {
         // D33 complete reveal: paint a visible page's sharp raster as a
         // complete set (always painted even while scrolling fast); otherwise
         // show a neutral sheet while fast scrolling or keep stand-ins / shell.
-        for ((page, probe, page_keys), PageReady { page_bounds, ready }) in
-            page_plans.into_iter().zip(page_states)
+        for (((page, probe, page_keys), page_bounds), summary) in
+            page_plans.into_iter().zip(page_bounds_list).zip(summaries)
         {
-            let (Some(probe), Some((page_all_ready, page_ready_rows))) = (probe, ready) else {
+            let (Some(probe), Some(summary)) = (probe, summary) else {
                 continue;
             };
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
-            if page_all_ready {
-                frame.counts.painted_rows += page_ready_rows;
+            if summary.all_ready {
+                if count_rows {
+                    frame.counts.painted_rows += summary.ready_rows;
+                }
                 if document.tiles.damaged(&probe) || damaged_pictures.contains(&probe.page) {
                     frame.damaged.push((probe.page, page_bounds));
                 }
@@ -4722,7 +4719,7 @@ impl Viewer {
                 }
                 continue;
             }
-            let already_sharp = document.tiles.has_painted_same_raster(&probe);
+            let already_sharp = summary.has_painted_same_raster;
             if suppress_missing && !already_sharp {
                 frame.missing += page_keys.len();
                 frame.suppressed_pages.push(page.page);
@@ -4734,7 +4731,10 @@ impl Viewer {
                 StandIns(Vec<(TileKey, Arc<RenderImage>)>),
                 Shell,
             }
-            let resolved = match document.tiles.reveal_page(&probe, &page_keys) {
+            let resolved = match document
+                .tiles
+                .reveal_page_with_summary(&probe, &page_keys, &summary)
+            {
                 PageReveal::Complete(sharp) => Resolved::Complete(
                     sharp
                         .into_iter()
@@ -4772,10 +4772,7 @@ impl Viewer {
                         document.tiles.counts.partial_visible_tile_frames += 1;
                     }
                     if count_rows {
-                        frame.counts.painted_rows += tiles::complete_rows_in_subset(
-                            &page_keys,
-                            sharp.iter().map(|(shown, _)| shown),
-                        );
+                        frame.counts.painted_rows += summary.ready_rows;
                     }
                     if damaged {
                         frame.damaged.push((probe.page, page_bounds));
@@ -5916,6 +5913,9 @@ impl Render for Viewer {
                                         let Some(doc) = &mut viewer.document else {
                                             return;
                                         };
+                                        if doc.text.link_bounds(key).is_none() {
+                                            return;
+                                        }
                                         let Some(target) = doc.text.link_target(key) else {
                                             return;
                                         };

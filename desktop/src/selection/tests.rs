@@ -2730,3 +2730,202 @@ fn a_match_inside_a_glyph_of_several_letters_marks_the_whole_glyph() {
     assert_eq!(marked("ice"), [51., 87.]);
     assert_eq!(marked("ce"), [67., 87.]);
 }
+
+#[gpui::test]
+fn partial_page_a11y_keeps_text_readable_and_hides_unpainted_links_and_notes(
+    cx: &mut gpui::TestAppContext,
+) {
+    struct ProbeWithEdits {
+        layer: layer::Layer,
+        remarks: Vec<layer::Remark>,
+        actions: std::rc::Rc<std::cell::RefCell<Vec<layer::PageAction>>>,
+    }
+
+    impl gpui::Render for ProbeWithEdits {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement, Role, StatefulInteractiveElement, Styled, div};
+            let layer = self.layer.clone();
+            let remarks = self.remarks.clone();
+            let actions = self.actions.clone();
+            let strings = crate::shell::catalog::Strings::default();
+            div()
+                .id("probe-partial-a11y")
+                .role(Role::Document)
+                .aria_label("Pages")
+                .size_full()
+                .a11y_synthetic_children(move |builder| {
+                    let edits = crate::pilot_edit::NoteEdits {
+                        added: Vec::new(),
+                        removed: Vec::new(),
+                        remarks: remarks.clone(),
+                    };
+                    let emitted =
+                        layer.accessible(1, 1.0, edits, &strings, &Default::default(), builder);
+                    *actions.borrow_mut() = emitted;
+                })
+        }
+    }
+
+    // Window y = 792 - pdf_y; painted band covers window y in [0, 350) -> pdf_y in (442, 792].
+    let painted_top = vec![gpui::Bounds::new(
+        pointer(0., 0.),
+        gpui::size(gpui::px(612.), gpui::px(350.)),
+    )];
+
+    for tagged in [false, true] {
+        let mut text = layer::Layer::default();
+        text.place_with_clips([(placed(1), Some(painted_top.clone()))].into_iter());
+        assert!(text.request(1, 1).is_some());
+        let inventory = marked_inventory(&[
+            ("mc0", "Top visible text", 72.0, 700.0),
+            ("mc1", "Top link label", 72.0, 685.0),
+            ("mc2", "Bottom hidden row text", 72.0, 140.0),
+            ("mc3", "Bottom link label", 72.0, 105.0),
+        ]);
+        text.receive(1, Some(layer::PageData::Text(inventory)));
+        assert_eq!(text.request(1, 1).unwrap()["kind"], "structure");
+        let tree_json = if tagged {
+            json!({
+                "kind": "structure",
+                "tree": {
+                    "role": "Root",
+                    "children": [
+                        {"role": "P", "children": [{"id": "mc0", "type": "content"}]},
+                        {"role": "Link", "children": [
+                            {"id": "mc1", "type": "content"},
+                            {"id": "10R", "type": "annotation"}
+                        ]},
+                        {"role": "P", "children": [{"id": "mc2", "type": "content"}]},
+                        {"role": "Link", "children": [
+                            {"id": "mc3", "type": "content"},
+                            {"id": "11R", "type": "annotation"}
+                        ]}
+                    ]
+                }
+            })
+        } else {
+            json!({"kind": "structure", "tree": null})
+        };
+        text.receive(1, layer::PageData::decode(tree_json));
+        assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
+        text.receive(
+            1,
+            layer::PageData::decode(json!({
+                "kind": "annotations",
+                "annotations": [
+                    {"subtype": "Link", "id": "10R", "rect": [72, 680, 180, 705], "url": "https://top.example.invalid"},
+                    {"subtype": "Link", "id": "11R", "rect": [72, 100, 180, 125], "url": "https://bottom.example.invalid"}
+                ]
+            })),
+        );
+        text.read_notes = true;
+        assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
+        text.receive(
+            1,
+            layer::PageData::decode(json!({
+                "kind": "annotations",
+                "annotations": [
+                    {"subtype": "FreeText", "id": "20R", "rect": [220, 680, 240, 700], "contentsObj": {"str": "Top saved note"}},
+                    {"subtype": "FreeText", "id": "21R", "rect": [220, 100, 240, 120], "contentsObj": {"str": "Bottom saved note"}}
+                ]
+            })),
+        );
+
+        let remarks = vec![
+            layer::Remark {
+                page: 1,
+                role: accesskit::Role::Button,
+                name: "Top remark".into(),
+                rect: [260., 680., 280., 700.],
+                focused: false,
+                id: "note-top".into(),
+            },
+            layer::Remark {
+                page: 1,
+                role: accesskit::Role::Button,
+                name: "Bottom remark".into(),
+                rect: [260., 100., 280., 120.],
+                focused: false,
+                id: "note-bottom".into(),
+            },
+        ];
+        let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (_, wcx) = cx.add_window_view({
+            let layer = text.clone();
+            let actions = actions.clone();
+            move |_, _| ProbeWithEdits {
+                layer: layer.clone(),
+                remarks: remarks.clone(),
+                actions: actions.clone(),
+            }
+        });
+        wcx.simulate_accessibility_activation();
+        let tree_str = wcx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+            window.debug_a11y_tree_json().expect("a11y tree")
+        });
+        // Page text on both sharp and blank rows stays readable for accessibility.
+        assert!(
+            tree_str.contains("Top visible text"),
+            "tagged={tagged}: {tree_str}"
+        );
+        assert!(
+            tree_str.contains("Bottom hidden row text"),
+            "tagged={tagged}: {tree_str}"
+        );
+        assert!(
+            tree_str.contains("Bottom link label"),
+            "tagged={tagged}: {tree_str}"
+        );
+        // Painted link, saved note, and remark are exposed.
+        assert!(
+            tree_str.contains("top.example.invalid"),
+            "tagged={tagged}: {tree_str}"
+        );
+        assert!(
+            tree_str.contains("Top saved note"),
+            "tagged={tagged}: {tree_str}"
+        );
+        assert!(
+            tree_str.contains("Top remark"),
+            "tagged={tagged}: {tree_str}"
+        );
+        // Unpainted link, saved note, and remark must not advertise a place or action.
+        assert!(
+            !tree_str.contains("bottom.example.invalid"),
+            "unpainted link must not advertise destination (tagged={tagged}): {tree_str}"
+        );
+        assert!(
+            !tree_str.contains("Bottom saved note"),
+            "unpainted saved note must not be emitted (tagged={tagged}): {tree_str}"
+        );
+        assert!(
+            !tree_str.contains("Bottom remark"),
+            "unpainted remark must not be emitted (tagged={tagged}): {tree_str}"
+        );
+        let emitted = actions.borrow();
+        assert_eq!(
+            emitted.len(),
+            2,
+            "only top painted link + top painted remark may have actions (tagged={tagged}): {emitted:?}"
+        );
+        assert!(emitted.iter().any(|(_, p)| matches!(
+            p,
+            layer::Press::Link(key)
+                if matches!(
+                    text.link_target(*key),
+                    Some(layer::LinkTarget::External(ref url))
+                        if url.host_str() == Some("top.example.invalid")
+                )
+        )));
+        assert!(emitted.iter().any(|(_, p)| matches!(
+            p,
+            layer::Press::Annotation { id, focusable: true } if id == "note-top"
+        )));
+    }
+}

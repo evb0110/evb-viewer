@@ -289,6 +289,42 @@ impl Page {
     }
 }
 
+fn bounds_to_accesskit(bounds: Bounds<Pixels>, scale: f32) -> accesskit::Rect {
+    let device = |v: Pixels| f64::from(f32::from(v) * scale);
+    accesskit::Rect {
+        x0: device(bounds.left()),
+        y0: device(bounds.top()),
+        x1: device(bounds.right()),
+        y1: device(bounds.bottom()),
+    }
+}
+
+fn clipped_pdf_rect(
+    page: &Page,
+    rect: [f64; 4],
+    scale: f32,
+    require_center_painted: bool,
+) -> Option<accesskit::Rect> {
+    let projected = structure::project_pdf_rect(rect, page.placement.matrix, scale);
+    let Some(bands) = &page.painted else {
+        return Some(projected);
+    };
+    let inv = if scale > 0.0 { 1.0 / scale } else { 1.0 };
+    let raw = Bounds::from_corners(
+        point(px(projected.x0 as f32 * inv), px(projected.y0 as f32 * inv)),
+        point(px(projected.x1 as f32 * inv), px(projected.y1 as f32 * inv)),
+    );
+    if require_center_painted && !page.painted_contains(raw.center()) {
+        return None;
+    }
+    let visible = bands
+        .iter()
+        .map(|band| raw.intersect(band))
+        .filter(|clipped| !clipped.is_empty())
+        .reduce(|a, b| a.union(&b))?;
+    Some(bounds_to_accesskit(visible, scale))
+}
+
 impl Page {
     fn refresh_tagged_plan(&mut self, number: usize) {
         self.tagged_plan = match (
@@ -1663,6 +1699,10 @@ impl Layer {
                                 };
                                 Some(target.label(strings, labels))
                             },
+                            |key| {
+                                self.link_bounds(key)
+                                    .map(|rect| bounds_to_accesskit(rect, scale))
+                            },
                         );
                     }
                     // Tags that name no text on this page, as after OCR of a tagged scan, leave
@@ -1710,7 +1750,7 @@ impl Layer {
                         }
                     }
                 }
-                // Untagged links still open their page.
+                // Untagged links still open their page when they sit in a painted area.
                 for (index, link) in page.links.iter().enumerate() {
                     let Target::Ready(target) = &link.target else {
                         continue;
@@ -1722,17 +1762,15 @@ impl Layer {
                     if actions.iter().any(|(_, press)| *press == Press::Link(key)) {
                         continue;
                     }
+                    let Some(visible) = self.link_bounds(key) else {
+                        continue;
+                    };
                     let id = builder.synthetic_node_id((document, number, "link", index));
                     let mut node = accesskit::Node::new(Role::Link);
                     node.set_label(target.label(strings, labels));
                     node.add_action(accesskit::Action::Click);
                     node.add_action(accesskit::Action::Focus);
-                    let [l, bt, r, t] = link.rect;
-                    if let Some(rect) =
-                        bounds_of(&[[l, t, r, t, l, bt, r, bt]], page.placement.matrix, scale)
-                    {
-                        node.set_bounds(rect);
-                    }
+                    node.set_bounds(bounds_to_accesskit(visible, scale));
                     actions.push((id, Press::Link(key)));
                     if builder.push_child(id, node)
                         && let Some(top) = &mut top_children
@@ -1748,6 +1786,9 @@ impl Layer {
                     .any(|(page, name)| *page == note.page && name == &note.name)
             });
             for note in saved.chain(edits.added.iter().filter(|note| note.page == number)) {
+                let Some(rect) = clipped_pdf_rect(page, note.rect, scale, false) else {
+                    continue;
+                };
                 let id =
                     builder.synthetic_node_id((document, "note", note.page, note.name.clone()));
                 let mut node = accesskit::Node::new(Role::Note);
@@ -1756,11 +1797,7 @@ impl Layer {
                 // Its description is readable independently of the page text.
                 node.set_description(note.text.clone());
                 node.set_value(note.text.clone());
-                node.set_bounds(structure::project_pdf_rect(
-                    note.rect,
-                    page.placement.matrix,
-                    scale,
-                ));
+                node.set_bounds(rect);
                 if builder.push_child(id, node)
                     && let Some(top) = &mut top_children
                 {
@@ -1768,16 +1805,15 @@ impl Layer {
                 }
             }
             for remark in edits.remarks.iter().filter(|remark| remark.page == number) {
+                let focusable = remark.role == Role::Button;
+                let Some(rect) = clipped_pdf_rect(page, remark.rect, scale, focusable) else {
+                    continue;
+                };
                 let id = builder.synthetic_node_id((document, "annotation", remark.id.as_str()));
                 let mut node = accesskit::Node::new(remark.role);
                 node.set_label(remark.name.as_str());
-                node.set_bounds(structure::project_pdf_rect(
-                    remark.rect,
-                    page.placement.matrix,
-                    scale,
-                ));
+                node.set_bounds(rect);
                 node.add_action(accesskit::Action::Click);
-                let focusable = remark.role == Role::Button;
                 if focusable {
                     node.add_action(accesskit::Action::Focus);
                 }

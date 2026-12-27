@@ -2151,4 +2151,378 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[gpui::test]
+    fn partial_sharp_page_resize_handles_follow_painted_area_and_keep_running_drag(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("partial-resize-handles", cx);
+        let mut generation = 1000;
+        let tall = PageBox {
+            view_box: [0.0, 0.0, 612.0, 2048.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let reader_path = dir.join("partial-resize.pdf");
+        std::fs::write(&reader_path, b"%PDF-1.4\n").unwrap();
+        let (wake_tx, _wake_rx) = std::sync::mpsc::sync_channel(64);
+        let _opened = view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![tall];
+            doc.pages_generation += 1;
+            viewer.continuous = true;
+            viewer.zoom = super::super::Zoom::Manual(1.0);
+            next(viewer, cx);
+            for _ in 0..8 {
+                deliver_tiles(viewer, &mut generation);
+                if viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .all_ready(&viewer.planned)
+                {
+                    break;
+                }
+            }
+            let first = next(viewer, cx);
+            assert!(!first.waiting && !first.images.is_empty());
+            let opened = super::super::reader::Readers::default().unanswered_pdf_pages(
+                reader_path.clone(),
+                vec![tall],
+                wake_tx,
+            );
+            let (client, _events_rx) = opened.reader.subscribe();
+            let doc = viewer.document.as_mut().unwrap();
+            doc.reader = opened.reader.clone();
+            doc.session = client;
+            opened
+        });
+        let init_keys: Vec<_> = tick(&view, 0.0, cx)
+            .images
+            .into_iter()
+            .filter_map(|(_, _, k)| k)
+            .collect();
+        let sf = cx.read(|cx| f64::from(view.read(cx).scale_factor));
+        let painted_bottom = init_keys
+            .iter()
+            .map(|k| f64::from(k.rect[1] + k.rect[3]) / sf)
+            .fold(0.0_f64, f64::max);
+        assert!(painted_bottom > 240.0 && painted_bottom + 180.0 < 2048.0);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let _ = viewer.painted(init_keys, false, window, cx);
+            });
+        });
+
+        let box_id = "evb-shape:partial-box";
+        let box_top = (painted_bottom - 220.0) / 2048.0;
+        let box_height = 340.0 / 2048.0;
+        let box_left = 0.2_f64;
+        let box_width = 0.4_f64;
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let entity = serde_json::from_value(serde_json::json!({
+                    "kind": "shape",
+                    "identity": {"id": box_id, "pdfRef": "21 0 R"},
+                    "pageIndex": 0,
+                    "revision": 1,
+                    "persistedRevision": 1,
+                    "deleted": false,
+                    "tool": "rectangle",
+                    "rect": {
+                        "left": box_left,
+                        "top": box_top,
+                        "width": box_width,
+                        "height": box_height
+                    },
+                    "strokeColor": "#ff0000",
+                    "strokeWidth": 2,
+                    "fill": null,
+                    "opacity": 1
+                }))
+                .unwrap();
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.import(vec![entity], "rev-1").unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.editor.select(Some(box_id.to_owned()));
+                viewer.scroll_by(0.0, 240.0);
+                cx.notify();
+            });
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+        });
+
+        let (bottom_handle, right_handle, page_width, initial_rect, drawn_handles) =
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let doc = viewer.document.as_ref().unwrap();
+                assert!(
+                    doc.text.partial_painted_bounds(1).is_some(),
+                    "page 1 must be partially revealed after scrolling into unready row"
+                );
+                let bounds = doc.text.placement(1).unwrap().bounds;
+                let at = |nx: f64, ny: f64| {
+                    point(
+                        bounds.origin.x + bounds.size.width * nx as f32,
+                        bounds.origin.y + bounds.size.height * ny as f32,
+                    )
+                };
+                let bottom_handle = at(box_left + box_width * 0.5, box_top + box_height);
+                let right_handle = at(box_left + box_width, box_top + box_height * 0.5);
+                assert!(
+                    !doc.text.painted_contains(1, bottom_handle),
+                    "bottom handle must sit in the missing row"
+                );
+                assert!(
+                    doc.text.painted_contains(1, right_handle),
+                    "middle-right handle must sit in the sharp row"
+                );
+                let (_, edits) = viewer.edit_snapshot().unwrap();
+                let rect = crate::pilot_edit::kinds::bounds(edits.get(box_id).unwrap()).unwrap();
+                let drawn = viewer.painted_resize_handles.borrow().clone();
+                (
+                    bottom_handle,
+                    right_handle,
+                    f64::from(f32::from(bounds.size.width)),
+                    rect,
+                    drawn,
+                )
+            });
+        assert!(
+            drawn_handles.contains(&[1., 0.]) && drawn_handles.contains(&[0., -1.]),
+            "handles inside painted sharp rows must be drawn: {drawn_handles:?}"
+        );
+        assert!(
+            !drawn_handles.contains(&[0., 1.])
+                && !drawn_handles.contains(&[-1., 1.])
+                && !drawn_handles.contains(&[1., 1.]),
+            "handles inside missing rows must not be drawn: {drawn_handles:?}"
+        );
+
+        // Half 1: handle in missing row must not advertise a cursor or start a resize gesture.
+        assert_eq!(
+            cx.read(|cx| view.read(cx).frame_cursor(bottom_handle)),
+            None,
+            "missing-row handle must not show a resize cursor"
+        );
+        let drag_missing_end = bottom_handle + point(px(0.0), px(60.0));
+        cx.simulate_mouse_down(
+            bottom_handle,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            drag_missing_end,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        assert!(
+            cx.read(|cx| view.read(cx).editor.carry.is_none()),
+            "missing-row handle must not start a carry gesture"
+        );
+        cx.simulate_mouse_up(
+            drag_missing_end,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.read(|cx| {
+            let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+            let after = crate::pilot_edit::kinds::bounds(edits.get(box_id).unwrap()).unwrap();
+            assert!(
+                (after.height - initial_rect.height).abs() < 1e-6
+                    && (after.width - initial_rect.width).abs() < 1e-6,
+                "dragging an invisible handle on bare paper must not resize the box: before={initial_rect:?}, after={after:?}"
+            );
+        });
+
+        // Clicking bare paper in the missing row falls through without resizing and clears selection.
+        // Re-select the box and verify Half 2: a handle in the sharp row remains usable, and a
+        // running drag continues when the pointer enters the missing row.
+        view.update(cx, |viewer, cx| {
+            viewer.editor.select(Some(box_id.to_owned()));
+            cx.notify();
+        });
+        assert_eq!(
+            cx.read(|cx| view.read(cx).frame_cursor(right_handle)),
+            Some(gpui::CursorStyle::ResizeLeftRight),
+            "sharp-row handle must still show its resize cursor"
+        );
+        let mid_sharp = right_handle + point(px(24.0), px(0.0));
+        let end_in_missing = point(right_handle.x + px(60.0), bottom_handle.y + px(30.0));
+        assert!(
+            cx.read(|cx| {
+                !view
+                    .read(cx)
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .text
+                    .painted_contains(1, end_in_missing)
+            }),
+            "drag destination must lie inside the missing row"
+        );
+        cx.simulate_mouse_down(
+            right_handle,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_move(mid_sharp, gpui::MouseButton::Left, gpui::Modifiers::none());
+        assert!(
+            cx.read(|cx| view.read(cx).editor.carry.is_some()),
+            "sharp-row handle must start a resize gesture"
+        );
+        cx.simulate_mouse_move(
+            end_in_missing,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        assert!(
+            cx.read(|cx| view.read(cx).editor.carry.is_some()),
+            "running resize gesture must not be cancelled when pointer enters a missing row"
+        );
+        cx.simulate_mouse_up(
+            end_in_missing,
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.read(|cx| {
+            let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+            let after = crate::pilot_edit::kinds::bounds(edits.get(box_id).unwrap()).unwrap();
+            let expected_width = initial_rect.width + 60.0 / page_width;
+            assert!(
+                (after.width - expected_width).abs() < 0.01,
+                "sharp-row handle drag ending in missing row must commit resize: expected width ~{expected_width}, got {after:?}"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn partial_sharp_page_clips_selected_note_ring_and_hides_missing_note_pin(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("quiet-partial-selected-note", cx);
+        let mut generation = 1000u64;
+        let tall = PageBox {
+            view_box: [0.0, 0.0, 600.0, 2048.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let reader_path = dir.join("tall-note.pdf");
+        std::fs::write(&reader_path, b"%PDF-1.4\n").unwrap();
+        let (wake_tx, _wake_rx) = std::sync::mpsc::sync_channel(64);
+        let _opened = view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![tall];
+            doc.pages_generation += 1;
+            viewer.continuous = true;
+            viewer.zoom = super::super::Zoom::Manual(1.0);
+            next(viewer, cx);
+            for _ in 0..16 {
+                deliver_tiles(viewer, &mut generation);
+                if viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .all_ready(&viewer.planned)
+                {
+                    break;
+                }
+            }
+            let opened = super::super::reader::Readers::default().unanswered_pdf_pages(
+                reader_path.clone(),
+                vec![tall],
+                wake_tx,
+            );
+            let (client, _rx) = opened.reader.subscribe();
+            let doc = viewer.document.as_mut().unwrap();
+            doc.reader = opened.reader.clone();
+            doc.session = client;
+            opened
+        });
+        let init_keys: Vec<_> = tick(&view, 0.0, cx)
+            .images
+            .into_iter()
+            .filter_map(|(_, _, k)| k)
+            .collect();
+        let sf = cx.read(|cx| f64::from(view.read(cx).scale_factor));
+        let painted_bottom = init_keys
+            .iter()
+            .map(|k| f64::from(k.rect[1] + k.rect[3]) / sf)
+            .fold(0.0_f64, f64::max);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let _ = viewer.painted(init_keys, false, window, cx);
+            });
+        });
+
+        let sharp_note = "evb-note:near-seam";
+        let missing_note = "evb-note:missing-row";
+        // Place sharp_note 2px above the seam so its ring straddles the sharp/missing border.
+        let seam_top = (painted_bottom - 14.0) / 2048.0;
+        let missing_top = (painted_bottom + 80.0) / 2048.0;
+        let note_h = 24.0 / 2048.0;
+        let note_w = 24.0 / 600.0;
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let mk = |id: &str, top: f64, text: &str| {
+                    serde_json::from_value(serde_json::json!({
+                        "kind": "note",
+                        "identity": {"id": id, "pdfRef": "31 0 R"},
+                        "pageIndex": 0,
+                        "revision": 1,
+                        "persistedRevision": 1,
+                        "deleted": false,
+                        "position": {"left": 0.3, "top": top, "width": note_w, "height": note_h},
+                        "color": "#ffd400",
+                        "text": text
+                    }))
+                    .unwrap()
+                };
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits
+                    .import(
+                        vec![
+                            mk(sharp_note, seam_top, "Sharp seam note"),
+                            mk(missing_note, missing_top, "Missing row note"),
+                        ],
+                        "rev-1",
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.scroll_by(0.0, 240.0);
+                cx.notify();
+            });
+        });
+        // Draw once with sharp_note selected and keyboard-focused (clipped ring),
+        // then with missing_note selected (suppressed).
+        for id in [sharp_note, missing_note] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.editor.select(Some(id.to_owned()));
+                    viewer.focus_note_marker(id, window, cx);
+                    cx.notify();
+                });
+                window.refresh();
+                let _ = window.draw(cx);
+            });
+        }
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.text.partial_painted_bounds(1).is_some());
+            let (_, edits) = viewer.edit_snapshot().unwrap();
+            let sharp_center = doc.note_pin_center(edits.get(sharp_note).unwrap()).unwrap();
+            let missing_center = doc
+                .note_pin_center(edits.get(missing_note).unwrap())
+                .unwrap();
+            assert!(doc.text.painted_contains(1, sharp_center));
+            assert!(!doc.text.painted_contains(1, missing_center));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

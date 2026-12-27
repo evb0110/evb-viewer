@@ -859,6 +859,7 @@ impl TaggedPlan {
         actions: &mut Vec<PageAction>,
         top_children: &mut Vec<accesskit::NodeId>,
         link_name: impl Fn(LinkKey) -> Option<String>,
+        link_bounds: impl Fn(LinkKey) -> Option<accesskit::Rect>,
     ) {
         if self.roots.is_empty() {
             return;
@@ -869,7 +870,15 @@ impl TaggedPlan {
 
         for (index, planned) in self.nodes.iter().enumerate() {
             let id = ids[index];
-            let mut node = accesskit::Node::new(planned.role);
+            let visible_link = planned
+                .link_action
+                .and_then(|key| link_bounds(key).map(|bounds| (key, bounds)));
+            let role = if planned.link_action.is_some() && visible_link.is_none() {
+                Role::GenericContainer
+            } else {
+                planned.role
+            };
+            let mut node = accesskit::Node::new(role);
             if let Some(label) = planned.label.as_deref() {
                 node.set_label(label);
             }
@@ -878,7 +887,9 @@ impl TaggedPlan {
             }
             // A cached tag outlives the current language and printed page labels.
             // Keep the author's name and summary alongside the live destination.
-            if let Some(destination) = planned.link_action.and_then(&link_name) {
+            if let Some((link_key, _)) = visible_link
+                && let Some(destination) = link_name(link_key)
+            {
                 if let Some(summary) = planned.description.as_deref() {
                     node.set_description(format!("{summary}\n{destination}"));
                 } else {
@@ -924,16 +935,17 @@ impl TaggedPlan {
                         .collect::<Vec<_>>(),
                 );
             }
-            let bounds = planned
-                .pdf_bounds
-                .map(|rect| project_pdf_rect(rect, placement.matrix, scale))
-                .unwrap_or(page_rect);
-            node.set_bounds(bounds);
-
-            if let Some(link_key) = planned.link_action {
+            if let Some((link_key, bounds)) = visible_link {
+                node.set_bounds(bounds);
                 node.add_action(accesskit::Action::Click);
                 node.add_action(accesskit::Action::Focus);
                 actions.push((id, Press::Link(link_key)));
+            } else if planned.link_action.is_none() {
+                let bounds = planned
+                    .pdf_bounds
+                    .map(|rect| project_pdf_rect(rect, placement.matrix, scale))
+                    .unwrap_or(page_rect);
+                node.set_bounds(bounds);
             }
 
             if builder.push_child(id, node)
