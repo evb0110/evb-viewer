@@ -7081,7 +7081,7 @@ pub(super) mod tests {
                     shared.update(cx, |doc, cx| doc.ensure_import(cx));
                 }
                 let mut next = shared.read(cx).edits.as_ref().unwrap().clone();
-                next.free_text(0, PAGE, [40., 620., 260., 680.], 14., "FIRST_SECOND")
+                next.ink(0, &[vec![[0.1, 0.2], [0.4, 0.25]]], "#2266dd", 2.0, 1.0)
                     .unwrap();
                 shared.update(cx, |doc, cx| {
                     assert_eq!(doc.import_deferred(), defer);
@@ -7181,7 +7181,7 @@ pub(super) mod tests {
                 }
                 // Reader adds an edit during the first second before first sharp paint.
                 let mut next = shared.read(cx).edits.as_ref().unwrap().clone();
-                next.free_text(0, PAGE, [40., 620., 260., 680.], 14., "FIRST_SECOND")
+                next.ink(0, &[vec![[0.1, 0.2], [0.4, 0.25]]], "#2266dd", 2.0, 1.0)
                     .unwrap();
                 shared.update(cx, |doc, cx| {
                     doc.set_edits("imp-tab", next, cx);
@@ -7205,18 +7205,13 @@ pub(super) mod tests {
                     let edits = doc.edits.as_ref().unwrap();
                     assert!(edits.ready());
                     assert!(edits.dirty());
-                    let mut live_texts: Vec<String> = edits
-                        .live()
-                        .filter_map(|e| e.fields["text"].as_str().map(str::to_string))
-                        .collect();
-                    live_texts.sort();
-                    live_texts
+                    let mut kinds: Vec<String> =
+                        edits.live().map(|e| format!("{:?}", e.kind)).collect();
+                    kinds.sort();
+                    kinds
                 })
             });
-            assert_eq!(
-                texts,
-                vec!["EXISTING".to_string(), "FIRST_SECOND".to_string()]
-            );
+            assert_eq!(texts, vec!["Shape".to_string(), "TextBox".to_string()]);
             imported_outcomes.push(texts);
         }
         assert_eq!(imported_outcomes[0], imported_outcomes[1]);
@@ -7276,14 +7271,14 @@ pub(super) mod tests {
                 (view, shared, revision)
             };
 
-        // Seed a valid PDF that already has a saved FreeText annotation on disk.
+        // Seed a valid PDF that already has a saved Highlight annotation on disk.
         let seed_path = dir.join("seed-with-annot.pdf");
         fs::write(&seed_path, recovery_label_blank_pdf()).unwrap();
         let seed_rev = engine::file_revision(&seed_path).unwrap();
         let mut seed_edits = PilotEdit::new(seed_path.clone(), Some(store.clone()));
         seed_edits.import(vec![], &seed_rev).unwrap();
         seed_edits
-            .free_text(0, PAGE, [40., 500., 260., 560.], 14., "EXISTING")
+            .highlight(0, PAGE, &[[50., 700., 200., 700., 50., 680., 200., 680.]])
             .unwrap();
         seed_edits.save(None, &seed_rev, &[PAGE]).unwrap();
 
@@ -7303,7 +7298,7 @@ pub(super) mod tests {
                     shared.update(cx, |doc, cx| doc.ensure_import(cx));
                 }
                 let mut next = shared.read(cx).edits.as_ref().unwrap().clone();
-                next.free_text(0, PAGE, [40., 620., 260., 680.], 14., "FIRST_SECOND")
+                next.ink(0, &[vec![[0.1, 0.2], [0.4, 0.25]]], "#2266dd", 2.0, 1.0)
                     .unwrap();
                 shared.update(cx, |doc, cx| {
                     doc.set_edits("ri-tab", next, cx);
@@ -7333,13 +7328,10 @@ pub(super) mod tests {
             let mut on_disk: Vec<String> = PilotEdit::read_annotations(&path)
                 .unwrap()
                 .into_iter()
-                .filter_map(|e| e.fields["text"].as_str().map(str::to_string))
+                .map(|e| format!("{:?}", e.kind))
                 .collect();
             on_disk.sort();
-            assert_eq!(
-                on_disk,
-                vec!["EXISTING".to_string(), "FIRST_SECOND".to_string()]
-            );
+            assert_eq!(on_disk, vec!["Shape".to_string(), "TextMarkup".to_string()]);
             imported_saved_sets.push(on_disk);
         }
         assert_eq!(imported_saved_sets[0], imported_saved_sets[1]);
@@ -7358,7 +7350,7 @@ pub(super) mod tests {
                     shared.update(cx, |doc, cx| doc.ensure_import(cx));
                 }
                 let mut next = shared.read(cx).edits.as_ref().unwrap().clone();
-                next.free_text(0, PAGE, [40., 620., 260., 680.], 14., "OVERWRITE_ATTEMPT")
+                next.ink(0, &[vec![[0.1, 0.2], [0.4, 0.25]]], "#cc2222", 2.0, 1.0)
                     .unwrap();
                 shared.update(cx, |doc, cx| {
                     doc.set_edits("rc-tab", next, cx);
@@ -7399,7 +7391,7 @@ pub(super) mod tests {
                     shared.update(cx, |doc, cx| doc.ensure_import(cx));
                 }
                 let mut next = shared.read(cx).edits.as_ref().unwrap().clone();
-                next.free_text(0, PAGE, [40., 620., 260., 680.], 14., "FIRST_SECOND")
+                next.ink(0, &[vec![[0.1, 0.2], [0.4, 0.25]]], "#2266dd", 2.0, 1.0)
                     .unwrap();
                 shared.update(cx, |doc, cx| {
                     doc.set_edits("rd-tab", next, cx);
