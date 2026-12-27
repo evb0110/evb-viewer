@@ -7,6 +7,7 @@ pub(super) struct BlanknessPolicyInput<'a> {
     pub canonical_routing_dpi: f64,
     pub force_clean_blank: bool,
     pub content_present: bool,
+    pub leaf_manual_override: bool,
     pub options: &'a CleanupOptions,
     pub manual_protected_mask: Option<&'a BinaryImage>,
     pub rendered_picture_mask: Option<BinaryImage>,
@@ -37,6 +38,7 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
         canonical_routing_dpi,
         force_clean_blank,
         content_present,
+        leaf_manual_override,
         options,
         manual_protected_mask,
         rendered_picture_mask,
@@ -45,33 +47,68 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
         preserve_confirmed_photo_tones,
         half,
     } = input;
+    let manual_content_declared =
+        leaf_manual_override || manual_content_declared(options, half, manual_protected_mask);
     let ink_ownership_mask =
         page_ink_ownership_mask(rendered_text_mask.as_ref(), rendered_picture_mask.as_ref());
     let unowned_ink = ink_ownership_mask
         .as_ref()
         .is_none_or(|mask| mask.count_black() < owned_ink_minimum(mask.width(), mask.height()));
-    let pale_tonal_structure =
-        !force_clean_blank && has_pale_tonal_structure(canonical_leaf_source);
+    let raw_pale_tonal_structure = has_pale_tonal_structure(canonical_leaf_source);
     let raw_effectively_blank = is_effectively_blank(canonical_leaf_source, canonical_routing_dpi);
-    let effectively_blank =
-        force_clean_blank || (!pale_tonal_structure && !content_present && raw_effectively_blank);
+    let raw_fold_edge_blank = !content_present
+        && !manual_content_declared
+        && rendered_text_mask
+            .as_ref()
+            .is_none_or(|mask| mask.count_black() < owned_ink_minimum(mask.width(), mask.height()));
+    // "Probably blank" only chooses the quick path; before any branch can emit
+    // pure white, drop the leaf, or claim a blank fold corridor, any
+    // unexplained mark on the source leaf vetoes the blank verdict.
+    let blank_candidate = !manual_content_declared
+        && (force_clean_blank
+            || (!content_present && raw_effectively_blank)
+            || raw_fold_edge_blank
+            || (!content_present
+                && unowned_ink
+                && leaf_interior_is_blank(canonical_leaf_source, canonical_routing_dpi)));
+    let unexplained_mark = blank_candidate
+        && (crate::coherent_edges::has_unexplained_source_mark(canonical_leaf_source)
+            || crate::coherent_edges::has_coherent_edge_structure(
+                &build_analysis_level(
+                    canonical_leaf_source,
+                    canonical_routing_dpi,
+                    ANALYSIS_DPI_CEILING,
+                )
+                .image,
+            ));
+    let force_clean_blank = force_clean_blank && !manual_content_declared && !unexplained_mark;
+    let pale_tonal_structure = !force_clean_blank && raw_pale_tonal_structure;
+    let effectively_blank = force_clean_blank
+        || (!manual_content_declared
+            && !pale_tonal_structure
+            && !content_present
+            && !unexplained_mark
+            && raw_effectively_blank);
     // A verso whose only survivor is the fold shadow along the leaf edge is a
     // blank page, and publishing the streak serves nobody. The leaf has to own
     // no text or picture ink and its inset interior must independently remain
     // blank. A pale plate therefore survives even when an edge shadow is also
     // present; only edge-confined unowned residue earns the white page.
-    let unowned_edge_residue = !pale_tonal_structure
+    let unowned_edge_residue = !manual_content_declared
+        && !pale_tonal_structure
         && !effectively_blank
         && !content_present
+        && !unexplained_mark
         && unowned_ink
         && leaf_interior_is_blank(canonical_leaf_source, canonical_routing_dpi);
     // A pale reverse-side bleed-through can establish page-scale tonal
     // structure even when the leaf itself has no authored content. Treat that
     // combination as blank only when both ownership masks are below the same
-    // minimum and the transformed interior is independently blank. A real
-    // faint plate/text block either owns enough pixels or fails the interior
-    // blank test, while the fold rail remains safely unowned.
-    let pale_blank_leaf = pale_tonal_structure
+    // minimum, the transformed interior is independently blank, and no
+    // unexplained source mark is present.
+    let pale_blank_leaf = !manual_content_declared
+        && !unexplained_mark
+        && pale_tonal_structure
         && !preserve_confirmed_photo_tones
         && half != PageHalf::Full
         && !content_present
@@ -81,19 +118,16 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
             .is_none_or(|mask| mask.count_black() < owned_ink_minimum(mask.width(), mask.height()))
         && leaf_interior_is_blank(canonical_leaf_source, canonical_routing_dpi);
     let fail_closed_blank = force_clean_blank
-        || (!pale_tonal_structure
+        || (!manual_content_declared
+            && !pale_tonal_structure
             && !content_present
+            && !unexplained_mark
             && (effectively_blank || unowned_edge_residue))
         || pale_blank_leaf;
     // A sparse false-positive picture mask is common on a blank verso beside
-    // a fold shadow. Strict text evidence is the blank-page veto here; normal
-    // picture ownership still pins components, while the helper's separate
-    // blank-speck branch may remove only isolated sub-glyph marks in the
-    // fold corridor.
-    let fold_edge_blank_leaf = !content_present
-        && rendered_text_mask
-            .as_ref()
-            .is_none_or(|mask| mask.count_black() < owned_ink_minimum(mask.width(), mask.height()));
+    // a fold shadow. Strict text evidence and the unexplained-mark veto guard
+    // blank-leaf corner rail admission.
+    let fold_edge_blank_leaf = raw_fold_edge_blank && !unexplained_mark;
     let unowned_fold_edge_blank_leaf = fold_edge_blank_leaf
         && rendered_picture_mask
             .as_ref()
@@ -102,9 +136,9 @@ pub(super) fn resolve_blankness_policy(input: BlanknessPolicyInput<'_>) -> Blank
     // that are effectively blank with zero owned text/picture ink) must stay
     // crisp white B&W when binarization cleans its dust specks to zero,
     // instead of falling back to raw gray paper and speckles.
-    let manual_content_declared = manual_content_declared(options, half, manual_protected_mask);
     let suppress_bilevel_collapse = effectively_blank
         || (!manual_content_declared
+            && !unexplained_mark
             && !pale_tonal_structure
             && (unowned_fold_edge_blank_leaf || (unowned_ink && raw_effectively_blank)));
     // Whole-page abstention guarded against the old destructive whitening.
@@ -543,6 +577,7 @@ mod tests {
                 canonical_routing_dpi: dpi,
                 force_clean_blank,
                 content_present: !expect_may_fail_closed,
+                leaf_manual_override: false,
                 options: &options,
                 manual_protected_mask: None,
                 rendered_picture_mask: None,

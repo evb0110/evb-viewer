@@ -13,6 +13,12 @@ A save can change the bytes both panes read while the user continues editing.
 - `engine` owns the document engine pipe protocol and validates replies. The sibling `evb-engine view` child serves repeated reads. `evb-engine run` handles individual operations. Prepared pages and raster work belong in the engine process. GPUI owns rendering to the window.
 - Assistant servers dispatch through a UI bridge. Provider children, OS print services and update installers have their own lifetimes. They get no implicit permission to edit documents.
 
+## Local interaction history
+
+For native profile sessions, an empty file named `.evb-viewer-interactions` in the current user's home directory enables recording at launch. Remove it and relaunch to stop recording. This applies across updates and to development builds. `app_log::interactions` owns the typed events and a separate bounded queue. Only the writer formats them. Keep document paths, text, key values, search terms and diagnostic payloads out of this stream.
+
+The writer retains a 4 MiB current file and up to three 4 MiB backups. See [native interaction triage](../docs/native-interaction-triage.md) for locations, event correlation and evidence limits.
+
 ## Opening, moving and closing
 
 | Lifetime | Owner and entry point |
