@@ -53,8 +53,14 @@ pub struct View {
     pub scroll: [f64; 2],
     /// Seconds of the layout that went into choosing and placing its pages.
     pub placing: f64,
+    /// Seconds spent in UI layout and tile planning.
+    pub layout_plan: f64,
     /// Tiles in sight that were not there yet.
     pub missing: usize,
+    /// Exact visible tile rows ready before any suppression.
+    pub ready_rows: usize,
+    /// Exact visible tile rows actually painted.
+    pub painted_rows: usize,
 }
 
 /// What makes GPUI draw fewer frames than the display could show, and the size of its pixels.

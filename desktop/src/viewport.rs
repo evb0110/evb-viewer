@@ -628,6 +628,18 @@ struct Placed {
     rotation: u16,
 }
 
+/// Exact-row and UI layout/plan counters from the most recent `prepare()` pass
+/// for tests and the scroll frame log (not a user setting).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct FrameCounts {
+    /// Exact visible tile rows ready before any suppression.
+    pub(super) ready_rows: usize,
+    /// Exact visible tile rows actually painted.
+    pub(super) painted_rows: usize,
+    /// Seconds spent in UI layout (`fit`, `place`) and tile `plan`.
+    pub(super) layout_plan_secs: f64,
+}
+
 /// What the canvas paints this frame, in window logical pixels.
 #[derive(Default)]
 struct Frame {
@@ -655,6 +667,8 @@ struct Frame {
     waiting: bool,
     /// Tiles in sight without their sharp picture.
     missing: usize,
+    /// Exact-row and UI layout/plan counters for this frame.
+    counts: FrameCounts,
     /// Missing pages whose picture was suppressed to a neutral sheet this frame.
     suppressed_pages: Vec<usize>,
     /// The floating page-number overlay while pages pass too fast to draw.
@@ -820,6 +834,8 @@ pub struct Viewer {
     geometry: Option<Arc<Geometry>>,
     /// Elapsed milliseconds of the most recent `prepare()` pass (V-R12 telemetry).
     last_prepare_ms: f64,
+    /// Exact-row and UI layout/plan counters from the most recent `prepare()` pass.
+    last_frame_counts: FrameCounts,
     /// Committed reading anchor preserved across a resize burst so intermediate
     /// clamps near the end of a document do not drift the reading point (L03). Its page is the
     /// document's.
@@ -1047,6 +1063,7 @@ impl Viewer {
             layout_cache: std::cell::RefCell::new(layout::LayoutCache::default()),
             geometry: None,
             last_prepare_ms: 0.0,
+            last_frame_counts: FrameCounts::default(),
             resize_anchor: None,
             viewport: (0.0, 0.0),
             scale_factor: window.scale_factor(),
@@ -1924,9 +1941,9 @@ impl Viewer {
         }
     }
 
-    /// Under D33 complete reveal, an intermediate tile of an incomplete visible
-    /// page cannot paint yet, so skip redundant repaints while more tiles for
-    /// that page are still decoding.
+    /// Under D33 / D44 complete reveal, an intermediate tile of an incomplete
+    /// row or a first partly-drawn page cannot paint yet, so wake paint only
+    /// when the uploaded tile completes a revealable row (or raster).
     fn should_notify_after_tile(&self, uploaded: Option<&TileKey>) -> bool {
         if self.busy() {
             return true;
@@ -1942,7 +1959,7 @@ impl Viewer {
         };
         self.rail.wanted().contains(key)
             || self.scan_rail_wants(key)
-            || document.tiles.raster_complete(key)
+            || document.tiles.row_can_be_shown_in_plan(key)
     }
 
     fn fault(&mut self, why: &str, cx: &mut Context<Self>) {
@@ -3343,7 +3360,9 @@ impl Viewer {
         }
         self.sync_whiteboard_flow(cx);
         let page_before = self.page;
+        let layout_started = Instant::now();
         let geometry = self.fit(viewport, scale_factor, cx);
+        let mut layout_plan_secs = layout_started.elapsed().as_secs_f64();
         if self.page != page_before
             && (self.tab.sidebar.as_ref().is_some_and(|s| s.open) || self.review_open())
         {
@@ -3364,7 +3383,9 @@ impl Viewer {
         if !self.continuous && self.quiet.fast {
             self.clear_page_turn_hold();
         }
+        let place_started = Instant::now();
         let placed = self.place(&geometry, scale_factor);
+        layout_plan_secs += place_started.elapsed().as_secs_f64();
         self.geometry = Some(geometry);
         self.navigation_tick(cx);
         let places = self.placements(&placed, scale_factor);
@@ -3399,7 +3420,9 @@ impl Viewer {
         if !settling && self.engine_asks(cx).pages {
             self.zoom_settles = None;
             self.zoom_timer = None;
+            let plan_started = Instant::now();
             self.plan(&placed, viewport, scale_factor, driven);
+            layout_plan_secs += plan_started.elapsed().as_secs_f64();
             self.send_requests(cx);
         }
         let mut frame = self.frame(&placed, bounds, scale_factor, now);
@@ -3440,13 +3463,18 @@ impl Viewer {
         {
             shown.places = places;
         }
+        frame.counts.layout_plan_secs = layout_plan_secs;
+        self.last_frame_counts = frame.counts;
         let placing = prepare_started.elapsed().as_secs_f64();
         self.last_prepare_ms = placing * 1000.0;
         if moving {
             evb_pointer::frames::view(evb_pointer::frames::View {
                 scroll: [self.scroll.left, self.scroll.top],
                 placing,
+                layout_plan: frame.counts.layout_plan_secs,
                 missing: frame.missing,
+                ready_rows: frame.counts.ready_rows,
+                painted_rows: frame.counts.painted_rows,
             });
         }
         frame
@@ -4504,81 +4532,45 @@ impl Viewer {
                 .tiles
                 .prepare_base_paint(&frame_keys, &mut self.ledger);
         }
+        struct PageReady {
+            page_bounds: Bounds<Pixels>,
+            ready: Option<(bool, usize)>,
+        }
         let mut all_complete = !page_plans.is_empty();
         let mut cannot_draw = false;
-        // D33 complete reveal: paint a visible page's sharp raster only as
-        // a complete set; otherwise keep its stretched/rotated stand-ins
-        // or paper shell.
-        enum Resolved {
-            Complete(Vec<(TileKey, Arc<RenderImage>)>),
-            StandIns(Vec<(TileKey, Arc<RenderImage>)>),
-            Shell,
-        }
-        struct ResolvedPage<'a> {
-            page: &'a Placed,
-            page_bounds: Bounds<Pixels>,
-            probe: TileKey,
-            damaged: bool,
-            resolved: Resolved,
-        }
-        let mut resolved_pages = Vec::with_capacity(page_plans.len());
-        for (page, probe, page_keys) in page_plans {
+        let mut page_states = Vec::with_capacity(page_plans.len());
+        for (page, probe, page_keys) in &page_plans {
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
             let page_bounds = to_logical(x, y, f64::from(page.raster.0), f64::from(page.raster.1));
             frame.pages.push(page_bounds);
             let Some(probe) = probe else {
                 all_complete = false;
                 cannot_draw = true;
+                page_states.push(PageReady {
+                    page_bounds,
+                    ready: None,
+                });
                 continue;
             };
-            if document.tiles.refused(&probe) {
+            if document.tiles.refused(probe) {
                 all_complete = false;
                 cannot_draw = true;
                 frame.refused.push((probe.page, page_bounds));
+                page_states.push(PageReady {
+                    page_bounds,
+                    ready: None,
+                });
                 continue;
             }
-            let damaged = document.tiles.damaged(&probe) || damaged_pictures.contains(&probe.page);
-            let already_sharp = document.tiles.has_painted_same_raster(&probe);
-            let resolved = match document.tiles.reveal_page(&probe, &page_keys) {
-                PageReveal::Complete(sharp) => {
-                    let sharp: Vec<_> = sharp
-                        .into_iter()
-                        .map(|(k, img)| (k.clone(), img.clone()))
-                        .collect();
-                    frame.missing += page_keys.len() - sharp.len();
-                    if sharp.len() < page_keys.len() {
-                        all_complete = false;
-                        frame.waiting = true;
-                        if !already_sharp && !sharp.is_empty() {
-                            document.tiles.counts.partial_visible_tile_frames += 1;
-                        }
-                    }
-                    Resolved::Complete(sharp)
-                }
-                PageReveal::StandIns(stand_ins) => {
-                    all_complete = false;
-                    frame.waiting = true;
-                    frame.missing += page_keys.len();
-                    Resolved::StandIns(
-                        stand_ins
-                            .into_iter()
-                            .map(|(k, img)| (k.clone(), img.clone()))
-                            .collect(),
-                    )
-                }
-                PageReveal::Shell => {
-                    all_complete = false;
-                    frame.waiting = true;
-                    frame.missing += page_keys.len();
-                    Resolved::Shell
-                }
-            };
-            resolved_pages.push(ResolvedPage {
-                page,
+            let (page_all_ready, page_ready_rows) = document.tiles.page_ready_summary(page_keys);
+            frame.counts.ready_rows += page_ready_rows;
+            if !page_all_ready {
+                all_complete = false;
+                frame.waiting = true;
+            }
+            page_states.push(PageReady {
                 page_bounds,
-                probe,
-                damaged,
-                resolved,
+                ready: Some((page_all_ready, page_ready_rows)),
             });
         }
         let pressed = self
@@ -4590,19 +4582,91 @@ impl Viewer {
         let Some(document) = self.document.as_mut() else {
             return frame;
         };
-        for ResolvedPage {
-            page,
-            page_bounds,
-            probe,
-            damaged,
-            resolved,
-        } in resolved_pages
+        // D33 complete reveal: paint a visible page's sharp raster as a
+        // complete set (always painted even while scrolling fast); otherwise
+        // show a neutral sheet while fast scrolling or keep stand-ins / shell.
+        for ((page, probe, page_keys), PageReady { page_bounds, ready }) in
+            page_plans.into_iter().zip(page_states)
         {
+            let (Some(probe), Some((page_all_ready, page_ready_rows))) = (probe, ready) else {
+                continue;
+            };
             let (x, y) = (page.origin.0 as f64, page.origin.1 as f64);
+            if page_all_ready {
+                frame.counts.painted_rows += page_ready_rows;
+                if document.tiles.damaged(&probe) || damaged_pictures.contains(&probe.page) {
+                    frame.damaged.push((probe.page, page_bounds));
+                }
+                if page_keys.iter().any(|key| key.revision == probe.revision) {
+                    document.page_settled(probe.page, generation);
+                }
+                if let Some(stretched) = self.stretched.get_mut(page.page) {
+                    stretched.sharp = true;
+                }
+                for key in page_keys {
+                    if let Some(image) = document.tiles.image(&key) {
+                        let [tx, ty, tw, th] = key.rect.map(f64::from);
+                        frame.images.push((
+                            to_logical(x + tx, y + ty, tw, th),
+                            Arc::clone(image),
+                            Some(key),
+                        ));
+                    }
+                }
+                continue;
+            }
+            let already_sharp = document.tiles.has_painted_same_raster(&probe);
+            if suppress_missing && !already_sharp {
+                frame.missing += page_keys.len();
+                frame.suppressed_pages.push(page.page);
+                continue;
+            }
+            let damaged = document.tiles.damaged(&probe) || damaged_pictures.contains(&probe.page);
+            enum Resolved {
+                Complete(Vec<(TileKey, Arc<RenderImage>)>),
+                StandIns(Vec<(TileKey, Arc<RenderImage>)>),
+                Shell,
+            }
+            let resolved = match document.tiles.reveal_page(&probe, &page_keys) {
+                PageReveal::Complete(sharp) => Resolved::Complete(
+                    sharp
+                        .into_iter()
+                        .map(|(k, img)| (k.clone(), img.clone()))
+                        .collect(),
+                ),
+                PageReveal::StandIns(stand_ins) => {
+                    if suppress_missing {
+                        frame.missing += page_keys.len();
+                        frame.suppressed_pages.push(page.page);
+                        continue;
+                    }
+                    Resolved::StandIns(
+                        stand_ins
+                            .into_iter()
+                            .map(|(k, img)| (k.clone(), img.clone()))
+                            .collect(),
+                    )
+                }
+                PageReveal::Shell => {
+                    if suppress_missing {
+                        frame.missing += page_keys.len();
+                        frame.suppressed_pages.push(page.page);
+                        continue;
+                    }
+                    Resolved::Shell
+                }
+            };
             let first_image = frame.images.len();
             let mut enlarged = false;
             match resolved {
                 Resolved::Complete(sharp) => {
+                    frame.missing += page_keys.len() - sharp.len();
+                    if !already_sharp && !sharp.is_empty() {
+                        document.tiles.counts.partial_visible_tile_frames += 1;
+                    }
+                    frame.counts.painted_rows += tiles::ready_rows_matching(&page_keys, |key| {
+                        sharp.iter().any(|(shown, _)| shown == key)
+                    });
                     if damaged {
                         frame.damaged.push((probe.page, page_bounds));
                     }
@@ -4620,10 +4684,7 @@ impl Viewer {
                     }
                 }
                 Resolved::StandIns(stand_ins) => {
-                    if suppress_missing {
-                        frame.suppressed_pages.push(page.page);
-                        continue;
-                    }
+                    frame.missing += page_keys.len();
                     if damaged {
                         frame.damaged.push((probe.page, page_bounds));
                     }
@@ -4660,10 +4721,7 @@ impl Viewer {
                     }
                 }
                 Resolved::Shell => {
-                    if suppress_missing {
-                        frame.suppressed_pages.push(page.page);
-                        continue;
-                    }
+                    frame.missing += page_keys.len();
                     if damaged {
                         frame.damaged.push((probe.page, page_bounds));
                     }
@@ -4715,6 +4773,7 @@ impl Viewer {
                 .collect();
             frame.shell_labels.clear();
             frame.suppressed_pages.clear();
+            frame.counts.painted_rows = 0;
         } else {
             // What is on screen is not whole: nothing to come back to.
             self.last_complete_frame = None;
@@ -4964,6 +5023,10 @@ impl Viewer {
                 (id.clone(), json!({"rect": rect, "replies": replies}))
             }).collect::<serde_json::Map<String, Value>>(),
         });
+        line["layoutPlanMs"] =
+            json!((self.last_frame_counts.layout_plan_secs * 1e6).round() / 1000.0);
+        line["readyRows"] = json!(self.last_frame_counts.ready_rows);
+        line["paintedRows"] = json!(self.last_frame_counts.painted_rows);
         line["railScroll"] = json!(self.rail.scroll_top());
         line["railDropping"] = json!(self.rail.dropping_slot());
         line["railBlankRows"] = json!(self.rail.blank_rows());

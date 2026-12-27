@@ -256,9 +256,16 @@ export function report(log) {
         },
         ...causes(scrolls, interval),
         placing: spread(frames.map((frame) => frame.placing).filter((time) => typeof time === 'number')),
+        layoutPlan: spread(frames.map((frame) => frame.layout_plan).filter((time) => typeof time === 'number')),
         missing: {
             frames: frames.filter((frame) => frame.missing > 0).length,
             most: frames.reduce((most, frame) => Math.max(most, frame.missing ?? 0), 0),
+        },
+        rows: {
+            ready: frames.reduce((sum, frame) => sum + (frame.ready_rows ?? 0), 0),
+            painted: frames.reduce((sum, frame) => sum + (frame.painted_rows ?? 0), 0),
+            suppressed: frames.reduce((sum, frame) => sum + Math.max(0, (frame.ready_rows ?? 0) - (frame.painted_rows ?? 0)), 0),
+            suppressedFrames: frames.filter((frame) => (frame.ready_rows ?? 0) > (frame.painted_rows ?? 0)).length,
         },
         stepByTick: stepError(steps(scrolls, axis, 'tick')),
         stepShown: stepError(steps(scrolls, axis, 'shown')),
@@ -306,8 +313,10 @@ export function text(result) {
                     `  late by ${cause}: ${found.frames}, at most ${ms(found.longest).toFixed(1)} ms over the usual; ${found.uploads} with new page pictures, ${found.missing} with a missing tile`,
             ),
         `frames with a missing tile: ${result.missing.frames} of ${late.of}, at most ${result.missing.most} tiles`,
+        `exact rows ready: ${result.rows.ready}, painted: ${result.rows.painted}, suppressed: ${result.rows.suppressed} (across ${result.rows.suppressedFrames} frames)`,
         ...Object.entries(result.usual).map(([name, found]) => line(`part ${name}`, found, ms, 'ms')),
         line('  of the layout, placing the pages', result.placing, ms, 'ms'),
+        line('  of the layout, geometry and tile plan', result.layoutPlan, ms, 'ms'),
         result.load
             ? `load of the last minute: ${result.load.p50.toFixed(1)} (max ${result.load.max.toFixed(1)}) on ${result.cores} cores`
             : 'load: not in the log',

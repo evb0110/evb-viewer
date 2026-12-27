@@ -237,6 +237,7 @@ mod tests {
     use super::super::{Drag, scrollbar, tab::tests::editable_tab, tests::deliver_tiles};
     use super::*;
     use crate::layout::PageBox;
+    use crate::tiles::TileKey;
     use gpui::{
         Context, Entity, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext,
         point,
@@ -778,22 +779,56 @@ mod tests {
         generation: &mut u64,
         cx: &mut VisualTestContext,
     ) {
+        let was_continuous = cx.read(|cx| view.read(cx).continuous);
+        // Warm each requested page in single-page mode so taller test
+        // viewports never spill partial tiles onto the next unrequested page.
+        view.update(cx, |viewer, _| {
+            viewer.continuous = false;
+        });
         for &page in pages {
-            view.update(cx, |viewer, cx| {
-                viewer.jump(page);
-                next(viewer, cx);
-                deliver_tiles(viewer, generation);
-            });
-            let frame = tick(view, 0.0, cx);
-            assert!(!frame.waiting && !frame.images.is_empty(), "page {page}");
-            let keys = frame.images.into_iter().filter_map(|(_, _, k)| k).collect();
-            cx.update(|window, cx| {
-                view.update(cx, |viewer, cx| {
-                    let _ = viewer.painted(keys, false, window, cx);
+            let mut scroll_top = 0.0;
+            loop {
+                let max_top = view.update(cx, |viewer, cx| {
+                    if scroll_top == 0.0 {
+                        viewer.jump(page);
+                    } else {
+                        viewer.scroll.top = scroll_top;
+                    }
+                    next(viewer, cx);
+                    for _ in 0..32 {
+                        deliver_tiles(viewer, generation);
+                        if viewer
+                            .document
+                            .as_ref()
+                            .unwrap()
+                            .tiles
+                            .all_ready(&viewer.planned)
+                        {
+                            break;
+                        }
+                    }
+                    viewer
+                        .geometry
+                        .as_ref()
+                        .map_or(0.0, |g| (g.content_height - g.viewport_height).max(0.0))
                 });
-            });
+                let frame = tick(view, 0.0, cx);
+                assert!(!frame.waiting && !frame.images.is_empty(), "page {page}");
+                let keys = frame.images.into_iter().filter_map(|(_, _, k)| k).collect();
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        let _ = viewer.painted(keys, false, window, cx);
+                    });
+                });
+                if scroll_top >= max_top - 0.5 {
+                    break;
+                }
+                let step = cx.read(|cx| (view.read(cx).viewport.1 * 0.8).max(1.0));
+                scroll_top = (scroll_top + step).min(max_top);
+            }
         }
         view.update(cx, |viewer, cx| {
+            viewer.continuous = was_continuous;
             viewer.jump(return_page);
             viewer.clear_page_turn_hold();
             viewer.wheel = Default::default();
@@ -808,21 +843,23 @@ mod tests {
         let mut generation = 1000;
         view.update(cx, |viewer, cx| {
             book(viewer, 30, &mut generation, cx);
+            viewer.zoom = super::super::Zoom::Manual(0.75);
         });
-        // Warm pages 8..=12 at 1.0x, leaving pages 2..=7 cold so fast scroll turns quiet on first.
-        warm_pages(&view, &[8, 9, 10, 11, 12], 1, &mut generation, cx);
+        // Warm pages 8..=10 at 0.75x (fits well inside the 64 MiB retained cap at 2x HiDPI),
+        // leaving pages 2..=7 cold so fast scroll turns quiet on first.
+        warm_pages(&view, &[8, 9, 10], 1, &mut generation, cx);
         // Trigger fast scroll over cold pages 2..=7 so quiet.on latches true.
-        for dy in [600.0, 1200.0, 1500.0, 1500.0] {
+        for dy in [500.0, 900.0, 1100.0, 1100.0] {
             tick(&view, dy, cx);
         }
         assert!(
             cx.read(|cx| view.read(cx).quiet.on),
             "quiet overlay must be active after fast scroll over missing pages"
         );
-        // Continue scrolling fast right across the pre-rendered sharp pages 8..=12.
+        // Continue scrolling fast right across the pre-rendered sharp pages 8..=10.
         let mut saw_ready_while_quiet = 0usize;
         for _ in 0..8 {
-            let frame = tick(&view, 700.0, cx);
+            let frame = tick(&view, 500.0, cx);
             let (quiet_on, fast) = cx.read(|cx| {
                 let viewer = view.read(cx);
                 (viewer.quiet.on, viewer.quiet.fast)
@@ -833,7 +870,7 @@ mod tests {
                 .iter()
                 .filter_map(|(_, _, key)| key.as_ref().map(|k| k.page))
                 .collect();
-            if painted_pages.iter().any(|p| (8..=12).contains(p)) {
+            if painted_pages.iter().any(|p| (8..=10).contains(p)) {
                 saw_ready_while_quiet += 1;
                 assert!(quiet_on, "overlay stays independent of ready pages");
                 assert!(!frame.held);
@@ -841,6 +878,13 @@ mod tests {
                     frame.images.iter().all(|(_, _, key)| key.is_some()),
                     "every painted tile is an exact sharp key"
                 );
+                assert!(
+                    frame.counts.ready_rows > 0
+                        && frame.counts.painted_rows == frame.counts.ready_rows,
+                    "ready rows must be painted, not suppressed: {:?}",
+                    frame.counts
+                );
+                assert!(frame.counts.layout_plan_secs >= 0.0);
             }
         }
         assert!(
@@ -890,6 +934,8 @@ mod tests {
                     frame.missing > 0,
                     "missing tile count stays real, not zeroed"
                 );
+                assert_eq!(frame.counts.ready_rows, 0);
+                assert_eq!(frame.counts.painted_rows, 0);
                 let centre =
                     cx.read(|cx| view.read(cx).page_hitbox.as_ref().unwrap().bounds.center());
                 assert!(
@@ -976,6 +1022,11 @@ mod tests {
         assert!(!mix.images.is_empty(), "ready page 10 must paint sharp");
         assert!(mix.missing > 0, "missing page 11 stays counted");
         assert!(
+            mix.counts.ready_rows > 0 && mix.counts.painted_rows == mix.counts.ready_rows,
+            "every ready row on ready page 10 is painted: {:?}",
+            mix.counts
+        );
+        assert!(
             mix.images
                 .iter()
                 .all(|(_, _, key)| key.as_ref().is_some_and(|k| k.page == 10)),
@@ -1057,6 +1108,8 @@ mod tests {
         });
         assert!(p2.held, "turn to missing page 2 keeps previous sharp frame");
         assert!(p2.strip.is_none());
+        assert_eq!(p2.counts.ready_rows, 0);
+        assert_eq!(p2.counts.painted_rows, 0);
 
         // Key repeats: 2 -> 3 (already sharp: immediately ends hold and paints page 3 sharp).
         cx.executor().advance_clock(Duration::from_millis(50));
@@ -1065,6 +1118,7 @@ mod tests {
             next(viewer, cx)
         });
         assert!(!p3.held && !p3.waiting && !p3.images.is_empty());
+        assert!(p3.counts.ready_rows > 0 && p3.counts.painted_rows == p3.counts.ready_rows);
         assert!(
             p3.images
                 .iter()
@@ -1093,13 +1147,15 @@ mod tests {
         });
         assert!(
             !p5.held && !p5.waiting && !p5.images.is_empty(),
-            "p5 failed: page={} held={} waiting={} images={} missing={}",
+            "p5 failed: page={} held={} waiting={} images={} missing={} counts={:?}",
             cx.read(|cx| view.read(cx).page),
             p5.held,
             p5.waiting,
             p5.images.len(),
-            p5.missing
+            p5.missing,
+            p5.counts
         );
+        assert!(p5.counts.ready_rows > 0 && p5.counts.painted_rows == p5.counts.ready_rows);
         assert!(
             p5.images
                 .iter()
@@ -1129,10 +1185,11 @@ mod tests {
         });
         view.update(cx, |viewer, cx| {
             book(viewer, 30, &mut generation, cx);
+            viewer.zoom = super::super::Zoom::Manual(0.75);
         });
-        warm_pages(&view, &[10, 11], 1, &mut generation, cx);
+        warm_pages(&view, &[8, 9], 1, &mut generation, cx);
         // Fling fast into missing pages first so quiet overlay activates, then draw in dark theme.
-        for dy in [600.0, 1200.0, 1500.0, 1500.0] {
+        for dy in [500.0, 900.0, 1100.0, 1100.0] {
             tick(&view, dy, cx);
         }
         cx.update(|window, cx| {
@@ -1146,14 +1203,14 @@ mod tests {
             gpui::rgb(0xffffff).into(),
             "dark theme overlay pill uses dark surface, not white"
         );
-        // Continue fast scroll onto ready page 10 and draw full window in dark theme.
+        // Continue fast scroll onto ready page 8 or 9 and draw full window in dark theme.
         let mut saw_sharp_in_dark = false;
         for _ in 0..8 {
-            let frame = tick(&view, 700.0, cx);
+            let frame = tick(&view, 500.0, cx);
             if frame
                 .images
                 .iter()
-                .any(|(_, _, key)| key.as_ref().is_some_and(|k| k.page == 10 || k.page == 11))
+                .any(|(_, _, key)| key.as_ref().is_some_and(|k| k.page == 8 || k.page == 9))
             {
                 saw_sharp_in_dark = true;
                 assert!(frame.strip.is_some());
@@ -1169,6 +1226,239 @@ mod tests {
             saw_sharp_in_dark,
             "ready sharp page must paint in dark theme"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn stop_on_half_finished_tall_page_wakes_once_per_completed_row_and_never_on_first_partial_page(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("quiet-tall-row-wake", cx);
+        let mut generation = 1000u64;
+        let tall = PageBox {
+            view_box: [0.0, 0.0, 512.0, 2048.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        view.update(cx, |viewer, _| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![tall; 4];
+            doc.pages_generation += 1;
+            viewer.options.tile = 256;
+            viewer.continuous = true;
+            viewer.zoom = super::super::Zoom::Manual(1.0);
+            viewer.scale_factor = 1.0;
+            viewer.jump(2);
+        });
+        // Prepare page 2 cold: must plan at least 2 visible tile rows, 2 tiles per row.
+        let initial = tick(&view, 0.0, cx);
+        assert!(initial.images.is_empty());
+        let pump =
+            |viewer: &mut Viewer, generation: &mut u64, pending: &mut Vec<(u64, TileKey)>| {
+                let doc = viewer.document.as_mut().unwrap();
+                while let Some(key) = doc.tiles.next_visible_request(*generation, &viewer.ledger) {
+                    pending.push((*generation, key));
+                    *generation += 1;
+                }
+            };
+        let upload_and_pump = |viewer: &mut Viewer,
+                               gen_id: u64,
+                               key: &TileKey,
+                               generation: &mut u64,
+                               pending: &mut Vec<(u64, TileKey)>|
+         -> bool {
+            let doc = viewer.document.as_mut().unwrap();
+            assert_eq!(
+                doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
+                crate::tiles::Delivery::Ready(key.clone())
+            );
+            let image =
+                crate::viewport::page_picture(image::RgbaImage::new(key.rect[2], key.rect[3]))
+                    .unwrap();
+            doc.tiles.uploaded(key, image, &mut viewer.ledger);
+            pump(viewer, generation, pending);
+            viewer.should_notify_after_tile(Some(key))
+        };
+
+        // Part A: first appearance of page 2 (not painted yet).
+        // Complete one full row while further rows remain missing: must NOT wake paint.
+        view.update(cx, |viewer, cx| {
+            let planned = viewer.planned.clone();
+            let mut row_ys: Vec<u32> = planned.iter().map(|k| k.rect[1]).collect();
+            row_ys.sort_unstable();
+            row_ys.dedup();
+            assert!(
+                row_ys.len() >= 2,
+                "tall page needs >=2 visible rows, got {row_ys:?}"
+            );
+            for &y in &row_ys {
+                let count = planned.iter().filter(|k| k.rect[1] == y).count();
+                assert!(count >= 2, "row y={y} needs >=2 tiles, got {count}");
+            }
+            let mut pending = Vec::new();
+            pump(viewer, &mut generation, &mut pending);
+            let mut checked_partial_row = false;
+            let mut wakes = 0usize;
+            while !pending.is_empty() {
+                // Prefer tiles on the row closest to completing so one row finishes early.
+                let idx = (0..pending.len())
+                    .min_by_key(|&i| {
+                        let y = pending[i].1.rect[1];
+                        let doc = viewer.document.as_ref().unwrap();
+                        planned
+                            .iter()
+                            .filter(|k| k.rect[1] == y && doc.tiles.image(k).is_none())
+                            .count()
+                    })
+                    .unwrap();
+                let (gen_id, key) = pending.remove(idx);
+                let woke = upload_and_pump(viewer, gen_id, &key, &mut generation, &mut pending);
+                let doc = viewer.document.as_ref().unwrap();
+                let (all_ready, ready_rows) = doc.tiles.page_ready_summary(&planned);
+                if !all_ready {
+                    assert!(
+                        !woke,
+                        "first partly-drawn page must not wake paint (ready_rows={ready_rows})"
+                    );
+                    if ready_rows >= 1 && !checked_partial_row {
+                        checked_partial_row = true;
+                        let partial = next(viewer, cx);
+                        assert!(
+                            partial.images.is_empty(),
+                            "first partly-drawn page stays shell"
+                        );
+                        assert_eq!(partial.counts.ready_rows, ready_rows);
+                        assert_eq!(partial.counts.painted_rows, 0);
+                    }
+                } else {
+                    assert!(woke, "completing the first page must wake paint once");
+                    wakes += 1;
+                }
+            }
+            assert!(
+                checked_partial_row,
+                "must observe a complete row before page finishes"
+            );
+            assert_eq!(wakes, 1);
+        });
+        let first_complete = tick(&view, 0.0, cx);
+        assert!(!first_complete.waiting && !first_complete.images.is_empty());
+        assert_eq!(
+            first_complete.counts.painted_rows,
+            first_complete.counts.ready_rows
+        );
+        let first_keys = first_complete
+            .images
+            .into_iter()
+            .filter_map(|(_, _, k)| k)
+            .collect();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let _ = viewer.painted(first_keys, false, window, cx);
+            });
+        });
+
+        // Part B: scroll down on the already-sharp tall page so 2 new tile rows enter view, then stop.
+        let scroll_down = tick(&view, 450.0, cx);
+        assert!(scroll_down.waiting && !scroll_down.images.is_empty());
+        view.update(cx, |viewer, cx| {
+            let planned = viewer.planned.clone();
+            let doc = viewer.document.as_ref().unwrap();
+            let mut missing_ys: Vec<u32> = planned
+                .iter()
+                .filter(|k| doc.tiles.image(k).is_none())
+                .map(|k| k.rect[1])
+                .collect();
+            missing_ys.sort_unstable();
+            missing_ys.dedup();
+            assert!(
+                missing_ys.len() >= 2,
+                "expected at least 2 new missing rows after scrolling tall page, got {missing_ys:?}"
+            );
+            for &y in &missing_ys {
+                let count = planned
+                    .iter()
+                    .filter(|k| k.rect[1] == y && doc.tiles.image(k).is_none())
+                    .count();
+                assert!(count >= 2, "missing row y={y} needs >=2 tiles, got {count}");
+            }
+
+            let mut pending = Vec::new();
+            pump(viewer, &mut generation, &mut pending);
+            let mut first_completed_y = None;
+            let mut row_wakes = 0usize;
+            while !pending.is_empty() {
+                let idx = (0..pending.len())
+                    .min_by_key(|&i| {
+                        let y = pending[i].1.rect[1];
+                        let doc = viewer.document.as_ref().unwrap();
+                        planned
+                            .iter()
+                            .filter(|k| k.rect[1] == y && doc.tiles.image(k).is_none())
+                            .count()
+                    })
+                    .unwrap();
+                let (gen_id, key) = pending.remove(idx);
+                let woke = upload_and_pump(viewer, gen_id, &key, &mut generation, &mut pending);
+                let doc = viewer.document.as_ref().unwrap();
+                let row_done = planned
+                    .iter()
+                    .filter(|k| k.rect[1] == key.rect[1])
+                    .all(|k| doc.tiles.image(k).is_some());
+                if !row_done {
+                    assert!(!woke, "single tile of incomplete row must not wake paint");
+                } else {
+                    assert!(
+                        woke,
+                        "completing row y={} on already-sharp tall page must wake paint once",
+                        key.rect[1]
+                    );
+                    row_wakes += 1;
+                    if first_completed_y.is_none() && !doc.tiles.all_ready(&planned) {
+                        first_completed_y = Some(key.rect[1]);
+                        let mid = next(viewer, cx);
+                        assert!(mid.waiting && mid.missing > 0);
+                        assert_eq!(
+                            mid.counts.painted_rows, mid.counts.ready_rows,
+                            "completed row on already-sharp page must be painted immediately"
+                        );
+                        for tile in planned.iter().filter(|k| k.rect[1] == key.rect[1]) {
+                            assert!(
+                                mid.images
+                                    .iter()
+                                    .any(|(_, _, shown)| shown.as_ref() == Some(tile)),
+                                "tile {:?} of completed row must be painted",
+                                tile.rect
+                            );
+                        }
+                        for &other_y in &missing_ys {
+                            if other_y != key.rect[1] {
+                                for tile in planned.iter().filter(|k| k.rect[1] == other_y) {
+                                    assert!(
+                                        mid.images
+                                            .iter()
+                                            .all(|(_, _, shown)| shown.as_ref() != Some(tile)),
+                                        "unfinished row y={other_y} must not be painted yet"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(
+                first_completed_y.is_some(),
+                "must reveal the first finished row while another row is still missing"
+            );
+            assert_eq!(
+                row_wakes,
+                missing_ys.len(),
+                "must wake paint exactly once per completed row"
+            );
+            let done = next(viewer, cx);
+            assert_eq!(done.missing, 0);
+            assert_eq!(done.counts.painted_rows, done.counts.ready_rows);
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 }

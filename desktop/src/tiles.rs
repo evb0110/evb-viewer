@@ -153,6 +153,34 @@ pub fn return_freed_buffers() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub fn return_freed_buffers() {}
 
+/// Counts distinct tile rows in `page_keys` where every visible tile on that
+/// row satisfies `ready`.
+pub fn ready_rows_matching(
+    page_keys: &[TileKey],
+    mut ready: impl FnMut(&TileKey) -> bool,
+) -> usize {
+    const INLINE_ROWS: usize = 16;
+    let mut inline = [(0u32, false); INLINE_ROWS];
+    let mut inline_len = 0usize;
+    let mut overflow: Vec<(u32, bool)> = Vec::new();
+    for key in page_keys {
+        let is_ready = ready(key);
+        let y = key.rect[1];
+        if let Some((_, all)) = inline[..inline_len].iter_mut().find(|(row, _)| *row == y) {
+            *all &= is_ready;
+        } else if let Some((_, all)) = overflow.iter_mut().find(|(row, _)| *row == y) {
+            *all &= is_ready;
+        } else if inline_len < INLINE_ROWS {
+            inline[inline_len] = (y, is_ready);
+            inline_len += 1;
+        } else {
+            overflow.push((y, is_ready));
+        }
+    }
+    inline[..inline_len].iter().filter(|(_, all)| *all).count()
+        + overflow.into_iter().filter(|(_, all)| *all).count()
+}
+
 /// The tiles of a `width`×`height` page raster that meet `visible` (x0, y0,
 /// x1, y1 in raster pixels), nearest the centre of `visible` first.
 pub fn grid(width: u32, height: u32, visible: [i64; 4], size: u32) -> Vec<[u32; 4]> {
@@ -1913,17 +1941,6 @@ impl<I> Tiles<I> {
         self.all_ready(&self.plan[..self.viewport_plan_len])
     }
 
-    /// Whether every wanted tile of `probe`'s exact page raster in the current
-    /// plan has an image ready to paint (D33 complete reveal). Returns false
-    /// when `plan` has no tiles for `probe` (for example during zoom grace).
-    pub fn raster_complete(&self, probe: &TileKey) -> bool {
-        self.all_ready(
-            self.plan[..self.viewport_plan_len]
-                .iter()
-                .filter(|key| key.same_raster(probe)),
-        )
-    }
-
     /// Whether `key` is currently tracked as a sidebar/rail thumbnail entry.
     pub fn is_thumbnail(&self, key: &TileKey) -> bool {
         self.entries.get(key).map_or_else(
@@ -1956,19 +1973,76 @@ impl<I> Tiles<I> {
         })
     }
 
-    /// Whether every visible tile in `page_keys` on tile-row `row_y` has an
-    /// image ready to paint.
-    fn row_all_ready(&self, page_keys: &[TileKey], row_y: u32) -> bool {
-        let mut count = 0usize;
+    fn row_can_be_shown_with_painted<'a>(
+        &self,
+        probe: &TileKey,
+        page_keys: impl IntoIterator<Item = &'a TileKey>,
+        row_y: u32,
+        known_painted_same_raster: bool,
+    ) -> bool {
+        let mut total = 0usize;
+        let mut all_ready = true;
+        let mut row_tiles = 0usize;
         for key in page_keys {
+            total += 1;
+            let ready = self.image(key).is_some();
+            if !ready {
+                all_ready = false;
+            }
             if key.rect[1] == row_y {
-                count += 1;
-                if self.image(key).is_none() {
+                row_tiles += 1;
+                if !ready {
                     return false;
                 }
             }
         }
-        count > 0
+        total > 0
+            && row_tiles > 0
+            && (all_ready || known_painted_same_raster || self.has_painted_same_raster(probe))
+    }
+
+    /// Whether tile row `row_y` of `probe`'s exact raster in `page_keys` can be
+    /// shown now: every visible tile on that row is ready, and either every
+    /// visible tile of the raster is ready or this exact raster is already
+    /// painted sharp on screen (D33 / D44).
+    pub fn row_can_be_shown<'a>(
+        &self,
+        probe: &TileKey,
+        page_keys: impl IntoIterator<Item = &'a TileKey>,
+        row_y: u32,
+    ) -> bool {
+        self.row_can_be_shown_with_painted(probe, page_keys, row_y, false)
+    }
+
+    /// Whether `key` is a visible tile in the current viewport plan whose row
+    /// can now be shown by [`Self::reveal_page`]. Shared with the upload wake
+    /// path so completing a revealable row wakes paint once without waking for
+    /// individual tiles or a first partly-drawn page.
+    pub fn row_can_be_shown_in_plan(&self, key: &TileKey) -> bool {
+        let visible = &self.plan[..self.viewport_plan_len];
+        if !visible.contains(key) {
+            return false;
+        }
+        self.row_can_be_shown(
+            key,
+            visible.iter().filter(|planned| planned.same_raster(key)),
+            key.rect[1],
+        )
+    }
+
+    /// Returns `(all_ready, ready_rows)` for `page_keys` in one pass: whether
+    /// `page_keys` is non-empty with every tile ready, and how many distinct
+    /// tile rows have every visible tile ready.
+    pub fn page_ready_summary(&self, page_keys: &[TileKey]) -> (bool, usize) {
+        let mut all_ready = !page_keys.is_empty();
+        let ready_rows = ready_rows_matching(page_keys, |key| {
+            let ok = self.image(key).is_some();
+            if !ok {
+                all_ready = false;
+            }
+            ok
+        });
+        (all_ready, ready_rows)
     }
 
     /// Which images to paint for one visible page raster `probe` covering
@@ -2008,10 +2082,33 @@ impl<I> Tiles<I> {
         // horizontal patchwork and starving finished rows behind later rows on
         // low-memory hosts without read-ahead).
         if recent && self.has_painted_same_raster(probe) {
+            const INLINE_ROWS: usize = 16;
+            let mut row_cache = [(0u32, false); INLINE_ROWS];
+            let mut row_cache_len = 0usize;
+            let mut row_overflow: Vec<(u32, bool)> = Vec::new();
             let ready_sharp: Vec<_> = page_keys
                 .iter()
                 .filter(|key| {
-                    self.is_recently_visible(key) || self.row_all_ready(page_keys, key.rect[1])
+                    if self.is_recently_visible(key) {
+                        return true;
+                    }
+                    let y = key.rect[1];
+                    if let Some(&(_, show)) =
+                        row_cache[..row_cache_len].iter().find(|(row, _)| *row == y)
+                    {
+                        return show;
+                    }
+                    if let Some(&(_, show)) = row_overflow.iter().find(|(row, _)| *row == y) {
+                        return show;
+                    }
+                    let show = self.row_can_be_shown_with_painted(probe, page_keys, y, true);
+                    if row_cache_len < INLINE_ROWS {
+                        row_cache[row_cache_len] = (y, show);
+                        row_cache_len += 1;
+                    } else {
+                        row_overflow.push((y, show));
+                    }
+                    show
                 })
                 .filter_map(|key| self.image(key).map(|image| (key, image)))
                 .collect();
@@ -3553,7 +3650,7 @@ mod tests {
             ..page1[0].clone()
         };
         tiles.plan(page1.clone(), &mut ledger);
-        assert!(!tiles.raster_complete(&probe));
+        assert!(!tiles.row_can_be_shown_in_plan(&page1[0]));
         assert_eq!(tiles.reveal_page(&probe, &page1), PageReveal::Shell);
 
         for (index, tile) in page1.iter().enumerate() {
@@ -3563,7 +3660,7 @@ mod tests {
             tiles.uploaded(tile, index as u32 + 10, &mut ledger);
             if index + 1 < page1.len() {
                 assert!(
-                    !tiles.raster_complete(&probe),
+                    !tiles.row_can_be_shown_in_plan(tile),
                     "partial tile set ({}/{}) must not be complete",
                     index + 1,
                     page1.len()
@@ -3575,7 +3672,7 @@ mod tests {
                 );
             }
         }
-        assert!(tiles.raster_complete(&probe));
+        assert!(tiles.row_can_be_shown_in_plan(&page1[3]));
         let PageReveal::Complete(revealed) = tiles.reveal_page(&probe, &page1) else {
             panic!("complete page must reveal all sharp tiles together");
         };
@@ -4891,6 +4988,10 @@ mod tests {
             Delivery::Ready(row1[0].clone())
         );
         tiles.uploaded(&row1[0], 60, &mut ledger);
+        assert!(
+            !tiles.row_can_be_shown_in_plan(&row1[0]),
+            "half-decoded row 1 must not wake paint"
+        );
         let PageReveal::Complete(shown) = tiles.reveal_page(&probe, &three_rows) else {
             panic!("expected row0 to remain visible");
         };
@@ -4907,6 +5008,11 @@ mod tests {
             Delivery::Ready(row1[1].clone())
         );
         tiles.uploaded(&row1[1], 61, &mut ledger);
+        assert!(
+            tiles.row_can_be_shown_in_plan(&row1[1]),
+            "completing row 1 on an already-sharp page must wake paint once"
+        );
+        assert_eq!(tiles.page_ready_summary(&three_rows), (false, 2));
         let PageReveal::Complete(with_row1) = tiles.reveal_page(&probe, &three_rows) else {
             panic!("expected row0 + complete row1 to reveal");
         };
@@ -4934,6 +5040,112 @@ mod tests {
             still_two_rows.len(),
             4,
             "half-decoded row 2 must stay hidden"
+        );
+
+        tiles.close(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        tiles.frame_painted(&mut ledger);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn row_can_be_shown_in_plan_ignores_first_partial_page_and_read_ahead() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(16 * 1024 * 1024 * 1024)));
+        let mut tiles = Tiles::<u32>::default();
+        let make = |x: u32, y: u32| TileKey {
+            document: 1,
+            revision: Arc::from("r1"),
+            appearance: 0,
+            page: 1,
+            rotation: 0,
+            scale: 1024,
+            raster: (1024, 1536),
+            rect: [x, y, 512, 512],
+        };
+        let row0 = [make(0, 0), make(512, 0)];
+        let row1 = [make(0, 512), make(512, 512)];
+        let row2 = [make(0, 1024), make(512, 1024)];
+        let visible = vec![
+            row0[0].clone(),
+            row0[1].clone(),
+            row1[0].clone(),
+            row1[1].clone(),
+        ];
+        let ahead = vec![row2[0].clone(), row2[1].clone()];
+        tiles.plan_ahead(visible.clone(), ahead.clone(), &mut ledger);
+
+        // First appearance: completing row 0 while row 1 is still missing must not wake paint.
+        assert_eq!(
+            tiles.next_visible_request(1, &ledger),
+            Some(row0[0].clone())
+        );
+        assert_eq!(
+            tiles.delivered(1, true, &mut ledger),
+            Delivery::Ready(row0[0].clone())
+        );
+        tiles.uploaded(&row0[0], 1, &mut ledger);
+        assert!(!tiles.row_can_be_shown_in_plan(&row0[0]));
+        assert_eq!(tiles.page_ready_summary(&visible), (false, 0));
+
+        assert_eq!(
+            tiles.next_visible_request(2, &ledger),
+            Some(row0[1].clone())
+        );
+        assert_eq!(
+            tiles.delivered(2, true, &mut ledger),
+            Delivery::Ready(row0[1].clone())
+        );
+        tiles.uploaded(&row0[1], 2, &mut ledger);
+        assert_eq!(tiles.page_ready_summary(&visible), (false, 1));
+        assert!(
+            !tiles.row_can_be_shown_in_plan(&row0[1]),
+            "a first partly-drawn page must not wake paint before all visible rows are ready"
+        );
+
+        assert_eq!(
+            tiles.next_visible_request(3, &ledger),
+            Some(row1[0].clone())
+        );
+        assert_eq!(
+            tiles.delivered(3, true, &mut ledger),
+            Delivery::Ready(row1[0].clone())
+        );
+        tiles.uploaded(&row1[0], 3, &mut ledger);
+        assert!(!tiles.row_can_be_shown_in_plan(&row1[0]));
+
+        // Finishing the last visible tile completes the first page and wakes paint.
+        assert_eq!(
+            tiles.next_visible_request(4, &ledger),
+            Some(row1[1].clone())
+        );
+        assert_eq!(
+            tiles.delivered(4, true, &mut ledger),
+            Delivery::Ready(row1[1].clone())
+        );
+        tiles.uploaded(&row1[1], 4, &mut ledger);
+        assert_eq!(tiles.page_ready_summary(&visible), (true, 2));
+        assert!(tiles.row_can_be_shown_in_plan(&row1[1]));
+
+        // Paint the first two rows, then finish off-screen read-ahead row 2: never wakes paint.
+        for key in &visible {
+            tiles.painted(key, &mut ledger);
+        }
+        tiles.frame_painted(&mut ledger);
+        assert_eq!(tiles.next_ahead_request(5, &ledger), Some(row2[0].clone()));
+        assert_eq!(
+            tiles.delivered(5, true, &mut ledger),
+            Delivery::Ready(row2[0].clone())
+        );
+        tiles.uploaded(&row2[0], 5, &mut ledger);
+        assert_eq!(tiles.next_ahead_request(6, &ledger), Some(row2[1].clone()));
+        assert_eq!(
+            tiles.delivered(6, true, &mut ledger),
+            Delivery::Ready(row2[1].clone())
+        );
+        tiles.uploaded(&row2[1], 6, &mut ledger);
+        assert!(
+            !tiles.row_can_be_shown_in_plan(&row2[1]),
+            "off-screen read-ahead row must not wake paint"
         );
 
         tiles.close(&mut ledger);

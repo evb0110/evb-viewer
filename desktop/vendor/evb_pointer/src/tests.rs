@@ -82,7 +82,10 @@ fn a_frame_log_holds_the_scroll_alone_and_only_once_started() {
     let view = View {
         scroll: [0., 40.],
         placing: 0.002,
+        layout_plan: 0.001,
         missing: 3,
+        ready_rows: 2,
+        painted_rows: 1,
     };
     let limits = frames::Limits {
         low_power: false,
