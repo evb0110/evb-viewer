@@ -408,12 +408,84 @@ fn scrolling_section(
 
 impl RenderOnce for Dialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = self.focus.clone();
+        let dismiss = self.on_dismiss.clone();
+        let on_bounds = self.on_bounds.clone();
+        let active = &cx.global::<Settings>().active;
+        let scale = active.scale();
+        let scrim = Theme::new(active.dark).scrim;
+        // Keep the last presented top for this opening only. Measure and place
+        // before hit testing, including when the host is just one split pane.
+        let placement =
+            window.use_keyed_state((ElementId::from(&focus), "dialog-top"), cx, |_, _| {
+                std::cell::Cell::new(None::<(gpui::Size<Pixels>, f32, Pixels)>)
+            });
+        let layer = div()
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .occlude()
+            .bg(scrim)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.prevent_default();
+                if let Some(dismiss) = &dismiss {
+                    dismiss(window, cx);
+                }
+            })
+            .child(
+                gpui::canvas(
+                    move |host, window, cx| {
+                        let mut area = host;
+                        if !self.fullscreen {
+                            let margin = px(tokens::SPACE_9XL).min(host.size.height / 2.);
+                            area.origin.y += margin;
+                            area.size.height -= margin * 2.;
+                        }
+                        let mut surface = self.surface(host.size, area.size.height, window, cx);
+                        let measured = surface.layout_as_root(
+                            gpui::size(area.size.width.into(), gpui::AvailableSpace::MaxContent),
+                            window,
+                            cx,
+                        );
+                        let mut bounds = Bounds::centered_at(area.center(), measured);
+                        let saved = placement.read(cx);
+                        if let Some((size, previous_scale, offset)) = saved.get()
+                            && size == host.size
+                            && previous_scale == scale
+                        {
+                            bounds.origin.y = (host.top() + offset)
+                                .min(area.bottom() - measured.height)
+                                .max(area.top());
+                        }
+                        saved.set(Some((host.size, scale, bounds.top() - host.top())));
+                        surface.prepaint_at(bounds.origin, window, cx);
+                        if let Some(report) = on_bounds {
+                            report(bounds, cx);
+                        }
+                        surface
+                    },
+                    |_, mut surface, window, cx| surface.paint(window, cx),
+                )
+                .size_full(),
+            );
+        super::motion::overlay_in(layer, &focus)
+    }
+}
+
+impl Dialog {
+    fn surface(
+        self,
+        viewport: gpui::Size<Pixels>,
+        height: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let (dark, scale) = (active.dark, active.scale());
         let theme = Theme::new(dark);
         let palette = crate::ui::contrast::palette(dark);
         let color = |value: u32| -> Hsla { rgba(value).into() };
-        let viewport = window.viewport_size();
+
         let gutter = tokens::OVERLAY_VIEWPORT_GUTTER;
         let width = (self.width * scale)
             .min(f32::from(viewport.width) - gutter)
@@ -423,7 +495,7 @@ impl RenderOnce for Dialog {
         let wide = viewport.width >= px(40. * tokens::FONT_SIZE_BASE);
         let whole_scroll = !self.fullscreen
             && !self.flush_body
-            && viewport.height < px(WHOLE_SCROLL_HEIGHT * scale);
+            && window.viewport_size().height < px(WHOLE_SCROLL_HEIGHT * scale);
         let short = !self.panel_layout && viewport.height <= px(320.);
         let padding = if wide {
             tokens::SPACE_16XL
@@ -786,7 +858,7 @@ impl RenderOnce for Dialog {
             .overflow_hidden()
             .w(px(width))
             .max_w_full()
-            .max_h_full()
+            .max_h(height)
             .rounded(pad(tokens::RADIUS_3XL))
             .bg(theme.overlay)
             .text_color(theme.text)
@@ -794,7 +866,7 @@ impl RenderOnce for Dialog {
             .border_color(theme.border)
             .shadow(shadows(palette.shadow_lg))
             .when(self.fullscreen, |surface| {
-                surface.size_full().max_h_full().rounded_none().border_0()
+                surface.w_full().h(height).rounded_none().border_0()
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .map(|surface| {
@@ -845,36 +917,7 @@ impl RenderOnce for Dialog {
                 cx.stop_propagation();
             });
         }
-        let dismiss = self.on_dismiss;
-        let on_bounds = self.on_bounds;
-        let layer = div()
-            .absolute()
-            .inset_0()
-            .overflow_hidden()
-            .when(!self.fullscreen, |el| {
-                el.px(px(gutter * 0.5)).py(px(tokens::SPACE_9XL))
-            })
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.scrim)
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.prevent_default();
-                if let Some(dismiss) = &dismiss {
-                    dismiss(window, cx);
-                }
-            })
-            .child(surface)
-            .when_some(on_bounds, |scrim, on_bounds| {
-                scrim.on_children_prepainted(move |bounds, _, cx| {
-                    if let Some(surface) = bounds.first() {
-                        on_bounds(*surface, cx)
-                    }
-                })
-            });
-        // A dialog that replaces another has its own focus, so it fades in too.
-        super::motion::overlay_in(layer, &self.focus)
+        surface.into_any_element()
     }
 }
 
@@ -887,6 +930,7 @@ mod tests {
     struct Host {
         focus: FocusHandle,
         selected: Option<usize>,
+        extra: f32,
         panel: bool,
         header_border: bool,
         leading_slot: bool,
@@ -929,6 +973,9 @@ mod tests {
                 .button(first)
                 .button(DialogButton::danger("Discard", log("discard")).disabled(true))
                 .button(DialogButton::primary("Save", log("save")).icon("ph:floppy-disk"));
+            if self.extra > 0. {
+                dialog = dialog.child(div().flex_none().h(px(self.extra)));
+            }
             if self.leading_slot {
                 dialog = dialog.footer_leading(
                     div()
@@ -948,6 +995,7 @@ mod tests {
         let (host, cx) = cx.add_window_view(|_, cx| Host {
             focus: cx.focus_handle(),
             selected: None,
+            extra: 0.,
             panel: false,
             header_border: true,
             leading_slot: false,
@@ -967,6 +1015,32 @@ mod tests {
             cx.simulate_keystrokes(key);
         }
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn dialog_stays_put_until_growth_reaches_the_bottom(cx: &mut TestAppContext) {
+        let (host, cx) = setup(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+        let draw = |extra, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                host.update(cx, |host, cx| {
+                    host.extra = extra;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            cx.debug_bounds("dialog-surface").unwrap()
+        };
+        let first = draw(0., cx);
+        let taller = draw(80., cx);
+        assert!(taller.bottom() > first.bottom());
+        assert_eq!(taller.top(), first.top());
+        let full = draw(1000., cx);
+        assert!(full.top() < first.top());
+        assert_eq!(full.bottom(), px(900. - tokens::SPACE_9XL));
+        assert_eq!(draw(0., cx).top(), full.top());
+        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        assert_eq!(draw(0., cx).center().y, px(400.));
     }
 
     #[gpui::test]
