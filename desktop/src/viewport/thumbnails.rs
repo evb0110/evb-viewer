@@ -4179,4 +4179,224 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[gpui::test]
+    fn grid_keeps_the_browsed_page_in_a_long_book(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![
+                crate::layout::PageBox {
+                    view_box: [0., 0., 595., 842.],
+                    rotation: 0,
+                    user_unit: 1.,
+                };
+                5000
+            ];
+            doc.pages_generation += 1;
+            let bounds = |width| Bounds::new(point(px(10.), px(20.)), size(px(width), px(600.)));
+            viewer.prepare_rail(bounds(200.), 1., cx);
+            viewer.rail.scroll = (viewer.rail.row_top(2499) - 12.) as f32;
+            for (width, columns) in [(200., 1), (256., 2), (480., 4), (364., 3), (200., 1)] {
+                viewer.prepare_rail(bounds(width), 1., cx);
+                let items = &viewer.rail.items;
+                assert!(items.len() < 100);
+                let browsed = items.iter().find(|i| i.page == 2500).unwrap();
+                assert!(
+                    (browsed.row_bounds.top() - px(32.)).abs() < px(1.),
+                    "width {width}"
+                );
+                assert_eq!(
+                    items
+                        .iter()
+                        .take_while(|i| i.bounds.top() == items[0].bounds.top())
+                        .count(),
+                    columns
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn grid_keyboard_range_starts_at_the_last_plain_move(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = grid_tab("grid-range", cx);
+        for (key, page, selected) in [
+            ("space", 1, vec![1]),
+            ("right", 2, vec![1]),
+            ("down", 4, vec![1]),
+            ("shift-down", 5, vec![4, 5]),
+            ("shift-up", 3, vec![3, 4]),
+            ("escape", 3, vec![]),
+            ("home", 1, vec![]),
+            ("end", 5, vec![]),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert_eq!(viewer.page, page, "{key}");
+                assert_eq!(
+                    viewer
+                        .rail
+                        .selection
+                        .pages
+                        .iter()
+                        .copied()
+                        .collect::<Vec<_>>(),
+                    selected,
+                    "{key}"
+                );
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn grid_drag_across_the_row_points_after_the_second_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = grid_tab("grid-drop", cx);
+        let (start, end) = cx.read(|cx| {
+            let items = &view.read(cx).rail.items;
+            let second = items[1].row_bounds;
+            (
+                items[0].row_bounds.center(),
+                point(second.right() - px(10.), second.top() + px(40.)),
+            )
+        });
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::none());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let rail = &view.read(cx).rail;
+            assert_eq!(rail.dropping_slot(), Some(2));
+            let theme = Theme::new(cx.global::<Settings>().active.dark);
+            let second = rail.items[1].row_bounds;
+            assert!(
+                window.painted_quads().iter().any(|q| {
+                    let card = second.scale(window.scale_factor());
+                    q.background == gpui::solid_background(theme.primary)
+                        && q.bounds.left() >= card.right()
+                        && (q.bounds.top().0 - card.top().0).abs() < 1.5
+                        && (q.bounds.size.height.0 - card.size.height.0).abs() < 1.5
+                }),
+                "insertion bar after page two"
+            );
+        });
+        cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::none());
+        cx.read(|cx| assert_eq!(view.read(cx).rail.dropping_slot(), None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn grid_tab<'a>(
+        name: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        gpui::Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab(name, cx);
+        cx.simulate_resize(size(px(1200.), px(760.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![
+                    crate::layout::PageBox {
+                        view_box: [0., 0., 595., 842.],
+                        rotation: 0,
+                        user_unit: 1.,
+                    };
+                    5
+                ];
+                doc.pages_generation += 1;
+                viewer.page = 1;
+                viewer.toggle_sidebar(window, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (dir, view, cx)
+    }
+
+    #[gpui::test]
+    fn grid_captions_and_ticks_fit_at_large_size_in_both_themes(cx: &mut gpui::TestAppContext) {
+        use crate::shell::settings::PreferenceEdit;
+        let (dir, view, cx) = grid_tab("grid-themes", cx);
+        let painted = |window: &Window, bounds: Bounds<Pixels>, color: Hsla| {
+            let target = bounds.scale(window.scale_factor());
+            window.painted_quads().iter().any(|q| {
+                (q.bounds.origin.x - target.origin.x).0.abs() < 1.5
+                    && (q.bounds.origin.y - target.origin.y).0.abs() < 1.5
+                    && (q.bounds.size.width - target.size.width).0.abs() < 1.5
+                    && (q.bounds.size.height - target.size.height).0.abs() < 1.5
+                    && q.background == gpui::solid_background(color)
+            })
+        };
+        for dark in [false, true] {
+            cx.update(|_, cx| {
+                Settings::set_preference(PreferenceEdit::Dark(dark), cx);
+                Settings::set_preference(PreferenceEdit::UiScale(4), cx);
+                Settings::set_preference(PreferenceEdit::SidebarWidth(440.), cx);
+                view.update(cx, |_, cx| cx.notify());
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let label = cx.debug_bounds("thumb-label-1").unwrap();
+            let tick = cx.debug_bounds("thumb-check-box-1").unwrap();
+            let other = cx.debug_bounds("thumb-check-box-2").unwrap();
+            let theme = Theme::new(dark);
+            cx.update(|window, cx| {
+                assert!(painted(window, tick, theme.elevated));
+                assert!(!painted(window, other, theme.elevated));
+                window.focus(&view.read(cx).focus.clone(), cx);
+            });
+            cx.simulate_mouse_move(other.center(), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert!(!painted(window, tick, theme.elevated));
+                assert!(painted(window, other, theme.elevated));
+            });
+            cx.simulate_click(other.center(), gpui::Modifiers::none());
+            cx.simulate_mouse_move(point(px(1100.), px(700.)), None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let viewer = view.read(cx);
+                assert_eq!(viewer.page, 1);
+                assert!(viewer.rail.selection.pages.contains(&2));
+                assert!(
+                    viewer
+                        .tab
+                        .sidebar
+                        .as_ref()
+                        .unwrap()
+                        .focuses
+                        .rail
+                        .is_focused(window)
+                );
+                assert!(painted(window, tick, theme.elevated));
+                assert!(painted(window, other, theme.primary));
+                assert!(painted(
+                    window,
+                    viewer.rail.items[0].row_bounds,
+                    theme.bar.on
+                ));
+                assert!(!painted(
+                    window,
+                    viewer.rail.items[1].row_bounds,
+                    theme.bar.on
+                ));
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let first = &view.read(cx).rail.items[0];
+                assert_eq!(cx.global::<Settings>().active.scale(), 1.25);
+                assert!(label.top() >= first.bounds.bottom());
+                assert!(label.bottom() <= first.row_bounds.bottom());
+                assert!(first.row_bounds.contains(&tick.center()));
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
