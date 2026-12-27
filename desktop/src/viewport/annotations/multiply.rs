@@ -10,7 +10,6 @@ use std::sync::Arc;
 const SAME_CORNER: f32 = 0.125;
 
 /// One highlight: its lines as corner points in turning order, joined like the one path a Save writes.
-#[derive(Clone)]
 struct Mark {
     lines: Vec<[[f32; 2]; 4]>,
     /// Blue, green, red.
@@ -67,14 +66,27 @@ impl PageMark {
         let axis = |at: f32, start: Pixels, length: Pixels, pixels: u32| {
             (at - f32::from(start)) / f32::from(length) * (pixels as f32 - 2.) + 1.
         };
-        let mut mark = self.mark.clone();
-        for [x, y] in mark.lines.as_flattened_mut() {
-            *x = axis(*x, bounds.origin.x, bounds.size.width, size[0]);
-            *y = axis(*y, bounds.origin.y, bounds.size.height, size[1]);
-        }
-        mark.lines
-            .retain(|line| span(line, 0, size[0]).is_some() && span(line, 1, size[1]).is_some());
-        (!mark.lines.is_empty()).then_some(mark)
+        let lines: Vec<_> = self
+            .mark
+            .lines
+            .iter()
+            .filter_map(|line| {
+                let local = line.map(|[x, y]| {
+                    [
+                        axis(x, bounds.origin.x, bounds.size.width, size[0]),
+                        axis(y, bounds.origin.y, bounds.size.height, size[1]),
+                    ]
+                });
+                span(&local, 0, size[0])?;
+                span(&local, 1, size[1])?;
+                Some(local)
+            })
+            .collect();
+        (!lines.is_empty()).then_some(Mark {
+            lines,
+            ink: self.mark.ink,
+            opacity: self.mark.opacity,
+        })
     }
 }
 
@@ -103,17 +115,30 @@ fn cover(line: &[[f32; 2]; 4], [x, y]: [f32; 2]) -> f32 {
         .fold(1., f32::min)
 }
 
+/// An axis-aligned rectangle has constant coverage between its two edge
+/// pixels, even on a fractional top or bottom row. Keep the original
+/// signed-distance division at the edges, including for reversed corners.
+fn rectangular([[ax, ay], [bx, by], [cx, cy], [dx, dy]]: [[f32; 2]; 4]) -> bool {
+    (ax - cx).abs() >= f32::EPSILON
+        && (ay - cy).abs() >= f32::EPSILON
+        && ((ax == bx && by == cy && cx == dx && dy == ay)
+            || (ay == by && bx == cx && cy == dy && dx == ax))
+}
+
 /// `source` with the marks multiplied in, each at its opacity.
 fn multiply(source: &RenderImage, marks: &[Mark]) -> Option<Arc<RenderImage>> {
     let size = source.size(0);
     let (width, height) = (size.width.0 as u32, size.height.0 as u32);
     let mut pixels = source.as_bytes(0)?.to_vec();
+    let mut spans = Vec::new();
+    let mut covered = Vec::<f32>::new();
     for mark in marks {
-        let spans: Vec<_> = mark
-            .lines
-            .iter()
-            .filter_map(|line| Some((line, span(line, 0, width)?, span(line, 1, height)?)))
-            .collect();
+        spans.clear();
+        spans.extend(
+            mark.lines
+                .iter()
+                .filter_map(|line| Some((line, span(line, 0, width)?, span(line, 1, height)?))),
+        );
         // Only the rows and columns the mark reaches: a page can hold hundreds of short marks.
         let joined = |a: std::ops::Range<usize>, b: std::ops::Range<usize>| {
             a.start.min(b.start)..a.end.max(b.end)
@@ -123,20 +148,51 @@ fn multiply(source: &RenderImage, marks: &[Mark]) -> Option<Arc<RenderImage>> {
         let (Some(columns), Some(rows)) = (columns, rows) else {
             continue;
         };
-        let mut covered = vec![0f32; columns.len()];
+        covered.resize(columns.len(), 0.);
+        let mut full = None;
         for y in rows {
             covered.fill(0.);
             for (line, across, _) in spans.iter().filter(|(_, _, down)| down.contains(&y)) {
-                for x in across.clone() {
-                    let at = &mut covered[x - columns.start];
-                    *at = at.max(cover(line, [x as f32 + 0.5, y as f32 + 0.5]));
+                let sample = |x| cover(line, [x as f32 + 0.5, y as f32 + 0.5]);
+                let row = &mut covered[across.start - columns.start..across.end - columns.start];
+                if row.len() > 3 && rectangular(**line) {
+                    let last = row.len() - 1;
+                    row[0] = row[0].max(sample(across.start));
+                    row[last] = row[last].max(sample(across.end - 1));
+                    let interior = sample(across.start + 1);
+                    for at in &mut row[1..last] {
+                        *at = at.max(interior);
+                    }
+                    // Only build a table when a single opaque-coverage span
+                    // pays for it. Small marks always take the scalar path.
+                    if interior == 1. && last > 256 && full.is_none() {
+                        full = Some(mark.ink.map(|ink| {
+                            let kept = 1. - mark.opacity * (1. - ink);
+                            std::array::from_fn::<_, 256, _>(|v| (v as f32 * kept).round() as u8)
+                        }));
+                    }
+                } else {
+                    for (at, x) in row.iter_mut().zip(across.clone()) {
+                        *at = at.max(sample(x));
+                    }
                 }
             }
             let row = &mut pixels.as_chunks_mut::<4>().0[y * width as usize..][columns.clone()];
-            for (pixel, covered) in std::iter::zip(row, &covered) {
-                for (channel, ink) in std::iter::zip(pixel, mark.ink) {
-                    let kept = 1. - covered * mark.opacity * (1. - ink);
-                    *channel = (f32::from(*channel) * kept).round() as u8;
+            for (pixel, &coverage) in std::iter::zip(row, &covered) {
+                if coverage == 0. {
+                    continue;
+                }
+                if coverage == 1.
+                    && let Some(table) = &full
+                {
+                    for (channel, values) in pixel.iter_mut().zip(table) {
+                        *channel = values[*channel as usize];
+                    }
+                } else {
+                    for (channel, ink) in std::iter::zip(pixel, mark.ink) {
+                        let kept = 1. - coverage * mark.opacity * (1. - ink);
+                        *channel = (f32::from(*channel) * kept).round() as u8;
+                    }
                 }
             }
         }
@@ -442,5 +498,78 @@ mod tests {
         let (bare, retired) = shown(&mut cache, &[]);
         assert_eq!(at(&bare, 3, 2), [255; 4]);
         assert_eq!(retired, 1);
+    }
+
+    #[test]
+    fn zoom_at_the_same_raster_size_repositions_an_existing_highlight() {
+        let mut cache = Multiplied::default();
+        let at_scale = |width: f32| {
+            let mut mark = yellow(vec![line(100. + width * 0.25, 100. + width * 0.9)]);
+            mark.page.size.width = px(width);
+            mark
+        };
+        let (first, _) = shown(&mut cache, &[at_scale(10.49)]);
+        let (settled, retired) = shown(&mut cache, &[at_scale(9.51)]);
+        let (exact, _) = shown(&mut Multiplied::default(), &[at_scale(9.51)]);
+        assert_ne!(at(&first, 9, 2), at(&settled, 9, 2));
+        assert_eq!(retired, 1);
+        assert_eq!(settled.as_bytes(0), exact.as_bytes(0));
+    }
+
+    #[test]
+    fn zoom_highlights_match_scalar_edges_union_and_order() {
+        let pixels = image::RgbaImage::from_fn(512, 40, |x, y| {
+            image::Rgba([(x % 256) as u8, (y * 5) as u8, 255, 211])
+        });
+        let source = RenderImage::new([image::Frame::new(pixels)]);
+        let rect = [
+            [-3.2, 0.9823529],
+            [467.7, 0.9823529],
+            [467.7, 14.6],
+            [-3.2, 14.6],
+        ];
+        let mut reversed = rect;
+        reversed.reverse();
+        reversed.rotate_left(1);
+        let tilted = [[20., 4.], [39., 6.], [38., 16.], [19., 14.]];
+        let tiny = [[10.1, 8.2], [10.3, 8.2], [10.3, 8.7], [10.1, 8.7]];
+        let marks = [
+            Mark {
+                lines: vec![rect, tilted],
+                ink: [0., 0.2, 0.],
+                opacity: 1.,
+            },
+            Mark {
+                lines: vec![reversed],
+                ink: [0.22, 0., 0.8],
+                opacity: 0.39,
+            },
+            Mark {
+                lines: vec![tiny],
+                ink: [0., 1., 1.],
+                opacity: 0.8,
+            },
+        ];
+        let actual = multiply(&source, &marks).unwrap();
+        let mut reference = source.as_bytes(0).unwrap().to_vec();
+        for (i, pixel) in reference.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i % 512, i / 512);
+            for mark in &marks {
+                let coverage = mark
+                    .lines
+                    .iter()
+                    .filter(|line| {
+                        span(line, 0, 512).is_some_and(|r| r.contains(&x))
+                            && span(line, 1, 40).is_some_and(|r| r.contains(&y))
+                    })
+                    .map(|line| cover(line, [x as f32 + 0.5, y as f32 + 0.5]))
+                    .fold(0., f32::max);
+                for (value, ink) in pixel.iter_mut().zip(mark.ink) {
+                    *value = (f32::from(*value) * (1. - coverage * mark.opacity * (1. - ink)))
+                        .round() as u8;
+                }
+            }
+        }
+        assert_eq!(actual.as_bytes(0).unwrap(), reference.as_slice());
     }
 }
