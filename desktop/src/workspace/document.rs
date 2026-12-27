@@ -1623,13 +1623,23 @@ impl SharedDocument {
         pages: std::sync::Arc<[crate::layout::PageBox]>,
         cx: &mut Context<Self>,
     ) -> Option<Result<SaveTicket, Error>> {
+        let record = |status: &'static str, cx: &Context<Self>| {
+            crate::app_log::interaction(|| crate::app_log::Event::SaveRequest {
+                doc: cx.entity_id().as_u64(),
+                status,
+                save_as: matches!(intent.kind(), SaveKind::SaveAs | SaveKind::NewCopy),
+            });
+        };
         if self.saving {
+            record("saving", cx);
             return None;
         }
         if crate::application::update::sealed(cx) {
+            record("restart", cx);
             return Some(Err(Error::new("restarting", "updates.restartingStatus")));
         }
         if self.has_open_picture() {
+            record("picture", cx);
             return Some(Err(Error::new(
                 "busy",
                 "Finish or cancel the picture being placed first.",
@@ -1644,6 +1654,7 @@ impl SharedDocument {
             FailedSave::Save | FailedSave::Repair => false,
         };
         if self.asks_before_save(copy, cx) {
+            record("protection", cx);
             return Some(Err(Error::new(
                 "unprotected",
                 "Saving removes this PDF's password protection.",
@@ -1661,6 +1672,7 @@ impl SharedDocument {
             self.import(cx);
         }
         if unreadable {
+            record("unreadable", cx);
             return Some(Err(Error::new(
                 "busy",
                 "Existing annotations could not be read from this PDF.",
@@ -1668,6 +1680,7 @@ impl SharedDocument {
             .with_reason(crate::engine::UserReason::AnnotationsUnreadable)));
         }
         if unread || self.importing.is_some() {
+            record("reading", cx);
             return Some(Err(Error::new(
                 "busy",
                 "Finish reading the annotations before saving.",
@@ -1675,6 +1688,7 @@ impl SharedDocument {
             .with_reason(crate::engine::UserReason::SaveReadingAnnotations)));
         }
         if self.ocr.applying() || self.correcting || self.paging {
+            record("busy", cx);
             return Some(Err(Error::new(
                 "busy",
                 "OCR is applying its result. Save again in a moment.",
@@ -1694,7 +1708,11 @@ impl SharedDocument {
             && cx
                 .try_global::<crate::shell::settings::Settings>()
                 .is_some_and(|settings| settings.active.optimize_pdf_on_save_as);
-        let ticket = self.edits.as_mut()?.begin_save_with_options(
+        let Some(edits) = self.edits.as_mut() else {
+            record("no-edits", cx);
+            return None;
+        };
+        let ticket = edits.begin_save_with_options(
             save_as,
             expected,
             revision,
@@ -1702,6 +1720,7 @@ impl SharedDocument {
             matches!(intent, FailedSave::Repair),
             optimize_lossless,
         );
+        record(if ticket.is_ok() { "started" } else { "refused" }, cx);
         self.saving = ticket.is_ok();
         if self.saving {
             self.saving_since = std::time::Instant::now();
@@ -1811,6 +1830,17 @@ impl SharedDocument {
         }
         session::remember_kept_originals(kept_originals, cx);
         session::add_unsaved_copy_notices(left_out, cx);
+        crate::app_log::interaction(|| crate::app_log::Event::SaveFinished {
+            doc: cx.entity_id().as_u64(),
+            save_as,
+            outcome: match &result {
+                Ok(crate::pilot_edit::Saved::Done) => "saved",
+                Ok(_) => "warning",
+                Err(_) => "failed",
+            },
+            dirty: self.dirty(),
+            metadata_waits: self.saved_without_waiting,
+        });
         cx.notify();
         result
     }

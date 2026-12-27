@@ -501,3 +501,34 @@ fn dot_paper_keeps_small_grid_with_interstitial_dust() {
     }
     assert_eq!(page.get(129, 99), 255, "interstitial dust");
 }
+
+#[test]
+fn keeps_bleed_to_edge_picture_dark_border() {
+    let mut page = GrayImage::new(400, 400, 250);
+    // Bleed-to-edge illustration spanning x=0..300 across the full height with a dark left border.
+    fill(&mut page, 0..300, 0..400, 170);
+    fill(&mut page, 0..10, 0..400, 90);
+    let mut picture = BinaryImage::new(400, 400);
+    for y in 0..400 {
+        for x in 0..300 {
+            picture.set(x, y, true);
+        }
+    }
+
+    whiten_unmarked_paper(&mut page, Some(&picture), calibration(), 150.0);
+
+    for y in [100, 200, 300] {
+        for x in 0..10 {
+            assert_eq!(
+                page.get(x, y),
+                90,
+                "bleed-to-edge picture border was erased at ({x}, {y})"
+            );
+        }
+    }
+    assert_eq!(
+        page.get(350, 200),
+        255,
+        "unmarked paper outside picture stays white"
+    );
+}

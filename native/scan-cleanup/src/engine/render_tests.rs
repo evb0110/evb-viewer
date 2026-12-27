@@ -1425,6 +1425,92 @@ mod tests {
         assert!((64..94).all(|x| (36..58).all(|y| filtered.get(x, y))));
     }
 
+    #[test]
+    fn text_owned_faint_footnote_survives_bleed_filter_in_local_and_global_routes() {
+        let mut raw = GrayImage::new(420, 200, 220);
+        let mut binary = BinaryImage::new(420, 200);
+        let mut text_mask = BinaryImage::new(420, 200);
+        // Dark body text row near top.
+        for left in [48, 96, 144, 192, 240] {
+            for y in 24..48 {
+                for x in left..left + 20 {
+                    raw.set(x, y, 35);
+                    binary.set(x, y, true);
+                    text_mask.set(x, y, true);
+                }
+            }
+        }
+        // Unowned soft show-through bar in the middle (must still be removed).
+        for y in 76usize..100 {
+            let distance = y.abs_diff(88).min(12);
+            let value = 180 + (distance * 3) as u8;
+            for x in 48..372 {
+                raw.set(x, y, value);
+            }
+        }
+        for y in 84..92 {
+            for x in 48..372 {
+                binary.set(x, y, true);
+            }
+        }
+        // Soft, shallow faded footnote glyphs at the bottom whose text ownership WAS found.
+        for left in [60, 100, 140, 180] {
+            for y in 134usize..162 {
+                for x in (left - 4)..(left + 18) {
+                    let dx = if x < left {
+                        left - x
+                    } else if x >= left + 14 {
+                        x - (left + 13)
+                    } else {
+                        0
+                    };
+                    let dy = if y < 138 {
+                        138 - y
+                    } else if y >= 158 {
+                        y - 157
+                    } else {
+                        0
+                    };
+                    let d = dx.max(dy).min(4);
+                    raw.set(x, y, 182 + (d * 9) as u8);
+                }
+            }
+            for y in 138..158 {
+                for x in left..left + 14 {
+                    binary.set(x, y, true);
+                    text_mask.set(x, y, true);
+                }
+            }
+        }
+
+        for local_route in [false, true] {
+            let filtered = filter_soft_shallow_bleed_components(
+                &binary,
+                &raw,
+                None,
+                Some(&text_mask),
+                None,
+                360.0,
+                local_route,
+            );
+            assert!(
+                (48..372).all(|x| (84..92).all(|y| !filtered.get(x, y))),
+                "local_route={local_route}: unowned show-through survived"
+            );
+            for left in [60, 100, 140, 180] {
+                let kept = (138..158)
+                    .flat_map(|y| (left..left + 14).map(move |x| (x, y)))
+                    .filter(|&(x, y)| filtered.get(x, y))
+                    .count();
+                assert_eq!(
+                    kept,
+                    14 * 20,
+                    "local_route={local_route}: text-owned faded footnote glyph at {left} lost pixels (kept {kept})"
+                );
+            }
+        }
+    }
+
     fn spread_fixture() -> GrayImage {
         let mut source = GrayImage::new(320, 200, 245);
         for y in (35..165).step_by(14) {
@@ -8206,6 +8292,12 @@ mod tests {
     fn fold_margin_fragments_are_removed_on_both_leaf_sides() {
         let height = 120;
         let split = fold_test_split(200, height);
+        let mut spread = GrayImage::new(200, height, 245);
+        for y in 50..52 {
+            for x in 96..104 {
+                spread.set(x, y, 25);
+            }
+        }
 
         let left_region = Rect::new(0.0, 0.0, 100.0, height as f64);
         let left_plan = fold_test_plan(left_region);
@@ -8215,8 +8307,9 @@ mod tests {
                 left.set(x, y, true);
             }
         }
-        let left_filtered = filter_fold_edge_fragments(
+        let left_filtered = filter_fold_edge_fragments_with_source(
             &left,
+            Some(&spread),
             None,
             None,
             None,
@@ -8242,8 +8335,9 @@ mod tests {
                 right.set(x, y, true);
             }
         }
-        let right_filtered = filter_fold_edge_fragments(
+        let right_filtered = filter_fold_edge_fragments_with_source(
             &right,
+            Some(&spread),
             None,
             None,
             None,
@@ -8300,6 +8394,12 @@ mod tests {
         let split = fold_test_split(800, height);
         let region = Rect::new(400.0, 0.0, 400.0, height as f64);
         let plan = fold_test_plan(region);
+        let mut spread = GrayImage::new(800, height, 245);
+        for y in 50..53 {
+            for x in 394..404 {
+                spread.set(x, y, 25);
+            }
+        }
         let mut binary = BinaryImage::new(400, height);
         let mut text = BinaryImage::new(400, height);
         let mut vicinity = BinaryImage::new(400, height);
@@ -8312,8 +8412,9 @@ mod tests {
                 vicinity.set(x, y, true);
             }
         }
-        let filtered = filter_fold_edge_fragments(
+        let filtered = filter_fold_edge_fragments_with_source(
             &binary,
+            Some(&spread),
             None,
             Some(&text),
             Some(&vicinity),
@@ -8613,7 +8714,7 @@ mod tests {
     }
 
     #[test]
-    fn blank_leaf_speck_pass_removes_isolated_marks_inside_the_fold_corridor() {
+    fn blank_leaf_does_not_erase_unproved_isolated_marks_inside_the_fold_corridor() {
         let height = 120;
         let split = fold_test_split(800, height);
         let region = Rect::new(400.0, 0.0, 400.0, height as f64);
@@ -8643,7 +8744,11 @@ mod tests {
             true,
             300.0,
         );
-        assert_eq!(filtered.count_black(), 0, "blank-leaf fold speck survived");
+        assert_eq!(
+            filtered.count_black(),
+            binary.count_black(),
+            "unproved fold-corridor mark must not be erased on a blank leaf"
+        );
     }
 
     #[test]
@@ -8652,6 +8757,12 @@ mod tests {
         let split = fold_test_split(200, height);
         let region = Rect::new(100.0, 0.0, 100.0, height as f64);
         let plan = fold_test_plan(region);
+        let mut spread = GrayImage::new(200, height, 245);
+        for y in 50..52 {
+            for x in 96..102 {
+                spread.set(x, y, 25);
+            }
+        }
         let mut binary = BinaryImage::new(100, height);
         for y in 50..52 {
             for x in 0..2 {
@@ -8659,8 +8770,9 @@ mod tests {
             }
         }
 
-        let (filtered, removed) = filter_fold_edge_fragments_with_removed(
+        let (filtered, removed) = filter_fold_edge_fragments_with_removed_and_source(
             &binary,
+            Some(&spread),
             None,
             None,
             None,
