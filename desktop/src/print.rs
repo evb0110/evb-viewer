@@ -108,11 +108,12 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
 }
 
 fn print(request: &Request) -> Result<serde_json::Value, Error> {
-    print_using(request, engine::run, handoff)
+    print_using(request, cfg!(target_os = "linux"), engine::run, handoff)
 }
 
 fn print_using(
     request: &Request,
+    _sends_pdf: bool,
     prepare: impl FnOnce(&[&Path], &Scratch, serde_json::Value) -> Result<engine::Outcome, Error>,
     deliver: impl FnOnce(&Path, &Request) -> Result<serde_json::Value, Error>,
 ) -> Result<serde_json::Value, Error> {
@@ -1078,6 +1079,113 @@ mod tests {
     use std::{env, fs, process, time::SystemTime};
 
     #[test]
+    fn export_service_never_falls_back_to_the_source_or_silently_omits_a_mark() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("original.pdf");
+        fs::write(&source, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let request = parse([source.into_os_string()].into_iter()).unwrap();
+        for omitted in [0, 1] {
+            let result = super::print_using(
+                &request,
+                true,
+                |_, scratch, _| {
+                    let output = (omitted != 0).then(|| {
+                        let path = scratch.path().join("partial.pdf");
+                        fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+                        path
+                    });
+                    Ok(super::engine::Outcome {
+                        output,
+                        report: serde_json::json!({"data":{"omittedAnnotationCount": omitted}}),
+                    })
+                },
+                |_, _| panic!("handed an unsafe or incomplete job to the print service"),
+            );
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn export_service_receives_only_printed_pages_with_the_same_pixels() {
+        use crate::engine::{self, Scratch};
+        use serde_json::json;
+        use std::path::Path;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("mixed.pdf");
+        let stream = |dict: &str, data: &str| {
+            format!(
+                "<< {dict} /Length {} >>\nstream\n{data}\nendstream",
+                data.len()
+            )
+        };
+        let appearance = "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Resources <<>>";
+        crate::pilot_edit::page_process_tests::write_pdf(&path, vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> /Names << /EmbeddedFiles << /Names [(secret) 9 0 R] >> >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /CropBox [20 20 280 180] /Rotate 90 /Annots [5 0 R] /Contents 11 0 R /Resources <<>> >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 210 310] /Annots [6 0 R] /Contents 11 0 R /Resources <<>> >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (field) /F 4 /Rect [30 40 70 60] /P 3 0 R /AP << /N 7 0 R >> >>".into(),
+            "<< /Type /Annot /Subtype /Stamp /F 4 /Rect [90 80 130 100] /P 4 0 R /AP << /N 8 0 R >> >>".into(),
+            stream(appearance, "1 0 0 rg 0 0 40 20 re f"),
+            stream(appearance, "0 0 1 rg 0 0 40 20 re f"),
+            "<< /Type /Filespec /F (secret) /EF << /F 10 0 R >> >>".into(),
+            stream("/Type /EmbeddedFile", "private-attachment-marker"),
+            stream("", "0 0 0 rg 120 120 25 25 re f"),
+        ]);
+        let before = fs::read(&path).unwrap();
+        let pixels = |pdf: &Path, page: u32| {
+            let scratch = Scratch::create().unwrap();
+            let job = json!({"kind":"image-export","options":{"source":"pdf","format":"png",
+                "desktop":true,"print":true,"printDpi": 360,"pageNumbers":[page]}});
+            let result = engine::run(&[pdf], &scratch, job).unwrap();
+            image::load_from_memory(&fs::read(result.output.unwrap()).unwrap())
+                .unwrap()
+                .to_rgb8()
+        };
+        for pages in [vec![1], vec![1, 2]] {
+            let scratch = Scratch::create().unwrap();
+            let input = if pages.len() == 1 {
+                engine::run(
+                    &[&path],
+                    &scratch,
+                    json!({"kind":"pdf-operation",
+                    "options":{"operation":"extractPages","pages":pages}}),
+                )
+                .unwrap()
+                .output
+                .unwrap()
+            } else {
+                path.clone()
+            };
+            let request = parse([input.into_os_string()].into_iter()).unwrap();
+            let captured = root.path().join("captured.pdf");
+            super::print_using(&request, true, engine::run, |job, _| {
+                fs::copy(job, &captured)?;
+                Ok(json!({}))
+            })
+            .unwrap();
+            let sizes = engine::read_page_sizes(&captured).unwrap();
+            assert_eq!(sizes.pages.len(), pages.len());
+            for page in pages {
+                let expected = pixels(&path, page);
+                let ink = if page == 1 { [255, 0, 0] } else { [0, 0, 255] };
+                assert!(
+                    expected.pixels().any(|p| p.0 == ink),
+                    "page {page} appearance"
+                );
+                assert!(pixels(&captured, page) == expected, "page {page} changed");
+            }
+            assert!(!engine::read_pdf_catalog(&captured).unwrap().has_attachments);
+            assert!(
+                !String::from_utf8_lossy(&fs::read(&captured).unwrap())
+                    .contains("private-attachment-marker")
+            );
+        }
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+
+    #[test]
     fn unchanged_print_preparation_delivers_the_selected_version() {
         let root = tempfile::tempdir().unwrap();
         let original = crate::whiteboard::build_blank_pdf(2);
@@ -1087,6 +1195,7 @@ mod tests {
         let request = parse([source.clone().into_os_string()].into_iter()).unwrap();
         let receipt = super::print_using(
             &request,
+            false,
             |inputs, _, _| {
                 assert_eq!(fs::read(inputs[0]).unwrap(), original);
                 fs::remove_file(&source).unwrap();
@@ -1117,6 +1226,7 @@ mod tests {
         let request = parse([source.clone().into_os_string()].into_iter()).unwrap();
         let receipt = super::print_using(
             &request,
+            false,
             |inputs, scratch, _| {
                 assert_eq!(fs::read(inputs[0]).unwrap(), original);
                 let output = scratch.path().join("layout.pdf");
