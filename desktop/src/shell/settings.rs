@@ -967,12 +967,28 @@ pub enum StartupNotice {
     FileUnusable,
 }
 
-/// What the user refused and no file holds yet.
+/// The three independent choices that can hold a restart.
 #[derive(Clone, Copy, Default)]
-struct Refused {
+struct Privacy {
     usage_count: bool,
     error_reports: bool,
     agent_mcp: bool,
+}
+
+impl Privacy {
+    fn allowed(data: &Value) -> Self {
+        Self {
+            usage_count: crate::assistant::usage::State::from_settings(data).enabled,
+            error_reports: Consent::from_settings(data) != Consent::Denied,
+            agent_mcp: consent::given(data),
+        }
+    }
+
+    fn include(&mut self, other: Self) {
+        self.usage_count |= other.usage_count;
+        self.error_reports |= other.error_reports;
+        self.agent_mcp |= other.agent_mcp;
+    }
 }
 
 pub struct Settings {
@@ -983,7 +999,10 @@ pub struct Settings {
     profile: Option<PathBuf>,
     path: Option<PathBuf>,
     data: Value,
+    /// The bytes we can replace, even if their directory flush failed.
     saved: Option<Vec<u8>>,
+    /// Permissions in any snapshot that could survive until the next successful sync.
+    allowed: Privacy,
     writable: bool,
     /// `active.usage_count` for a count about to go out on another thread.
     usage_consent: Arc<AtomicBool>,
@@ -992,7 +1011,7 @@ pub struct Settings {
     pub saving: bool,
     pending: bool,
     /// Kept while the file cannot be read, for the next `reload`.
-    refused: Refused,
+    refused: Privacy,
     pending_placement: Option<super::placement::Placement>,
     proposed: Option<Proposed>,
     /// Waiters awaiting every pending edit (including those queued during a flush) to settle (W26).
@@ -1019,11 +1038,19 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     })
 }
 
-fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
-    if read(path)?.as_deref() != before {
-        return Err(io::Error::other("settings changed outside this session"));
+fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> Result<(), fsio::AtomicWriteError> {
+    use fsio::AtomicWriteError::{AfterReplace, BeforeReplace};
+    let current = read(path).map_err(BeforeReplace)?;
+    if current.as_deref() == Some(bytes) {
+        // The rename succeeded last time. Finishing it needs no more disk space.
+        return fsio::sync_dir(path.parent().expect("profile directory")).map_err(AfterReplace);
     }
-    fsio::write_atomic(path, bytes)
+    if current.as_deref() != before {
+        return Err(BeforeReplace(io::Error::other(
+            "settings changed outside this session",
+        )));
+    }
+    fsio::write_atomic_checked(path, bytes)
 }
 
 /// Moves a damaged profile file aside as `<file>.<ms>.corrupt`.
@@ -1137,7 +1164,7 @@ impl Settings {
                 let (saved, error, error_detail) = match written {
                     Ok(()) => (Some(default_bytes), None, None),
                     Err(error) => {
-                        let detail = format!("{}: {error}", file.display());
+                        let detail = format!("{}: {}", file.display(), error.into_io());
                         crate::app_log::error(&format!("cannot write default settings: {detail}"));
                         // The damaged file may still be there. Its copy is safe, so a later save
                         // replaces it, but no file from another program.
@@ -1177,26 +1204,29 @@ impl Settings {
     /// Re-runs `Settings::load` against the profile directory used at startup,
     /// replacing the global `Settings` and notifying observers and windows.
     pub fn reload(cx: &mut App) {
-        let (profile, prev_language, refused, waiters) = {
-            let store = cx.global_mut::<Self>();
-            if store.saving {
-                return;
-            }
-            (
-                store.profile.clone(),
-                store.active.strings.language,
-                store.unsaved_refusals(),
-                std::mem::take(&mut store.waiters),
-            )
-        };
-        let mut reloaded = Self::load(profile.as_deref());
-        let shown = &cx.global::<Self>().active;
+        let store = cx.global::<Self>();
+        if store.saving {
+            return;
+        }
+        let mut reloaded = Self::load(store.profile.as_deref());
+        if store.pending && reloaded.error.is_none() && reloaded.saved == store.saved {
+            Self::flush(cx);
+            return;
+        }
+        // An outside edit belongs to its writer. Reapply only outstanding refusals.
+        let refused = store.unsaved_refusals();
+        if store.refusal_unsaved() {
+            reloaded.allowed.include(store.allowed);
+            reloaded.pending = reloaded.writable;
+        }
+        let shown = &store.active;
+        let prev_language = shown.strings.language;
         reloaded.active.follows_display = shown.follows_display;
         reloaded.active.display_scale = shown.display_scale.clone();
         reloaded.usage_consent = cx.global::<Self>().usage_consent.clone();
         let ok = reloaded.error.is_none();
         let language_changed = reloaded.active.strings.language != prev_language;
-        for waiter in waiters {
+        for waiter in cx.global_mut::<Self>().waiters.drain(..) {
             let _ = waiter.send(ok);
         }
         reloaded.keep_refused(refused);
@@ -1211,11 +1241,11 @@ impl Settings {
         cx.refresh_windows();
     }
 
-    fn unsaved_refusals(&self) -> Refused {
+    fn unsaved_refusals(&self) -> Privacy {
         if !self.writable {
             return self.refused;
         }
-        Refused {
+        Privacy {
             usage_count: self.pending && !self.active.usage_count,
             error_reports: self.pending && self.active.error_reports == Consent::Denied,
             agent_mcp: self.pending && !self.active.agent_mcp,
@@ -1231,20 +1261,14 @@ impl Settings {
         if self.path.is_none() || (!self.pending && !self.saving) {
             return false;
         }
-        let saved = self.saved.as_deref();
-        let on_disk = saved
-            .and_then(|bytes| serde_json::from_slice(bytes).ok())
-            .unwrap_or_else(|| json!({}));
-        let counts = crate::assistant::usage::State::from_settings(&on_disk).enabled;
-        (!self.active.usage_count && counts)
-            || (self.active.error_reports == Consent::Denied
-                && Consent::from_settings(&on_disk) != Consent::Denied)
-            || (!self.active.agent_mcp && consent::given(&on_disk))
+        (!self.active.usage_count && self.allowed.usage_count)
+            || (self.active.error_reports == Consent::Denied && self.allowed.error_reports)
+            || (!self.active.agent_mcp && self.allowed.agent_mcp)
     }
 
     /// A refusal that could not be saved still holds, whatever the file says, and is written again.
     /// A file that cannot be read allows nothing, so there the refusal waits.
-    fn keep_refused(&mut self, refused: Refused) {
+    fn keep_refused(&mut self, refused: Privacy) {
         if !self.writable {
             self.refused = refused;
             return;
@@ -1291,6 +1315,7 @@ impl Settings {
     ) -> Self {
         let active = Preferences::from_json(&data);
         Self {
+            allowed: Privacy::allowed(&data),
             usage_consent: Arc::new(AtomicBool::new(active.usage_count)),
             active,
             profile,
@@ -1303,7 +1328,7 @@ impl Settings {
             writable,
             saving: false,
             pending: false,
-            refused: Refused::default(),
+            refused: Privacy::default(),
             pending_placement: None,
             proposed: None,
             waiters: Vec::new(),
@@ -1761,9 +1786,22 @@ impl Settings {
         let before = store.saved.clone();
         store.saving = true;
         let edited = std::mem::take(&mut store.pending);
-        let task = cx
-            .background_executor()
-            .spawn(async move { write(&path, before.as_deref(), &bytes).map(|()| bytes) });
+        let allowed = Privacy::allowed(&snapshot);
+        let task = cx.background_executor().spawn(async move {
+            match write(&path, before.as_deref(), &bytes) {
+                Ok(()) => Ok(bytes),
+                Err(error) => {
+                    let installed = matches!(error, fsio::AtomicWriteError::AfterReplace(_));
+                    let observed = read(&path).ok().map(|now| {
+                        let data = now
+                            .and_then(|bytes| crate::bounded_json::from_slice(&bytes).ok())
+                            .unwrap_or_else(|| json!({}));
+                        Privacy::allowed(&data)
+                    });
+                    Err((error.into_io(), installed.then_some(bytes), observed))
+                }
+            }
+        });
         cx.spawn(async move |cx| {
             let result = task.await;
             cx.update(|cx| {
@@ -1772,7 +1810,9 @@ impl Settings {
                 match result {
                     Ok(bytes) => {
                         store.saved = Some(bytes);
+                        store.allowed = allowed;
                         store.error = None;
+                        store.error_detail = None;
                         // The user may have refused while this was written.
                         if granted && store.active.error_reports == Consent::Granted {
                             crash_report::obey(Consent::Granted);
@@ -1789,7 +1829,14 @@ impl Settings {
                             }
                         }
                     }
-                    Err(error) => {
+                    Err((error, installed, observed)) => {
+                        if let Some(bytes) = installed {
+                            store.saved = Some(bytes);
+                            store.allowed.include(allowed);
+                        }
+                        if let Some(observed) = observed {
+                            store.allowed.include(observed);
+                        }
                         let detail = error.to_string();
                         crate::app_log::error(&format!("cannot save settings: {detail}"));
                         store.pending |= edited;
