@@ -819,7 +819,7 @@ mod tests {
     fn held_page_frames_are_kept_only_while_the_reader_can_paint_them(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::viewport::{HeldFrame, PageTurnHold, tab};
+        use crate::viewport::{HeldFrame, HoldKind, PageTurnHold, tab};
 
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let frame = HeldFrame {
@@ -835,9 +835,8 @@ mod tests {
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame: frame.clone(),
-                before: None,
+                kind: HoldKind::Turn { same_page: false },
                 marks: Vec::new(),
-                zoom: false,
                 pressed: false,
                 deadline: None,
             });
@@ -857,9 +856,8 @@ mod tests {
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame,
-                before: None,
+                kind: HoldKind::Turn { same_page: false },
                 marks: Vec::new(),
-                zoom: false,
                 pressed: false,
                 deadline: None,
             });

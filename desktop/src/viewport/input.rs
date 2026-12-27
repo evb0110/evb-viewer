@@ -160,8 +160,11 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // A zoom keeps its marks and text under the shown picture, so a press works on it.
-        if self.page_turn_hold.as_ref().is_none_or(|hold| hold.zoom)
+        // A zoom or same-page jump keeps marks and text under the shown picture.
+        if self
+            .page_turn_hold
+            .as_ref()
+            .is_none_or(super::PageTurnHold::interactive)
             || self
                 .document
                 .as_ref()
@@ -182,7 +185,7 @@ impl Viewer {
         let mut area = area
             .capture_any_mouse_down(cx.listener(|viewer, _, _, _| {
                 if let Some(hold) = viewer.page_turn_hold.as_mut() {
-                    hold.pressed = hold.zoom;
+                    hold.pressed = hold.interactive();
                 }
             }))
             .capture_any_mouse_up(cx.listener(|viewer, _, _, cx| viewer.release_held_picture(cx)))

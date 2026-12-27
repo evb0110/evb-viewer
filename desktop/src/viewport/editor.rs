@@ -753,13 +753,8 @@ impl Viewer {
             cx.notify();
             return false;
         }
-        // What the view shows changes: end any held zoom picture unless a live
-        // pointer drag is still anchored to that shown picture (released on mouse-up).
-        if self
-            .page_turn_hold
-            .as_ref()
-            .is_some_and(|hold| hold.pressed)
-        {
+        // What the view shows changes: end any held zoom picture unless a live drag anchors it.
+        if self.page_turn_hold.as_ref().is_some_and(|h| h.pressed) {
             self.last_complete_frame = None;
         } else {
             self.clear_page_turn_hold();
