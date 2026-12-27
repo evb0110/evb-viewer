@@ -1155,7 +1155,7 @@ fn intact(p: &Page, record: &V) -> bool {
         && p.options.manual_skew_degrees.is_none()
         && p.options.placement_overrides.full.is_none()
         && p.options.manual_content_boxes.full.is_none()
-        && record["pagePlanEvidence"]["outputs"]["full"]["intactStraightFrame"] == true
+        && record["pagePlanEvidence"]["outputs"]["full"]["paperSkewDegrees"].is_number()
         && p.options
             .source_cleanup_geometry
             .as_ref()
@@ -1243,9 +1243,7 @@ impl MatchedCanvas {
         p.options.crop_content = p.options.margins_mm.is_some();
         p.options.cropped_margin_scale = Some(1.);
         p.options.page_alignment = evb_scan_cleanup::PageAlignment::TopLeft;
-        if full["straightConfirmed"] == true {
-            p.options.automatic_skew_degrees.full = Some(0.);
-        }
+        p.options.automatic_skew_degrees.full = full["paperSkewDegrees"].as_f64();
     }
 }
 
@@ -1297,7 +1295,7 @@ impl CanvasAccumulator {
             self.compatible_count += 1;
             // Only body text establishes a format. Its paper must accommodate
             // the full extent of every compatible sheet on both axes.
-            let vote = full["straightConfirmed"] == true
+            let vote = full["paperSkewDegrees"].is_number()
                 && full["printLandmarks"]["bodyRows"].as_u64().unwrap_or(0) >= 4;
             self.formats.add(page.key, page.size, usize::from(vote));
             // The bounded vote tally can discard a sparse sheet that still needs paper.
@@ -1938,8 +1936,7 @@ mod tests {
         let mut r = synthetic_record(i + 1, area, None);
         r["pagePlanEvidence"]["layoutClassification"] = r["classification"].clone();
         let full = &mut r["pagePlanEvidence"]["outputs"]["full"];
-        full["intactStraightFrame"] = json!(true);
-        full["straightConfirmed"] = json!(rows >= 4);
+        full["paperSkewDegrees"] = json!(0.);
         full["printLandmarks"]["bodyRows"] = json!(rows);
         (p, r)
     }
@@ -2233,10 +2230,9 @@ mod tests {
             for width in [500., 600.] {
                 for i in 0..=count {
                     let (p, mut r) = leaf(i, width, if i == count { 1 } else { 20 });
-                    // Excluded ink on one of four body sheets cannot change the book's paper.
+                    // A safe small turn still establishes the physical format.
                     if i == 0 {
-                        r["pagePlanEvidence"]["outputs"]["full"]["intactStraightFrame"] =
-                            json!(false);
+                        r["pagePlanEvidence"]["outputs"]["full"]["paperSkewDegrees"] = json!(0.5);
                     }
                     acc.add(&p, &r, &settings);
                 }
@@ -2246,8 +2242,9 @@ mod tests {
                 let (mut p, r) = leaf(count, width, 1);
                 plan.place(&mut p, &r, &settings);
                 assert_eq!(
-                    p.options.automatic_skew_degrees.full, None,
-                    "sparse evidence must allow final deskew"
+                    p.options.automatic_skew_degrees.full,
+                    Some(0.),
+                    "abstention must hold the retained frame unturned"
                 );
                 assert_eq!(
                     p.options.original_paper.map(|c| c.width_points),
@@ -2271,7 +2268,7 @@ mod tests {
                 manual.unwrap().width
             );
             p.options.manual_content_boxes.full = None;
-            r["pagePlanEvidence"]["outputs"]["full"]["intactStraightFrame"] = json!(false);
+            r["pagePlanEvidence"]["outputs"]["full"]["paperSkewDegrees"] = V::Null;
             r["pagePlanEvidence"]["outputs"]["full"]["contentBox"]["widthNormalized"] = json!(0.98);
             plan.place(&mut p, &r, &settings);
             assert_eq!(p.options.original_paper.is_some(), count == 4);

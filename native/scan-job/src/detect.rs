@@ -92,9 +92,8 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
         for key in [
             "textToneDiagnostics",
             "printLandmarks",
-            "intactStraightFrame",
+            "paperSkewDegrees",
             "trimMarginSpecks",
-            "straightConfirmed",
         ] {
             if !out[key].is_null() {
                 plan["outputs"][half][key] = out[key].clone();

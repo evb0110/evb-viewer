@@ -116,7 +116,9 @@ mod tests {
             ..Default::default()
         };
         let intact = |image: &GrayImage| {
-            analyze_page(image, &options).unwrap().outputs[0].intact_straight_frame
+            analyze_page(image, &options).unwrap().outputs[0]
+                .paper_skew_degrees
+                .is_some()
         };
         let mut page = GrayImage::new(720, 960, 255);
         for y in (115..840).step_by(32) {
@@ -164,8 +166,8 @@ mod tests {
             let page = rotated_text_page(angle);
             let analysis = analyze_page(&page, &options).unwrap();
             let leaf = &analysis.outputs[0];
-            assert!(leaf.intact_straight_frame, "{angle}");
-            assert_eq!(leaf.straight_confirmed, angle == 0., "{angle}");
+            assert!(leaf.paper_skew_degrees.is_some(), "{angle}");
+            assert_eq!(leaf.paper_skew_degrees == Some(0.), angle == 0., "{angle}");
         }
     }
 

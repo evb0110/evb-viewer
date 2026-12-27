@@ -1050,9 +1050,8 @@ mod tests {
             input_width: input.0,
             input_height: input.1,
             pdf_placement: None,
-            intact_straight_frame: false,
+            paper_skew_degrees: None,
             trim_margin_specks: false,
-            straight_confirmed: false,
             print_landmarks: None,
             blank_verdict: Default::default(),
         }
@@ -2023,9 +2022,8 @@ mod tests {
                 input_width: 800,
                 input_height: 600,
                 pdf_placement: None,
-                intact_straight_frame: false,
+                paper_skew_degrees: None,
                 trim_margin_specks: false,
-                straight_confirmed: false,
                 print_landmarks: None,
                 blank_verdict: Default::default(),
             };

@@ -341,7 +341,7 @@ pub(crate) fn analyze_page(
             && acquisition_edge_mask
                 .as_ref()
                 .is_none_or(|mask| mask.count_black() == 0)
-            && analysis_ink.is_some_and(|ink| {
+            && analysis_ink.as_ref().is_some_and(|ink| {
                 let outside = |l: usize, t: usize, r: usize, b: usize| {
                     (l as f64) < local_crop.x * prepared.scale_x
                         || (t as f64) < local_crop.y * prepared.scale_y
@@ -352,10 +352,10 @@ pub(crate) fn analyze_page(
                     mask.black_bounds()
                         .is_some_and(|(l, t, r, b)| outside(l, t, r, b))
                 };
-                if !extends(&ink) || faint_stroke_masks[0].as_ref().is_some_and(extends) {
+                if !extends(ink) || faint_stroke_masks[0].as_ref().is_some_and(extends) {
                     return false;
                 }
-                for c in ComponentMap::from_binary(&ink).components() {
+                for c in ComponentMap::from_binary(ink).components() {
                     if outside(c.left, c.top, c.right, c.bottom)
                         && (!crate::content::filled_spot(c)
                             || ((c.right - c.left).max(c.bottom - c.top) + 1) as f64 * 25.4
@@ -384,35 +384,67 @@ pub(crate) fn analyze_page(
                     LeafKind::Blank
                 )
             });
-        let skew = measure_sheet.then(|| {
-            crate::deskew::detect_skew_excluding(
+        // Use the same content, tone and acquisition exclusions as the renderer.
+        // The selected angle travels with the frame, including an explicit hold.
+        let mut trim = trim_margin_specks;
+        let paper_skew_degrees = clear_frame.then(|| {
+            let pictures = union_optional_masks(
+                prepared.content_picture_mask.as_ref(),
+                prepared.tonal_protection_mask.as_ref(),
+            );
+            let excluded =
+                union_optional_masks(pictures.as_ref(), prepared.acquisition_edge_mask.as_ref());
+            let skew = crate::deskew::detect_skew_excluding(
                 &working,
                 prepared.calibration.effective_dpi,
-                content_picture_mask.as_ref(),
-            )
-        });
-        // Keep the centre of rotation on the original paper. A supported
-        // turn below half an analysis sample cannot reliably move print.
-        // Abstention keeps the frame but leaves final deskew enabled.
-        let (straight, fits) = skew.map_or((false, false), |s| {
-            let turn = deskew_transform(w, h, s);
+                excluded.as_deref(),
+            );
+            if !skew.accepted || skew.angle_degrees == 0. {
+                return 0.;
+            }
+            let turn = deskew_transform(w, h, skew);
             let mut movement = 0.0_f64;
-            let mut inside = true;
             for x in [local_crop.x, local_crop.right()] {
                 for y in [local_crop.y, local_crop.bottom()] {
                     let q = turn.apply(Point::new(x, y));
-                    inside &= region.contains(q);
                     movement = movement
                         .max(((q.x - x) * prepared.scale_x).hypot((q.y - y) * prepared.scale_y));
                 }
             }
-            let straight = s.accepted && movement < 0.5;
-            (straight, straight || inside)
+            if movement < 0.5 {
+                return 0.;
+            }
+            // Even a detached mark outside the crop must survive. A rotation
+            // maps a row to a segment, so its two extreme ink samples suffice.
+            trim = false;
+            let safe = region.expand(-1., -1., -1., -1.);
+            for y in 0..h {
+                let v = y * working.height() / h;
+                let supported = |x: usize| {
+                    let u = x * working.width() / w;
+                    let hit = |m: &BinaryImage| m.get(u, v);
+                    !acquisition_edge_mask.as_ref().is_some_and(hit)
+                        && (source.get(x, y) < 255
+                            || analysis_ink.as_ref().is_some_and(hit)
+                            || faint_stroke_masks.iter().flatten().any(hit))
+                };
+                let Some(left) = (0..w).find(|&x| supported(x)) else {
+                    continue;
+                };
+                let right = (left..w).rfind(|&x| supported(x)).unwrap_or(left);
+                for x in [left, right + 1] {
+                    for edge in [y, y + 1] {
+                        if !safe.contains(turn.apply(Point::new(x as f64, edge as f64))) {
+                            return 0.;
+                        }
+                    }
+                }
+            }
+            skew.angle_degrees
         });
         Ok(AnalysisOutputMetadata {
-            intact_straight_frame: clear_frame && fits,
-            trim_margin_specks: trim_margin_specks && skew.is_some_and(|s| !s.accepted || straight),
-            straight_confirmed: straight,
+            paper_skew_degrees,
+            trim_margin_specks: trim,
             blank_verdict,
             half,
             source_region: region,
