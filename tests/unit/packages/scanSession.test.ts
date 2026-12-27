@@ -543,6 +543,7 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
 
         const rawReview = {
             appliedPolicy: 'cropped-matched' as const,
+            originalPapers: [null, null],
             settled: true,
             targetWidthPoints: 130,
             targetHeightPoints: 135,
@@ -569,6 +570,16 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
             totalCount: 2,
         };
 
+        const previewReview = {
+            ...rawReview,
+            originalPapers: [
+                [
+                    [642, 677],
+                    [595.2, 841.92],
+                ],
+                null,
+            ],
+        };
         const session = createScanSession<Uint8Array>({
             async withInput(_request, _signal, use) {
                 return use(new Uint8Array([37, 80, 68, 70]));
@@ -606,7 +617,7 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
                     report: {
                         pageCount: 2,
                         preview: makePreviewReport(0, cleanedBytes.byteLength),
-                        ...(isDetail ? {} : { matchedSizeReview: rawReview }),
+                        ...(isDetail ? {} : { matchedSizeReview: previewReview }),
                     },
                 };
             },
@@ -636,6 +647,7 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
         expect(completed.matchedSizeReview).toMatchObject({
             identity: { ownerId: 'owner-b4', documentRevision: 'rev-b4' },
             appliedPolicy: 'cropped-matched',
+            originalPapers: [null, null],
             settled: true,
             targetWidthPoints: 130,
             targetHeightPoints: 135,
@@ -666,6 +678,7 @@ describe('createScanSession indexed detection, preview bases, and conversion pub
             throw new Error('Expected base preview');
         }
         expect(base.matchedSizeReview?.identity).toEqual(completed.matchedSizeReview?.identity);
+        expect(base.matchedSizeReview?.originalPapers).toEqual(previewReview.originalPapers);
         expect(base.matchedSizeReview?.entries).toEqual(completed.matchedSizeReview?.entries);
 
         const detail = await session.api.preview({

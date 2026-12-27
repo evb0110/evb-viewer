@@ -147,16 +147,24 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> bool {
         // A zoom or same-page jump keeps marks and text under the shown picture.
-        if self
+        let Some(hold) = self
             .page_turn_hold
             .as_ref()
-            .is_none_or(super::PageTurnHold::interactive)
-            || self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.text.pdf_point(event.position))
-                .is_none()
-        {
+            .filter(|hold| !hold.interactive())
+        else {
+            return false;
+        };
+        let on_held = self
+            .page_hitbox
+            .as_ref()
+            .is_some_and(|hit| hit.bounds.contains(&event.position))
+            && hold.frame.pages.iter().any(|b| b.contains(&event.position));
+        let on_target = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.text.pdf_point(event.position))
+            .is_some();
+        if !on_held && !on_target {
             return false;
         }
         self.clear_page_turn_hold();

@@ -336,16 +336,41 @@ pub(crate) fn analyze_page(
                         || (r + 1) as f64 > local_crop.right() * prepared.scale_x
                         || (b + 1) as f64 > local_crop.bottom() * prepared.scale_y
                 };
-                ink.black_bounds()
-                    .is_some_and(|(l, t, r, b)| outside(l, t, r, b))
-                    && !ComponentMap::from_binary(&ink)
-                        .components()
-                        .iter()
-                        .any(|c| {
-                            outside(c.left, c.top, c.right, c.bottom)
-                                && ((c.right - c.left).max(c.bottom - c.top) + 1) as f64 * 25.4
-                                    > prepared.calibration.effective_dpi
-                        })
+                let extends = |mask: &BinaryImage| {
+                    mask.black_bounds()
+                        .is_some_and(|(l, t, r, b)| outside(l, t, r, b))
+                };
+                if !extends(&ink) || faint_stroke_masks[0].as_ref().is_some_and(extends) {
+                    return false;
+                }
+                for c in ComponentMap::from_binary(&ink).components() {
+                    if outside(c.left, c.top, c.right, c.bottom)
+                        && (!crate::content::filled_spot(c)
+                            || ((c.right - c.left).max(c.bottom - c.top) + 1) as f64 * 25.4
+                                > prepared.calibration.effective_dpi)
+                    {
+                        return false;
+                    }
+                }
+                // The thresholded mask cannot speak for pale writing. Ask the
+                // leaf policy about the original margins after removing only
+                // the shipped box and the explained spots above.
+                if (ink.width(), ink.height()) != (w, h) {
+                    return false;
+                }
+                let paper = crate::mode_select::grayscale_percentile(source, 0.7);
+                let mut margin = GrayImage::new(w, h, paper);
+                for y in 0..h {
+                    for (x, &v) in source.row(y).iter().enumerate() {
+                        if outside(x, y, x, y) && !ink.get(x, y) {
+                            margin.set(x, y, v);
+                        }
+                    }
+                }
+                matches!(
+                    blankness_policy::leaf_kind(&margin, options.dpi, true),
+                    LeafKind::Blank
+                )
             });
         let skew = measure_sheet.then(|| {
             crate::deskew::detect_skew_excluding(
@@ -1483,7 +1508,7 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
             }),
         );
         if let Some(acq) = acq_dilated.as_ref() {
-            qualified = drop_acquisition_owned_components(&qualified, rotated, acq);
+            qualified = drop_acquisition_owned_components(&qualified, rotated, acq, false);
         }
         (qualified.count_black() > 0).then(|| Arc::new(qualified))
     });
@@ -1513,7 +1538,7 @@ fn prepare_tonal_candidates(input: TonalCandidateInput<'_>) -> TonalCandidateOut
                 }),
             );
             if let Some(acq) = acq_dilated.as_ref() {
-                qualified = drop_acquisition_owned_components(&qualified, rotated, acq);
+                qualified = drop_acquisition_owned_components(&qualified, rotated, acq, true);
             }
             (qualified.count_black() > 0).then(|| Arc::new(qualified))
         });

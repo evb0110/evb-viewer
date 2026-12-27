@@ -2001,21 +2001,21 @@ impl Viewer {
         self.reading_point_in(number, clip, false)
     }
 
-    /// Reading point of the picture currently painted on screen (the held sharp
-    /// picture during an in-flight zoom, otherwise the live geometry).
+    /// Reading point of the picture currently painted on screen (any interactive
+    /// held picture — zoom or same-page jump — otherwise the live geometry).
     pub(super) fn displayed_reading_point(&self, number: usize, clip: bool) -> Option<[f64; 2]> {
         self.reading_point_in(number, clip, true)
     }
 
     fn reading_point_in(&self, number: usize, clip: bool, held: bool) -> Option<[f64; 2]> {
         let (g, scroll, rotation, continuous, row) =
-            match held.then(|| self.zoom_hold_before()).flatten() {
-                Some(b) => (
-                    &*b.geometry,
-                    b.scroll,
-                    b.rotation,
-                    b.continuous,
-                    b.view_mode.row_bounds(b.page, self.pages().len()),
+            match held.then(|| self.displayed_held_view()).flatten() {
+                Some(v) => (
+                    &*v.geometry,
+                    v.scroll,
+                    v.rotation,
+                    v.continuous,
+                    v.view_mode.row_bounds(v.page, self.pages().len()),
                 ),
                 None => (
                     self.geometry.as_deref()?,
@@ -2043,7 +2043,7 @@ impl Viewer {
         Some(crate::pilot_edit::geometry::pdf_point(turned, point))
     }
 
-    fn current_bookmark(&self, title: &str) -> Value {
+    pub(super) fn current_bookmark(&self, title: &str) -> Value {
         let page = self.displayed_page();
         let index = page.saturating_sub(1);
         let Some([x, y]) = self.displayed_reading_point(page, true) else {
@@ -2068,7 +2068,7 @@ impl Viewer {
             .fractions(page, self.rotation)
             .map(|v| v.map(|x| x.clamp(0., 1.)));
         let keep = axes.map(|v| dest.xyz && v.is_none());
-        let same = number == self.page && self.zoom_hold_before().is_none();
+        let same = number == self.page && self.displayed_held_view().is_none();
         let [mut x, mut y] = if keep.contains(&true) {
             // A retained edge can lie on the neighbouring leaf. Only the viewport
             // bounds constrain it, even when it falls outside the destination page.
@@ -7280,6 +7280,141 @@ mod tests {
                     .expect("XYZ coordinates");
                 assert!((coords_after[0].as_f64().unwrap() - after[0]).abs() < 0.1);
                 assert!((coords_after[1].as_f64().unwrap() - after[1]).abs() < 0.1);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn same_page_jump_hold_uses_painted_picture_for_bookmarks_inherited_links_and_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::layout::ViewMode;
+        use crate::selection::layer::{Destination, LinkTarget};
+        use crate::viewport::{HoldKind, Zoom, tests::deliver_tiles};
+        use crate::workspace::navigation::Step;
+        use gpui::{Bounds, point, size};
+
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(400.)));
+        for (continuous, view_mode, rotation, start_page) in [
+            (true, ViewMode::Single, 0u16, 1usize),
+            (false, ViewMode::Facing, 90u16, 2usize),
+        ] {
+            crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+                let mut generation = 1;
+                viewer.viewport = (600., 400.);
+                viewer.continuous = continuous;
+                viewer.view_mode = view_mode;
+                viewer.rotation = rotation;
+                viewer.zoom = Zoom::Manual(5.0);
+                viewer.jump(start_page);
+                let local = viewer.geometry_page(start_page) - 1;
+                let rect = viewer.geometry.as_ref().unwrap().page_rects[local];
+                viewer.scroll.left = rect.left + rect.width * 0.15;
+                viewer.scroll.top = rect.top + rect.height * 0.15;
+
+                // Settle and paint the 5.0x picture completely at the upper-left passage.
+                let _ = viewer.prepare(bounds, 2.0, false, cx);
+                deliver_tiles(viewer, &mut generation);
+                let settled = viewer.prepare(bounds, 2.0, false, cx);
+                let keys: Vec<_> = settled
+                    .images
+                    .iter()
+                    .filter_map(|(_, _, k)| k.clone())
+                    .collect();
+                let _ = viewer.retire_painted_tiles(&keys, cx);
+                assert!((settled.zoom - 5.0).abs() < 1e-4);
+
+                let painted = viewer.reading_point(start_page, false).unwrap();
+
+                // Follow a bookmark to a distant place on the SAME page while holding engine tiles.
+                let far = json!({
+                    "title": "Far",
+                    "pageIndex": start_page - 1,
+                    "pageYRatio": 0.75,
+                    "items": [],
+                    "originalDestination": {"kind": "XYZ", "coordinates": [420.0, 200.0, null]}
+                });
+                viewer.go_to_bookmark(&rows(&[far], &BTreeSet::new())[0], cx);
+                let held = viewer.prepare(bounds, 2.0, false, cx);
+                assert_eq!(viewer.page, start_page);
+                assert!(
+                    matches!(
+                        viewer.page_turn_hold.as_ref().map(|h| &h.kind),
+                        Some(HoldKind::Turn(true))
+                    ),
+                    "same-page jump must hold the painted picture interactively as HoldKind::Turn(true)"
+                );
+                assert!(viewer.zoom_hold_before().is_none());
+                assert!(!held.images.is_empty());
+
+                let target_point = viewer.reading_point(start_page, false).unwrap();
+                assert!(
+                    (target_point[0] - painted[0]).abs() > 20.0
+                        && (target_point[1] - painted[1]).abs() > 20.0,
+                    "hidden same-page destination {target_point:?} must differ from painted {painted:?}"
+                );
+
+                // 1. Add Bookmark records the painted picture's PDF point, not the hidden jump destination.
+                let bookmark = viewer.current_bookmark("SamePageHeld");
+                let coords = bookmark["originalDestination"]["coordinates"]
+                    .as_array()
+                    .expect("XYZ coordinates");
+                let bx = coords[0].as_f64().unwrap();
+                let by = coords[1].as_f64().unwrap();
+                assert!(
+                    (bx - painted[0]).abs() < 0.1 && (by - painted[1]).abs() < 0.1,
+                    "bookmark recorded {bx:?},{by:?} instead of painted {painted:?} (target {target_point:?})"
+                );
+
+                // 2. Same-page null-axis link must not copy hidden target scroll, and cross-page
+                //    null-axis link must inherit from the painted picture.
+                let dest = Destination::bookmark(&json!({
+                    "kind": "XYZ",
+                    "coordinates": [null, 600.0, null]
+                }));
+                assert_eq!(
+                    viewer.pdf_anchor(start_page, dest, None).unwrap().keep,
+                    [false, false],
+                    "same-page link during held same-page jump must not keep hidden target scroll"
+                );
+                viewer.activate_link(LinkTarget::Page(4, dest), "test", cx);
+                assert_eq!(viewer.page, 4);
+                let landed = viewer.reading_point(4, false).unwrap();
+                assert!(
+                    (landed[0] - painted[0]).abs() < 0.5 && (landed[1] - 600.0).abs() < 0.5,
+                    "inherited link landed at {landed:?}, expected x={} y=600 (target x={})",
+                    painted[0],
+                    target_point[0]
+                );
+
+                // 3. Back returns to the painted picture's departure PDF point, not the hidden jump destination.
+                viewer.navigate(Step::Back, cx);
+                assert_eq!(viewer.page, start_page);
+                let back = viewer.reading_point(start_page, false).unwrap();
+                assert!(
+                    (back[0] - painted[0]).abs() < 0.5 && (back[1] - painted[1]).abs() < 0.5,
+                    "Back returned to {back:?}, expected painted {painted:?} (target {target_point:?})"
+                );
+
+                // 4. Non-interactive turn to ANOTHER page keeps target coordinates.
+                deliver_tiles(viewer, &mut generation);
+                let settled2 = viewer.prepare(bounds, 2.0, false, cx);
+                let keys2: Vec<_> = settled2
+                    .images
+                    .iter()
+                    .filter_map(|(_, _, k)| k.clone())
+                    .collect();
+                let _ = viewer.retire_painted_tiles(&keys2, cx);
+                viewer.jump(4);
+                assert!(matches!(
+                    viewer.page_turn_hold.as_ref().map(|h| &h.kind),
+                    Some(HoldKind::Turn(false))
+                ));
+                assert_eq!(viewer.displayed_page(), 4);
+                assert_eq!(
+                    viewer.displayed_reading_point(4, false),
+                    viewer.reading_point(4, false)
+                );
             });
         }
     }
