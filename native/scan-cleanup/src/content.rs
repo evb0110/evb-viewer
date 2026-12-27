@@ -422,7 +422,6 @@ fn detect_content_at_analysis_scale(
             rail_source.height(),
             &rail_map,
         );
-    drop(rail_map);
     let rail_reach = [
         side_rail_reach[0],
         horizontal_rail_reach[0],
@@ -498,6 +497,36 @@ fn detect_content_at_analysis_scale(
     let crop_artifacts = early_picture_qualification
         .as_ref()
         .map(|qualification| borders.or(&qualification.excluded));
+    // Take the census before despeckling. The rail map still has the
+    // original components, including thin type that never forms a block.
+    let mut detached = Vec::new();
+    if matches!(purpose, ContentAnalysisPurpose::Crop { .. }) {
+        let owned = rail_map.mask_counts_by_component(crop_artifacts.as_ref().unwrap_or(&borders));
+        let minimum = (calibration.effective_dpi / 25.4).round() as usize;
+        let (w, h) = (working.width(), working.height());
+        for component in rail_map.components() {
+            let rect = component_bounds(component);
+            let long = rect.width().max(rect.height());
+            let short = rect.width().min(rect.height());
+            if long < minimum
+                || touches_raster_edge(component, w, h)
+                || owned[component.label as usize] * 2 >= component.area
+            {
+                continue;
+            }
+            // A filled spot or hole has no stroke. Keep even a solid stem.
+            let spot = short * 2 >= long && component.area * 4 >= 3 * long * short;
+            // The scanner bed may sit inside an outer paper margin.
+            let frame = (rect.width() * 2 >= w
+                && (rect.top < h.div_ceil(40) || rect.bottom + h.div_ceil(40) >= h))
+                || (rect.height() * 2 >= h
+                    && (rect.left < w.div_ceil(40) || rect.right + w.div_ceil(40) >= w));
+            if !spot && !frame {
+                detached.push(rect);
+            }
+        }
+    }
+    drop(rail_map);
     let mut artifact_free_binary = binary.subtract(crop_artifacts.as_ref().unwrap_or(&borders));
     if let Some(qualification) = early_picture_qualification.as_ref() {
         artifact_free_binary = artifact_free_binary.or(&qualification.structured_text);
@@ -831,6 +860,8 @@ fn detect_content_at_analysis_scale(
     if bounds.is_some_and(|bounds| is_edge_sliver(bounds, working.width(), working.height())) {
         bounds = None;
     }
+    // The body votes at its measured size. Conserving an uncertain mark
+    // may enlarge this automatic crop but must not resize other leaves.
     let size_voting_bounds = bounds.and_then(|shipped| {
         let voting = compute_size_voting_bounds(
             shipped,
@@ -848,7 +879,18 @@ fn detect_content_at_analysis_scale(
             (working.width(), working.height()),
             calibration,
         );
-        (voting != shipped).then_some(voting)
+        let conserved = detached
+            .into_iter()
+            .filter(|mark| {
+                clamp_bounds_inside(*mark, shipped).is_none()
+                    && !clustered
+                        .crop_artifact_footprints
+                        .iter()
+                        .any(|&(edge, _)| clamp_bounds_inside(*mark, edge).is_some())
+            })
+            .fold(shipped, PixelBounds::union);
+        bounds = Some(conserved);
+        (voting != conserved).then_some(voting)
     });
     let diagnostics = ContentDiagnostics {
         side_confidence: ContentSideConfidence {
@@ -6126,7 +6168,22 @@ mod tests {
         // A thin fibre of a figure's height, off the axis and off both edges.
         let stray = [(60, 1555, 3, 15), (63, 1555, 4, 3)];
         assert_eq!(crop_of(&two_column_page(&dot)), bare, "dot");
-        assert_eq!(crop_of(&two_column_page(&stray)), bare, "stray");
+        // No acquisition evidence distinguishes this fibre from a printed
+        // stroke. Keep it on this leaf without letting it resize the book.
+        let page = two_column_page(&stray);
+        let result = detect_content_and_margins(&page, 150.0, None, Some([0.0; 4]));
+        let bounds = result.content.unwrap();
+        assert!(bounds.x <= 60.0 && bounds.bottom() >= 1570.0);
+        let vote = result.diagnostics.unwrap().size_voting_bounds.unwrap();
+        assert_eq!(
+            (vote.x_px, vote.y_px, vote.width_px, vote.height_px),
+            (
+                bare.x as usize,
+                bare.y as usize,
+                bare.width as usize,
+                bare.height as usize
+            )
+        );
     }
 
     /// The page with `marks` on it has the box of the page without them.
