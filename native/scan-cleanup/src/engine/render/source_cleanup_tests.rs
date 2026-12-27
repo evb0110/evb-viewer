@@ -1411,7 +1411,21 @@ fn divider_bar_splits_and_cleans_both_inner_edges() {
         (23, 0.02618, false, false),
         (15, 0.0, false, true),
     ] {
-        let sheet = divider_sheet(bar, slope, broken, sparse);
+        let mut sheet = divider_sheet(bar, slope, broken, sparse);
+        if sparse {
+            // A clean full-bleed rule alone cannot disambiguate a plate
+            // and caption. Keep that control before adding scanner texture.
+            let plain = analyze_page(&sheet, &options(None, None)).unwrap();
+            assert_eq!(plain.classification, LayoutClassification::SingleUncutPage);
+            for y in 0..sheet.height() {
+                if y % 5 == 1 {
+                    sheet.set(652, y, 255);
+                }
+                if y % 7 == 3 {
+                    sheet.set(667, y, 0);
+                }
+            }
+        }
         for layout in [LayoutMode::Auto, LayoutMode::TwoPage] {
             let mut request = options(None, None);
             request.layout = layout;
@@ -1566,7 +1580,23 @@ fn divider_bar_prefers_the_core_to_its_own_shadow() {
             "{w}"
         );
         let cut = result.cutter_x.unwrap();
-        assert!((cut - mid as f64).abs() <= 2.0, "{w} cut {cut}");
+        // A certified cut immediately outside the bar (627 beside the
+        // wedge) must not move merely to center it on scanner ink.
+        let half = spans[5] / 2;
+        assert!(
+            (cut - mid as f64).abs() <= (half + 1) as f64,
+            "{w} cut {cut}"
+        );
+        let geometry = result.source_cleanup_geometry.unwrap();
+        let mask = crate::domain::source_geometry::rasterize_ribbons(&geometry.ribbons(), w, 1078);
+        for y in 80..1000 {
+            for x in (0..530).chain(w - 530..w) {
+                assert!(
+                    sheet.get(x, y) != 0 || !mask.get(x, y),
+                    "{w} lost print {x} {y}"
+                );
+            }
+        }
     }
 }
 
@@ -1638,6 +1668,16 @@ fn divider_bar_grain_is_cut_support_only() {
             x_height_px: Some(11.),
         });
         let support = owner.cutter_support_mask(w, h);
+        for y in (70..h - 70).filter(|y| y % 27 < 11) {
+            let left = axis(y) - offset - 9;
+            let right = axis(y) - offset + profile.len() + 3;
+            assert!(
+                (left..left + 6)
+                    .chain(right..right + 6)
+                    .all(|x| !support.get(x, y)),
+                "print entered cutter support at {y}"
+            );
+        }
         let blocked = (0..h)
             .filter(|&y| sheet.get(mid, y) == 0 && !support.get(mid, y))
             .count();
