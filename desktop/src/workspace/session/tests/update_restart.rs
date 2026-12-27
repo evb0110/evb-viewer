@@ -636,7 +636,7 @@ fn the_restart_keeps_work_on_a_private_copy_when_the_file_changed(cx: &mut gpui:
     settle(&writes, &profile.checkpoints, cx);
     assert!(futures::executor::block_on(first));
     cx.read(|cx| shared.read(cx).edits.clone().unwrap())
-        .keep_copy();
+        .keep_copy(&mut Default::default());
 
     let mut bytes = std::fs::read(&path).unwrap();
     bytes.extend_from_slice(b"\n% another program\n");
