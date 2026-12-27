@@ -78,6 +78,7 @@ pub enum Origin {
     Manual,
     Accepted,
     Suggested(Vec<&'static str>),
+    Proposal(&'static str),
     Uncertain,
 }
 
@@ -89,6 +90,7 @@ pub struct Session {
     /// What the dialog edits: the next run's settings, never the last one's.
     pub settings: Settings,
     pub origin: Origin,
+    pub sample: Option<[u32; 2]>,
     pub pending: Weak<std::sync::atomic::AtomicBool>,
     pub status: Status,
     /// The last admitted run, running or finished.
@@ -142,6 +144,7 @@ impl Session {
     }
 
     pub fn revised(&mut self) {
+        self.sample = None;
         self.stop_suggesting();
         if let Origin::Suggested(previous) = &mut self.origin {
             self.settings.languages = std::mem::take(previous);
@@ -161,6 +164,10 @@ impl Session {
         }
         self.stop_suggesting();
         if let Some(language) = report["Suggested"].as_str().and_then(registry::language) {
+            if self.settings.languages.len() != 1 {
+                self.origin = Origin::Proposal(language.code);
+                return;
+            }
             self.origin = Origin::Suggested(std::mem::replace(
                 &mut self.settings.languages,
                 vec![language.code],

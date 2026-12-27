@@ -1418,6 +1418,8 @@ export default {
             multiLanguageNote:
                 'La lingua principale guida il layout e l’ordine di lettura. Ogni sistema di scrittura aggiuntivo richiede un ulteriore passaggio di riconoscimento.',
             suggested: '{language} · suggerito',
+            looksLike: 'Sembra {language}.',
+            useLanguage: 'Usa {language}',
             suggestionDetail: 'Suggerito dal testo di 2 pagine',
             uncertain: '{language} · verifica',
             inventoryLoading: 'Verifica…',

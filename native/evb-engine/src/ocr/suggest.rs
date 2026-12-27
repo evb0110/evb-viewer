@@ -11,14 +11,12 @@ pub enum LanguageEvidence {
     Suggested(String),
 }
 
-pub(crate) fn inspect(host: &impl Host) -> Result<LanguageEvidence> {
+pub(crate) fn inspect(host: &impl Host, numbers: [u32; 2]) -> Result<LanguageEvidence> {
     let mut pdf = OcrPdfSession::open(host)?;
     let n = pdf.page_count();
-    if n == 0 {
+    if numbers[0] == 0 || numbers[0] >= numbers[1] || numbers[1] > n {
         return Ok(LanguageEvidence::Empty);
     }
-    let mut numbers = vec![1 + (n - 1) / 3, n - (n - 1) / 3];
-    numbers.dedup();
     let visible: Vec<_> = pdf
         .inspect_text_visibility(&numbers)?
         .into_iter()
@@ -51,7 +49,10 @@ pub(crate) fn inspect(host: &impl Host) -> Result<LanguageEvidence> {
 }
 
 fn body(page: &str) -> Vec<String> {
-    page.lines()
+    use unicode_normalization::UnicodeNormalization;
+    page.nfc()
+        .collect::<String>()
+        .lines()
         .map(|line| {
             line.split(|c: char| !c.is_alphabetic())
                 .filter(|s| !s.is_empty())
@@ -121,6 +122,13 @@ fn agree(a: &str, b: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn body_is_canonically_equivalent() {
+        assert_eq!(
+            body("Français très й"),
+            body("Franc\u{327}ais tre\u{300}s и\u{306}")
+        );
+    }
     #[test]
     fn independent_body_pages_must_agree() {
         let a="Jeder Mensch hat das Recht auf eine Ausbildung und auf freie Wahl der Arbeit. Die Kinder gehen in die Schule und die Eltern arbeiten in der Stadt. Am Abend lesen alle gemeinsam ein neues Buch. ";

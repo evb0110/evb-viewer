@@ -29,7 +29,7 @@ pub enum Job {
     DjvuRead(crate::djvu_read::DjvuReadOptions),
     Fingerprint,
     Ocr(crate::ocr::OcrOptions),
-    OcrLanguage,
+    OcrLanguage([u32; 2]),
     Optimize(evb_pdf_page_ops::optimization::OptimizeOptions),
     PdfOperation(PdfOptions),
     ScanDetect(evb_scan_job::DetectOptions),

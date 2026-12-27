@@ -21,8 +21,14 @@ impl SharedDocument {
     pub fn suggest_ocr(
         &mut self,
         revision: Arc<str>,
+        sample: Option<[u32; 2]>,
         cx: &mut Context<Self>,
     ) -> Option<ocr_session::Request> {
+        if self.ocr.sample != sample {
+            self.ocr.revised();
+            self.ocr.sample = sample;
+        }
+        let sample = sample?;
         if self.ocr.origin != ocr_session::Origin::Default || self.ocr.status != Status::Idle {
             return None;
         }
@@ -49,7 +55,7 @@ impl SharedDocument {
             let outcome = crate::engine::run_cancellable(
                 &[&path],
                 &crate::engine::Scratch::create().ok()?,
-                json!({"kind":"ocr-language"}),
+                json!({"kind":"ocr-language","options":sample}),
                 &stopped,
                 |_, _| {},
             )

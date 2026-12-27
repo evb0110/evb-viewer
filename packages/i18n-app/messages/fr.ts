@@ -1424,6 +1424,8 @@ export default {
             multiLanguageNote:
                 'La langue principale guide la mise en page et l’ordre de lecture. Chaque système d’écriture supplémentaire demande une passe de reconnaissance en plus.',
             suggested: '{language} · suggestion',
+            looksLike: 'Ce texte semble en {language}.',
+            useLanguage: 'Utiliser {language}',
             suggestionDetail: 'Suggestion basée sur le texte de 2 pages',
             uncertain: '{language} · à vérifier',
             inventoryLoading: 'Vérification…',
