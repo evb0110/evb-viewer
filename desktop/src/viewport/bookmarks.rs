@@ -1794,7 +1794,9 @@ impl Viewer {
         let applied = match edits.set_metadata(next) {
             Ok(true) => {
                 let new_gen = edits.generation();
-                self.commit_edits(edits, cx);
+                if !self.commit_edits(edits, cx) {
+                    return false;
+                }
                 if let Some(outline) = self.outline() {
                     match outcome.ops.first() {
                         Some(EditOp::Add { .. }) => {

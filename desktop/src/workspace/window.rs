@@ -293,6 +293,9 @@ fn workspace(root: &ui::Root) -> Entity<WorkspaceWindow> {
 
 /// During key dispatch the window is borrowed, so read its root directly.
 pub(crate) fn has_open_menu_or_dialog(window: &Window, cx: &App) -> bool {
+    if crate::application::update::sealed(cx) {
+        return true;
+    }
     let Some(root) = window.root::<ui::Root>().flatten() else {
         return false;
     };
@@ -567,6 +570,10 @@ pub struct WorkspaceWindow {
     menu_snapshot: MenuSnapshot,
     frame_rendered: bool,
     placement: Placement,
+    /// Focus handle for the window-wide handover cover shown while `update::sealed(cx)`.
+    seal_focus: FocusHandle,
+    /// Focus captured when the handover cover opened, restored when the seal opens.
+    seal_return: Option<Option<FocusHandle>>,
     _bounds: Subscription,
     _activation: Option<Subscription>,
     _split_menu_chosen: Subscription,
@@ -881,6 +888,8 @@ impl WorkspaceWindow {
             menu_snapshot: MenuSnapshot::default(),
             frame_rendered: false,
             placement,
+            seal_focus: cx.focus_handle(),
+            seal_return: None,
             _bounds: cx.observe_window_bounds(window, Self::record_placement),
             _activation: Some(activation),
             _split_menu_chosen,
@@ -891,6 +900,10 @@ impl WorkspaceWindow {
                 cx.intercept_keystrokes(move |event, window, cx| {
                     if cfg!(target_os = "macos") || window.window_handle().window_id() != window_id
                     {
+                        return;
+                    }
+                    if crate::application::update::sealed(cx) {
+                        cx.stop_propagation();
                         return;
                     }
                     let handled = weak_workspace
@@ -906,11 +919,20 @@ impl WorkspaceWindow {
             // A button can disappear when its action succeeds (clear history,
             // dismiss an error), or when a resize folds it into the menu.
             _restore_focus: cx.on_focus_lost(window, |workspace, window, cx| {
-                let kept = workspace
-                    .toasts
-                    .update(cx, |toasts, cx| toasts.keep_focus(window, cx));
-                if !kept {
-                    workspace.focus_active(window, cx);
+                if crate::application::update::sealed(cx) {
+                    window.focus(&workspace.seal_focus, cx);
+                } else if let Some(prior) = workspace.seal_return.take() {
+                    match prior {
+                        Some(handle) => window.focus(&handle, cx),
+                        None => workspace.focus_active(window, cx),
+                    }
+                } else {
+                    let kept = workspace
+                        .toasts
+                        .update(cx, |toasts, cx| toasts.keep_focus(window, cx));
+                    if !kept {
+                        workspace.focus_active(window, cx);
+                    }
                 }
                 // GPUI draws no frame for a focus moved here.
                 cx.defer_in(window, |_, _, cx| cx.notify());
@@ -1799,6 +1821,9 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::application::update::sealed(cx) {
+            return;
+        }
         if let Some(viewer) = self.active_viewer().cloned() {
             viewer.update(cx, |viewer, cx| {
                 viewer.run_action(action, source, window, cx)
@@ -1917,6 +1942,9 @@ impl WorkspaceWindow {
     }
 
     fn run_guarded(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::application::update::sealed(cx) {
+            return;
+        }
         if self
             .active_viewer()
             .is_some_and(|viewer| !viewer.read(cx).accepts_workspace_action(action, window, cx))
@@ -3239,6 +3267,9 @@ impl WorkspaceWindow {
     }
 
     fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::application::update::sealed(cx) {
+            return;
+        }
         match action {
             Action::NewTab => {
                 let id = self.add(Seed::blank(), false, window, cx);
@@ -4177,10 +4208,23 @@ impl WorkspaceWindow {
         }
     }
 
-    pub(super) fn seal_for_update_restart(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn has_document_composition(&self, cx: &App) -> bool {
+        self.tabs
+            .values()
+            .any(|viewer| viewer.read(cx).has_document_composition(cx))
+    }
+
+    pub(super) fn seal_for_update_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.middle_press = None;
+        cx.stop_active_drag(window);
+        if self.seal_return.is_none() {
+            self.seal_return = Some(window.focused(cx).filter(|h| h != &self.seal_focus));
+        }
+        window.focus(&self.seal_focus, cx);
         for viewer in self.tabs.values().cloned().collect::<Vec<_>>() {
             viewer.update(cx, |viewer, cx| viewer.seal_for_update_restart(cx));
         }
+        cx.notify();
     }
 
     pub(super) fn dismiss_update_restart_prompt(
@@ -5940,6 +5984,9 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::application::update::sealed(cx) {
+            return;
+        }
         if self
             .model
             .pane(pane)
@@ -6244,6 +6291,22 @@ impl Render for WorkspaceWindow {
         self.sync_chrome(window, cx);
         self.sync_menus(window, cx);
         self.sync_toasts(cx);
+        let sealed = crate::application::update::sealed(cx);
+        if sealed {
+            if self.seal_return.is_none() {
+                self.seal_return = Some(window.focused(cx).filter(|h| h != &self.seal_focus));
+            }
+            if !self.seal_focus.is_focused(window) {
+                window.focus(&self.seal_focus, cx);
+            }
+        } else if let Some(prior) = self.seal_return.take()
+            && (self.seal_focus.is_focused(window) || window.focused(cx).is_none())
+        {
+            match prior {
+                Some(handle) => window.focus(&handle, cx),
+                None => self.focus_active(window, cx),
+            }
+        }
         let active_settings = &cx.global::<Settings>().active;
         let theme = Theme::new(active_settings.dark);
         let scale = active_settings.scale();
@@ -6379,6 +6442,10 @@ impl Render for WorkspaceWindow {
             })
             .key_context("Workspace")
             .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
+                if crate::application::update::sealed(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 let stroke = &event.keystroke;
                 let m = stroke.modifiers;
                 if stroke.key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
@@ -6515,27 +6582,37 @@ impl Render for WorkspaceWindow {
         );
 
         root.on_action(cx.listener(|w, _: &field::Undo, window, cx| {
-            if let Some(viewer) = w.active_viewer().cloned() {
+            if !crate::application::update::sealed(cx)
+                && let Some(viewer) = w.active_viewer().cloned()
+            {
                 viewer.update(cx, |viewer, cx| viewer.handle_undo_redo(false, window, cx));
             }
         }))
         .on_action(cx.listener(|w, _: &field::Redo, window, cx| {
-            if let Some(viewer) = w.active_viewer().cloned() {
+            if !crate::application::update::sealed(cx)
+                && let Some(viewer) = w.active_viewer().cloned()
+            {
                 viewer.update(cx, |viewer, cx| viewer.handle_undo_redo(true, window, cx));
             }
         }))
         .on_action(cx.listener(|w, _: &field::Paste, window, cx| {
-            if let Some(viewer) = w.active_viewer().cloned() {
+            if !crate::application::update::sealed(cx)
+                && let Some(viewer) = w.active_viewer().cloned()
+            {
                 viewer.update(cx, |viewer, cx| viewer.handle_paste(window, cx));
             }
         }))
         .on_action(cx.listener(|w, _: &field::NextMatch, _, cx| {
-            if let Some(viewer) = w.active_viewer().cloned() {
+            if !crate::application::update::sealed(cx)
+                && let Some(viewer) = w.active_viewer().cloned()
+            {
                 viewer.update(cx, |viewer, cx| viewer.step_match(true, cx));
             }
         }))
         .on_action(cx.listener(|w, _: &field::PreviousMatch, _, cx| {
-            if let Some(viewer) = w.active_viewer().cloned() {
+            if !crate::application::update::sealed(cx)
+                && let Some(viewer) = w.active_viewer().cloned()
+            {
                 viewer.update(cx, |viewer, cx| viewer.step_match(false, cx));
             }
         }))
@@ -6558,21 +6635,31 @@ impl Render for WorkspaceWindow {
             w.run_guarded(Action::NewPaneDown, window, cx)
         }))
         .on_action(cx.listener(|w, _: &commands::CloseOtherTabs, window, cx| {
-            w.close_relative_tabs(true, window, cx);
+            if !crate::application::update::sealed(cx) {
+                w.close_relative_tabs(true, window, cx);
+            }
         }))
         .on_action(
             cx.listener(|w, _: &commands::CloseTabsToRight, window, cx| {
-                w.close_relative_tabs(false, window, cx);
+                if !crate::application::update::sealed(cx) {
+                    w.close_relative_tabs(false, window, cx);
+                }
             }),
         )
         .on_action(cx.listener(|w, _: &commands::RevealInFolder, _, cx| {
-            w.reveal_active_in_folder(cx);
+            if !crate::application::update::sealed(cx) {
+                w.reveal_active_in_folder(cx);
+            }
         }))
         .on_action(cx.listener(|w, _: &SplitRight, window, cx| {
-            w.split_linked_or_blank(Direction::Right, window, cx);
+            if !crate::application::update::sealed(cx) {
+                w.split_linked_or_blank(Direction::Right, window, cx);
+            }
         }))
         .on_action(cx.listener(|w, _: &SplitDown, window, cx| {
-            w.split_linked_or_blank(Direction::Down, window, cx);
+            if !crate::application::update::sealed(cx) {
+                w.split_linked_or_blank(Direction::Down, window, cx);
+            }
         }))
         .on_action(cx.listener(|w, _: &MoveTabToNewWindow, window, cx| {
             w.run_guarded(Action::MoveTabToNewWindow, window, cx)
@@ -6589,16 +6676,25 @@ impl Render for WorkspaceWindow {
         .on_action(cx.listener(|w, _: &commands::CloseWindow, window, cx| {
             w.run_guarded(Action::CloseWindow, window, cx)
         }))
-        .on_action(cx.listener(|_, _: &commands::Minimize, window, _| {
-            window.minimize_window();
+        .on_action(cx.listener(|_, _: &commands::Minimize, window, cx| {
+            if !crate::application::update::sealed(cx) {
+                window.minimize_window();
+            }
         }))
-        .on_action(cx.listener(|_, _: &commands::ZoomWindow, window, _| {
-            window.zoom_window();
+        .on_action(cx.listener(|_, _: &commands::ZoomWindow, window, cx| {
+            if !crate::application::update::sealed(cx) {
+                window.zoom_window();
+            }
         }))
         .on_action(cx.listener(|w, action: &MoveTabToWindow, window, cx| {
-            w.move_active_tab_to_window(action.window, window, cx);
+            if !crate::application::update::sealed(cx) {
+                w.move_active_tab_to_window(action.window, window, cx);
+            }
         }))
         .on_action(cx.listener(|w, action: &MergeWindowInto, window, cx| {
+            if crate::application::update::sealed(cx) {
+                return;
+            }
             let target = session::workspaces(cx)
                 .into_iter()
                 .find(|h| h.window_id().as_u64() == action.window);
@@ -6628,6 +6724,49 @@ impl Render for WorkspaceWindow {
         .children(overlays)
         .children(ui::menu_layer(&self.split_menu, cx))
         .child(ui::toast_layer(&self.toasts, cx))
+        .when(sealed, |root| {
+            let text = cx
+                .global::<Settings>()
+                .active
+                .strings
+                .text("updates.restartingStatus")
+                .to_owned();
+            root.child(
+                gpui::deferred(
+                    div()
+                        .id("update-restart-cover")
+                        .debug_selector(|| "update-restart-cover".to_owned())
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_any_mouse_down(|_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .capture_any_mouse_up(|_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                        .on_scroll(|_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_pinch(|_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_drop(|_: &gpui::ExternalPaths, _, cx| cx.stop_propagation())
+                        .on_drop(|_: &DraggedTab, _, cx| cx.stop_propagation())
+                        .on_key_down(|_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .child(ui::Dialog::new(&self.seal_focus, text).keyboard(false)),
+                )
+                .with_priority(300),
+            )
+        })
     }
 }
 

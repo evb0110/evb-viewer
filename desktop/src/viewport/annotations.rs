@@ -824,18 +824,10 @@ impl Viewer {
             return true;
         }
         if carry.inline.is_some() {
-            if crate::application::update::sealed(cx) {
-                self.editor.feedback_key("updates.restartingStatus");
-            } else {
-                self.drop_label(&carry, window, cx);
-            }
+            self.drop_label(&carry, window, cx);
             return true;
         }
         if let Some(draft) = self.editor.image.as_mut() {
-            if crate::application::update::sealed(cx) {
-                self.editor.feedback_key("updates.restartingStatus");
-                return true;
-            }
             let page = self.document.as_ref().unwrap().pages[carry.page_index as usize];
             if let Some(patch) = carry.patch(draft, page) {
                 draft.fields.extend(patch);

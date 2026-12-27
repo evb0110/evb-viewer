@@ -6540,14 +6540,9 @@ pub(super) mod tests {
                 0,
                 "refused stroke must not be admitted to SharedDocument"
             );
-            assert_eq!(
-                viewer.editor.feedback_state().map(|n| n.key()),
-                Some("updates.restartingStatus"),
-                "refused edit must show existing restarting notice"
-            );
         });
 
-        // 3. Reopening on cancel/failure clears the notice and allows opening a note;
+        // 3. Reopening on cancel/failure allows opening a note;
         // sealing again locks typing so refused letters do not appear; reopening unlocks typing & ink.
         cx.update(|window, cx| {
             test_support::set_state(

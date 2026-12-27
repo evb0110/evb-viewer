@@ -1131,6 +1131,14 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Whether any paragraph editor in Text Review has an active IME composition.
+    pub(super) fn review_composing(&self, cx: &App) -> bool {
+        self.review
+            .fields
+            .iter()
+            .any(|field| field.read(cx).is_composing())
+    }
+
     /// Locked by an Apply, a Save or other job, or a view still reopening.
     pub(super) fn review_held(&self, cx: &App) -> bool {
         self.review.open

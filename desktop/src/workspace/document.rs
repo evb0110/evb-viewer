@@ -1571,6 +1571,9 @@ impl SharedDocument {
         if self.saving {
             return None;
         }
+        if crate::application::update::sealed(cx) {
+            return Some(Err(Error::new("restarting", "updates.restartingStatus")));
+        }
         if self.has_open_picture() {
             return Some(Err(Error::new(
                 "busy",

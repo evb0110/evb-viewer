@@ -593,6 +593,7 @@ impl Viewer {
             || self.controls.closing.is_some()
             || self.editor.busy()
             || self.has_unsaved_note(cx)
+            || self.has_document_composition(cx)
             || self.exporting()
             || self.converting()
             || self.combine_running()
@@ -643,12 +644,34 @@ impl Viewer {
         }
     }
 
-    /// Ends in-progress pointer drags and IME compositions once an update restart
-    /// enters `Rechecking` and editing is sealed.
+    /// Whether any document-editing field in this tab currently has an active IME
+    /// composition that update preservation must wait for instead of discarding.
+    pub(crate) fn has_document_composition(&self, cx: &App) -> bool {
+        self.editor.draft_composing(cx)
+            || self.review_composing(cx)
+            || self.tab.sidebar.as_ref().is_some_and(|sidebar| {
+                sidebar
+                    .outline
+                    .rename
+                    .as_ref()
+                    .is_some_and(|rename| rename.field.read(cx).is_composing())
+                    || sidebar
+                        .numbering
+                        .as_ref()
+                        .is_some_and(|numbering| numbering.opening_field().read(cx).is_composing())
+            })
+            || self
+                .editor
+                .style_numbers
+                .iter()
+                .any(|entry| entry.entity.read(cx).field().read(cx).is_composing())
+    }
+
+    /// Ends in-progress pointer drags once an update restart enters `Rechecking`
+    /// and editing is sealed.
     pub(crate) fn seal_for_update_restart(&mut self, cx: &mut Context<Self>) {
         self.cancel_annotation();
         self.scan_cancel_pointer();
-        self.editor.drop_draft_composition(cx);
         cx.notify();
     }
 
@@ -659,14 +682,6 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .editor
-            .feedback_state()
-            .is_some_and(|notice| notice.key() == "updates.restartingStatus")
-        {
-            self.editor.feedback_key("");
-            cx.notify();
-        }
         if matches!(
             self.controls.dialog.as_ref().map(|d| &d.panel),
             Some(Panel::ConfirmClose {

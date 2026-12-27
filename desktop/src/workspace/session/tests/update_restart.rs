@@ -772,16 +772,8 @@ fn prove_next_edit_during_rechecking_is_not_admitted(cx: &mut gpui::TestAppConte
 
     // While Next is still in Rechecking after the successor started, an edit arrives.
     edit(&shared, 2, &mut next_app);
-    let next_opening = next_app.read(|cx| {
-        shared
-            .read(cx)
-            .edits
-            .as_ref()
-            .unwrap()
-            .metadata()
-            .opening
-            .clone()
-    });
+    let next_opening =
+        next_app.read(|cx| shared.read(cx).edits.as_ref().unwrap().metadata().opening);
     assert_eq!(
         next_opening,
         Some(Opening(Some(1))),
@@ -828,16 +820,7 @@ fn prove_stable_edit_between_preservation_and_exit(cx: &mut gpui::TestAppContext
     // Break draft writes after preservation already passed, then try to edit during Rechecking.
     hooks::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
     edit(&shared, 2, &mut before);
-    let in_memory = before.read(|cx| {
-        shared
-            .read(cx)
-            .edits
-            .as_ref()
-            .unwrap()
-            .metadata()
-            .opening
-            .clone()
-    });
+    let in_memory = before.read(|cx| shared.read(cx).edits.as_ref().unwrap().metadata().opening);
     before.update(finish_update_restart);
     let preserved = before.update(preserve);
     settle(&writes, &profile.checkpoints, &mut before);
@@ -995,16 +978,7 @@ fn seal_covers_all_edit_owners_reopens_on_every_exit_and_keeps_held_unsealed(
         });
         assert!(!cx.read(sealed), "{label}: seal must reopen");
         edit(&shared, next_page, cx);
-        let opening = cx.read(|cx| {
-            shared
-                .read(cx)
-                .edits
-                .as_ref()
-                .unwrap()
-                .metadata()
-                .opening
-                .clone()
-        });
+        let opening = cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().metadata().opening);
         assert_eq!(
             opening,
             Some(Opening(Some(next_page))),
@@ -1017,6 +991,317 @@ fn seal_covers_all_edit_owners_reopens_on_every_exit_and_keeps_held_unsealed(
         });
         assert!(scan_edited, "{label}: scan editing must work again");
     }
+
+    std::fs::remove_dir_all(&profile.root).unwrap();
+}
+
+/// The window-wide handover cover intercepts clicks, keys, menu commands, file drops, and wheel
+/// scroll while `update::sealed(cx)` is true, refuses system file activations once sealed, and
+/// disappears with focus restored on every exit from `Rechecking`.
+#[gpui::test]
+fn update_restart_cover_blocks_all_window_input_restores_focus_and_clears_on_every_exit(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::shell::commands;
+
+    let profile = Profile::new("w45-seal-cover");
+    let (writes, shared) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        test_support::install_mock(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        let (shared, _) = profile.changed("one.pdf", cx);
+        let shown = shared.read(cx).view_path();
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(shown, vec![PAGE; 3]);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        (writes, shared)
+    });
+    settle(&writes, &profile.checkpoints, cx);
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let (pane, viewer) = cx.read(|cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        (tabs[0].1.clone(), tabs[0].3.clone())
+    });
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let viewer_focus = view.read(|cx| viewer.read(cx).focus_handle(cx));
+    view.update(|window, cx| {
+        window.activate_window();
+        window.focus(&viewer_focus, cx);
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        view.debug_bounds("update-restart-cover").is_none(),
+        "cover must be absent before sealing"
+    );
+    let new_tab_bounds = view
+        .debug_bounds(Box::leak(format!("new-tab-{pane}").into_boxed_str()))
+        .expect("new-tab button bounds");
+    let place_before = view.read(|cx| viewer.read(cx).place_for_test());
+
+    // Seal the window and draw the cover.
+    gpui::TestAppContext::update(&mut view, |cx| {
+        test_support::set_state(
+            StateSummary::Rechecking {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        seal_for_update_restart(cx);
+    });
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(view.read(|cx| sealed(cx)));
+    let cover_bounds = view
+        .debug_bounds("update-restart-cover")
+        .expect("window-wide cover must mount while sealed");
+    assert!(
+        view.debug_bounds("dialog-surface").is_some(),
+        "cover must use existing ui::Dialog modal surface"
+    );
+
+    // Click under the cover: clicking New Tab changes nothing.
+    view.simulate_click(new_tab_bounds.center(), gpui::Modifiers::none());
+    view.run_until_parked();
+    assert_eq!(
+        view.read(|cx| handle.read(cx).unwrap().agent_tabs().1.len()),
+        1,
+        "click under cover must not open a tab"
+    );
+
+    // Keys under the cover: navigation/shortcut keys change nothing.
+    view.simulate_keystrokes("down escape cmd-n");
+    view.run_until_parked();
+    assert_eq!(
+        view.read(|cx| handle.read(cx).unwrap().agent_tabs().1.len()),
+        1,
+        "keys under cover must not open a tab"
+    );
+
+    // Menu commands under the cover: workspace & reader actions change nothing.
+    view.update(|window, cx| {
+        window.dispatch_action(Box::new(super::super::actions::NewTab), cx);
+        window.dispatch_action(Box::new(commands::Save), cx);
+        window.dispatch_action(Box::new(commands::SetOpeningPage), cx);
+        window.dispatch_action(Box::new(crate::field::Undo), cx);
+    });
+    view.run_until_parked();
+    assert_eq!(
+        view.read(|cx| handle.read(cx).unwrap().agent_tabs().1.len()),
+        1,
+        "menu commands under cover must not open tabs"
+    );
+    assert_eq!(
+        view.read(|cx| shared.read(cx).edits.as_ref().unwrap().metadata().opening),
+        Some(Opening(Some(1))),
+        "menu commands under cover must not mutate edits"
+    );
+
+    // File drop under the cover changes nothing.
+    let dropped = profile.root.join("dropped.pdf");
+    std::fs::write(&dropped, blank()).unwrap();
+    let mut paths = gpui::ExternalPaths(Default::default());
+    paths.0.push(dropped.clone());
+    view.simulate_event(gpui::FileDropEvent::Entered {
+        position: cover_bounds.center(),
+        paths,
+    });
+    view.simulate_event(gpui::FileDropEvent::Submit {
+        position: cover_bounds.center(),
+    });
+    assert!(
+        view.update(|_, cx| crate::application::queued_for_test(cx))
+            .is_empty(),
+        "file drop under cover must not queue files"
+    );
+
+    // Scroll wheel under the cover changes nothing.
+    view.simulate_event(gpui::ScrollEvent {
+        position: cover_bounds.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-320.))),
+        ..Default::default()
+    });
+    view.run_until_parked();
+    let place_after = view.read(|cx| viewer.read(cx).place_for_test());
+    assert_eq!(
+        place_after, place_before,
+        "wheel under cover must not scroll"
+    );
+
+    // External/system file activation while sealed is not queued for the departing app.
+    gpui::TestAppContext::update(&mut view, |cx| {
+        crate::application::submit(vec![dropped.clone()], cx)
+    });
+    assert!(
+        gpui::TestAppContext::update(&mut view, crate::application::queued_for_test).is_empty(),
+        "system file activation while sealed must not queue files"
+    );
+
+    // Cover disappears and focus returns to where it was on every exit from Rechecking.
+    for (label, exit_state) in [
+        (
+            "password cancelled",
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+        ),
+        (
+            "refused check",
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+        ),
+        (
+            "failed successor",
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+        ),
+        ("60s time limit", StateSummary::Idle),
+    ] {
+        gpui::TestAppContext::update(&mut view, |cx| {
+            test_support::set_state(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            seal_for_update_restart(cx);
+        });
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            view.debug_bounds("update-restart-cover").is_some(),
+            "{label}: cover must appear while Rechecking"
+        );
+        gpui::TestAppContext::update(&mut view, |cx| {
+            clear_update_restart(cx);
+            test_support::set_state(exit_state, cx);
+        });
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            view.debug_bounds("update-restart-cover").is_none(),
+            "{label}: cover must disappear once seal opens"
+        );
+        let restored = view.update(|window, _| viewer_focus.is_focused(window));
+        assert!(restored, "{label}: focus must return to where it was");
+    }
+
+    std::fs::remove_dir_all(&profile.root).unwrap();
+}
+
+/// Active Japanese IME preedit composition in a document-editing field holds update preservation,
+/// is never dropped by rendering, and survives a started and then cancelled restart untouched.
+#[gpui::test]
+fn japanese_composition_holds_restart_and_survives_cancel(cx: &mut gpui::TestAppContext) {
+    use crate::application::update::{StateSummary, sealed, test_support};
+    use crate::viewport::RestartState;
+    use gpui::{EntityInputHandler as _, Focusable as _};
+
+    let profile = Profile::new("w45-seal-japanese-ime");
+    let writes = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        test_support::install_mock(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        let (_, seed) = profile.changed("one.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        writes
+    });
+    settle(&writes, &profile.checkpoints, cx);
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+
+    let review_page = crate::ocr::review::Page {
+        number: 1,
+        text: "Original".into(),
+        incomplete: false,
+        layout: None,
+        word_map: None,
+        digest: "d-ime".into(),
+    };
+    let field = view.update(|window, cx| {
+        let field = viewer.update(cx, |viewer, cx| {
+            viewer.first_review_field_for_test(review_page, cx)
+        });
+        window.activate_window();
+        window.focus(&field.focus_handle(cx), cx);
+        field.update(cx, |f, cx| {
+            f.replace_and_mark_text_in_range(Some(0..8), "にほんご", Some(0..4), window, cx);
+        });
+        field
+    });
+
+    view.read(|cx| {
+        assert!(field.read(cx).is_composing());
+        assert_eq!(field.read(cx).text(), "にほんご");
+        assert!(viewer.read(cx).has_document_composition(cx));
+        assert!(has_document_composition(cx));
+        assert_eq!(viewer.read(cx).restart_state(cx), RestartState::Busy);
+    });
+
+    // Start a restart while Japanese preedit is active: preservation must hold, seal must not
+    // close, and rendering must never discard the composition.
+    let ready = gpui::TestAppContext::update(&mut view, |cx| {
+        let ready = Rc::new(Cell::new(None));
+        let done = ready.clone();
+        begin_update_restart(move |ok, _| done.set(Some(ok)), cx);
+        ready
+    });
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    view.run_until_parked();
+    assert_eq!(
+        ready.get(),
+        Some(false),
+        "active Japanese composition must hold update preservation"
+    );
+    assert!(!view.read(|cx| sealed(cx)));
+    view.update(|window, cx| {
+        let marked = field.update(cx, |f, cx| f.marked_text_range(window, cx));
+        assert!(
+            marked.is_some(),
+            "rendering during started restart must not drop IME composition"
+        );
+        assert_eq!(field.read(cx).text(), "にほんご");
+    });
+
+    // Cancel the restart and draw again: the Japanese preedit survives intact.
+    gpui::TestAppContext::update(&mut view, |cx| {
+        clear_update_restart(cx);
+        test_support::set_state(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+    });
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let marked = field.update(cx, |f, cx| f.marked_text_range(window, cx));
+        assert!(marked.is_some(), "Japanese composition must survive cancel");
+        assert_eq!(field.read(cx).text(), "にほんご");
+        assert!(field.read(cx).is_composing());
+    });
+
+    // Once the user commits the composition, preservation can proceed cleanly.
+    view.update(|window, cx| {
+        field.update(cx, |f, cx| f.unmark_text(window, cx));
+    });
+    assert!(!view.read(|cx| has_document_composition(cx)));
 
     std::fs::remove_dir_all(&profile.root).unwrap();
 }

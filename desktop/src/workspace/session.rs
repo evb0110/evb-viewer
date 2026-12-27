@@ -1605,6 +1605,9 @@ fn in_front_window(
     run: fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>),
     cx: &mut App,
 ) {
+    if crate::application::update::sealed(cx) {
+        return;
+    }
     with_front_window(cx, move |cx| {
         if let Some(handle) = front(cx) {
             let _ = handle.update(cx, |workspace, window, cx| {
@@ -2288,6 +2291,9 @@ pub fn quit_anyway(cx: &mut App) {
 
 fn start_quit(allow_unpreserved: bool, cx: &mut App) {
     crate::application::update::interrupt_install(cx);
+    if crate::application::update::sealed(cx) {
+        return;
+    }
     let session = cx.global_mut::<Session>();
     if let Some(quitting) = &mut session.quitting {
         if allow_unpreserved {
@@ -3026,15 +3032,26 @@ pub fn cancel_update_restart(cx: &mut App) {
     crate::application::update::cancel_restart(cx);
 }
 
-/// Ends in-progress pointer drags and IME compositions across every window once
-/// an update restart enters `Rechecking` and editing is sealed.
+/// Whether any window currently holds a document-editing field with an active
+/// IME composition that update preservation must not interrupt or discard.
+pub(crate) fn has_document_composition(cx: &App) -> bool {
+    cx.has_global::<Session>()
+        && workspaces(cx).into_iter().any(|handle| {
+            handle
+                .read(cx)
+                .is_ok_and(|workspace| workspace.has_document_composition(cx))
+        })
+}
+
+/// Ends in-progress pointer drags and focuses the handover cover across every
+/// window once an update restart enters `Rechecking` and editing is sealed.
 pub(crate) fn seal_for_update_restart(cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
     for handle in workspaces(cx) {
-        let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.seal_for_update_restart(cx);
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.seal_for_update_restart(window, cx);
         });
     }
 }

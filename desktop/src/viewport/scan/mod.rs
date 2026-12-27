@@ -789,11 +789,7 @@ impl Viewer {
             return;
         };
         let pages = self.pages().len() as u32;
-        if !shared.update(cx, |document, cx| document.edit_scan(pages, edit, cx))
-            && crate::application::update::sealed(cx)
-        {
-            self.editor.feedback_key("updates.restartingStatus");
-        }
+        shared.update(cx, |document, cx| document.edit_scan(pages, edit, cx));
         if self.scan_options(cx).preserve_original_quality {
             self.scan.compare_original_held = false;
         }
@@ -1009,11 +1005,7 @@ impl Viewer {
                 (zones.picture.len(), zones.fill.len())
             };
             let before = selected.map(|_| counts(self, cx));
-            if !shared.update(cx, |document, cx| document.step_scan(pages, redo, cx))
-                && crate::application::update::sealed(cx)
-            {
-                self.editor.feedback_key("updates.restartingStatus");
-            }
+            shared.update(cx, |document, cx| document.step_scan(pages, redo, cx));
             // An undo of this view's resize keeps its keyboard handle. An insertion
             // or deletion can change the meaning of every index.
             if let Some((kind, index)) = selected
