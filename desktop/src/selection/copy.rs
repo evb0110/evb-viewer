@@ -606,4 +606,4 @@ pub(crate) fn read_pages<T>(
 
 #[cfg(all(test, unix))]
 #[path = "copy_process_tests.rs"]
-mod process_tests;
+pub(crate) mod process_tests;

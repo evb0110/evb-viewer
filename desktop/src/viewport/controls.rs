@@ -3779,6 +3779,61 @@ fn the_text_of_a_djvu_is_copied_from_its_page_menu(cx: &mut gpui::TestAppContext
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+// Invoked by the scripted copy process test with its engine beside the executable.
+#[cfg(all(test, unix))]
+#[gpui::test]
+fn streamed_copy_cites_only_words_using_the_original_labels(cx: &mut gpui::TestAppContext) {
+    if std::env::var("EVB_COPY_CASE").as_deref() != Ok("quote") {
+        crate::selection::copy::process_tests::run_copy_cases(
+            "viewport::controls::streamed_copy_cites_only_words_using_the_original_labels",
+            [("quote", None)],
+        );
+        return;
+    }
+    let (dir, view, cx) = super::tab::tests::editable_tab("streamed-quote", cx);
+    view.update_in(cx, |viewer, _, cx| {
+        let doc = viewer.document.as_mut().unwrap();
+        doc.labels = crate::page_labels::PageLabels::from_ranges(
+            &[crate::history::metadata::LabelRange {
+                start_page: 1,
+                style: Some("r".into()),
+                prefix: String::new(),
+                start_number: 13,
+            }],
+            4,
+        );
+        assert!(doc.text.select_all_document(4));
+        viewer.copy_selection(CopyForm::WithPage, cx);
+        viewer.document.as_mut().unwrap().labels = Default::default();
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("words (p. xiv)")
+        );
+        let toasts = view.read(cx).collect_toasts("tab", &view, cx);
+        let notice = toasts
+            .iter()
+            .find(|t| t.id.as_ref() == "viewer-copy-tab")
+            .unwrap();
+        assert_eq!(
+            notice.title.as_ref(),
+            cx.global::<Settings>()
+                .active
+                .strings
+                .text("errors.runtime.copied")
+        );
+        assert_eq!(
+            notice.description.as_deref(),
+            Some("Some text may be missing. Affected pages (2 of 4): 1–2.")
+        );
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(test)]
 #[gpui::test]
 fn a_quotation_is_copied_with_the_printed_page_it_comes_from(cx: &mut gpui::TestAppContext) {
@@ -4040,4 +4095,45 @@ fn copy_failure_has_localized_description_and_details(cx: &mut gpui::TestAppCont
                 .is_some_and(|d| d.contains("COPY_SENTINEL"))
         );
     });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn copy_evidence_survives_a_resident_selection(cx: &mut gpui::TestAppContext) {
+    use crate::selection::{
+        layer,
+        tests::{inventory_empty, inventory_partial},
+    };
+    let (dir, view, cx) = super::tab::tests::editable_tab("partial-quote", cx);
+    view.update_in(cx, |viewer, _, cx| {
+        let doc = viewer.document.as_mut().unwrap();
+        let place = doc.text.placement(1).unwrap();
+        let mut layer = layer::Layer::default();
+        layer.place((1..=3).map(|number| layer::Placement { number, ..place }));
+        for (number, page) in [
+            (1, inventory_empty()),
+            (2, inventory_partial()),
+            (3, inventory_empty()),
+        ] {
+            layer.request(number as u64, number);
+            layer.receive(number as u64, Some(layer::PageData::Text(page)));
+        }
+        assert!(layer.select_all_document(3));
+        doc.text = layer;
+        viewer.copy_selection(CopyForm::WithPage, cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("A😀 (p. 2)")
+        );
+        let toasts = viewer.collect_toasts("tab", &cx.entity(), cx);
+        let notice = toasts
+            .iter()
+            .find(|t| t.id.as_ref() == "viewer-copy-tab")
+            .expect("missing incomplete page warning");
+        assert_eq!(
+            notice.description.as_deref(),
+            Some("Some text may be missing. Affected pages (1 of 3): 2.")
+        );
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }

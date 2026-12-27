@@ -2043,6 +2043,52 @@ fn dense_visible_page_evicts_offscreen_retained_text_instead_of_becoming_unselec
 }
 
 #[test]
+fn copy_evidence_survives_inventory_and_search_projection() {
+    use crate::search::text::{PageText, ViewBox, page_text};
+    for (key, value) in [
+        ("hasUncountedText", json!(true)),
+        ("unmappedGlyphs", json!(2)),
+        ("hasUnsupportedActualText", json!(true)),
+        ("hasUnmappedText", json!(true)),
+        ("unmappedGlyphs", json!(0)),
+    ] {
+        let mut data = corpus()["emoji"].take();
+        data["content"][key] = value.clone();
+        let expected = value != 0;
+        let page = Inventory::from_data(data).unwrap();
+        assert_eq!(page.incomplete(), expected, "{key}");
+        let PageText::Text { incomplete, .. } = page_text(
+            page.content.as_ref(),
+            ViewBox::from_view([0., 0., 612., 792.]),
+        ) else {
+            panic!("readable text lost for {key}")
+        };
+        assert_eq!(incomplete, expected, "{key}");
+    }
+}
+
+#[test]
+fn copy_skips_the_untouched_edge_even_with_a_cold_middle_page() {
+    let mut text = layer::Layer::default();
+    text.place([placed(1), placed(3)].into_iter());
+    for page in [1, 3] {
+        assert_eq!(
+            text.request(page as u64, page),
+            Some(text_query(page as u32))
+        );
+        text.receive(page as u64, Some(layer::PageData::Text(inventory("emoji"))));
+    }
+    text.begin(pointer(101., 92.), 1);
+    assert!(text.extend(pointer(101., 92. + 2. * 812.)));
+    text.end();
+    let layer::CopyPlan::Portioned(req) = text.copy_plan() else {
+        panic!("expected streaming")
+    };
+    assert_eq!(req.last_page, 2);
+    assert_eq!(req.last_offset, None);
+}
+
+#[test]
 fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_failures() {
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());

@@ -1011,6 +1011,23 @@ mod tests {
         );
         assert!(super::has_readable_page_content(&unmapped));
 
+        for flag in [
+            "hasUnsupportedActualText",
+            "hasUncountedText",
+            "unmappedGlyphs",
+        ] {
+            let mut partial = data.clone();
+            partial["content"][flag] = if flag == "unmappedGlyphs" {
+                1.into()
+            } else {
+                true.into()
+            };
+            assert!(
+                super::parse_page_text(3, Some(&partial)).incomplete_text,
+                "{flag}"
+            );
+        }
+
         let all_unmapped_empty = serde_json::json!({"kind": "text", "content": {
             "items": [{"str": "  ", "hasEOL": true}],
             "hasUnmappedText": true

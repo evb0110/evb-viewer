@@ -3167,6 +3167,26 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn review_copy_warns_about_incomplete_text(cx: &mut TestAppContext) {
+        let (dir, view, cx) = tab::tests::editable_tab("review-copy-partial", cx);
+        view.update_in(cx, |viewer, window, cx| {
+            let mut page = sample_page("Readable", None);
+            page.incomplete = true;
+            ready_review_page(viewer, page, window, cx);
+            viewer.review_copy(CopyMode::Lines, cx);
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("Readable")
+            );
+            assert_eq!(
+                viewer.controls.copy_notice_key(),
+                Some("errors.copy.partial")
+            );
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
     fn review_copy_menu_items_clipboard_and_toast_emission(cx: &mut TestAppContext) {
         let (dir, view, cx) = tab::tests::editable_tab("review-copy", cx);
         let page = sample_page(
