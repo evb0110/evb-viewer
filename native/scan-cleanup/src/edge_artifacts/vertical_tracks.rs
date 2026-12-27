@@ -431,6 +431,7 @@ fn has_seed_ink(search: &TrackSearch<'_>, y: usize, from: usize, to: usize) -> b
 pub(crate) struct VerticalOwnership {
     pub(crate) ribbons: Vec<Vec<Knot>>,
     pub(crate) divider_x: Option<f64>,
+    pub(crate) uncertain_divider: bool,
     /// Rows `(y, left, right_exclusive)` of every qualified track, including
     /// rows where removal abstains beside a disjoint glyph, but never a row a
     /// glyph joins. A cut through them crosses acquisition ink only.
@@ -585,7 +586,8 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
         .map(|color| PaperColorModel::estimate(search.raw, color));
     let mut ribbons: Vec<(f64, Vec<Knot>)> = Vec::new();
     let mut track_support = Vec::new();
-    let divider = divider_core(search, &components, x_height, &scale);
+    let mut candidate = false;
+    let divider = divider_core(search, &components, x_height, &scale, &mut candidate);
     let divider_x = divider.as_ref().map(|(x, _)| *x);
     if let Some((x, knots)) = divider {
         accepted.retain(|t| {
@@ -684,6 +686,7 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
         ribbons,
         track_support,
         divider_x,
+        uncertain_divider: candidate && divider_x.is_none(),
     }
 }
 
@@ -739,6 +742,7 @@ fn divider_core(
     map: &ComponentMap,
     x_height: f64,
     scale: &Scale,
+    candidate: &mut bool,
 ) -> Option<(f64, Vec<Knot>)> {
     use crate::calibration::DIVIDER_MAX_WIDTH;
     let (width, height) = (search.raw.width(), search.raw.height());
@@ -763,6 +767,15 @@ fn divider_core(
         .collect();
     let first = runs.first()?.y;
     let last = runs.last()?.y;
+    let mut widths: Vec<_> = runs.iter().map(|r| r.width()).collect();
+    let typical = *widths.select_nth_unstable(runs.len() / 2).1;
+    if typical < pixels(4.0)
+        || typical > scale.px(MAX_TRUNK_RUN_MM)
+        || typical as f64 > w * DIVIDER_MAX_WIDTH
+    {
+        return None;
+    }
+    *candidate = true;
     if first != 0
         || last + 1 != height
         || search.raw.get(center(0), 0) >= 128
@@ -778,14 +791,6 @@ fn divider_core(
     if paired_border(search, map, &track, scale)
         || has_endpoint_branch(search, scale, &track)
         || has_junction_rule(search, scale, &track)
-    {
-        return None;
-    }
-    let mut widths: Vec<_> = track.runs.iter().map(|r| r.width()).collect();
-    let typical = *widths.select_nth_unstable(track.runs.len() / 2).1;
-    if typical < pixels(4.0)
-        || typical > scale.px(MAX_TRUNK_RUN_MM)
-        || typical as f64 > w * DIVIDER_MAX_WIDTH
     {
         return None;
     }
@@ -1651,6 +1656,8 @@ fn has_junction_rule(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> 
     // the trunk's local envelope on the original ink.
     let envelope = trunk_envelope(track, scale);
     let mut wide = Vec::new();
+    // Measure the full height of a tapered contact, but require the
+    // original branch length and seed ink to count it as a cross-rule.
     let mut wide_ink = Vec::new();
     for (run, (left, right)) in track.runs.iter().zip(envelope) {
         if run.y <= sheet_top + zone || run.y + zone >= sheet_bottom + 1 {
@@ -1658,7 +1665,7 @@ fn has_junction_rule(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> 
         }
         let centre = ((left + right) * 0.5).round() as usize;
         if let Some(original) = run_at(ink, run.y, centre)
-            .filter(|&original| branch_span(original, left, right) >= branch - 2.0)
+            .filter(|&original| branch_span(original, left, right) >= branch * 0.5)
         {
             wide.push(run.y);
             wide_ink.push(

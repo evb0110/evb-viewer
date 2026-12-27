@@ -197,6 +197,13 @@ pub(super) fn resolve(
             })
         }
     };
+    if ownership.uncertain_divider
+        && matches!(options.layout, LayoutMode::Auto)
+        && !options.has_split_evidence()
+        && split.classification == LayoutClassification::SingleUncutPage
+    {
+        split.withdraw_uncertified_cut(full_width, full_height, document_prior);
+    }
     if let Some(x) = ownership.divider_x.filter(|_| {
         sealed.is_none()
             && !options.has_split_evidence()

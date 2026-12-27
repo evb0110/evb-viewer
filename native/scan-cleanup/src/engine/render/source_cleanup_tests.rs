@@ -1474,3 +1474,60 @@ fn divider_bar_does_not_extend_a3_newsletter_rule_ownership() {
         }
     }
 }
+
+#[test]
+fn divider_bar_negative_slopes() {
+    for (w, ratio, slope, width, shoulder) in
+        [(1258, 0.503, -0.009, 12, 5), (1317, 0.491, -0.007, 16, 1)]
+    {
+        let mut sheet = GrayImage::new(w, 1078, 255);
+        for y in 0..1078 {
+            let center = (ratio * w as f64 + slope * (y as f64 - 539.0)).round() as usize;
+            let l = center - width / 2;
+            let r = l + width + if y % 5 == 1 { shoulder } else { 0 };
+            let row = sheet.row_mut(y);
+            row[l..r].fill(0);
+            if (80..1000).contains(&y) && y % 28 < 11 {
+                for i in 0..39 {
+                    for x in [60 + i * 12, w - 70 - i * 12] {
+                        row[x..x + 6].fill(0);
+                    }
+                }
+                if width == 12 && y / 28 % 6 == 0 {
+                    row[r..r + 8].fill(0);
+                }
+            }
+        }
+        let result = analyze_page(&sheet, &options(None, None)).unwrap();
+        assert_eq!(
+            result.classification,
+            LayoutClassification::TwoPageSpread,
+            "{w} {:?}",
+            result.split_diagnostics
+        );
+        // The pre-existing cutter may move into the blank inner margin.
+        let cut = result.cutter_x.unwrap();
+        assert!((522.0..(w - 526) as f64).contains(&cut));
+
+        let geometry = result.source_cleanup_geometry.unwrap();
+        let mask = crate::domain::source_geometry::rasterize_ribbons(&geometry.ribbons(), w, 1078);
+        for y in [0, 539, 1077] {
+            let x = (ratio * w as f64 + slope * (y as f64 - 539.0)).round() as usize;
+            assert!(mask.get(x, y), "{w} missing core on row {y}");
+        }
+    }
+}
+
+#[test]
+fn divider_bar_partial_core_cannot_claim_a_certain_single() {
+    let mut sheet = divider_sheet(4, 0.009, false, false);
+    for y in 0..1101 {
+        if y % 100 >= 63 || y == 0 {
+            sheet.row_mut(y)[620..700].fill(255);
+        }
+    }
+    let result = analyze_page(&sheet, &options(None, None)).unwrap();
+    assert!(
+        result.classification != LayoutClassification::SingleUncutPage || result.confidence <= 0.5
+    );
+}
