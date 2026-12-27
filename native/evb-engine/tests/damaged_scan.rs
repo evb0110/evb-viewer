@@ -327,6 +327,85 @@ fn scan_cleanup_refuses_a_partial_scan() {
 }
 
 #[test]
+fn scan_cleanup_refuses_valid_scan_with_unreadable_content_member_in_grayscale() {
+    let dir = std::env::temp_dir().join(format!(
+        "evb-damaged-partial-contents-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let side = 600usize;
+    let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
+    let row = vec![0x88u8; side];
+    for _ in 0..side {
+        compressed.write_all(&row).unwrap();
+    }
+    let data = compressed.finish().unwrap();
+    let points = 144usize;
+    let content = format!("q {points} 0 0 {points} 0 0 cm /I Do Q");
+    let objects = [
+        b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
+        format!(
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 {points} {points}]\
+             /Contents[4 0 R 6 0 R]/Resources<</XObject<</I 5 0 R>>>>>>"
+        )
+        .into_bytes(),
+        stream("", content.as_bytes()),
+        stream(
+            &format!(
+                "/Type/XObject/Subtype/Image/Width {side}/Height {side}\
+                 /BitsPerComponent 8/ColorSpace/DeviceGray/Filter/FlateDecode"
+            ),
+            &data,
+        ),
+        // Cyclic second /Contents member: display slicing drops it and marks EVBPartial.
+        b"[6 0 R]".to_vec(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        writeln!(pdf, "{} 0 obj", index + 1).unwrap();
+        pdf.extend_from_slice(object);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let start = pdf.len();
+    write!(pdf, "xref\n0 7\n0000000000 65535 f \n").unwrap();
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    write!(
+        pdf,
+        "trailer<</Size 7/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n"
+    )
+    .unwrap();
+    fs::write(dir.join("scan.pdf"), pdf).unwrap();
+    let scan = Scan { dir, data };
+
+    let settings = json!({
+        "layoutMode": "force-single",
+        "outputMode": "grayscale",
+        "preserveOriginalQuality": true,
+        "crop": false,
+        "matchPageSize": false,
+        "pageOverrides": {},
+    });
+    let convert = scan.run(json!({"kind": "scan-convert", "options": {"settings": settings}}));
+    assert_eq!(
+        convert["type"], "error",
+        "grayscale scan-convert must refuse a valid scan with an unreadable /Contents member: {convert}"
+    );
+    let preview = scan.run(json!({"kind": "scan-convert", "options": {
+        "preview": 1, "previewDpi": 150, "settings": settings,
+    }}));
+    assert_eq!(
+        preview["type"], "error",
+        "grayscale scan-convert preview must refuse a valid scan with an unreadable /Contents member: {preview}"
+    );
+}
+
+#[test]
 fn optimize_keeps_the_original_of_a_partial_scan() {
     let optimize = json!({"kind": "optimize", "options": {"preset": "blackAndWhite"}});
     for (kind, label) in BOTH {

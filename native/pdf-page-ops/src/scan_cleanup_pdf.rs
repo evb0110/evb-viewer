@@ -2498,6 +2498,16 @@ pub(crate) enum RenderScanCleanupRasterFileReport {
     },
 }
 
+fn page_is_partial(document: &Document, page_id: ObjectId) -> Result<bool> {
+    let dict = document.get_dictionary(page_id).map_err(|_| {
+        domain_error(
+            NativeErrorCode::InvalidRequest,
+            "Requested scan raster page was not found",
+        )
+    })?;
+    Ok(matches!(dict.get(b"EVBPartial"), Ok(Object::Boolean(true))))
+}
+
 /// Operation 48 over a reusable `ScanCleanupSourceSession`: reads only the
 /// requested page's objects and painted image streams by range and streams P6
 /// binary PPM rows directly into `output` in bounded chunks.
@@ -2519,6 +2529,12 @@ pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
     })?;
     let pdf = session.source();
     let document = &pdf.document;
+    if page_is_partial(document, page_id)? {
+        return Err(domain_error(
+            NativeErrorCode::DamagedImage,
+            "A picture on the page lacks a part of its data",
+        ));
+    }
     if (request.include_annotations
         || request.native_samples_only
         || request.render_box == ScanRasterBox::Viewport)
@@ -9962,6 +9978,18 @@ impl<'a> ScanSource<'a> {
     /// A page cut out of the file no longer carries the intent, so ask the file.
     pub fn allows_native_samples(&self) -> bool {
         !catalog_has_non_device_output_intent(&self.session.source().document)
+    }
+    /// Whether `page` carries `/EVBPartial true`, meaning the slice omitted
+    /// unreadable content or resources and must not feed write/analysis jobs.
+    pub fn page_is_partial(&mut self, page: u32) -> Result<bool> {
+        let resolved = self.session.ensure_pages_loaded(&[page])?;
+        let &(_, page_id, _) = resolved.first().ok_or_else(|| {
+            domain_error(
+                NativeErrorCode::InvalidRequest,
+                "Requested scan raster page was not found",
+            )
+        })?;
+        page_is_partial(&self.session.source().document, page_id)
     }
     pub fn slice(&mut self, page: u32, max: usize) -> Result<Vec<u8>> {
         use evb_pdf_reader::pdf_source::{

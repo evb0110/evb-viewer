@@ -1568,6 +1568,12 @@ impl PageRaster {
                 if let Some(native) = native {
                     if let Some(bytes) = ScanSource::open(&region.slice)
                         .and_then(|mut src| {
+                            if src.page_is_partial(1)? {
+                                return Err(Box::new(NativeError::new(
+                                    evb_native_support::NativeErrorCode::DamagedImage,
+                                    "A picture on the page lacks a part of its data",
+                                )));
+                            }
                             src.raster(1, native.dpi, native.media, native.max_pixels)
                         })
                         .map_err(|error| named_page_error(page_number, error))?
@@ -1656,6 +1662,16 @@ pub fn raster_pair(
     let primary_native = (s.binary || dpi as f64 >= s.dpi) && allows_native;
     match source.slice_view(number, uncrop, MAX_PDF_BYTES) {
         Ok(bytes) => {
+            if ScanSource::open(&bytes)
+                .and_then(|mut src| src.page_is_partial(1))
+                .map_err(named)?
+            {
+                return Err(named(Box::new(NativeError::new(
+                    evb_native_support::NativeErrorCode::DamagedImage,
+                    "A picture on the page lacks a part of its data",
+                )))
+                .into());
+            }
             let shared = std::sync::Arc::new(bytes);
             let primary_region =
                 slice_region_for_full_page(shared.clone(), v, size, dpi, max_pixels)
@@ -2428,5 +2444,96 @@ mod tests {
         let matched = matched.unwrap();
         assert!((matched.canvas.width_points - 410.0).abs() < 0.01);
         assert!((p2.options.manual_content_boxes.full.unwrap().width - 0.82).abs() < 1e-6);
+    }
+
+    #[test]
+    fn partial_slice_refuses_native_sample_shortcut_before_decoding() {
+        use std::io::Write;
+        // Build a valid 64x64 grayscale scan page whose /Contents array has a
+        // valid first member drawing the scan and a cyclic second member.
+        let gray = vec![0x80u8; 64 * 64];
+        let mut img_stream = format!(
+            "<</Type/XObject/Subtype/Image/Width 64/Height 64/BitsPerComponent 8\
+             /ColorSpace/DeviceGray/Length {}>>stream\n",
+            gray.len()
+        )
+        .into_bytes();
+        img_stream.extend_from_slice(&gray);
+        img_stream.extend_from_slice(b"\nendstream");
+        let draw = b"q 72 0 0 72 0 0 cm /I Do Q";
+        let mut content_stream = format!("<</Length {}>>stream\n", draw.len()).into_bytes();
+        content_stream.extend_from_slice(draw);
+        content_stream.extend_from_slice(b"\nendstream");
+        let objects: Vec<Vec<u8>> = vec![
+            b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]/Contents[4 0 R 6 0 R]\
+              /Resources<</XObject<</I 5 0 R>>>>>>"
+                .to_vec(),
+            content_stream,
+            img_stream,
+            b"[6 0 R]".to_vec(),
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, obj) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            writeln!(pdf, "{} 0 obj", i + 1).unwrap();
+            pdf.extend_from_slice(obj);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let start = pdf.len();
+        write!(pdf, "xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).unwrap();
+        for offset in offsets {
+            writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+        }
+        write!(
+            pdf,
+            "trailer<</Size {}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .unwrap();
+
+        // Display slicing drops the cyclic second member and marks /EVBPartial true.
+        let mut src = ScanSource::open(&pdf).unwrap();
+        let slice = src.slice_view(1, false, MAX_PDF_BYTES).unwrap();
+        assert!(
+            ScanSource::open(&slice)
+                .unwrap()
+                .page_is_partial(1)
+                .unwrap(),
+            "slice must carry /EVBPartial true"
+        );
+
+        // 1. Direct native-sample shortcut refuses the partial slice.
+        let err = ScanSource::open(&slice)
+            .unwrap()
+            .raster(1, 64.0, false, 16_000_000)
+            .unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<NativeError>().map(|e| e.code),
+            Some(evb_native_support::NativeErrorCode::DamagedImage)
+        );
+
+        // 2. PageRaster::Slice with native shortcut refuses before decoding samples.
+        let raster = PageRaster::Slice {
+            page_number: 1,
+            region: SliceRegion {
+                slice: std::sync::Arc::new(slice),
+                width: 64,
+                height: 64,
+                matrix: [64.0 / 72.0, 0.0, 0.0, -64.0 / 72.0, 0.0, 64.0],
+            },
+            native: Some(NativeSamples {
+                dpi: 64.0,
+                media: false,
+                max_pixels: 16_000_000,
+            }),
+        };
+        let err = raster.pixels().unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<NativeError>().map(|e| e.code),
+            Some(evb_native_support::NativeErrorCode::DamagedImage)
+        );
     }
 }
