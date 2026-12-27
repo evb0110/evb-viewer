@@ -22,6 +22,9 @@ pub(super) struct Run {
     matrix: [f64; 6],
     // Visual order. The preceding cluster's end is the next one's start.
     clusters: Vec<Cluster>,
+    // Outward fractions for marks only. Hit testing keeps the PDF endpoints.
+    margin: [f64; 2],
+    ink_end: f64,
 }
 
 pub(super) fn inverse([a, b, c, d, e, f]: [f64; 6], [x, y]: [f64; 2]) -> [f64; 2] {
@@ -202,11 +205,62 @@ impl Run {
                 end: 1.0,
             }]
         });
+        let mut margin = [0.; 2];
+        let mut ink_end = 1.;
+        if style.glyphless_font && !vertical && item.width > 0. && !item.str.trim().is_empty() {
+            if item.str.ends_with(' ') && item.dir == Direction::Ltr {
+                let end = offset + item.str.trim_end().len();
+                if let Some(last) = clusters.iter().rev().find(|c| c.bytes.end == end) {
+                    ink_end = last.end;
+                }
+            }
+            margin = [0.05 * matrix[2].hypot(matrix[3]) / item.width; 2];
+        }
         Self {
             index,
             bytes,
             matrix,
+            margin,
+            ink_end,
             clusters,
+        }
+    }
+
+    // Consecutive words can be in either reading direction, with separate
+    // space items between them. Measure the gap in each word's own axes.
+    pub fn limit_margins(runs: &mut [Self], text: &str) {
+        let mut words = runs
+            .iter_mut()
+            .filter(|run| !text[run.bytes.clone()].trim().is_empty());
+        let Some(mut previous) = words.next() else {
+            return;
+        };
+        for next in words {
+            previous.limit_at(next);
+            next.limit_at(previous);
+            previous = next;
+        }
+    }
+
+    fn limit_at(&mut self, other: &Self) {
+        if self.margin == [0.; 2] {
+            return;
+        }
+        let [a, b, c, d, x, y] = other.matrix;
+        let [left, v] = inverse(self.matrix, [x + c / 2., y + d / 2.]);
+        let [right, _] = inverse(
+            self.matrix,
+            [
+                x + a * other.ink_end + c / 2.,
+                y + b * other.ink_end + d / 2.,
+            ],
+        );
+        if (0.0..=1.0).contains(&v) {
+            if left + right >= self.ink_end {
+                self.margin[1] = self.margin[1].min((left.min(right) - self.ink_end).max(0.) / 2.);
+            } else {
+                self.margin[0] = self.margin[0].min((-left.max(right)).max(0.) / 2.);
+            }
         }
     }
 
@@ -230,6 +284,8 @@ impl Run {
         Self {
             index,
             bytes,
+            margin: [0.; 2],
+            ink_end: 1.,
             matrix: [right - left, 0.0, 0.0, top - bottom, left, bottom],
             clusters,
         }
@@ -352,6 +408,18 @@ impl Run {
         [l + c, ly + d, r + c, ry + d, l, ly, r, ry]
     }
 
+    fn mark(&self, start: f64, end: f64) -> [f64; 8] {
+        // Internal cuts share a boundary with the next letter: no gap.
+        self.quad(
+            if start == 0. { -self.margin[0] } else { start },
+            if end == self.ink_end {
+                end + self.margin[1]
+            } else {
+                end
+            },
+        )
+    }
+
     /// `range` with every cluster of this run that it cuts taken whole.
     pub fn whole(&self, range: &Range<usize>) -> Range<usize> {
         self.clusters
@@ -385,14 +453,30 @@ impl Run {
                 }
                 start.get_or_insert(cursor);
             } else if let Some(left) = start.take() {
-                quads.push(self.quad(left, cursor));
+                quads.push(self.mark(left, cursor));
             }
             cursor = cluster.end;
         }
         if let Some(left) = start {
-            quads.push(self.quad(left, cursor));
+            quads.push(self.mark(left, cursor));
         }
         Ok(())
+    }
+}
+
+// Relative advances for common print faces. Unlisted letters share the
+// default width, including scripts for which we have no estimate.
+fn print_width(ch: char) -> f64 {
+    match ch {
+        'i' | 'l' | 'I' | 'j' | 'ι' | 'і' | '!' | '.' | ',' | ':' | ';' => 27.,
+        'f' | 't' | 'r' | '(' | ')' | 'τ' | 'г' => 35.,
+        's' | 'z' | 'J' | 'ε' | 'ς' | 'ζ' | 'з' | 'с' => 45.,
+        'm' | 'w' | 'M' | 'ш' | 'щ' | 'ю' | 'ж' | 'ω' => 82.,
+        'W' | 'Ш' | 'Щ' | 'Ж' | 'Ю' => 95.,
+        'A'..='Z' | 'Α'..='Ω' | 'А'..='Я' | 'ы' | 'м' | 'ф' | 'ψ' | 'φ' => 68.,
+        'a' | 'b' | 'd' | 'g' | 'h' | 'n' | 'o' | 'p' | 'q' | 'u' | 'α' | 'μ' | 'π' | 'σ' | 'η'
+        | 'ν' | 'и' | 'н' | 'п' | 'я' => 56.,
+        _ => 50.,
     }
 }
 
@@ -410,8 +494,11 @@ fn clusters(item: &Item, style: &Style, offset: usize) -> Option<Vec<Cluster>> {
     for (i, g) in item.str.grapheme_indices(true) {
         let advance = if vertical {
             c.hypot(d)
+        } else if style.glyphless_font && g != " " {
+            print_width(g.chars().next()?)
         } else if g == " " {
-            item.space_width?
+            item.space_width
+                .or_else(|| style.glyphless_font.then_some(em * 0.5))?
         } else {
             let width: Option<f64> = g
                 .chars()
@@ -455,6 +542,19 @@ fn clusters(item: &Item, style: &Style, offset: usize) -> Option<Vec<Cluster>> {
         let all: usize = unknown.iter().map(|(_, letters)| letters).sum();
         for (at, letters) in unknown {
             clusters[at].end = rest * letters as f64 / all as f64;
+        }
+    }
+    if style.glyphless_font && !vertical && item.str.contains(' ') {
+        // Preserve the original 500-unit cells' total for each word, even
+        // when the extractor includes a trailing space in the same item.
+        let space = |cluster: &Cluster| {
+            &item.str[cluster.bytes.start - offset..cluster.bytes.end - offset] == " "
+        };
+        for word in clusters.split_mut(space).filter(|word| !word.is_empty()) {
+            let scale = em * 0.5 * word.len() as f64 / word.iter().map(|c| c.end).sum::<f64>();
+            for cluster in word {
+                cluster.end *= scale;
+            }
         }
     }
     if !vertical {
