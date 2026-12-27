@@ -344,7 +344,25 @@ fn result_response(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-fn tool_result(data: Value) -> Value {
+fn tool_result(mut data: Value) -> Value {
+    // Capture already bounds PNG size and dimensions. Deliver its bytes once, as
+    // an MCP image, so clients never have to interpret base64 as document text.
+    if data["image"]["mimeType"] == "image/png"
+        && let Some(page) = data["pageNumber"].as_u64()
+        && let Some(bytes) = data["image"]["sizeBytes"].as_u64()
+        && let Some(image) = data["image"].as_object_mut()
+        && let Some(Value::String(png)) = image.remove("data")
+    {
+        let text = format!("PDF page {page} · PNG · {bytes} bytes");
+        let mut result = json!({"content": [
+            {"type": "text", "text": text},
+            {"type": "image", "mimeType": "image/png"}
+        ]});
+        result["content"][1]["data"] = Value::String(png);
+        result["structuredContent"] = data;
+        return result;
+    }
+
     json!({"content": [{"type": "text", "text": data.to_string()}], "structuredContent": data})
 }
 
@@ -513,9 +531,10 @@ impl Context<'_> {
             .to_owned();
         let flag =
             |a: &str, b: &str| input::boolean(&object, a).or_else(|| input::boolean(&object, b));
-        let occurrence = input::number(&object, "occurrence")
-            .or_else(|| input::number(&object, "matchIndex"))
-            .map_or(1, |n| n.trunc().max(1.0) as usize);
+        let occurrence = object
+            .get("occurrence")
+            .and_then(Value::as_u64)
+            .unwrap_or(1) as usize;
         let query = crate::search::Query {
             text: text.trim().to_owned(),
             match_case: flag("caseSensitive", "matchCase") == Some(true),
@@ -746,7 +765,7 @@ impl Context<'_> {
             .into_iter()
             .take(limit)
             .map(|hit| {
-                json!({
+                let mut result = json!({
                     "pageNumber": hit.page_number,
                     "pageMatchIndex": hit.page_match_index,
                     "matchIndex": hit.match_index,
@@ -759,7 +778,11 @@ impl Context<'_> {
                         "match": crate::search::text::joined(&hit.excerpt.matched),
                         "after": crate::search::text::joined(&hit.excerpt.after),
                     },
-                })
+                });
+                if !use_regex {
+                    result["occurrence"] = (hit.page_match_index + 1).into();
+                }
+                result
             })
             .collect();
         let path = tab.path.as_ref().map(|p| p.to_string_lossy().into_owned());
@@ -1001,13 +1024,26 @@ fn readiness(view: &WorkspaceView, tab: Option<String>) -> Value {
     json!({"activePaneId": view.active_pane, "activeTabId": view.active_tab, "tabs": tabs})
 }
 
+fn normalize_position(input: &mut Value, key: &str) -> Result<(), String> {
+    let Some(value) = input.get_mut(key) else {
+        return Ok(());
+    };
+    let number = value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse::<u64>().ok().map(|n| n as f64));
+    let Some(n) =
+        number.filter(|n| n.fract() == 0.0 && (1.0..=9_007_199_254_740_991.0).contains(n))
+    else {
+        return Err(format!("{key} must be a positive whole number."));
+    };
+    *value = (n as u64).into();
+    Ok(())
+}
+
 fn page_param(params: &Value) -> Result<u64, String> {
-    params
-        .get("page")
-        .and_then(Value::as_f64)
-        .filter(|n| n.is_finite())
-        .map(|n| n.trunc().max(1.0) as u64)
-        .ok_or_else(|| "page must be a finite number.".into())
+    params["page"]
+        .as_u64()
+        .ok_or_else(|| "page must be a positive whole number.".into())
 }
 
 fn run_action(params: &Value, cx: &Context, read_only: bool) -> Result<Value, String> {
@@ -1270,6 +1306,9 @@ fn call_tool(name: &str, params: &Value, cx: &Context) -> Result<Value, String> 
                 "targetTabId": target.map(|t| t.tab_id.clone()),
                 "example": action_example(id),
                 "capability": descriptor(template, target, true)});
+            if id.starts_with("bookmarks.") {
+                result["exampleNote"] = "Example revisions and paths are invented. Use the latest bookmarks.read result.".into();
+            }
             if requested != id {
                 result["requestedId"] = requested.into();
             }
@@ -1359,8 +1398,16 @@ fn action_hint(name: &str, arguments: &Value, error: String) -> String {
             action_example("workspace.snapshot")
         );
     };
+    if name == "evb_read_action" && cap["risk"] != "read" {
+        return error;
+    }
+    let note = if id.starts_with("bookmarks.") {
+        " Revisions and paths are examples only. Use bookmarks.read first."
+    } else {
+        ""
+    };
     format!(
-        "{error}\n{}\nExample: {}",
+        "{error}\n{}{note}\nExample: {}",
         advertise::line(cap),
         action_example(id)
     )
@@ -1375,6 +1422,9 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
     let mut arguments = arguments.clone();
     if arguments.is_null() {
         arguments = json!({});
+    }
+    if name == "evb_go_to_page" {
+        normalize_position(&mut arguments, "page")?;
     }
     let label = format!("{name} arguments");
     if matches!(name, "evb_run_action" | "evb_read_action") {
@@ -1396,16 +1446,32 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
                 fields.insert("input".into(), input);
             }
         }
-        let requested = arguments.get("id").and_then(Value::as_str).map(str::trim)
+        let requested = fields.get("id").and_then(Value::as_str).map(str::trim)
             .filter(|id| !id.is_empty())
             .ok_or_else(|| format!("{label} did not match its advertised schema: /id Expected a capability id string"))?;
-        if template(alias(requested)).is_none() {
+        let Some(capability) = template(alias(requested)) else {
             return Err(format!(
                 "{label} did not match its advertised schema: /id Unknown capability id"
             ));
+        };
+        let id = capability["id"].as_str().unwrap();
+        if let Some(input) = fields.get_mut("input") {
+            if matches!(
+                id,
+                "view.go_to_page"
+                    | "annotation.create_text_markup"
+                    | "annotation.create_shape"
+                    | "annotation.create_note_at_point"
+            ) {
+                normalize_position(input, "page")?;
+                normalize_position(input, "pageNumber")?;
+            }
+            if id == "annotation.create_text_markup" {
+                normalize_position(input, "occurrence")?;
+            }
         }
         let mut canonical = arguments.clone();
-        canonical["id"] = alias(requested).into();
+        canonical["id"] = id.into();
         if canonical.get("input").is_none() {
             canonical["input"] = json!({});
         }
@@ -1420,8 +1486,7 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
                 return Err(format!(
                     "Capability {} is {}; use evb_run_action for non-read capabilities.",
                     canonical["id"].as_str().unwrap_or_default(),
-                    template(alias(requested))
-                        .map_or("", |t| t["risk"].as_str().unwrap_or_default())
+                    capability["risk"].as_str().unwrap_or_default()
                 ));
             }
         }

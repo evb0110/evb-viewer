@@ -69,7 +69,19 @@ pub(super) fn line(cap: &Value) -> String {
     let id = cap["id"].as_str().unwrap();
     let title = cap["title"].as_str().unwrap();
     let args = shape(&cap["inputSchema"]);
-    format!("{id} {args} {title}")
+    let meaning = match id {
+        "page_labels.preview" | "page_labels.apply_plan" => {
+            "ranges replace ALL numbering; segments change only named inclusive spans by default"
+        }
+        "bookmarks.apply_plan" | "bookmarks.set_tree" => "Replace ALL bookmarks",
+        "bookmarks.add" | "bookmarks.add_batch" | "bookmarks.update" => "Keep other bookmarks",
+        "annotation.create_text_markup" => {
+            "occurrence starts at 1 on this page. Reuse the literal search query, matchCase and wholeWord"
+        }
+        "document.read_pages" => "Max 50; continue with every returned continuation field",
+        _ => title,
+    };
+    format!("{id} {args} {meaning}")
 }
 
 pub(super) fn tools(strict: &[Value], caps: &[Value]) -> Vec<Value> {
@@ -84,6 +96,11 @@ fn advertise(strict: &Value, caps: &[Value]) -> Value {
     let mut tool = strict.clone();
     let name = strict["name"].as_str().unwrap();
     if !matches!(name, "evb_run_action" | "evb_read_action") {
+        if name == "evb_read_document_pages" {
+            tool["description"] =
+                "Read up to 50 PDF pages. Continue with every returned continuation field.".into();
+            return tool;
+        }
         let text = strict["description"].as_str().unwrap();
         tool["description"] = text
             .split_once(". ")
@@ -98,7 +115,7 @@ fn advertise(strict: &Value, caps: &[Value]) -> Value {
         "Run an action"
     };
     let mut description = format!(
-        r#"{purpose} with {{"id":"action","input":{{}}}}. Put action fields inside input. Optional windowId, tabId, dryRun outside input. ? optional, + requires one. Bookmark={{title,page,items?:[Bookmark]}}. Use revision from bookmarks.read in bookmark input. Details: evb_describe_capability."#
+        r#"{purpose} with {{"id":"action","input":{{}}}}. Put action fields inside input. Optional windowId, tabId, dryRun outside input. ? optional, + requires one. Bookmark={{title,page,pageYRatio?,items?:[Bookmark]}}. Use revision and paths from the latest bookmarks.read. Details: evb_describe_capability."#
     );
     for branch in strict["inputSchema"]["oneOf"].as_array().unwrap() {
         let props = &branch["properties"];

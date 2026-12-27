@@ -2055,6 +2055,7 @@ impl Viewer {
     pub fn release(&mut self, cx: &mut Context<Self>) {
         self.remember(cx);
         self.close(cx);
+        self.retire_tab_images(cx);
     }
 
     /// Release after confirming every discard in the close request. A
@@ -2071,6 +2072,7 @@ impl Viewer {
             self.discard_open_note(cx);
         }
         self.close_document(discard, cx);
+        self.retire_tab_images(cx);
     }
 
     /// Drops an open note composition whose discard the user already confirmed.
@@ -2507,7 +2509,12 @@ impl Viewer {
         }
     }
 
-    fn number_pages_footer(&self, open: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn number_pages_footer(
+        &self,
+        open: bool,
+        column: crate::ui::panel::Column,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let doc = self.document.as_ref()?;
         if !matches!(doc.source, super::Source::Pdf(_)) || doc.pages.is_empty() {
             return None;
@@ -2544,7 +2551,8 @@ impl Viewer {
             .unwrap_or_default();
 
         Some(
-            div()
+            column
+                .element()
                 .id("sidebar-number-pages")
                 .debug_selector(|| "sidebar-number-pages".into())
                 .flex()
@@ -2553,7 +2561,6 @@ impl Viewer {
                 .border_t_1()
                 .border_color(theme.border)
                 .bg(theme.chrome)
-                .px_2()
                 .py_1p5()
                 .gap_1p5()
                 .child(
@@ -2785,6 +2792,7 @@ impl Viewer {
         } else {
             live_px.unwrap_or_else(|| docked_sidebar_width(persisted_width, pane_width, scale))
         };
+        let column = ui::panel::Column::new(effective_width, scale);
         let compact_tabs = effective_width < 460.0;
         let text = sidebar.text.clone();
         let search_label = strings.text("sidebar.search").to_owned();
@@ -2798,8 +2806,8 @@ impl Viewer {
         let pages = (panel == Panel::Pages).then(|| {
             self.sync_sidebar_numbering(window, cx);
             (
-                self.rail_element(cx),
-                self.number_pages_footer(numbering_open, cx),
+                self.rail_element(column, cx),
+                self.number_pages_footer(numbering_open, column, cx),
             )
         });
         let search = (panel == Panel::Search).then(|| {
@@ -2812,7 +2820,7 @@ impl Viewer {
             (
                 query,
                 self.search_step_buttons(cx),
-                self.results_element(ring, window, cx),
+                self.results_element(ring, column, window, cx),
             )
         });
         let notes = (panel == Panel::Annotations).then(|| {
@@ -2821,7 +2829,7 @@ impl Viewer {
         });
         let outline = (panel == Panel::Bookmarks).then(|| {
             self.rail.hide();
-            self.bookmarks_element(cx)
+            self.bookmarks_element(column, cx)
         });
         if panel != Panel::Annotations {
             self.clear_note_bounds();
@@ -2901,9 +2909,10 @@ impl Viewer {
                         .min_h_0()
                         // The list runs the sidebar's width (`DocumentSearchPanel.vue`).
                         .child(
-                            div()
+                            column
+                                .element()
+                                .debug_selector(|| "search-query-column".into())
                                 .flex_none()
-                                .px(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
                                 .py(px(tokens::SPACE_3XL * scale))
                                 .child(search_input),
                         )
@@ -2917,7 +2926,6 @@ impl Viewer {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .px_2()
                         .pb_2()
                         .child(notes),
                 )
@@ -2929,7 +2937,6 @@ impl Viewer {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .px_2()
                         .pb_2()
                         .child(outline),
                 )

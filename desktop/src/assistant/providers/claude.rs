@@ -549,6 +549,7 @@ pub fn probe(
                 return Ok(super::Report {
                     models: crate::assistant::models::claude(&report["models"]),
                     auth: super::account::claude(&report["account"], &launch),
+                    email: None,
                 });
             }
         }

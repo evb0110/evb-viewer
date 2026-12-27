@@ -283,8 +283,8 @@ export const useOcr = () => {
         // When the run wrote text, a page read without words (a blank page or a plate) is left as it was:
         // nothing to warn about. A run that read no words anywhere still says so.
         const diagnosticWarnings =
-            response.diagnostics?.filter(
-                (diagnostic) => diagnostic.severity === 'warning' && !(response.success && diagnostic.code === 'OCR_NO_TEXT_RECOGNIZED'),
+            response.diagnostics?.filter((diagnostic) =>
+                diagnostic.code === 'OCR_NO_TEXT_RECOGNIZED' ? !response.success : diagnostic.severity === 'warning',
             ) ?? [];
         if (response.errors.length === 0 && response.errorEnvelope === undefined && diagnosticWarnings.length === 0) {
             return;

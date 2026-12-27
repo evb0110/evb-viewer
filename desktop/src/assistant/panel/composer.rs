@@ -2,8 +2,8 @@
 //! send/stop dispatch matching Stable's `AssistantComposer.vue` and
 //! `AgentAssistantPanel.vue`.
 use super::{
-    Pasted, SendMessage, Target, focus_composer, key_of, picker, selected_instance, sign_in_needed,
-    text,
+    Pasted, SendMessage, Target, focus_composer, header, key_of, picker, selected_instance,
+    sign_in_needed, text,
 };
 use crate::ui::ControlStates as _;
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
         attachments,
         chat::{DocumentTab, Outgoing, Status},
         mcp,
-        runtime::{self, Assistant, Catalog, PendingSend},
+        runtime::{self, Assistant, Catalog, DraftSnapshot, Panel, PendingSend},
     },
     field::Field,
     shell::{
@@ -180,15 +180,22 @@ pub(super) fn deliver(
     )
 }
 
-fn clear_composer_after_send(owner: &DocumentTab, cx: &mut App) {
+pub(super) fn current_draft(panel: &Panel, cx: &App) -> DraftSnapshot {
+    DraftSnapshot(
+        panel.field.read(cx).text().to_owned(),
+        panel.images.iter().map(|i| i.attachment.id).collect(),
+    )
+}
+
+fn clear_composer_after_send(owner: &DocumentTab, expected: Option<&DraftSnapshot>, cx: &mut App) {
     let field = cx
         .global::<Assistant>()
         .panels
         .get(owner)
-        .map(|panel| panel.field.clone());
-    if let Some(field) = field {
-        field.update(cx, |field, cx| field.clear_text(cx));
-    }
+        .filter(|p| expected.is_none_or(|s| current_draft(p, cx) == *s))
+        .map(|p| p.field.clone());
+    let Some(field) = field else { return };
+    field.update(cx, |field, cx| field.clear_text(cx));
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
         panel.images.clear();
         panel.expanded_image = None;
@@ -196,22 +203,24 @@ fn clear_composer_after_send(owner: &DocumentTab, cx: &mut App) {
     }
 }
 
-fn queue_if_checking(
+fn queue_pending(
     target: &Target,
-    instance_id: &str,
+    instance: Option<String>,
     outgoing: Outgoing,
-    from_composer: bool,
+    draft: Option<DraftSnapshot>,
     window: &Window,
     cx: &mut App,
 ) -> Option<Outgoing> {
     if !update::accepting(cx) {
         return None;
     }
-    let is_checking = matches!(
-        cx.global::<Assistant>().catalogs.get(instance_id),
-        Some(Catalog::Checking)
-    );
-    if !is_checking {
+    let waiting = instance.as_deref().is_none_or(|id| {
+        matches!(
+            cx.global::<Assistant>().catalogs.get(id),
+            Some(Catalog::Checking)
+        )
+    });
+    if !waiting {
         return Some(outgoing);
     }
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&target.owner)
@@ -219,11 +228,11 @@ fn queue_if_checking(
         && panel.pending_send.is_none()
     {
         panel.pending_send = Some(PendingSend {
-            instance: instance_id.to_owned(),
+            instance,
             viewer: target.viewer.clone(),
             window_id: window.window_handle().window_id().as_u64(),
             outgoing,
-            from_composer,
+            draft,
         });
     }
     cx.refresh_windows();
@@ -231,16 +240,22 @@ fn queue_if_checking(
 }
 
 pub(super) fn complete_pending_send(owner: DocumentTab, mut pending: PendingSend, cx: &mut App) {
-    let open = cx
+    let ok = cx
         .global::<Assistant>()
         .panels
         .get(&owner)
-        .is_some_and(|panel| panel.open);
-    if !open {
+        .is_some_and(|p| {
+            p.open
+                && !p.field.read(cx).is_composing()
+                && pending
+                    .draft
+                    .as_ref()
+                    .is_none_or(|s| current_draft(p, cx) == *s)
+        });
+    let Some(expected) = pending.instance.as_deref().filter(|_| ok) else {
         return;
-    }
-    let Some(instance) =
-        selected_instance(&owner, cx).filter(|inst| inst.id == pending.instance && inst.enabled)
+    };
+    let Some(instance) = selected_instance(&owner, cx).filter(|i| i.id == expected && i.enabled)
     else {
         return;
     };
@@ -257,54 +272,77 @@ pub(super) fn complete_pending_send(owner: DocumentTab, mut pending: PendingSend
         owner: owner.clone(),
         viewer: pending.viewer,
     };
-    if deliver_in_window(&target, pending.window_id, pending.outgoing, cx) && pending.from_composer
+    if deliver_in_window(&target, pending.window_id, pending.outgoing, cx)
+        && let Some(snap) = pending.draft.as_ref()
     {
-        clear_composer_after_send(&owner, cx);
+        clear_composer_after_send(&owner, Some(snap), cx);
     }
 }
 
 /// The composer's draft and images. While a turn runs this steers it.
 pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
-    let Some((field, action_focus, images)) = cx
+    let Some((action_focus, images, draft, chooser_focus)) = cx
         .global::<Assistant>()
         .panels
         .get(&target.owner)
-        .filter(|p| p.open && p.pending_send.is_none())
+        .filter(|p| p.open && p.pending_send.is_none() && !p.field.read(cx).is_composing())
         .map(|p| {
             (
-                p.field.clone(),
                 p.buttons[2].clone(),
                 p.images
                     .iter()
                     .map(|i| i.attachment.clone())
                     .collect::<Vec<_>>(),
+                current_draft(p, cx),
+                p.chooser_focus.first().cloned(),
             )
         })
     else {
         return;
     };
-    let Some(entry) = field.read(cx).entry() else {
-        return;
-    };
-    let message = entry.trim().to_owned();
+    let message = draft.0.trim().to_owned();
     if message.is_empty() && images.is_empty() {
         return;
     }
-    let Some(instance) = selected_instance(&target.owner, cx).filter(|i| i.enabled) else {
-        return;
+    let (instance_id, settings) = match selected_instance(&target.owner, cx) {
+        Some(i) if i.enabled => (
+            Some(i.id.clone()),
+            runtime::settings_for(&target.owner, &i, cx),
+        ),
+        Some(_) => return,
+        None => {
+            let state = target.viewer.read(cx).agent_tab(cx);
+            if state.path.is_none()
+                || state.instance != target.owner.document
+                || !header::awaiting_choice(&target.owner, cx)
+            {
+                return;
+            }
+            if let Some(handle) = chooser_focus {
+                window.focus(&handle, cx);
+            }
+            (None, Default::default())
+        }
     };
     let outgoing = Outgoing {
         shown: message.clone(),
         text: message,
         images,
-        settings: runtime::settings_for(&target.owner, &instance, cx),
+        settings,
     };
-    let Some(outgoing) = queue_if_checking(target, &instance.id, outgoing, true, window, cx) else {
+    let Some(outgoing) = queue_pending(
+        target,
+        instance_id,
+        outgoing,
+        Some(draft.clone()),
+        window,
+        cx,
+    ) else {
         return;
     };
     let action_was_focused = action_focus.is_focused(window);
     if deliver(target, outgoing, window, cx) {
-        clear_composer_after_send(&target.owner, cx);
+        clear_composer_after_send(&target.owner, Some(&draft), cx);
         if action_was_focused {
             focus_composer(&target.owner, window, cx);
         }
@@ -339,7 +377,7 @@ pub(super) fn send_preset(
         images: Vec::new(),
         settings: runtime::settings_for(&target.owner, &instance, cx),
     };
-    let Some(outgoing) = queue_if_checking(target, &instance.id, outgoing, false, window, cx)
+    let Some(outgoing) = queue_pending(target, Some(instance.id), outgoing, None, window, cx)
     else {
         return;
     };
@@ -379,7 +417,7 @@ pub(super) fn retry_last(target: &Target, error_index: usize, window: &mut Windo
         images: Vec::new(),
         settings: runtime::settings_for(&target.owner, &instance, cx),
     };
-    let Some(outgoing) = queue_if_checking(target, &instance.id, outgoing, false, window, cx)
+    let Some(outgoing) = queue_pending(target, Some(instance.id), outgoing, None, window, cx)
     else {
         return;
     };
@@ -429,6 +467,7 @@ fn admit_clipboard_images(owner: &DocumentTab, item: &gpui::ClipboardItem, cx: &
         return true;
     };
     panel.error = None;
+    let mut added_any = false;
     for image in pasted {
         let name = strings
             .text("assistant.imageAttachmentFallbackName")
@@ -441,10 +480,13 @@ fn admit_clipboard_images(owner: &DocumentTab, item: &gpui::ClipboardItem, cx: &
             image.format.mime_type(),
             image.bytes.clone(),
         ) {
-            Ok(attachment) => panel.images.push(Pasted {
-                attachment,
-                thumb: std::sync::Arc::new(image),
-            }),
+            Ok(attachment) => {
+                panel.images.push(Pasted {
+                    attachment,
+                    thumb: std::sync::Arc::new(image),
+                });
+                added_any = true;
+            }
             Err(refused) => {
                 let limit = refused == attachments::Refused::Limit;
                 panel.error = Some(refused.render(&strings));
@@ -454,6 +496,14 @@ fn admit_clipboard_images(owner: &DocumentTab, item: &gpui::ClipboardItem, cx: &
             }
         }
     }
+    if added_any
+        && panel
+            .pending_send
+            .as_ref()
+            .is_some_and(|p| p.draft.is_some())
+    {
+        panel.pending_send = None;
+    }
     runtime::trace(cx);
     cx.refresh_windows();
     true
@@ -461,7 +511,16 @@ fn admit_clipboard_images(owner: &DocumentTab, item: &gpui::ClipboardItem, cx: &
 
 pub(super) fn remove_image(owner: &DocumentTab, id: u64, window: &mut Window, cx: &mut App) {
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(owner) {
+        let before = panel.images.len();
         panel.images.retain(|i| i.attachment.id != id);
+        if panel.images.len() != before
+            && panel
+                .pending_send
+                .as_ref()
+                .is_some_and(|p| p.draft.is_some())
+        {
+            panel.pending_send = None;
+        }
         if let Some(idx) = panel.expanded_image
             && idx >= panel.images.len()
         {
@@ -661,10 +720,26 @@ pub(super) fn render_composer(
     let field_focus_handle = field_read.focus_handle(cx);
 
     let provider_reason = provider_disabled_reason(owner, has_document, cx);
+    let awaiting_choice = has_document && header::awaiting_choice(owner, cx);
+    let wait_key = if cx
+        .global::<Assistant>()
+        .panels
+        .get(owner)
+        .and_then(|p| p.pending_send.as_ref())
+        .is_some_and(|p| p.instance.is_none())
+    {
+        "assistant.chooseProvider"
+    } else {
+        "assistant.checking"
+    };
     let send_disabled_reason = (!update::accepting(cx))
         .then(|| text(cx, "updates.restartingStatus"))
-        .or_else(|| provider_reason.clone())
-        .or_else(|| waiting_on_check.then(|| text(cx, "assistant.checking")))
+        .or_else(|| {
+            (!awaiting_choice)
+                .then(|| provider_reason.clone())
+                .flatten()
+        })
+        .or_else(|| waiting_on_check.then(|| text(cx, wait_key)))
         .or_else(|| {
             (composing || (draft_empty && pasted.is_empty()))
                 .then(|| text(cx, "assistant.emptyDraft"))

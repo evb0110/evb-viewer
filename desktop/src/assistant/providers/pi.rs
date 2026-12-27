@@ -506,7 +506,11 @@ pub fn probe(
         } else {
             super::account::Auth::SignedIn(None)
         };
-        Ok(super::Report { models, auth })
+        Ok(super::Report {
+            models,
+            auth,
+            email: None,
+        })
     });
     provider.stop(Duration::ZERO);
     result

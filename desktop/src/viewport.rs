@@ -876,6 +876,7 @@ pub struct Viewer {
     /// Rotated stand-ins of closed sessions and placed pictures no longer painted, awaiting
     /// `window.drop_image`.
     retired_stand_ins: Vec<Arc<RenderImage>>,
+    owner_window: gpui::AnyWindowHandle,
     /// Keep painted originals until the reader, preview and worker all let go.
     painted_scan_originals: std::collections::HashMap<gpui::ImageId, Arc<RenderImage>>,
     #[cfg(test)]
@@ -1184,6 +1185,7 @@ impl Viewer {
             document: None,
             closing: Vec::new(),
             retired_stand_ins: Vec::new(),
+            owner_window: window.window_handle(),
             painted_scan_originals: std::collections::HashMap::new(),
             #[cfg(test)]
             dropped_image_ptrs: Vec::new(),
@@ -1302,6 +1304,7 @@ impl Viewer {
         .detach();
         // Another window's share shrank or grew: let every window replan.
         cx.on_release(|viewer: &mut Self, cx| {
+            viewer.retire_tab_images(cx);
             let line = json!({"event": "window-released", "ledger": viewer.ledger_json()});
             viewer.record(line);
             cx.refresh_windows();
@@ -1349,7 +1352,7 @@ impl Viewer {
             self.scan_clear_compare_original();
             self.rail.cancel_drag();
             let _ = self.scan_clear_loading_original();
-            let _ = self.scan.clear_caches(false);
+            let _ = self.scan.clear_caches(false, |_| false);
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -1430,6 +1433,34 @@ impl Viewer {
         freed
     }
 
+    fn drain_unused_scan_originals(&mut self) -> impl Iterator<Item = Arc<RenderImage>> + '_ {
+        self.painted_scan_originals
+            .extract_if(|_, image| Arc::strong_count(image) == 1)
+            .map(|(_, image)| image)
+    }
+
+    // A detached tab will never paint in this window again. GPUI defers removal
+    // of any atlas entry still used by the window's current frame.
+    fn retire_tab_images(&mut self, cx: &mut gpui::App) {
+        let mut images = std::mem::take(&mut self.retired_stand_ins);
+        images.extend(self.painted_scan_originals.drain().map(|(_, image)| image));
+        self.drop_on_owner_window(images, cx);
+    }
+
+    fn drop_on_owner_window(&self, images: Vec<Arc<RenderImage>>, cx: &mut gpui::App) {
+        if images.is_empty() {
+            return;
+        }
+        let owner = self.owner_window;
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |_, window, _| {
+                for image in images {
+                    let _ = window.drop_image(image);
+                }
+            });
+        });
+    }
+
     /// Releases rebuildable tiles and caches according to `scope`, preserving
     /// page, zoom, running jobs, unsaved edits, and any active visible hold.
     pub(crate) fn release_for_memory(
@@ -1492,24 +1523,34 @@ impl Viewer {
                 .saturating_add(before.saturating_sub(self.ledger.used()))
                 .saturating_add(Self::clear_document_preview_caches(doc));
         }
-        freed = freed.saturating_add(self.scan.clear_caches(keeps_visible));
+        freed = freed.saturating_add(self.scan.clear_caches(keeps_visible, |id| {
+            self.painted_scan_originals.contains_key(&id)
+        }));
         retired.append(&mut self.retired_stand_ins);
         let mut seen = std::collections::HashSet::with_capacity(retired.len());
         retired.retain(|img| seen.insert(Arc::as_ptr(img) as usize));
         retired.retain(|img| Arc::strong_count(img) == 1 && !self.holds_picture(img));
+        // A borrowed reader tile already contributed its lease to the ledger delta.
+        for image in self.drain_unused_scan_originals() {
+            if !seen.contains(&(Arc::as_ptr(&image) as usize)) {
+                freed =
+                    freed.saturating_add(image.as_bytes(0).map_or(0, |bytes| bytes.len() as u64));
+            }
+            retired.push(image);
+        }
         (freed, retired)
     }
 
     /// Empties rebuildable page tiles, thumbnails, stand-ins, and preview caches without
     /// changing page, zoom, or unsaved edits. Returns the approximate bytes released.
-    pub(crate) fn free_rebuildable_caches(&mut self, cx: &mut Context<Self>) -> u64 {
+    pub(crate) fn free_rebuildable_caches(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> (u64, Vec<Arc<RenderImage>>) {
         let (freed, retired) = self.release_for_memory(ReleaseScope::DropAll);
-        if self.pane_visible {
-            self.retired_stand_ins.extend(retired);
-        }
         self.controls.clear_caches();
         cx.notify();
-        freed
+        (freed, retired)
     }
 
     pub(crate) fn should_log_stall(&self, now: Instant) -> bool {
@@ -5586,11 +5627,7 @@ impl Viewer {
         dropped.retain(|image| {
             !self.holds_picture(image) && !self.painted_scan_originals.contains_key(&image.id)
         });
-        dropped.extend(
-            self.painted_scan_originals
-                .extract_if(|_, image| Arc::strong_count(image) == 1)
-                .map(|(_, image)| image),
-        );
+        dropped.extend(self.drain_unused_scan_originals());
         let had_closing = !self.closing.is_empty();
         self.closing.retain(|tiles| tiles.draining() > 0);
         if had_closing && self.closing.is_empty() {
@@ -9542,7 +9579,7 @@ mod tests {
                 document.dropped_stand_ins.push(already_retired);
                 let page = viewer.page;
                 viewer.set_pane_visible(false);
-                let freed = viewer.free_rebuildable_caches(cx);
+                let freed = viewer.free_rebuildable_caches(cx).0;
                 assert_eq!(viewer.page, page);
                 assert!(freed >= 16 * 16 * 4);
                 assert!(
