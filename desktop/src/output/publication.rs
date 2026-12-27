@@ -372,20 +372,14 @@ impl Entry {
             temp,
             backup,
             device: stat.dev,
-            inode: stat.told_ino(),
+            inode: stat.ino,
             staged: None,
             exported: None,
         })
     }
 
-    /// Whether `stat` is the file this entry created or staged, by file id alone: device numbers
-    /// can change across restarts, and `0` means the volume gives no reliable identity.
     fn owns(&self, stat: &witness::Stat) -> bool {
-        self.inode != 0 && stat.told_ino() == self.inode
-    }
-
-    fn is_staged_id(&self, path: &Path) -> io::Result<bool> {
-        Ok(witness::path_stat(path)?.is_some_and(|stat| self.owns(&stat)))
+        self.device == stat.dev && self.inode == stat.ino
     }
 
     /// Whether the file at `path` is the staged one, also after a move. Without the content the same size, time
@@ -448,7 +442,7 @@ impl Entry {
             .filter(is_ours)
             .ok_or_else(replace::changed)?;
         // FAT on macOS numbers a file anew with its first bytes, for some versions when it is closed.
-        self.inode = staged.told_ino();
+        self.inode = staged.ino;
         let content = content?;
         if staged.size != written.size
             || (staged.ino != written.ino && !holds(&self.temp, Some(&content)))
@@ -537,24 +531,13 @@ impl Entry {
     fn settle(&self, looks: &Looks, committed: bool, kept: &mut Vec<Kept>) -> io::Result<bool> {
         for path in [&self.temp, &self.target, &self.backup] {
             fsio::assert_no_symlink(path)?;
-            match fs::symlink_metadata(path) {
-                Ok(meta) if !meta.is_file() => return Err(replace::changed()),
-                Err(error) if !fsio::is_missing(&error) => return Err(error),
-                _ => {}
-            }
         }
         // A file with the same bytes at the target is then another program's.
         let mut never_left = false;
         // A crash during exchange can leave the displaced original at the staging name.
         if let Some(stat) = witness::path_stat(&self.temp)? {
-            let has_original_elsewhere = self.before.is_none() || self.backup.try_exists()?;
             let is_staged = if self.staged.is_some() {
-                let same_id = self.owns(&stat)
-                    || (stat.told_ino() == 0
-                        && self.exported.is_some()
-                        && (has_original_elsewhere
-                            || (self.approved.is_some() && self.approved != self.exported)));
-                same_id && self.is_export(&self.temp)?
+                self.is_export(&self.temp)?
             } else {
                 self.owns(&stat)
             };
@@ -572,7 +555,8 @@ impl Entry {
             } else if self.before.is_some()
                 && !self.backup.try_exists()?
                 && (self.before.as_ref() == Some(&stat.fact())
-                    || holds(&self.temp, self.approved.as_deref()))
+                    || holds(&self.temp, self.approved.as_deref())
+                    || self.is_export(&self.target)?)
             {
                 fsio::move_to_missing(&self.temp, &self.backup, false)?;
             } else {
@@ -583,16 +567,15 @@ impl Entry {
             return Ok(false);
         }
         let installed = !never_left && self.is_export_after(looks, &self.target)?;
-        // Without the replaced file there is nothing to go back to: the export stays. So does one whose
-        // identity or bytes nothing proves, and the replaced file comes back beside it.
-        let can_undo = self.exported.is_some()
-            && (self.before.is_none() || self.backup.try_exists()?)
-            && self.is_staged_id(&self.target)?;
+        // Without the replaced file there is nothing to go back to: the export stays. So does one whose bytes
+        // nothing proves, and the replaced file comes back beside it.
+        let can_undo =
+            self.exported.is_some() && (self.before.is_none() || self.backup.try_exists()?);
         if !committed && installed && can_undo {
             // Verify again after taking the name away, so even a replacement racing this
             // rollback survives. An intervening writer keeps the destination.
             fsio::move_to_missing(&self.target, &self.temp, false)?;
-            if self.is_staged_id(&self.temp)? && self.is_export(&self.temp)? {
+            if self.is_export(&self.temp)? {
                 reach::still_wanted()?;
                 fs::remove_file(&self.temp)?;
             } else {
@@ -615,6 +598,7 @@ impl Entry {
 
 fn restore(path: &Path, target: &Path, exported: bool, kept: &mut Vec<Kept>) -> io::Result<()> {
     if fsio::is_proved_same_file(path, target).unwrap_or(false) {
+        reach::still_wanted()?;
         fs::remove_file(path)?;
     } else if let Err(error) = fsio::move_to_missing(path, target, false) {
         if error.kind() != io::ErrorKind::AlreadyExists {
@@ -888,14 +872,11 @@ struct Pending {
     store: PathBuf,
     folder: PathBuf,
     watched: Vec<PathBuf>,
-    target_dir: Option<PathBuf>,
     is_all_new: bool,
 }
 
-fn peek_record(folder: &Path) -> Option<(Vec<PathBuf>, Option<PathBuf>, bool)> {
-    let plan = folder.join(PLAN);
-    fsio::assert_no_symlink(&plan).ok()?;
-    let input = File::open(&plan).ok()?;
+fn peek_record(plan: &Path) -> Option<(Vec<PathBuf>, bool)> {
+    let input = File::open(plan).ok()?;
     if input.metadata().ok()?.len() > MAX_PLAN_BYTES {
         return None;
     }
@@ -907,9 +888,7 @@ fn peek_record(folder: &Path) -> Option<(Vec<PathBuf>, Option<PathBuf>, bool)> {
         first.temp.clone(),
         first.backup.clone(),
     ];
-    let target_dir = first.target.parent().map(Path::to_owned);
-    let is_all_new = files.iter().all(|file| file.before.is_none());
-    Some((watched, target_dir, is_all_new))
+    Some((watched, files.iter().all(|file| file.before.is_none())))
 }
 
 /// Settles the records under every root. A silent or failing drive does not hold up the others.
@@ -921,39 +900,47 @@ pub(crate) fn recover<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Recovere
             recovered.problems.push(error.into());
         }
     }
-    let firsts = pending
+    if pending.is_empty() {
+        return recovered;
+    }
+    let silent = reach::silent(
+        pending
+            .iter()
+            .filter_map(|item| item.watched.first().cloned()),
+    );
+    let dir_of = |item: &Pending| {
+        item.watched
+            .first()
+            .and_then(|p| p.parent())
+            .map(Path::to_owned)
+    };
+    let mut silent_dirs: BTreeSet<PathBuf> = pending
         .iter()
-        .filter_map(|item| item.watched.first().cloned());
-    let _ = reach::silent(firsts);
-    let mut silent_dirs = BTreeSet::new();
+        .filter(|item| item.watched.first().is_some_and(|p| silent.contains(p)))
+        .filter_map(dir_of)
+        .collect();
     for item in pending {
         let told = fs::read(item.folder.join(TOLD)).ok();
-        let is_silent = item.watched.iter().any(|path| reach::is_known_silent(path))
-            || item
-                .target_dir
-                .as_ref()
-                .is_some_and(|dir| silent_dirs.contains(dir));
-        let outcome = if is_silent {
-            None
-        } else {
-            let (store, folder) = (item.store, item.folder.clone());
-            reach::work(&item.watched, move || {
-                let mut one = Recovered::default();
-                let result = recover_one(&store, &folder, &mut one);
-                (one, result)
+        let dir = dir_of(&item);
+        let is_silent = item.watched.iter().any(|p| reach::is_known_silent(p))
+            || dir.as_ref().is_some_and(|d| silent_dirs.contains(d));
+        let outcome = (!is_silent)
+            .then(|| {
+                let (store, folder) = (item.store, item.folder.clone());
+                reach::work(&item.watched, move || {
+                    let mut one = Recovered::default();
+                    let result = recover_one(&store, &folder, &mut one);
+                    (one, result)
+                })
             })
-        };
+            .flatten();
         match outcome {
             None => {
-                if let Some(dir) = item.target_dir {
-                    silent_dirs.insert(dir);
-                }
+                silent_dirs.extend(dir);
+                let target = item.watched.first().unwrap_or(&item.folder);
                 let error = io::Error::new(
                     io::ErrorKind::TimedOut,
-                    format!(
-                        "the drive of {} does not answer",
-                        item.watched.first().unwrap_or(&item.folder).display()
-                    ),
+                    format!("the drive of {} does not answer", target.display()),
                 );
                 let is_told = item.is_all_new
                     || told.is_some_and(|told| told == error.to_string().as_bytes());
@@ -1005,16 +992,27 @@ fn collect_root(store: &Path, pending: &mut Vec<Pending>) -> io::Result<()> {
             continue;
         }
         let folder = entry.path();
-        let (watched, target_dir, is_all_new) = if folder.join(scratch::OWNER_FILE).is_file() {
-            peek_record(&folder).unwrap_or_default()
-        } else {
-            Default::default()
-        };
+        let (owner, plan) = (folder.join(scratch::OWNER_FILE), folder.join(PLAN));
+        let mut peek = None;
+        if fsio::assert_no_symlink(&owner).is_ok()
+            && fsio::assert_no_symlink(&plan).is_ok()
+            && owner.is_file()
+            && plan.is_file()
+        {
+            match scratch::lock_owner(&folder) {
+                Ok(None) => continue,
+                Ok(Some(lock)) => {
+                    scratch::release(lock);
+                    peek = peek_record(&plan);
+                }
+                Err(_) => {}
+            }
+        }
+        let (watched, is_all_new) = peek.unwrap_or_default();
         pending.push(Pending {
             store: store.to_owned(),
             folder,
             watched,
-            target_dir,
             is_all_new,
         });
     }
@@ -1033,6 +1031,8 @@ fn recover_one(store: &Path, folder: &Path, recovered: &mut Recovered) -> Result
     let Some(lock) = scratch::lock_owner(folder)? else {
         return Ok(());
     };
+    #[cfg(test)]
+    tests::before_settle(folder);
     let settled = settle_record(store, folder, recovered);
     // A record that waits has no owner either.
     scratch::release(lock);
