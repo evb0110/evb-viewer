@@ -2594,6 +2594,7 @@ fn captured_dismiss_action_of_earlier_receipt_keeps_replacement(cx: &mut gpui::T
     };
 
     // 1. Show receipt A, capture A's toast dismiss action, let receipt B arrive, then run A's action.
+    crate::store::kept_notices::begin(&root);
     let first = KeptOriginal::new(&pdf, kept.clone(), KeptCause::OtherProgram);
     crate::store::kept_notices::remember(&root, &first).unwrap();
     let shown_a = crate::store::kept_notices::find(&root, &pdf).remove(0);
@@ -2608,7 +2609,13 @@ fn captured_dismiss_action_of_earlier_receipt_keeps_replacement(cx: &mut gpui::T
     assert_eq!(ids_a.len(), 1, "{ids_a:?}");
     let captured_a_id = ids_a[0].clone();
 
-    std::fs::write(&kept, b"%PDF-1.4 version-b-longer\n").unwrap();
+    std::fs::remove_file(&kept).unwrap();
+    let hidden = crate::store::publication::displaced_path(&pdf);
+    std::fs::write(&hidden, b"%PDF-1.4 version-b-longer\n").unwrap();
+    let kept_b =
+        crate::store::publication::keep_original_beside(&hidden, &pdf, Some(KeptCause::FailedSave))
+            .unwrap();
+    assert_eq!(kept_b, kept);
     let second = KeptOriginal::new(&pdf, kept.clone(), KeptCause::FailedSave);
     cx.update(|cx| {
         remember_kept_originals(vec![second.clone()], cx);
@@ -2656,6 +2663,7 @@ fn captured_dismiss_action_of_earlier_receipt_keeps_replacement(cx: &mut gpui::T
     assert_eq!(crate::store::kept_notices::find(&root, &pdf), []);
 
     // 2. Updating the SAME receipt (Unverified -> FailedSave) keeps its toast ID.
+    crate::store::kept_notices::begin(&root);
     let third = KeptOriginal::new(&pdf, kept.clone(), KeptCause::FailedSave);
     let noted = crate::store::kept_notices::note(&root, &third).unwrap();
     let unverified = crate::store::kept_notices::find(&root, &pdf).remove(0);
