@@ -2,6 +2,9 @@ use super::*;
 use crate::catalog::{merge_optional_content, OptionalContentMode, OptionalContentSource};
 use crate::split_pages::PdfMatrix;
 use serde::Serialize;
+#[path = "print_plan.rs"]
+mod print_plan;
+use print_plan::{Choice, ExportPlan, Groups, Target};
 
 const MAX_OC_GRAPH_DEPTH: usize = 64;
 const MAX_OC_GRAPH_NODES: usize = 100_000;
@@ -29,14 +32,16 @@ pub(crate) use viewer_flatten::flatten_viewer_appearances;
 /// flattened at sheet level above the page Form, on an A4 sheet: one page per
 /// sheet in single view, or a spread of two in the facing modes. Auto single
 /// pages from a path keep their own sheets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum PrintViewMode {
     Single,
     Facing,
     FacingFirstSingle,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum PrintOrientation {
     Auto,
     Portrait,
@@ -887,6 +892,7 @@ pub(crate) fn write_print_layout_path(
         None,
         view_mode,
         orientation,
+        None,
     )?;
     let mut output = AtomicOutput::create(output_path)?;
     let mut writer = write_composed_print_document(
@@ -901,12 +907,13 @@ pub(crate) fn write_print_layout_path(
     Ok(report)
 }
 
-fn write_composed_print_layout_to_source<S: ByteSource, W: Write>(
+fn compose<S: ByteSource, W: Write>(
     source: S,
     len: u64,
     pages: &[u32],
     parsed_view: PrintViewMode,
     parsed_orientation: PrintOrientation,
+    export: Option<&ExportPlan>,
     sink: W,
 ) -> Result<(u32, Vec<u8>)> {
     if len > PRINT_LAYOUT_LOAD_POLICY.max_encoded_bytes() as u64 {
@@ -929,6 +936,20 @@ fn write_composed_print_layout_to_source<S: ByteSource, W: Write>(
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
     let source_pdf = SourcePdf::open_plaintext(data.as_slice(), len).ok();
     let source_reals = source_pdf.as_ref().map(SourcePdf::reals);
+    if let Some((plan, number)) = export.and_then(|p| p.preview_page.map(|n| (p, n))) {
+        assert_plaintext_base(&document, "Encrypted PDFs cannot be laid out for printing")?;
+        let total = document.page_iter().count();
+        plan.validate(total)?;
+
+        let view = DocumentWithSpellings::new(&document, source_reals);
+        return plan.preview(total, number, |page| {
+            let id = document
+                .page_iter()
+                .nth(page as usize - 1)
+                .ok_or("Missing preview page")?;
+            page_geometry(&view, id, page)
+        });
+    }
     let selected = if pages.is_empty() { None } else { Some(pages) };
     let mut output_reals = HashMap::new();
     let report = build_print_layout_with_spellings(
@@ -938,6 +959,7 @@ fn write_composed_print_layout_to_source<S: ByteSource, W: Write>(
         selected,
         parsed_view,
         parsed_orientation,
+        export,
     )?;
     let pages_out = page_count(&document);
     let writer = write_composed_print_document(
@@ -966,6 +988,22 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
 ) -> Result<(u32, bool, Vec<u8>)> {
     let options =
         std::str::from_utf8(tail).map_err(|_| "Print layout options must be UTF-8 text")?;
+    if options.trim_start().starts_with('{') {
+        if !pages.is_empty() {
+            return Err("Export choice cannot be combined with legacy pages".into());
+        }
+        let plan: ExportPlan = serde_json::from_str(options)?;
+        let (count, data) = compose(
+            source,
+            len,
+            pages,
+            plan.view_mode,
+            plan.orientation,
+            Some(&plan),
+            sink,
+        )?;
+        return Ok((count, plan.preview_page.is_none(), data));
+    }
     let (view_mode, orientation) = options
         .split_once(' ')
         .ok_or("Print layout options need a view mode and an orientation")?;
@@ -981,12 +1019,13 @@ pub(crate) fn print_layout_to_source<S: ByteSource, W: Write>(
             serde_json::to_vec(&PrintLayoutReport::default())?,
         ));
     }
-    let (pages_out, report) = write_composed_print_layout_to_source(
+    let (pages_out, report) = compose(
         source,
         len,
         pages,
         parsed_view,
         parsed_orientation,
+        None,
         sink,
     )?;
     Ok((pages_out, true, report))
@@ -1010,6 +1049,7 @@ pub(crate) fn print_layout_bytes(
         pages,
         view_mode,
         orientation,
+        None,
     )?;
     let page_count = page_count(&document);
     let ((), bytes) = write_bounded_pdf_bytes(|writer| {
@@ -1040,6 +1080,7 @@ pub(crate) fn build_print_layout(
         pages,
         view_mode,
         orientation,
+        None,
     )
 }
 
@@ -1050,21 +1091,35 @@ fn build_print_layout_with_spellings(
     pages: Option<&[u32]>,
     view_mode: PrintViewMode,
     orientation: PrintOrientation,
+    export: Option<&ExportPlan>,
 ) -> Result<PrintLayoutReport> {
     assert_plaintext_base(document, "Encrypted PDFs cannot be laid out for printing")?;
     let effective_version = effective_composed_pdf_version(document);
     let mut oc_context = PrintOcContext::from_source_catalog(document)?;
     let page_ids = document.get_pages();
-    let page_numbers = normalize_print_page_numbers(pages, page_ids.len());
-    if page_numbers.is_empty() {
+    let legacy;
+    let (choice, groups) = match export {
+        Some(plan) => {
+            plan.validate(page_ids.len())?;
+            (&plan.choice, plan.groups(page_ids.len()))
+        }
+        None => {
+            legacy = Choice::Pages(normalize_print_page_numbers(pages, page_ids.len()));
+            (
+                &legacy,
+                Groups::new(legacy.count(page_ids.len()), view_mode, false),
+            )
+        }
+    };
+    if groups.len == 0 {
         return Err("PDF print layout produced no pages".into());
     }
-    let mut placed = Vec::with_capacity(page_numbers.len());
+    let mut placed = Vec::with_capacity(choice.count(page_ids.len()));
     let mut fonts = PrintFonts::default();
     let mut report = PrintLayoutReport::default();
     let mut omitted_in_pass1 = HashSet::new();
     let mut no_rotate_anchor_rects = HashMap::new();
-    for &page_number in &page_numbers {
+    for page_number in choice.pages(page_ids.len()) {
         let page_id = resolve_page_id(&page_ids, page_number)?;
         materialize_print_appearances_for_layout(
             document,
@@ -1089,16 +1144,18 @@ fn build_print_layout_with_spellings(
 
     let pages_id = document.new_object_id();
     let mut sheet_ids = Vec::new();
-    for spread in print_spreads(placed.len(), view_mode) {
-        let sheet = if view_mode == PrintViewMode::Single {
+    for index in 0..groups.len {
+        let spread = groups.at(index).unwrap();
+        let sheet = if export.is_none() && view_mode == PrintViewMode::Single {
             single_page_sheet(&placed, spread[0].unwrap(), orientation)
         } else {
-            spread_sheet(&placed, spread, orientation)
+            spread_sheet(&placed, spread, orientation, export.map(|plan| plan.target))?
         };
         sheet_ids.push(add_sheet(
             document,
             pages_id,
             sheet,
+            export.map(|_| &mut *output_reals),
             &placed,
             &oc_context,
             &mut report,
@@ -1152,26 +1209,6 @@ fn normalize_print_page_numbers(pages: Option<&[u32]>, total_pages: usize) -> Ve
     numbers
 }
 
-/// Indexes into the placed pages, two slots per spread. A lone page takes the
-/// right slot on the first-single cover and the left slot everywhere else.
-fn print_spreads(count: usize, view_mode: PrintViewMode) -> Vec<[Option<usize>; 2]> {
-    if view_mode == PrintViewMode::Single {
-        return (0..count).map(|index| [Some(index), None]).collect();
-    }
-    let mut spreads = Vec::new();
-    let mut index = 0;
-    if view_mode == PrintViewMode::FacingFirstSingle && count > 0 {
-        spreads.push([None, Some(0)]);
-        index = 1;
-    }
-    while index < count {
-        let next = (index + 1 < count).then_some(index + 1);
-        spreads.push([Some(index), next]);
-        index += 2;
-    }
-    spreads
-}
-
 struct Sheet {
     width: f64,
     height: f64,
@@ -1216,19 +1253,31 @@ fn spread_sheet(
     placed: &[PlacedPage],
     spread: [Option<usize>; 2],
     orientation: PrintOrientation,
-) -> Sheet {
+    target: Option<Target>,
+) -> Result<Sheet> {
     let pages = spread.map(|slot| slot.map(|index| (index, &placed[index])));
     let visible = pages.iter().flatten().collect::<Vec<_>>();
-    let blank_width = visible[0].1.display_size().0;
+    let blank_width = if target.is_some() {
+        0.
+    } else {
+        visible[0].1.display_size().0
+    };
     let slot_widths = pages.map(|slot| slot.map_or(blank_width, |(_, page)| page.display_size().0));
     let natural_width = slot_widths[0] + slot_widths[1];
     let natural_height = visible
         .iter()
         .map(|(_, page)| page.display_size().1)
         .fold(f64::MIN, f64::max);
-    // A spread prints landscape unless portrait is asked for.
-    let (width, height) = a4_sheet(orientation != PrintOrientation::Portrait);
-    let scale = (width / natural_width).min(height / natural_height);
+    let (width, height, scale) = if let Some(target) = target {
+        target.fit(natural_width, natural_height, orientation)?
+    } else {
+        let (width, height) = a4_sheet(orientation != PrintOrientation::Portrait);
+        (
+            width,
+            height,
+            (width / natural_width).min(height / natural_height),
+        )
+    };
     let top_inset = (height - natural_height * scale) / 2.0;
     let mut cursor_x = (width - natural_width * scale) / 2.0;
     let mut draws = Vec::new();
@@ -1242,11 +1291,11 @@ fn spread_sheet(
         }
         cursor_x += slot_width * scale;
     }
-    Sheet {
+    Ok(Sheet {
         width,
         height,
         draws,
-    }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1254,6 +1303,7 @@ fn add_sheet(
     document: &mut Document,
     pages_id: ObjectId,
     sheet: Sheet,
+    exact: Option<&mut HashMap<ObjectId, RealSpellings>>,
     placed: &[PlacedPage],
     oc_context: &PrintOcContext,
     report: &mut PrintLayoutReport,
@@ -1266,7 +1316,20 @@ fn add_sheet(
     for (index, (page_index, placement)) in sheet.draws.into_iter().enumerate() {
         let placed_page = &placed[page_index];
         let name = format!("P{index}");
-        content.extend(format!("q {} cm /{name} Do Q\n", format_operands(&placement)).into_bytes());
+        let operands = if exact.is_some() {
+            placement
+                .map(|v| {
+                    if v == 0. {
+                        String::from("0")
+                    } else {
+                        v.to_string()
+                    }
+                })
+                .join(" ")
+        } else {
+            format_operands(&placement)
+        };
+        content.extend(format!("q {operands} cm /{name} Do Q\n").into_bytes());
         xobjects.set(name, Object::Reference(placed_page.form_id));
         let page_to_sheet = PdfMatrix::from_values(placement)
             .concat(PdfMatrix::from_values(placed_page.form_matrix()));
@@ -1296,21 +1359,33 @@ fn add_sheet(
     let mut contents = Stream::new(Dictionary::new(), content);
     let _ = contents.compress();
     let contents_id = document.add_object(contents);
-    Ok(document.add_object(Dictionary::from_iter([
-        ("Type", Object::Name(b"Page".to_vec())),
-        ("Parent", Object::Reference(pages_id)),
+    let dimensions = [0., 0., sheet.width, sheet.height];
+    let (media, spellings) = if exact.is_some() {
+        exact_array_and_spellings(b"MediaBox", &dimensions)?
+    } else {
         (
-            "MediaBox",
             Object::Array(vec![
                 Object::Integer(0),
                 Object::Integer(0),
                 number_object(sheet.width),
                 number_object(sheet.height),
             ]),
-        ),
+            Vec::new(),
+        )
+    };
+    let id = document.add_object(Dictionary::from_iter([
+        ("Type", Object::Name(b"Page".to_vec())),
+        ("Parent", Object::Reference(pages_id)),
+        ("MediaBox", media),
         ("Resources", Object::Dictionary(resources)),
         ("Contents", Object::Reference(contents_id)),
-    ])))
+    ]));
+    if let Some(reals) = exact {
+        for (path, bits, text) in spellings {
+            reals.entry(id).or_default().insert(path, (bits, text));
+        }
+    }
+    Ok(id)
 }
 
 pub(crate) fn format_operands(values: &[f64]) -> String {
@@ -1385,14 +1460,11 @@ fn embed_page_as_form(
     page_id: ObjectId,
     page_number: u32,
 ) -> Result<PlacedPage> {
-    let (page, bounds, unit, rotation) = {
-        let source_view = DocumentWithSpellings::new(document, source_reals);
-        let page = materialized_page_dictionary(&source_view, page_id)?;
-        let bounds = visible_box(&source_view, page_id)?;
-        let unit = resolve_page_user_unit(&source_view, page_id)?;
-        let rotation = resolve_page_rotation(&source_view, page_id)?;
-        (page, bounds, unit, rotation)
-    };
+    let view = DocumentWithSpellings::new(document, source_reals);
+    let page = materialized_page_dictionary(&view, page_id)?;
+    let mut placed = page_geometry(&view, page_id, page_number)?;
+    let bounds = placed.visible_box;
+    let unit = placed.user_unit;
     let resources = resolved_dictionary(document, page.get(b"Resources").ok())?;
     let group = resolved_optional_group(document, &page)?;
     let mut content = b"q\n".to_vec();
@@ -1424,10 +1496,22 @@ fn embed_page_as_form(
             entry.insert(path, (bits, text));
         }
     }
+    placed.form_id = form_id;
+    Ok(placed)
+}
+
+fn page_geometry(
+    view: &impl PdfObjectSource,
+    page_id: ObjectId,
+    page_number: u32,
+) -> Result<PlacedPage> {
+    let bounds = visible_box(view, page_id)?;
+    let unit = resolve_page_user_unit(view, page_id)?;
+    let rotation = resolve_page_rotation(view, page_id)?;
     Ok(PlacedPage {
         page_id,
         page_number,
-        form_id,
+        form_id: ObjectId::default(),
         visible_box: bounds,
         user_unit: unit,
         width: bounds.width() * unit,
@@ -1458,6 +1542,34 @@ pub(crate) fn numbers(
 
 #[cfg(test)]
 mod tests {
+    fn write_composed_print_layout_to_source<S: ByteSource, W: Write>(
+        source: S,
+        len: u64,
+        pages: &[u32],
+        parsed_view: PrintViewMode,
+        parsed_orientation: PrintOrientation,
+        sink: W,
+    ) -> Result<(u32, Vec<u8>)> {
+        compose(
+            source,
+            len,
+            pages,
+            parsed_view,
+            parsed_orientation,
+            None,
+            sink,
+        )
+    }
+
+    #[cfg(test)]
+    fn print_spreads(count: usize, mode: PrintViewMode) -> Vec<[Option<usize>; 2]> {
+        let groups = Groups::new(count, mode, false);
+        (0..groups.len).filter_map(|i| groups.at(i)).collect()
+    }
+
+    mod planner {
+        include!("print_plan_tests.rs");
+    }
     use super::*;
     use lopdf::dictionary;
 
