@@ -230,6 +230,11 @@ impl ViewState {
         self.page
     }
 
+    #[cfg(test)]
+    pub(super) fn link_destination(&self) -> Anchor {
+        self.anchor.expect("link tab destination")
+    }
+
     pub(super) fn go_to(&mut self, anchor: Anchor) {
         self.page = anchor.page;
         self.anchor = Some(anchor);
@@ -2155,6 +2160,13 @@ impl Viewer {
         self.shared().map(|shared| shared.read(cx).key)
     }
 
+    pub(super) fn history_anchor(&self) -> navigation::Target {
+        navigation::Target {
+            page: self.page,
+            ..self.live_anchor().into()
+        }
+    }
+
     /// After each frame: the first resting place of an open, and a settle one second after the reader
     /// stops moving (`VIEW_NAVIGATION_HISTORY_SETTLE_MS`).
     pub(super) fn navigation_tick(&mut self, cx: &mut Context<Self>) {
@@ -2166,7 +2178,7 @@ impl Viewer {
             return;
         }
         if self.tab.history.needs_rest(key) {
-            let live = self.live_anchor();
+            let live = self.history_anchor();
             self.tab.history.initial(key, live);
         }
         if self.page != self.tab.page_seen {
@@ -2193,7 +2205,7 @@ impl Viewer {
                 if let Some(key) = viewer.history_key(cx)
                     && viewer.geometry.is_some()
                 {
-                    let live = viewer.live_anchor();
+                    let live = viewer.history_anchor();
                     let rows = viewer.navigation_rows();
                     viewer.tab.history.settle(key, live, rows, Distance::Far);
                     viewer.remember(cx);
@@ -2207,7 +2219,7 @@ impl Viewer {
         self.tab.history.can(
             self.history_key(cx),
             step,
-            self.live_anchor().page,
+            self.history_anchor(),
             self.navigation_rows(),
         )
     }
@@ -2217,7 +2229,7 @@ impl Viewer {
         self.tab.history.target(
             self.history_key(cx),
             Step::Back,
-            self.live_anchor().page,
+            self.history_anchor(),
             self.navigation_rows(),
         )
     }
@@ -2234,7 +2246,7 @@ impl Viewer {
         let Some(key) = self.history_key(cx) else {
             return;
         };
-        let live = self.live_anchor();
+        let live = self.history_anchor();
         let rows = self.navigation_rows();
         let Some(target) = self.tab.history.step(key, step, live, rows) else {
             return;
@@ -2244,7 +2256,7 @@ impl Viewer {
         self.position_anchor(target, None);
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
-            "pageY": target.page_y_fraction}),
+            "pageY": target.anchor.page_y_fraction}),
         );
         cx.notify();
     }
@@ -2301,7 +2313,7 @@ impl Viewer {
         self.clear_quiet();
         self.wheel.fence();
         if let Some(key) = self.history_key(cx) {
-            let live = self.live_anchor();
+            let live = self.history_anchor();
             self.tab
                 .history
                 .search_jump(key, live, self.navigation_rows());

@@ -1542,7 +1542,7 @@ impl Geometry {
             (self.content_width - self.viewport_width).max(0.0),
         );
         let top = clamp(
-            page.top + clamp(anchor.page_y_fraction, 0.0, 1.0) * page.height
+            page.top + anchor.page_y_fraction * page.height
                 - anchor
                     .pointer_y
                     .unwrap_or(clamp(anchor.viewport_y_fraction, 0.0, 1.0) * self.viewport_height)

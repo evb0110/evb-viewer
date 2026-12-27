@@ -60,6 +60,7 @@ mod thumbnails;
 mod unit;
 mod wheel;
 use crate::shell::status::{Message as _, Voice};
+use crate::workspace::navigation::Target as NavigationTarget;
 use crate::{
     application::{self, grant::Grant},
     djvu,
@@ -2730,7 +2731,7 @@ impl Viewer {
         if count == 0 {
             return;
         }
-        self.position_anchor(Anchor::page_start(page.clamp(1, count)), None);
+        self.position_anchor(Anchor::page_start(page.clamp(1, count)).into(), None);
     }
 
     fn set_current_page(&mut self, page: usize) {
@@ -2740,10 +2741,20 @@ impl Viewer {
         }
     }
 
-    fn position_anchor(&mut self, anchor: Anchor, across: Option<[f64; 2]>) {
-        self.hold_for_jump(anchor.page);
-        self.land(anchor.page, |viewer| {
+    fn position_anchor(&mut self, target: NavigationTarget, across: Option<[f64; 2]>) {
+        let anchor = target.anchor;
+        self.hold_for_jump(target.page);
+        self.land(target.page, |viewer| {
+            let before = viewer.scroll;
             viewer.restore_anchor(&anchor);
+            if target.keep[0] {
+                viewer.scroll.left = before.left;
+                viewer.scroll.slack.x = before.slack.x;
+            }
+            if target.keep[1] {
+                viewer.scroll.top = before.top;
+                viewer.scroll.slack.y = before.slack.y;
+            }
             if let Some(span) = across {
                 let geometry = viewer.geometry.as_ref().unwrap();
                 let number = viewer.geometry_page(anchor.page);
@@ -2801,16 +2812,21 @@ impl Viewer {
                 .is_some_and(|r| r.height <= self.viewport.1)
     }
 
-    fn explicit_anchor(&mut self, anchor: Anchor, across: Option<[f64; 2]>, cx: &gpui::App) {
+    fn explicit_anchor(
+        &mut self,
+        anchor: impl Into<NavigationTarget>,
+        across: Option<[f64; 2]>,
+        cx: &gpui::App,
+    ) {
         self.clear_quiet();
         self.wheel.fence();
         if let Some(key) = self.history_key(cx) {
-            let live = self.live_anchor();
+            let live = self.history_anchor();
             self.tab
                 .history
                 .explicit_jump(key, live, self.navigation_rows());
         }
-        self.position_anchor(anchor, across);
+        self.position_anchor(anchor.into(), across);
     }
 
     fn destination_anchor(&self, page: usize, fraction: f64, offset: f64) -> Anchor {
@@ -2823,6 +2839,7 @@ impl Viewer {
         anchor
     }
 
+    #[cfg(test)]
     fn jump_to_page_fraction(&mut self, page: usize, fraction: f64, cx: &gpui::App) {
         if self.pages().is_empty() {
             return;
