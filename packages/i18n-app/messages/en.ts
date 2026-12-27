@@ -782,6 +782,11 @@ export default {
             makePrimaryAria: 'Make primary: {language}',
             multiLanguageNote:
                 'The primary language guides layout and reading order. Each additional writing system needs an extra recognition pass.',
+            suggested: '{language} · suggested',
+            looksLike: 'This looks like {language}.',
+            useLanguage: 'Use {language}',
+            suggestionDetail: 'Suggested from the text of 2 pages',
+            uncertain: '{language} · please check',
             inventoryLoading: 'Checking packs…',
             inventoryUnavailable: 'Language data could not be checked. Try again before starting OCR.',
             downloadAndStart: 'Download & start OCR',

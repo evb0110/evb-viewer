@@ -803,6 +803,11 @@ export default {
             makePrimaryAria: 'Сделать основным: {language}',
             multiLanguageNote:
                 'Основной язык задаёт разметку и порядок чтения. Для каждой дополнительной письменности нужен отдельный проход распознавания.',
+            suggested: '{language} · предложено',
+            looksLike: 'Похоже, это {language}.',
+            useLanguage: 'Выбрать {language}',
+            suggestionDetail: 'Язык предложен по тексту двух страниц',
+            uncertain: '{language} · проверьте',
             inventoryLoading: 'Проверка…',
             inventoryUnavailable: 'Не удалось проверить языковые данные. Повторите попытку перед запуском OCR.',
             downloadAndStart: 'Скачать и запустить OCR',

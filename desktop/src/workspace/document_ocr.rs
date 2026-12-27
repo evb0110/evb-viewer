@@ -13,11 +13,67 @@ use crate::{
     pilot_edit::{Committed, PilotEdit},
 };
 use futures::StreamExt;
-use gpui::Context;
+use gpui::{AppContext as _, Context};
 use serde_json::json;
 use std::sync::Arc;
 
 impl SharedDocument {
+    pub fn suggest_ocr(
+        &mut self,
+        revision: Arc<str>,
+        sample: Option<[u32; 2]>,
+        cx: &mut Context<Self>,
+    ) -> Option<ocr_session::Request> {
+        if self.ocr.sample != sample {
+            self.ocr.revised();
+            self.ocr.sample = sample;
+        }
+        let sample = sample?;
+        if self.ocr.origin != ocr_session::Origin::Default || self.ocr.status != Status::Idle {
+            return None;
+        }
+        if let Some(request) = self.ocr.pending.upgrade() {
+            return Some(request);
+        }
+        let request = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let pending = Arc::downgrade(&request);
+        self.ocr.pending = pending.clone();
+        let (path, lease) = self.view_source();
+        let worker = pending.clone();
+        let task = cx.background_spawn(async move {
+            let _lease = lease;
+            let stopped = || {
+                worker
+                    .upgrade()
+                    .is_none_or(|r| !r.load(std::sync::atomic::Ordering::Relaxed))
+            };
+            let current =
+                || crate::engine::file_revision(&path).is_ok_and(|r| r == revision.as_ref());
+            if stopped() || !current() {
+                return None;
+            }
+            let outcome = crate::engine::run_cancellable(
+                &[&path],
+                &crate::engine::Scratch::create().ok()?,
+                json!({"kind":"ocr-language","options":sample}),
+                &stopped,
+                |_, _| {},
+            )
+            .ok()?;
+            current().then_some(outcome.report)
+        });
+        cx.spawn(async move |this, cx| {
+            if let Some(report) = task.await {
+                let _ = this.update(cx, |doc, cx| {
+                    doc.ocr.accept(&pending, &report);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        Some(request)
+    }
+
     /// Starts OCR of `pages` with the document's chosen settings. Returns the run, or the error
     /// key on refusal.
     pub fn start_ocr(
@@ -44,10 +100,15 @@ impl SharedDocument {
             "errors.ocr.start"
         })?;
         let models = ocr_session::models(cx);
+        let mut settings = self.ocr.settings.clone();
+        let changed = self.ocr.sample != pages.sample();
+        if changed && let ocr_session::Origin::Suggested(previous) = &self.ocr.origin {
+            settings.languages.clone_from(previous);
+        }
         let request = Request {
             input: basis.input.clone(),
             pages: pages.clone(),
-            settings: self.ocr.settings.clone(),
+            settings,
             owner: self.key,
         };
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
@@ -58,10 +119,17 @@ impl SharedDocument {
             crate::app_log::error(&format!("cannot start OCR worker: {error}"));
             "errors.ocr.start"
         })?;
-        self.ocr.own_languages = true;
-        crate::shell::settings::Settings::remember_ocr_languages(&self.ocr.settings.languages, cx);
+        if changed {
+            self.ocr.revised();
+        }
         let run = Run::new(self.ocr.settings.clone(), pages, handle.clone());
         self.ocr.begin(run.clone());
+        if self.ocr.origin == ocr_session::Origin::Manual {
+            crate::shell::settings::Settings::remember_ocr_languages(
+                &self.ocr.settings.languages,
+                cx,
+            );
+        }
         crate::app_log::job(cx.entity_id(), "ocr", "started");
         let admitted = run.clone();
         session::log(
@@ -676,10 +744,14 @@ mod tests {
             .unwrap();
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
+                doc.ocr.origin = ocr_session::Origin::Suggested(vec!["fra"]);
+                doc.ocr.settings.languages = vec!["deu"];
                 let run = doc.admit_ocr_for_test(Pages::All { count: 1 });
                 let before = doc.edits.as_ref().unwrap().content();
                 doc.ocr_committed(&run, adopted, run::Outline::default(), cx);
                 let edits = doc.edits.as_ref().unwrap();
+                doc.ocr.offer_languages(cx);
+                assert_eq!(doc.ocr.settings.languages, ["deu"]);
                 let after = edits.content();
                 assert_ne!(before, after);
                 assert_eq!(run.commit.get(), Some(&Committed { before, after }));
