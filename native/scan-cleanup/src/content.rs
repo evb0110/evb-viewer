@@ -213,12 +213,16 @@ fn detect_content_at_analysis_scale(
             (mask.width(), mask.height())
         );
     }
-    let effective_acquisition = acquisition_artifacts
+    let certified_acquisition = acquisition_artifacts
         .filter(|mask| mask.count_black() > 0)
         .map(|mask| {
-            let expanded = dilate(mask, 1, 1);
-            manual_picture_authority.map_or(expanded.clone(), |manual| expanded.subtract(manual))
-        });
+            manual_picture_authority.map_or_else(|| mask.clone(), |manual| mask.subtract(manual))
+        })
+        .filter(|mask| mask.count_black() > 0);
+    let effective_acquisition = certified_acquisition.as_ref().map(|mask| {
+        let expanded = dilate(mask, 1, 1);
+        manual_picture_authority.map_or(expanded.clone(), |manual| expanded.subtract(manual))
+    });
     let filtered_picture_mask = picture_mask
         .zip(effective_acquisition.as_ref())
         .filter(|(mask, acq)| {
@@ -597,14 +601,45 @@ fn detect_content_at_analysis_scale(
             picture_mask_overlap_pixels,
         });
     }
-    let acquisition_evidence = crop_artifacts.as_ref().unwrap_or(&borders);
-    let acquisition_owned = (acquisition_evidence.count_black() > 0).then(|| {
-        let owned_reach = dilate(acquisition_evidence, 1, 1);
-        map.mask_counts_by_component(&owned_reach)
-            .into_iter()
-            .map(|count| count > 0)
-            .collect::<Vec<_>>()
-    });
+    // A surviving component is acquisition-owned only when positively certified
+    // physical acquisition ink (never heuristic `borders` or rejected picture
+    // masks) owned the majority of its pre-subtraction connected ink object and
+    // the surviving piece itself hugs the carved boundary as a thin residual
+    // rim. A separate printed rule one pixel beside a scan edge — or a rule
+    // touching a scan edge end-on — stays unowned.
+    let acquisition_owned = certified_acquisition
+        .as_ref()
+        .zip(effective_acquisition.as_ref())
+        .map(|(certified, effective)| {
+            let raw_map = ComponentMap::from_binary(&binary);
+            let raw_certified_counts = raw_map.mask_counts_by_component(certified);
+            let raw_certified_owned: Vec<bool> = std::iter::once(false)
+                .chain(raw_map.components().iter().map(|component| {
+                    raw_certified_counts[component.label as usize].saturating_mul(2)
+                        >= component.area
+                }))
+                .collect();
+            let mut from_certified_raw = vec![0usize; map.components().len() + 1];
+            map.for_each_run(|y, start, end, label| {
+                let mut count = 0usize;
+                for x in start..end {
+                    let raw_label = raw_map.label_at(x, y) as usize;
+                    if raw_certified_owned[raw_label] {
+                        count += 1;
+                    }
+                }
+                from_certified_raw[label as usize] += count;
+            });
+            let carved_rim = dilate(effective, 1, 1);
+            let rim_counts = map.mask_counts_by_component(&carved_rim);
+            std::iter::once(false)
+                .chain(map.components().iter().map(|component| {
+                    let slot = component.label as usize;
+                    from_certified_raw[slot].saturating_mul(10) >= component.area.saturating_mul(9)
+                        && rim_counts[slot].saturating_mul(4) >= component.area.saturating_mul(3)
+                }))
+                .collect::<Vec<_>>()
+        });
     let clustered = cluster_content_blocks(
         &map,
         &candidates,
@@ -773,8 +808,8 @@ fn detect_content_at_analysis_scale(
     if let Some(picture_bounds) = early_picture_qualification
         .as_ref()
         .and_then(|qualification| {
-            qualification.bounds_for_artifact_sides(
-                clustered.crop_artifact_sides,
+            qualification.bounds_excluding_fragmented_artifacts(
+                &clustered.crop_artifact_footprints,
                 working.width(),
                 working.height(),
                 calibration,
@@ -1391,13 +1426,25 @@ fn cluster_content_blocks(
         retained[label] = keep;
         all_candidates_retained &= keep;
     }
-    let crop_artifact_sides = fragmented_edge_continuations
+    let crop_artifact_footprints = blocks
         .iter()
-        .copied()
-        .fold(0, |sides, block_sides| sides | block_sides);
+        .zip(&fragmented_edge_continuations)
+        .filter(|(block, &sides)| block.initialized && sides != 0)
+        .map(|(block, &sides)| {
+            (
+                PixelBounds {
+                    left: block.left,
+                    top: block.top,
+                    right: block.right,
+                    bottom: block.bottom,
+                },
+                sides,
+            )
+        })
+        .collect::<Vec<_>>();
     ClusteredContent {
         retained,
-        crop_artifact_sides,
+        crop_artifact_footprints,
         all_candidates_retained,
         blocks,
         component_blocks,
@@ -1799,7 +1846,7 @@ fn loose_marks(map: &ComponentMap, print: &PagePrint, calibration: PageCalibrati
 
 struct ClusteredContent {
     retained: Vec<bool>,
-    crop_artifact_sides: u8,
+    crop_artifact_footprints: Vec<(PixelBounds, u8)>,
     all_candidates_retained: bool,
     blocks: Vec<BlockStats>,
     component_blocks: Vec<usize>,
@@ -1872,38 +1919,54 @@ struct CropPictureQualification {
 }
 
 impl CropPictureQualification {
-    fn bounds_for_artifact_sides(
+    fn bounds_excluding_fragmented_artifacts(
         &self,
-        crop_artifact_sides: u8,
+        crop_artifact_footprints: &[(PixelBounds, u8)],
         width: usize,
         height: usize,
         calibration: PageCalibration,
     ) -> Option<PixelBounds> {
         let nominal_height = calibration.nominal_text_height();
-        // Picture masks deliberately grow around tonal regions. Once
-        // independent fragmented-frame evidence has identified a contaminated
-        // side, qualify crop bounds against a corridor widened by three
-        // x-heights so the grown gutter component cannot escape the stricter
-        // 1/8 block gate by a few pixels. Components reaching farther into the
-        // page (including full-bleed photos and maps) remain authoritative.
+        // Picture masks deliberately grow around tonal regions. Exclude a
+        // non-manual picture piece only when it stays inside the outer corridor
+        // AND locally intersects an actual fragmented edge-continuation
+        // footprint on that side — never via a side-wide ban that would drop an
+        // unrelated marginal illustration or stamp elsewhere along the same edge.
         let picture_growth = (3.0 * nominal_height).round() as usize;
         let horizontal_corridor = width.div_ceil(8).saturating_add(picture_growth).max(1);
         let vertical_corridor = height.div_ceil(8).saturating_add(picture_growth).max(1);
+        let local_reach = (nominal_height * 0.5).round().max(2.0) as usize;
         self.retained
             .iter()
             .filter(|piece| {
                 if piece.manually_authoritative {
                     return true;
                 }
-                let contaminated_side = (crop_artifact_sides & CROP_ARTIFACT_LEFT != 0
-                    && piece.bounds.right < horizontal_corridor)
-                    || (crop_artifact_sides & CROP_ARTIFACT_TOP != 0
-                        && piece.bounds.bottom < vertical_corridor)
-                    || (crop_artifact_sides & CROP_ARTIFACT_RIGHT != 0
-                        && piece.bounds.left.saturating_add(horizontal_corridor) >= width)
-                    || (crop_artifact_sides & CROP_ARTIFACT_BOTTOM != 0
-                        && piece.bounds.top.saturating_add(vertical_corridor) >= height);
-                !contaminated_side
+                let matches_footprint =
+                    crop_artifact_footprints.iter().any(|&(footprint, sides)| {
+                        let in_corridor = (sides & CROP_ARTIFACT_LEFT != 0
+                            && piece.bounds.right < horizontal_corridor)
+                            || (sides & CROP_ARTIFACT_TOP != 0
+                                && piece.bounds.bottom < vertical_corridor)
+                            || (sides & CROP_ARTIFACT_RIGHT != 0
+                                && piece.bounds.left.saturating_add(horizontal_corridor) >= width)
+                            || (sides & CROP_ARTIFACT_BOTTOM != 0
+                                && piece.bounds.top.saturating_add(vertical_corridor) >= height);
+                        in_corridor
+                            && axis_gap(
+                                piece.bounds.left,
+                                piece.bounds.right,
+                                footprint.left,
+                                footprint.right,
+                            ) <= local_reach
+                            && axis_gap(
+                                piece.bounds.top,
+                                piece.bounds.bottom,
+                                footprint.top,
+                                footprint.bottom,
+                            ) <= local_reach
+                    });
+                !matches_footprint
             })
             .map(|piece| piece.bounds)
             .reduce(PixelBounds::union)
@@ -1940,27 +2003,16 @@ fn qualify_picture_mask_for_crop_with_authority(
             || component.right + 1 == mask.width()
             || component.bottom + 1 == mask.height()
     };
-    // One attached owner fragment in the post-acquisition mask establishes that
-    // the narrow side corridor is a scanner rail. Qualify its detached tiles
-    // the same way: the soft-gutter shadow is interrupted vertically, yet all
-    // tiles belong to one visual frame.
-    let picture_frame_sides = map.components().iter().fold(0u8, |sides, component| {
-        if is_frame_attached(picture_mask, component) {
-            sides | corridor_sides(component)
-        } else {
-            sides
-        }
-    });
     // Carving owned gutter ribbons out of a frame-attached shadow can detach
     // its leftover halo from the page edge without leaving any remaining
     // component touching the frame. Attribute each remaining fragment strictly
-    // to its own pre-acquisition connected component so a removed rail never
-    // disqualifies a separate marginal illustration on the same side.
+    // to itself or its own pre-acquisition connected component so neither a
+    // removed rail nor a surviving frame-attached rail ever disqualifies a
+    // separate marginal illustration or stamp on the same side.
     let mut raw_rail_sides = vec![0u8; map.components().len() + 1];
-    let needs_raw_rail_check = map
-        .components()
-        .iter()
-        .any(|component| (corridor_sides(component) & !picture_frame_sides) != 0);
+    let needs_raw_rail_check = map.components().iter().any(|component| {
+        corridor_sides(component) != 0 && !is_frame_attached(picture_mask, component)
+    });
     if needs_raw_rail_check {
         if let Some(raw_mask) = raw_picture_mask {
             let raw_map = ComponentMap::from_binary(raw_mask);
@@ -1984,20 +2036,65 @@ fn qualify_picture_mask_for_crop_with_authority(
             });
         }
     }
+    let mut excluded_rail = vec![0u8; map.components().len() + 1];
+    let mut rail_queue = Vec::new();
+    for component in map.components() {
+        let own_corridor = corridor_sides(component);
+        let self_attached = is_frame_attached(picture_mask, component) && own_corridor != 0;
+        let raw_attached = (raw_rail_sides[component.label as usize] & own_corridor) != 0;
+        if self_attached || raw_attached {
+            excluded_rail[component.label as usize] = own_corridor;
+            rail_queue.push(component);
+        }
+    }
+    // Locally chain only immediately adjacent halo/fragment tiles that belong
+    // to the same physical rail (e.g. a broken gutter seam or a 5 px detached
+    // halo right beside a rail), never across the full page edge onto an
+    // unrelated marginal illustration or stamp on the same side.
+    let along_gap = (picture_mask.width().min(picture_mask.height()) / 40).clamp(8, 16);
+    let cross_x_gap = (frame_horizontal_corridor / 2).max(along_gap);
+    let cross_y_gap = (frame_vertical_corridor / 2).max(along_gap);
+    let mut head = 0usize;
+    while head < rail_queue.len() {
+        let current = rail_queue[head];
+        head += 1;
+        let current_sides = excluded_rail[current.label as usize];
+        for candidate in map.components() {
+            let slot = candidate.label as usize;
+            if excluded_rail[slot] != 0 {
+                continue;
+            }
+            let shared_sides = corridor_sides(candidate) & current_sides;
+            if shared_sides == 0 {
+                continue;
+            }
+            let gap_x = axis_gap(candidate.left, candidate.right, current.left, current.right);
+            let gap_y = axis_gap(candidate.top, candidate.bottom, current.top, current.bottom);
+            let near_vertical_rail = (shared_sides & (CROP_ARTIFACT_LEFT | CROP_ARTIFACT_RIGHT))
+                != 0
+                && gap_x <= cross_x_gap
+                && gap_y <= along_gap;
+            let near_horizontal_rail = (shared_sides & (CROP_ARTIFACT_TOP | CROP_ARTIFACT_BOTTOM))
+                != 0
+                && gap_x <= along_gap
+                && gap_y <= cross_y_gap;
+            if near_vertical_rail || near_horizontal_rail {
+                excluded_rail[slot] = shared_sides;
+                rail_queue.push(candidate);
+            }
+        }
+    }
     let mut keep_by_label = vec![false; map.components().len() + 1];
     let mut retained = Vec::new();
     for component in map.components() {
         // Picture ownership is semantic/render state and remains untouched.
-        // Crop geometry applies one additional trust check: a component wholly
-        // inside an outer 1/8 corridor whose remaining picture fragments reach
-        // the page frame (or whose own pre-acquisition connected component
-        // reached the frame within that corridor) is scanner gutter/frame tone,
-        // even when the grayscale content pass found no fragmented-ink
-        // corroboration. A genuine marginal photo floats clear of that frame or
-        // leaves the corridor; a full-bleed photo necessarily leaves every
-        // corridor.
-        let attached_sides = picture_frame_sides | raw_rail_sides[component.label as usize];
-        let frame_attached_rail = attached_sides & corridor_sides(component) != 0;
+        // Crop geometry applies one component-local trust check: a component
+        // wholly inside an outer 1/8 corridor is scanner gutter/frame tone only
+        // when THAT component itself (or its own pre-acquisition connected
+        // component, or its immediate local halo chain) touches the page frame
+        // within that corridor. Separate marginal photos/stamps on the same
+        // side remain authoritative.
+        let frame_attached_rail = excluded_rail[component.label as usize] != 0;
         let manually_authoritative = crop_authoritative_picture_mask
             .is_some_and(|mask| component_mask_overlap(&map, component, Some(mask)) > 0);
         let keep = manually_authoritative || !frame_attached_rail;
@@ -5208,8 +5305,16 @@ mod tests {
                 Some(&manual),
             );
             let manual_bounds = manual_qual
-                .bounds_for_artifact_sides(
-                    CROP_ARTIFACT_LEFT | CROP_ARTIFACT_RIGHT,
+                .bounds_excluding_fragmented_artifacts(
+                    &[(
+                        PixelBounds {
+                            left: rail.0,
+                            top: rail.1,
+                            right: rail.2 - 1,
+                            bottom: rail.3 - 1,
+                        },
+                        CROP_ARTIFACT_LEFT | CROP_ARTIFACT_RIGHT,
+                    )],
                     width,
                     height,
                     calibration,
@@ -5219,7 +5324,88 @@ mod tests {
                 manual_bounds.bottom >= rail.3 - 1,
                 "on_left={on_left}: manual picture authority must override rail/contaminated exclusion: {manual_bounds:?}"
             );
+
+            // Surviving leftover rail STILL touching the raster edge (no
+            // acquisition cleanup) alongside a separate marginal stamp/photo on
+            // the same side: the leftover rail is excluded while the separate
+            // stamp stays in the crop.
+            let surviving_rail_bounds = detect_content_and_margins_calibrated_with_crop_authority(
+                &image,
+                Some(&picture),
+                None,
+                [None, None],
+                None,
+                150.0,
+                None,
+                Some([0.0; 4]),
+                calibration,
+            )
+            .content
+            .expect("body text and marginal stamp are content");
+            assert!(
+                surviving_rail_bounds.x <= illus.0 as f64 + 1.0
+                    && surviving_rail_bounds.right() >= illus.2 as f64 - 1.0,
+                "on_left={on_left}: leftover edge-touching rail must not drop a separate stamp on the same side: {surviving_rail_bounds:?}"
+            );
+            assert!(
+                surviving_rail_bounds.bottom() < 550.0,
+                "on_left={on_left}: leftover edge-touching rail itself stays excluded: {surviving_rail_bounds:?}"
+            );
         }
+    }
+
+    #[test]
+    fn fragmented_edge_block_does_not_drop_unrelated_marginal_stamp_on_same_side() {
+        let mut image = GrayImage::new(600, 800, 242);
+        draw_glyph_line(&mut image, 150, 95, 22, 7, 12, 5);
+        for row in 0..18 {
+            draw_glyph_line(&mut image, 145, 165 + row * 25, 24, 6, 11, 4);
+        }
+        draw_glyph_line(&mut image, 205, 720, 12, 7, 12, 5);
+        let mut picture = BinaryImage::new(image.width(), image.height());
+        // Fragmented gutter cluster touching the top frame on the left side.
+        for top in (0..180).step_by(11) {
+            let left = 35 + (top / 11 % 5) * 5;
+            for y in top..(top + 8).min(image.height()) {
+                for x in left..left + 4 {
+                    image.set(x, y, 18);
+                    picture.set(x, y, true);
+                }
+            }
+        }
+        // Separate pale marginal stamp well below the fragmented cluster on the
+        // same left side, inside the outer 1/8 corridor.
+        for y in 360..460 {
+            for x in 30..64 {
+                image.set(x, y, 224);
+                picture.set(x, y, true);
+            }
+        }
+        let calibration = PageCalibration {
+            effective_dpi: 150.0,
+            stroke_width_px: 4.0,
+            x_height_px: 40.0,
+            valid: true,
+            config: CalibrationConfig::default(),
+        };
+        let bounds = detect_content_and_margins_calibrated(
+            &image,
+            Some(&picture),
+            150.0,
+            None,
+            Some([0.0; 4]),
+            calibration,
+        )
+        .content
+        .expect("body text and marginal stamp are content");
+        assert!(
+            bounds.y >= 90.0,
+            "top fragmented cluster must stay excluded: {bounds:?}"
+        );
+        assert!(
+            bounds.x <= 32.0,
+            "separate marginal stamp on the same side must stay in the crop: {bounds:?}"
+        );
     }
 
     #[test]
@@ -5982,8 +6168,17 @@ mod tests {
             crop_of(&thin_page).right() >= 1146.0,
             "uncertain thin mark without acquisition ownership must stay"
         );
-        let owned = acquisition_bordering((1240, 1650), &[(1146, 700, 2, 9)]);
-        assert_eq!(crop_of_with_acquisition(&thin_page, &owned), bare);
+        // An adjacent empty mask touching the mark cannot claim it.
+        let touching_only = acquisition_bordering((1240, 1650), &[(1146, 700, 2, 9)]);
+        assert!(
+            crop_of_with_acquisition(&thin_page, &touching_only).right() >= 1145.0,
+            "mere adjacency without certified acquisition ink must not drop the mark"
+        );
+        // When the mark itself is the 1 px carved residual rim of a wider
+        // positively certified acquisition streak, it is excluded.
+        let certified_streak = two_column_page(&[(1144, 700, 5, 9)]);
+        let owned = acquisition_bordering((1240, 1650), &[(1146, 700, 3, 9)]);
+        assert_eq!(crop_of_with_acquisition(&certified_streak, &owned), bare);
     }
 
     #[test]
@@ -6001,7 +6196,9 @@ mod tests {
             crop_of(&page).right() >= 1174.0,
             "unowned broken vertical marks must not be dropped without acquisition evidence"
         );
-        let owned = acquisition_bordering(
+        // A separate synthetic mask one pixel away without certified ink cannot
+        // claim unrelated broken marks.
+        let beside_only = acquisition_bordering(
             (1240, 1650),
             &[
                 (1175, 200, 1, 20),
@@ -6011,7 +6208,29 @@ mod tests {
                 (1175, 520, 1, 14),
             ],
         );
-        assert_eq!(crop_of_with_acquisition(&page, &owned), bare);
+        assert!(
+            crop_of_with_acquisition(&page, &beside_only).right() >= 1174.0,
+            "adjacent unlinked mask must not drop separate vertical marks"
+        );
+        // Genuine carved residual rims of certified leaf-edge ink segments are excluded.
+        let certified_page = two_column_page(&[
+            (1172, 200, 5, 20),
+            (1172, 232, 5, 9),
+            (1173, 262, 5, 52),
+            (1172, 348, 5, 9),
+            (1172, 520, 5, 14),
+        ]);
+        let owned = acquisition_bordering(
+            (1240, 1650),
+            &[
+                (1174, 200, 3, 20),
+                (1174, 232, 3, 9),
+                (1175, 262, 3, 52),
+                (1174, 348, 3, 9),
+                (1174, 520, 3, 14),
+            ],
+        );
+        assert_eq!(crop_of_with_acquisition(&certified_page, &owned), bare);
         // One unbroken bar of the same length is a change bar.
         let bar = crop_of(&two_column_page(&[(1172, 200, 3, 150)]));
         assert!(bar.right() >= 1175.0, "{bar:?}");
@@ -6024,64 +6243,119 @@ mod tests {
         // dirt filtering; a short dark top rule or thin corner rule stays in
         // the crop unless positive acquisition evidence owns it.
         assert_marks_set_no_edge("corner", &[(1080, 6, 28, 26)]);
-        for (name, marks, acq) in [
-            ("strip", &[(700, 6, 90, 3)][..], &[(700, 0, 90, 5)][..]),
+        for (name, unowned_marks, certified_marks, acq) in [
+            (
+                "strip",
+                &[(700, 6, 90, 3)][..],
+                &[(700, 0, 90, 9)][..],
+                &[(700, 0, 90, 7)][..],
+            ),
             (
                 "thin leaf corner",
                 &[(20, 1556, 4, 88), (20, 1640, 150, 4)],
-                &[(20, 1645, 150, 5)],
+                &[(20, 1556, 8, 94), (20, 1640, 150, 10)],
+                &[(20, 1556, 6, 94), (20, 1642, 150, 8)],
             ),
         ] {
-            let page = two_column_page(marks);
-            let unowned = crop_of(&page);
+            let unowned_page = two_column_page(unowned_marks);
             assert_ne!(
-                unowned, bare,
+                crop_of(&unowned_page),
+                bare,
                 "{name} without acquisition ownership must stay in the crop"
             );
+            let certified_page = two_column_page(certified_marks);
             let owned = acquisition_bordering((1240, 1650), acq);
             assert_eq!(
-                crop_of_with_acquisition(&page, &owned),
+                crop_of_with_acquisition(&certified_page, &owned),
                 bare,
-                "{name} owned by acquisition evidence should be excluded"
+                "{name} residual rim of certified acquisition ink should be excluded"
             );
         }
     }
 
     #[test]
-    fn unowned_header_rule_and_ornament_stay_in_crop_without_acquisition_evidence() {
-        // Short dark header rule (> half body column width, < half sheet width)
-        // printed close to the top and separated from the first text line:
-        // previously matched RasterEnd before dominant/top-furniture checks.
-        let mut page = GrayImage::new(1240, 1650, 255);
-        let mut fill = |left: usize, top: usize, width: usize, height: usize| {
-            for y in top..top + height {
-                for x in left..left + width {
-                    page.set(x, y, 0);
+    fn header_rule_one_pixel_beside_scan_edge_stays_in_crop() {
+        let build_page = |extra: &[(usize, usize, usize, usize)]| {
+            let mut page = GrayImage::new(1240, 1650, 255);
+            let mut fill = |left: usize, top: usize, width: usize, height: usize| {
+                for y in top..top + height {
+                    for x in left..left + width {
+                        page.set(x, y, 0);
+                    }
+                }
+            };
+            // Body column spans x=260..980 (width 720), starting at y=180.
+            for top in (180..1500).step_by(29) {
+                for letter in 0..45 {
+                    let left = 260 + letter * 16;
+                    fill(left, top, 3, 14);
+                    fill(left + 9, top, 3, 14);
+                    fill(left, top, 12, 3);
                 }
             }
-        };
-        // Body column spans x=260..980 (width 720), starting at y=180.
-        for top in (180..1500).step_by(29) {
-            for letter in 0..45 {
-                let left = 260 + letter * 16;
-                fill(left, top, 3, 14);
-                fill(left + 9, top, 3, 14);
-                fill(left, top, 12, 3);
+            for &(l, t, w, h) in extra {
+                fill(l, t, w, h);
             }
-        }
-        // Header rule: width 460 (> 360 = half body, < 620 = half sheet), y=10..13.
-        fill(390, 10, 460, 3);
-        let crop = crop_of(&page);
+            page
+        };
+
+        // 1. Unowned short dark header rule near the top stays in the crop.
+        let unowned = build_page(&[(390, 10, 460, 3)]);
+        let crop = crop_of(&unowned);
         assert!(
             crop.y <= 12.0,
             "unowned short dark header rule near the top must stay in the crop: {crop:?}"
         );
-        // When positive acquisition evidence owns that top strip, RasterEnd excludes it.
-        let owned = acquisition_bordering((1240, 1650), &[(390, 0, 460, 9)]);
-        let owned_crop = crop_of_with_acquisition(&page, &owned);
+
+        // 2. Real header rule sitting 1 white pixel below a certified top scan
+        // edge (y=0..8 scan edge, y=8 white paper, y=9..12 header rule) MUST stay.
+        let one_px_gap = build_page(&[(0, 0, 1240, 8), (390, 9, 460, 3)]);
+        let top_scan_edge = acquisition_bordering((1240, 1650), &[(0, 0, 1240, 8)]);
+        let gap_crop = crop_of_with_acquisition(&one_px_gap, &top_scan_edge);
         assert!(
-            owned_crop.y >= 175.0,
-            "acquisition-owned top raster-end strip should be excluded: {owned_crop:?}"
+            gap_crop.y <= 11.0,
+            "real header rule one pixel below certified scan edge must stay: {gap_crop:?}"
+        );
+
+        // 3. Real 3 px header rule sitting directly beside a certified scan mask
+        // whose over-segmentation reaches the white 1 px border row (y=0..7 dark
+        // edge, y=8 white paper, y=9..12 rule, certified mask covers y=0..9)
+        // STILL keeps its body even though `effective_acquisition` clips y=9.
+        let oversegmented_mask = acquisition_bordering((1240, 1650), &[(0, 0, 1240, 9)]);
+        let overseg_crop = crop_of_with_acquisition(&one_px_gap, &oversegmented_mask);
+        assert!(
+            overseg_crop.y <= 11.0,
+            "real header rule touching certified scan mask boundary must stay: {overseg_crop:?}"
+        );
+
+        // 4. Real header rule whose left tip sits 1 px beside a certified left
+        // scan edge (x=0..10 scan edge, x=10 white, x=11..471 header rule) MUST
+        // stay in full, even if the certified mask extends onto x=10.
+        let beside_left = build_page(&[(0, 0, 10, 1650), (11, 10, 460, 3)]);
+        let left_scan_edge = acquisition_bordering((1240, 1650), &[(0, 0, 11, 1650)]);
+        let left_crop = crop_of_with_acquisition(&beside_left, &left_scan_edge);
+        assert!(
+            left_crop.y <= 12.0 && left_crop.x <= 15.0,
+            "real header rule 1 px beside left scan edge must stay: {left_crop:?}"
+        );
+
+        // 5. Real header rule 1 px below a heuristic horizontal_edge_rails top
+        // border (no certified acquisition mask) MUST stay.
+        let heuristic_border = build_page(&[(0, 0, 1240, 2), (390, 3, 460, 3)]);
+        let heuristic_crop = crop_of(&heuristic_border);
+        assert!(
+            heuristic_crop.y <= 5.0,
+            "real header rule beside heuristic top rail must stay: {heuristic_crop:?}"
+        );
+
+        // 6. By contrast, a genuine 1 px carved residual rim of a certified top
+        // acquisition strip IS excluded by RasterEnd.
+        let certified_strip = build_page(&[(390, 0, 460, 12)]);
+        let strip_acq = acquisition_bordering((1240, 1650), &[(390, 0, 460, 10)]);
+        let strip_crop = crop_of_with_acquisition(&certified_strip, &strip_acq);
+        assert!(
+            strip_crop.y >= 175.0,
+            "carved residual rim of certified top scan strip should be excluded: {strip_crop:?}"
         );
     }
 
