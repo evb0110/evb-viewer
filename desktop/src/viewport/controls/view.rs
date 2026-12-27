@@ -1,5 +1,6 @@
 //! The command snapshot is shared by buttons, the compact menu and the
 //! keyboard. Labels and enabled states are projected on every render.
+use super::super::FailedZoomReason;
 use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
 use crate::bounded_json::shown;
@@ -3038,7 +3039,11 @@ impl Viewer {
                     },
                 ));
         }
-        if notice_key == Some("zoom.memoryLimited") && self.failed_zoom.is_some() {
+        if notice_key == Some("zoom.memoryLimited")
+            && self
+                .failed_zoom
+                .is_some_and(|f| f.reason == FailedZoomReason::Memory)
+        {
             let retry_viewer = weak.clone();
             item = item.lifetime(ToastLifetime::Persistent).action(
                 ToastAction::new("zoom-retry", text(cx, "common.retry"), move |_, cx| {
@@ -3061,14 +3066,14 @@ impl Viewer {
         Some(
             item.on_dismiss(move |_, cx| {
                 let _ = dismiss_viewer.update(cx, |viewer, cx| {
-                    viewer.failed_zoom = None;
+                    let _ = viewer.take_failed_zoom(Some(FailedZoomReason::Memory));
                     viewer.editor.feedback_key("");
                     cx.notify();
                 });
             })
             .on_expire(move |cx| {
                 let _ = expire_viewer.update(cx, |viewer, cx| {
-                    viewer.failed_zoom = None;
+                    let _ = viewer.take_failed_zoom(Some(FailedZoomReason::Memory));
                     viewer.editor.feedback_key("");
                     cx.notify();
                 });
