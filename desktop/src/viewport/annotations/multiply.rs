@@ -29,17 +29,15 @@ impl Mark {
 }
 
 fn mark_bbox(lines: &[[[f32; 2]; 4]]) -> [f32; 4] {
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    for [x, y] in lines.as_flattened() {
-        min_x = min_x.min(*x);
-        min_y = min_y.min(*y);
-        max_x = max_x.max(*x);
-        max_y = max_y.max(*y);
-    }
-    [min_x, min_y, max_x, max_y]
+    lines.as_flattened().iter().fold(
+        [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ],
+        |[x0, y0, x1, y1], &[x, y]| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
+    )
 }
 
 /// A highlight in the window, on its own page only.
@@ -53,30 +51,6 @@ pub(in crate::viewport) struct PageMark {
 }
 
 impl PageMark {
-    #[cfg(test)]
-    fn from_window(page: Bounds<Pixels>, mark: Mark) -> Self {
-        let ox = f32::from(page.origin.x);
-        let oy = f32::from(page.origin.y);
-        let pw = f32::from(page.size.width).max(f32::EPSILON);
-        let ph = f32::from(page.size.height).max(f32::EPSILON);
-        let canonical = Mark {
-            lines: mark
-                .lines
-                .iter()
-                .map(|line| line.map(|[x, y]| [(x - ox) / pw, (y - oy) / ph]))
-                .collect(),
-            ink: mark.ink,
-            opacity: mark.opacity,
-        };
-        let bbox = mark_bbox(&mark.lines);
-        Self {
-            page,
-            mark,
-            canonical,
-            bbox,
-        }
-    }
-
     /// Paper is white, where multiplying is the same as covering. Page pictures hide this.
     pub(in crate::viewport) fn paint_on_paper(&self, window: &mut Window) {
         let [blue, green, red] = self.mark.ink;
@@ -152,77 +126,92 @@ struct Edge {
     inv_len_turn: f32,
 }
 
-enum Geometry {
-    /// Non-degenerate axis-aligned rectangle `[x0, x1] x [y0, y1]` (every 0/90/180/270 degree highlight).
-    Rect { x0: f32, x1: f32, y0: f32, y1: f32 },
-    /// General convex quad with precomputed edge normals.
-    Quad([Edge; 4]),
-}
-
 struct PreparedLine {
-    geometry: Geometry,
+    edges: [Edge; 4],
     across: std::ops::Range<usize>,
     down: std::ops::Range<usize>,
 }
 
-fn axis_aligned_rect(line: &[[f32; 2]; 4]) -> Option<Geometry> {
-    let mut prev_horiz = None;
-    let (mut x0, mut x1) = (f32::INFINITY, f32::NEG_INFINITY);
-    let (mut y0, mut y1) = (f32::INFINITY, f32::NEG_INFINITY);
-    for i in 0..4 {
-        let ([ax, ay], [bx, by]) = (line[i], line[(i + 1) % 4]);
-        let (dx, dy) = (bx - ax, by - ay);
-        let horiz = if dy == 0. && dx != 0. {
-            true
-        } else if dx == 0. && dy != 0. {
-            false
-        } else {
-            return None;
-        };
-        if prev_horiz == Some(horiz) {
-            return None;
-        }
-        prev_horiz = Some(horiz);
-        x0 = x0.min(ax);
-        x1 = x1.max(ax);
-        y0 = y0.min(ay);
-        y1 = y1.max(ay);
-    }
-    ((x1 - x0) >= f32::EPSILON && (y1 - y0) >= f32::EPSILON).then_some(Geometry::Rect {
-        x0,
-        x1,
-        y0,
-        y1,
-    })
+struct RowScan {
+    row_terms: [f32; 4],
+    row_cov: f32,
+    outer: std::ops::Range<usize>,
+    inner: std::ops::Range<usize>,
 }
 
 impl PreparedLine {
     fn new(line: &[[f32; 2]; 4], width: u32, height: u32) -> Option<Self> {
         let across = span(line, 0, width)?;
         let down = span(line, 1, height)?;
-        let geometry = axis_aligned_rect(line).unwrap_or_else(|| {
-            let [ax, ay] = line[0];
-            let [bx, by] = line[1];
-            let [cx, cy] = line[2];
-            // The corners of a page turned by a quarter run the other way round.
-            let turn = ((bx - ax) * (cy - by) - (by - ay) * (cx - bx)).signum();
-            let edges = std::array::from_fn(|i| {
-                let ([ax, ay], [bx, by]) = (line[i], line[(i + 1) % 4]);
-                let (dx, dy) = (bx - ax, by - ay);
-                Edge {
-                    ax,
-                    ay,
-                    dx,
-                    dy,
-                    inv_len_turn: turn / dx.hypot(dy).max(f32::EPSILON),
-                }
-            });
-            Geometry::Quad(edges)
+        let [ax, ay] = line[0];
+        let [bx, by] = line[1];
+        let [cx, cy] = line[2];
+        // The corners of a page turned by a quarter run the other way round.
+        let turn = ((bx - ax) * (cy - by) - (by - ay) * (cx - bx)).signum();
+        let edges = std::array::from_fn(|i| {
+            let ([ax, ay], [bx, by]) = (line[i], line[(i + 1) % 4]);
+            let (dx, dy) = (bx - ax, by - ay);
+            Edge {
+                ax,
+                ay,
+                dx,
+                dy,
+                inv_len_turn: turn / dx.hypot(dy).max(f32::EPSILON),
+            }
         });
         Some(Self {
-            geometry,
+            edges,
             across,
             down,
+        })
+    }
+
+    /// Computes scanline `y`'s active `outer` range and constant-coverage `inner` range
+    /// using the single signed-distance rule for both axis-aligned and tilted quads.
+    fn row_scan(&self, y: usize) -> Option<RowScan> {
+        let py = y as f32 + 0.5;
+        let row_terms = self.edges.map(|e| e.dx * (py - e.ay));
+        let mut row_cov = 1.0f32;
+        let mut outer_start = self.across.start;
+        let mut outer_end = self.across.end;
+        let mut inner_start = self.across.start;
+        let mut inner_end = self.across.end;
+        for (e, term) in self.edges.iter().zip(row_terms) {
+            if e.dy == 0. {
+                row_cov = row_cov.min(term * e.inv_len_turn + 0.5);
+                if row_cov <= 0. {
+                    return None;
+                }
+                continue;
+            }
+            let slope = -e.dy * e.inv_len_turn;
+            if !slope.is_finite() || slope == 0. {
+                inner_start = outer_end;
+                continue;
+            }
+            let base = term * e.inv_len_turn;
+            let x_zero = (e.ax + (-0.501 - base) / slope - 0.5).clamp(-1e9, 1e9);
+            let x_one = (e.ax + (0.501 - base) / slope - 0.5).clamp(-1e9, 1e9);
+            if slope > 0. {
+                outer_start = outer_start.max((x_zero.floor() as isize - 1).max(0) as usize);
+                inner_start = inner_start.max((x_one.ceil() as isize + 1).max(0) as usize);
+            } else {
+                outer_end = outer_end.min((x_zero.ceil() as isize + 2).max(0) as usize);
+                inner_end = inner_end.min((x_one.floor() as isize - 1).max(0) as usize);
+            }
+        }
+        let outer_start = outer_start.min(self.across.end);
+        let outer_end = outer_end.clamp(outer_start, self.across.end);
+        if outer_start >= outer_end {
+            return None;
+        }
+        let inner_start = inner_start.clamp(outer_start, outer_end);
+        let inner_end = inner_end.clamp(inner_start, outer_end);
+        Some(RowScan {
+            row_terms,
+            row_cov: row_cov.clamp(0., 1.),
+            outer: outer_start..outer_end,
+            inner: inner_start..inner_end,
         })
     }
 }
@@ -251,6 +240,15 @@ fn blend_partial(pixel: &mut [u8; 4], ink: [f32; 3], opacity: f32, cov: f32) {
 }
 
 #[inline]
+fn blend_cov(pixel: &mut [u8; 4], mark: &Mark, lut: &[[u8; 256]; 3], cov: f32) {
+    if cov == 1. {
+        blend_full(pixel, lut);
+    } else if cov > 0. {
+        blend_partial(pixel, mark.ink, mark.opacity, cov);
+    }
+}
+
+#[inline]
 fn quad_cover(edges: &[Edge; 4], row_terms: [f32; 4], px: f32) -> f32 {
     edges
         .iter()
@@ -267,106 +265,55 @@ fn apply_single_line(
     mark: &Mark,
     lut: &[[u8; 256]; 3],
 ) {
-    let py = y as f32 + 0.5;
-    let (ink, opacity) = (mark.ink, mark.opacity);
-    match &line.geometry {
-        Geometry::Rect { x0, x1, y0, y1 } => {
-            let cov_y = (py - y0 + 0.5).min(y1 - py + 0.5).clamp(0., 1.);
-            if cov_y == 0. {
-                return;
-            }
-            let inner_start =
-                (x0.ceil().max(0.) as usize + 1).clamp(line.across.start, line.across.end);
-            let inner_end = (x1.floor().max(0.) as usize)
-                .saturating_sub(1)
-                .clamp(inner_start, line.across.end);
-            for x in line.across.start..inner_start {
-                let px = x as f32 + 0.5;
-                let cov = (px - x0 + 0.5).min(x1 - px + 0.5).min(cov_y).clamp(0., 1.);
-                if cov == 1. {
-                    blend_full(&mut row[x], lut);
-                } else if cov > 0. {
-                    blend_partial(&mut row[x], ink, opacity, cov);
-                }
-            }
-            if cov_y == 1. {
-                for pixel in &mut row[inner_start..inner_end] {
-                    blend_full(pixel, lut);
-                }
-            } else if inner_end - inner_start >= 64 {
-                let row_lut = channel_lut(ink, cov_y * opacity);
-                for pixel in &mut row[inner_start..inner_end] {
-                    blend_full(pixel, &row_lut);
-                }
-            } else {
-                let kept = ink.map(|c| 1. - cov_y * opacity * (1. - c));
-                for pixel in &mut row[inner_start..inner_end] {
-                    pixel[0] = (f32::from(pixel[0]) * kept[0]).round() as u8;
-                    pixel[1] = (f32::from(pixel[1]) * kept[1]).round() as u8;
-                    pixel[2] = (f32::from(pixel[2]) * kept[2]).round() as u8;
-                }
-            }
-            for x in inner_end..line.across.end {
-                let px = x as f32 + 0.5;
-                let cov = (px - x0 + 0.5).min(x1 - px + 0.5).min(cov_y).clamp(0., 1.);
-                if cov == 1. {
-                    blend_full(&mut row[x], lut);
-                } else if cov > 0. {
-                    blend_partial(&mut row[x], ink, opacity, cov);
-                }
-            }
+    let Some(scan) = line.row_scan(y) else {
+        return;
+    };
+    for range in [
+        scan.outer.start..scan.inner.start,
+        scan.inner.end..scan.outer.end,
+    ] {
+        let start = range.start;
+        for (offset, pixel) in row[range].iter_mut().enumerate() {
+            let cov = quad_cover(&line.edges, scan.row_terms, (start + offset) as f32 + 0.5);
+            blend_cov(pixel, mark, lut, cov);
         }
-        Geometry::Quad(edges) => {
-            let row_terms = edges.map(|e| e.dx * (py - e.ay));
-            for x in line.across.clone() {
-                let cov = quad_cover(edges, row_terms, x as f32 + 0.5);
-                if cov == 1. {
-                    blend_full(&mut row[x], lut);
-                } else if cov > 0. {
-                    blend_partial(&mut row[x], ink, opacity, cov);
-                }
-            }
+    }
+    if !scan.inner.is_empty() {
+        let row_lut;
+        let inner_lut = if scan.row_cov == 1. {
+            lut
+        } else {
+            row_lut = channel_lut(mark.ink, scan.row_cov * mark.opacity);
+            &row_lut
+        };
+        for pixel in &mut row[scan.inner] {
+            blend_full(pixel, inner_lut);
         }
     }
 }
 
 fn accumulate_line(line: &PreparedLine, covered: &mut [f32], col_start: usize, y: usize) {
-    let py = y as f32 + 0.5;
-    match &line.geometry {
-        Geometry::Rect { x0, x1, y0, y1 } => {
-            let cov_y = (py - y0 + 0.5).min(y1 - py + 0.5).clamp(0., 1.);
-            if cov_y == 0. {
-                return;
-            }
-            let inner_start =
-                (x0.ceil().max(0.) as usize + 1).clamp(line.across.start, line.across.end);
-            let inner_end = (x1.floor().max(0.) as usize)
-                .saturating_sub(1)
-                .clamp(inner_start, line.across.end);
-            for x in line.across.start..inner_start {
-                let px = x as f32 + 0.5;
-                let cov = (px - x0 + 0.5).min(x1 - px + 0.5).min(cov_y).clamp(0., 1.);
-                let at = &mut covered[x - col_start];
-                *at = at.max(cov);
-            }
-            for at in &mut covered[(inner_start - col_start)..(inner_end - col_start)] {
-                *at = at.max(cov_y);
-            }
-            for x in inner_end..line.across.end {
-                let px = x as f32 + 0.5;
-                let cov = (px - x0 + 0.5).min(x1 - px + 0.5).min(cov_y).clamp(0., 1.);
-                let at = &mut covered[x - col_start];
-                *at = at.max(cov);
-            }
+    let Some(scan) = line.row_scan(y) else {
+        return;
+    };
+    for range in [
+        scan.outer.start..scan.inner.start,
+        scan.inner.end..scan.outer.end,
+    ] {
+        let start = range.start;
+        for (offset, at) in covered[start - col_start..range.end - col_start]
+            .iter_mut()
+            .enumerate()
+        {
+            *at = at.max(quad_cover(
+                &line.edges,
+                scan.row_terms,
+                (start + offset) as f32 + 0.5,
+            ));
         }
-        Geometry::Quad(edges) => {
-            let row_terms = edges.map(|e| e.dx * (py - e.ay));
-            for x in line.across.clone() {
-                let cov = quad_cover(edges, row_terms, x as f32 + 0.5);
-                let at = &mut covered[x - col_start];
-                *at = at.max(cov);
-            }
-        }
+    }
+    for at in &mut covered[scan.inner.start - col_start..scan.inner.end - col_start] {
+        *at = at.max(scan.row_cov);
     }
 }
 
@@ -389,13 +336,6 @@ fn multiply(source: &RenderImage, marks: &[Mark]) -> Option<Arc<RenderImage>> {
         }
         let lut = channel_lut(mark.ink, mark.opacity);
         let chunks = pixels.as_chunks_mut::<4>().0;
-        if let [only] = prepared.as_slice() {
-            for y in only.down.clone() {
-                let row = &mut chunks[y * stride..(y + 1) * stride];
-                apply_single_line(only, row, y, mark, &lut);
-            }
-            continue;
-        }
         let row_start = prepared.iter().map(|it| it.down.start).min().unwrap_or(0);
         let row_end = prepared.iter().map(|it| it.down.end).max().unwrap_or(0);
         for y in row_start..row_end {
@@ -422,19 +362,14 @@ fn multiply(source: &RenderImage, marks: &[Mark]) -> Option<Arc<RenderImage>> {
                         .map(|&i| prepared[i].across.end)
                         .max()
                         .unwrap_or(0);
-                    let len = col_end - col_start;
                     covered.clear();
-                    covered.resize(len, 0.);
+                    covered.resize(col_end - col_start, 0.);
                     for &i in many {
                         accumulate_line(&prepared[i], &mut covered, col_start, y);
                     }
                     let row = &mut chunks[y * stride + col_start..y * stride + col_end];
                     for (pixel, &cov) in std::iter::zip(row, &covered) {
-                        if cov == 1. {
-                            blend_full(pixel, &lut);
-                        } else if cov > 0. {
-                            blend_partial(pixel, mark.ink, mark.opacity, cov);
-                        }
+                        blend_cov(pixel, mark, &lut, cov);
                     }
                 }
             }
@@ -464,15 +399,22 @@ struct Picture<'a> {
     key_raster: Option<(u32, u32)>,
 }
 
-struct PageGroup {
-    page: Bounds<Pixels>,
-    indices: Vec<usize>,
-    canonical: Arc<[Mark]>,
-}
-
 /// The copies the last frame painted.
 #[derive(Default)]
 pub(in crate::viewport) struct Multiplied(Vec<Copy>);
+
+fn reuse_copy(
+    kept: &mut Vec<Copy>,
+    before: &mut Vec<Copy>,
+    matches: impl Fn(&Copy) -> bool,
+) -> Option<usize> {
+    if let Some(index) = kept.iter().position(&matches) {
+        return Some(index);
+    }
+    let index = before.iter().position(&matches)?;
+    kept.push(before.swap_remove(index));
+    Some(kept.len() - 1)
+}
 
 impl Multiplied {
     /// Puts copies in place of the `pictures` the marks touch, and returns those no longer painted.
@@ -486,25 +428,22 @@ impl Multiplied {
         if marks.is_empty() {
             return before.into_iter().map(|copy| copy.pixels).collect();
         }
-        let mut groups: Vec<PageGroup> = Vec::new();
+        let mut groups = Vec::new();
         for (index, mark) in marks.iter().enumerate() {
-            if let Some(group) = groups.iter_mut().find(|g| g.page == mark.page) {
-                group.indices.push(index);
+            if let Some(group) = groups
+                .iter_mut()
+                .find(|g: &&mut (_, Vec<usize>, _)| g.0 == mark.page)
+            {
+                group.1.push(index);
             } else {
-                groups.push(PageGroup {
-                    page: mark.page,
-                    indices: vec![index],
-                    canonical: Arc::from([]),
-                });
+                groups.push((mark.page, vec![index], Arc::<[Mark]>::from([])));
             }
         }
-        for group in &mut groups {
-            let canonical: Vec<Mark> = group
-                .indices
+        for (_, indices, canonical) in &mut groups {
+            *canonical = indices
                 .iter()
                 .map(|&i| marks[i].canonical.clone())
                 .collect();
-            group.canonical = Arc::from(canonical);
         }
         let tile_tol = [SAME_CORNER, SAME_CORNER];
         for Picture {
@@ -513,79 +452,65 @@ impl Multiplied {
             key_raster,
         } in pictures
         {
-            let Some(group) = groups.iter().find(|g| g.page.contains(&bounds.center())) else {
+            let Some((page, indices, canonical)) =
+                groups.iter().find(|g| g.0.contains(&bounds.center()))
+            else {
                 continue;
             };
             let exact = key_raster.is_some_and(|(rw, rh)| {
-                (rw as f32 / scale_factor - f32::from(group.page.size.width)).abs() <= 1e-3
-                    && (rh as f32 / scale_factor - f32::from(group.page.size.height)).abs() <= 1e-3
+                (rw as f32 / scale_factor - f32::from(page.size.width)).abs() <= 1e-3
+                    && (rh as f32 / scale_factor - f32::from(page.size.height)).abs() <= 1e-3
             });
-            let page_hit = |copy: &Copy| {
+            if let Some(index) = reuse_copy(&mut self.0, &mut before, |copy| {
                 copy.source == picture.id
                     && (!exact || copy.exact)
-                    && copy.page_marks.len() == group.canonical.len()
-                    && std::iter::zip(copy.page_marks.iter(), group.canonical.iter())
+                    && copy.page_marks.len() == canonical.len()
+                    && std::iter::zip(copy.page_marks.iter(), canonical.iter())
                         .all(|(a, b)| a.close_to(b, copy.canonical_tol))
-            };
-            if let Some(copy) = self.0.iter().find(|copy| page_hit(copy)) {
-                *picture = copy.pixels.clone();
-                continue;
-            }
-            if let Some(index) = before.iter().position(page_hit) {
-                let copy = before.swap_remove(index);
-                *picture = copy.pixels.clone();
-                self.0.push(copy);
+            }) {
+                *picture = self.0[index].pixels.clone();
                 continue;
             }
             let size = picture.size(0);
             let size = [size.width.0 as u32, size.height.0 as u32];
-            let tile_marks: Vec<Mark> = group
-                .indices
+            let tile_marks: Vec<Mark> = indices
                 .iter()
                 .filter_map(|&i| marks[i].in_picture(bounds, size))
                 .collect();
             if tile_marks.is_empty() {
                 continue;
             }
-            let tile_hit = |copy: &Copy| {
+            let copy = if let Some(index) = reuse_copy(&mut self.0, &mut before, |copy| {
                 copy.source == picture.id
                     && (!exact || copy.exact)
                     && copy.tile_marks.len() == tile_marks.len()
                     && std::iter::zip(&copy.tile_marks, &tile_marks)
                         .all(|(a, b)| a.close_to(b, tile_tol))
-            };
-            let copy = if let Some(copy) = self.0.iter().find(|copy| tile_hit(copy)) {
-                copy.pixels.clone()
-            } else if let Some(index) = before.iter().position(tile_hit) {
-                let mut copy = before.swap_remove(index);
-                copy.page_marks = Arc::clone(&group.canonical);
-                copy.exact |= exact;
-                let pixels = copy.pixels.clone();
-                self.0.push(copy);
-                pixels
+            }) {
+                let entry = &mut self.0[index];
+                entry.page_marks = Arc::clone(canonical);
+                entry.exact |= exact;
+                entry.pixels.clone()
             } else {
                 let Some(pixels) = multiply(picture, &tile_marks) else {
                     continue;
                 };
-                let inner_w = (size[0].saturating_sub(2) as f32).max(1.);
-                let inner_h = (size[1].saturating_sub(2) as f32).max(1.);
-                let page_w_px = (f32::from(group.page.size.width)
-                    / f32::from(bounds.size.width).max(f32::EPSILON)
-                    * inner_w)
-                    .max(1.);
-                let page_h_px = (f32::from(group.page.size.height)
-                    / f32::from(bounds.size.height).max(f32::EPSILON)
-                    * inner_h)
-                    .max(1.);
-                let copy = Copy {
+                let page_px = |page_len: Pixels, tile_len: Pixels, px_len: u32| {
+                    (f32::from(page_len) / f32::from(tile_len).max(f32::EPSILON)
+                        * (px_len.saturating_sub(2) as f32).max(1.))
+                    .max(1.)
+                };
+                self.0.push(Copy {
                     source: picture.id,
                     exact,
-                    page_marks: Arc::clone(&group.canonical),
-                    canonical_tol: [SAME_CORNER / page_w_px, SAME_CORNER / page_h_px],
+                    page_marks: Arc::clone(canonical),
+                    canonical_tol: [
+                        SAME_CORNER / page_px(page.size.width, bounds.size.width, size[0]),
+                        SAME_CORNER / page_px(page.size.height, bounds.size.height, size[1]),
+                    ],
                     tile_marks,
                     pixels: pixels.clone(),
-                };
-                self.0.push(copy);
+                });
                 pixels
             };
             *picture = copy;
@@ -782,7 +707,32 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::size;
+    use gpui::{BorrowAppContext, size};
+
+    impl PageMark {
+        fn from_window(page: Bounds<Pixels>, mark: Mark) -> Self {
+            let ox = f32::from(page.origin.x);
+            let oy = f32::from(page.origin.y);
+            let pw = f32::from(page.size.width).max(f32::EPSILON);
+            let ph = f32::from(page.size.height).max(f32::EPSILON);
+            let canonical = Mark {
+                lines: mark
+                    .lines
+                    .iter()
+                    .map(|line| line.map(|[x, y]| [(x - ox) / pw, (y - oy) / ph]))
+                    .collect(),
+                ink: mark.ink,
+                opacity: mark.opacity,
+            };
+            let bbox = mark_bbox(&mark.lines);
+            Self {
+                page,
+                mark,
+                canonical,
+                bbox,
+            }
+        }
+    }
 
     const SIDE: u32 = 12;
 
