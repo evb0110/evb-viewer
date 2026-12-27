@@ -225,7 +225,6 @@ pub struct ViewState {
 }
 
 impl ViewState {
-    #[cfg(test)]
     pub(super) fn page(&self) -> usize {
         self.page
     }
@@ -1865,7 +1864,7 @@ impl Viewer {
                 None => None,
             };
             #[cfg(not(test))]
-            let refused = None;
+            let refused: Option<Error> = None;
             let opened = match refused {
                 Some(error) => Err(error),
                 None => {
