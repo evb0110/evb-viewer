@@ -77,6 +77,8 @@ pub(crate) struct MemoryReleaser {
     #[cfg(test)]
     available_memory_probe: Option<std::rc::Rc<std::cell::Cell<Option<u64>>>>,
     #[cfg(test)]
+    available_memory_probe_calls: Option<std::rc::Rc<std::cell::Cell<usize>>>,
+    #[cfg(test)]
     on_memory_recovered: Option<std::rc::Rc<std::cell::Cell<usize>>>,
 }
 
@@ -192,18 +194,22 @@ pub(crate) fn notify_low_memory(cx: &mut App) -> u64 {
 
 fn live_available_memory(_cx: &App) -> Option<u64> {
     #[cfg(test)]
-    if let Some(probe) = _cx
-        .try_global::<Session>()
-        .and_then(|session| session.memory.available_memory_probe.as_ref())
+    if let Some(session) = _cx.try_global::<Session>()
+        && let Some(probe) = session.memory.available_memory_probe.as_ref()
     {
+        if let Some(calls) = session.memory.available_memory_probe_calls.as_ref() {
+            calls.set(calls.get().saturating_add(1));
+        }
         return probe.get();
     }
     crate::ledger::host_available_memory()
 }
 
 fn recovery_check_delay(checks: u32, confirmation_remaining: Option<Duration>) -> Duration {
-    if let Some(remaining) = confirmation_remaining {
-        return remaining.max(Duration::from_millis(1));
+    if let Some(remaining) = confirmation_remaining
+        && !remaining.is_zero()
+    {
+        return remaining;
     }
     let factor = 1u32.checked_shl(checks.min(2)).unwrap_or(4);
     SPECULATIVE_RECOVERY_CHECK_INTERVAL
@@ -222,7 +228,6 @@ fn finish_speculative_recovery(cx: &mut App) {
             counter.set(counter.get().saturating_add(1));
         }
     }
-    crate::jobs::reconsider_queued_jobs();
     for handle in workspaces(cx) {
         let Ok(ws) = handle.read(cx) else { continue };
         if !ws.window_is_visible() {
@@ -264,7 +269,7 @@ fn schedule_speculative_recovery(cx: &mut App, replace_existing: bool) {
     });
     let mem = &mut cx.global_mut::<Session>().memory;
     mem.pending_recovery = Some(task);
-    if remaining.is_none() {
+    if remaining.is_none_or(|d| d.is_zero()) {
         mem.recovery_checks = mem.recovery_checks.saturating_add(1);
     }
 }
@@ -298,27 +303,6 @@ fn check_speculative_recovery(cx: &mut App) {
     let available = live_available_memory(cx);
     let _ = viewport::refresh_memory_budget_with(cx, available);
     sync_speculative_recovery(cx, was_suppressed, true);
-}
-
-/// Handles an OS memory-recovery transition (e.g. Windows
-/// `LowMemoryResourceNotification` leaving the low state) by sampling free
-/// memory immediately and scheduling one confirmation 30 s later if needed.
-pub(crate) fn notify_memory_recovered(cx: &mut App) {
-    if !cx.has_global::<Session>() {
-        return;
-    }
-    let was_suppressed = viewport::is_speculative_suppressed(cx);
-    let available = live_available_memory(cx);
-    let total = crate::ledger::host_memory();
-    let _ = viewport::refresh_memory_budget_with(cx, available);
-    if has_memory_recovered(available, total) {
-        cx.global_mut::<Session>().memory.consecutive_low_memory = 0;
-    }
-    if was_suppressed {
-        sync_speculative_recovery(cx, true, true);
-    } else if !is_memory_low(available, total) {
-        crate::jobs::reconsider_queued_jobs();
-    }
 }
 
 fn is_pressure_still_active(cx: &mut App) -> bool {
@@ -449,19 +433,14 @@ pub(crate) fn start_memory_pressure_watcher(cx: &mut App) {
         })
         .detach();
     }
-    let (tx, mut rx) = mpsc::channel::<pressure::Signal>(2);
+    let (tx, mut rx) = mpsc::channel::<pressure::LowMemory>(2);
     let Some(watcher) = pressure::Watcher::start(tx) else {
         return;
     };
     let task = cx.spawn(async move |cx| {
-        while let Some(signal) = rx.next().await {
-            cx.update(|cx| match signal {
-                pressure::Signal::LowMemory => {
-                    let _ = notify_low_memory(cx);
-                }
-                pressure::Signal::Recovered => {
-                    notify_memory_recovered(cx);
-                }
+        while rx.next().await.is_some() {
+            cx.update(|cx| {
+                let _ = notify_low_memory(cx);
             });
         }
     });
@@ -1522,11 +1501,23 @@ mod tests {
                 v.seed_memory_test_tiles_for_test(&[5, 6], 64 * 1024, cx);
             });
         });
+        cx.run_until_parked();
         let used_with_new_tiles = cx.read(|cx| viewer.read(cx).ledger_used_for_test());
         pressure.set(false);
         cx.executor().advance_clock(LOW_MEMORY_COOLDOWN);
         cx.run_until_parked();
         assert!(cx.read(|cx| cx.global::<Session>().memory.pending_deferred.is_none()));
+        assert_eq!(
+            cx.read(|cx| viewer.read(cx).reader_release_count_for_test()),
+            1,
+            "recovered pressure must skip deferred engine release"
+        );
+        assert!(
+            cx.read(|cx| viewer
+                .read(cx)
+                .has_releasable_caches(ReleaseScope::KeepVisiblePage)),
+            "recovered pressure must keep newly seeded off-screen caches"
+        );
         assert_eq!(
             cx.read(|cx| viewer.read(cx).ledger_used_for_test()),
             used_with_new_tiles,
@@ -1777,7 +1768,7 @@ mod tests {
         assert_eq!(
             recovered_calls.get(),
             1,
-            "recovery must reconsider queued long jobs exactly once"
+            "speculative recovery must complete once on sustained confirmation"
         );
         draw_window(handle.window(), cx);
         cx.run_until_parked();
@@ -1785,22 +1776,86 @@ mod tests {
             cx.read(|cx| viewer.read(cx).ahead_count_for_test()) > 0,
             "active single tab must resume planning read-ahead tiles after recovery"
         );
+    }
 
-        // Windows recovery signal path: low memory -> Signal::Recovered immediately
-        // starts the 30 s confirmation window and recovers cleanly after 30 s.
-        cx.executor().advance_clock(LOW_MEMORY_COOLDOWN);
+    #[gpui::test]
+    fn failed_memory_query_at_recovery_deadline_backs_off_without_spinning(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const GIB: u64 = 1 << 30;
+        let available = std::rc::Rc::new(std::cell::Cell::new(Some(8 * GIB)));
+        let probe_calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
+
+        cx.update(|cx| {
+            let _ = test_session(cx);
+            viewport::install_memory_pool_for_test(
+                crate::ledger::Pool::for_mode_with_available(
+                    crate::shell::settings::PerformanceMode::Auto,
+                    Some(16 * GIB),
+                    Some(8 * GIB),
+                    None,
+                ),
+                cx,
+            );
+            let mem = &mut cx.global_mut::<Session>().memory;
+            mem.available_memory_probe = Some(available.clone());
+            mem.available_memory_probe_calls = Some(probe_calls.clone());
+        });
+
+        // 1. Low memory suppresses speculative read-ahead and arms 15 s check.
         available.set(Some(256 * MIB));
         let _ = cx.update(notify_low_memory);
         assert!(!cx.read(viewport::speculative_admission_allowed));
+        assert!(cx.read(|cx| cx.global::<Session>().memory.pending_recovery.is_some()));
 
+        // 2. First healthy sample starts the 30 s confirmation window.
         available.set(Some(8 * GIB));
-        cx.update(notify_memory_recovered);
+        cx.executor()
+            .advance_clock(SPECULATIVE_RECOVERY_CHECK_INTERVAL);
+        cx.run_until_parked();
         assert!(!cx.read(viewport::speculative_admission_allowed));
+        let calls_after_first_healthy = probe_calls.get();
+
+        // 3. OS query fails (`None`) right at the 30 s confirmation deadline
+        //    and stays `None` for 3 minutes: must back off (15s/30s/60s), never
+        //    spin at 1 ms (~1,000 probes/sec).
+        available.set(None);
         cx.executor()
             .advance_clock(crate::ledger::SPECULATIVE_RECOVERY_WINDOW);
         cx.run_until_parked();
-        assert!(cx.read(viewport::speculative_admission_allowed));
-        assert!(cx.read(|cx| cx.global::<Session>().memory.pending_recovery.is_none()));
-        assert_eq!(recovered_calls.get(), 2);
+        assert!(!cx.read(viewport::speculative_admission_allowed));
+
+        for _ in 0..3 {
+            cx.executor().advance_clock(Duration::from_secs(60));
+            cx.run_until_parked();
+            assert!(!cx.read(viewport::speculative_admission_allowed));
+        }
+        let probes_during_none = probe_calls.get() - calls_after_first_healthy;
+        assert!(
+            probes_during_none <= 8,
+            "failed memory queries must use bounded 15-60 s backoff, got {probes_during_none} probes"
+        );
+
+        // 4. Two healthy readings separated by the 30 s confirmation window
+        //    recover speculative read-ahead and stop the timer.
+        available.set(Some(8 * GIB));
+        cx.executor().advance_clock(Duration::from_secs(30));
+        cx.run_until_parked();
+        assert!(
+            !cx.read(viewport::speculative_admission_allowed),
+            "first healthy reading after None must restart the 30 s confirmation window"
+        );
+
+        cx.executor()
+            .advance_clock(crate::ledger::SPECULATIVE_RECOVERY_WINDOW);
+        cx.run_until_parked();
+        assert!(
+            cx.read(viewport::speculative_admission_allowed),
+            "second healthy reading after 30 s must restore speculative read-ahead"
+        );
+        assert!(
+            cx.read(|cx| cx.global::<Session>().memory.pending_recovery.is_none()),
+            "recovery timer must stop once recovered"
+        );
     }
 }

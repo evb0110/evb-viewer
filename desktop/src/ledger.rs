@@ -17,6 +17,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -176,11 +177,45 @@ fn windows_available_memory_bytes(ok: bool, avail_phys: u64) -> Option<u64> {
     ok.then_some(avail_phys)
 }
 
+const UNKNOWN_AVAILABLE_MEMORY: u64 = u64::MAX;
+
+static LAST_AVAILABLE_MEMORY_BYTES: AtomicU64 = AtomicU64::new(UNKNOWN_AVAILABLE_MEMORY);
+
+fn record_available_memory(sample: Option<u64>, slot: &AtomicU64) -> Option<u64> {
+    if let Some(avail) = sample {
+        slot.store(avail.min(UNKNOWN_AVAILABLE_MEMORY - 1), Ordering::Relaxed);
+    }
+    sample
+}
+
+fn read_remembered_available_memory(slot: &AtomicU64) -> Option<u64> {
+    let value = slot.load(Ordering::Relaxed);
+    (value != UNKNOWN_AVAILABLE_MEMORY).then_some(value)
+}
+
+/// Last successful `host_available_memory()` reading observed in this process.
+pub fn last_known_available_memory() -> Option<u64> {
+    read_remembered_available_memory(&LAST_AVAILABLE_MEMORY_BYTES)
+}
+
+/// Available physical memory of this host, falling back to the last valid
+/// reading if the current OS query fails (`None`). A successful OS reading of
+/// `0` bytes free is returned as `Some(0)` and remembered.
+pub fn host_available_memory_or_last() -> Option<u64> {
+    host_available_memory().or_else(last_known_available_memory)
+}
+
 /// Available physical memory of this host, when the platform reports it (PR-P08).
 ///
-/// A successful OS reading of 0 bytes free returns `Some(0)`; `None` is reserved
-/// for a genuinely failed or unsupported OS query.
+/// A successful OS reading of 0 bytes free returns `Some(0)` and updates the
+/// single process-wide remembered sample; `None` is reserved for a genuinely
+/// failed or unsupported OS query and leaves the remembered sample intact.
 pub fn host_available_memory() -> Option<u64> {
+    let sample = query_host_available_memory();
+    record_available_memory(sample, &LAST_AVAILABLE_MEMORY_BYTES)
+}
+
+fn query_host_available_memory() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         let text = std::fs::read_to_string("/proc/meminfo").ok()?;
@@ -369,6 +404,10 @@ struct State {
     /// available RAM recovers past hysteresis for `SPECULATIVE_RECOVERY_WINDOW`.
     speculative_suppressed: bool,
     recovered_since: Option<Instant>,
+    /// Last successful live available-memory reading observed by this pool,
+    /// reused if a subsequent OS query returns `None` so failed queries never
+    /// expand the tile allowance back to total RAM.
+    last_available_memory: Option<u64>,
 }
 
 fn policy_and_tier_for(
@@ -468,6 +507,7 @@ impl Pool {
             peak: (0, 0),
             speculative_suppressed: false,
             recovered_since: None,
+            last_available_memory: None,
         })))
     }
 
@@ -526,6 +566,7 @@ impl Pool {
             peak: (0, 0),
             speculative_suppressed,
             recovered_since: None,
+            last_available_memory: available_memory,
         })))
     }
 
@@ -574,24 +615,34 @@ impl Pool {
     /// Updates the pool's policy and tier from a fresh `available_memory`
     /// reading at `now`. Speculative admission returns only after sustained
     /// recovery above `512 MiB + SPECULATIVE_RECOVERY_HYSTERESIS` for
-    /// `SPECULATIVE_RECOVERY_WINDOW`.
+    /// `SPECULATIVE_RECOVERY_WINDOW`. A failed query (`None`) preserves the
+    /// last valid budget and cancels any in-progress recovery confirmation so
+    /// recovery falls back to bounded backoff instead of spinning.
     pub fn update_available_at(&self, available_memory: Option<u64>, now: Instant) -> bool {
         let mut state = self.0.borrow_mut();
         if !state.dynamic || state.override_memory.is_some() {
             return false;
         }
+        let effective_available = match available_memory {
+            Some(avail) => {
+                state.last_available_memory = Some(avail);
+                Some(avail)
+            }
+            None => state.last_available_memory,
+        };
         let (mut policy, tier) = policy_and_tier_for(
             state.mode,
             state.total_memory,
-            available_memory,
+            effective_available,
             state.override_memory,
         );
         let recovery_floor = (512 * MIB).saturating_add(SPECULATIVE_RECOVERY_HYSTERESIS);
-        if let Some(avail) = available_memory {
-            if avail <= 512 * MIB {
+        match available_memory {
+            Some(avail) if avail <= 512 * MIB => {
                 state.speculative_suppressed = true;
                 state.recovered_since = None;
-            } else if state.speculative_suppressed {
+            }
+            Some(avail) if state.speculative_suppressed => {
                 if avail >= recovery_floor {
                     let since = *state.recovered_since.get_or_insert(now);
                     if now.saturating_duration_since(since) >= SPECULATIVE_RECOVERY_WINDOW {
@@ -601,6 +652,10 @@ impl Pool {
                 } else {
                     state.recovered_since = None;
                 }
+            }
+            Some(_) => {}
+            None => {
+                state.recovered_since = None;
             }
         }
         if state.speculative_suppressed {
@@ -1184,5 +1239,48 @@ mod tests {
         );
         assert_eq!(windows_available_memory_bytes(true, 0), Some(0));
         assert_eq!(windows_available_memory_bytes(false, 0), None);
+    }
+
+    #[test]
+    fn remembered_available_memory_and_pool_preserve_conservative_budget_on_failed_query() {
+        let slot = AtomicU64::new(UNKNOWN_AVAILABLE_MEMORY);
+        assert_eq!(read_remembered_available_memory(&slot), None);
+        assert_eq!(record_available_memory(Some(0), &slot), Some(0));
+        assert_eq!(read_remembered_available_memory(&slot), Some(0));
+        // Subsequent failed OS query keeps the remembered `0` bytes reading.
+        assert_eq!(record_available_memory(None, &slot), None);
+        assert_eq!(read_remembered_available_memory(&slot), Some(0));
+        assert_eq!(record_available_memory(Some(4 * GIB), &slot), Some(4 * GIB));
+        assert_eq!(read_remembered_available_memory(&slot), Some(4 * GIB));
+
+        let start = Instant::now();
+        let pool = Pool::for_mode_with_available(
+            PerformanceMode::Auto,
+            Some(16 * GIB),
+            Some(8 * GIB),
+            None,
+        );
+        // Low reading constrains budget and suppresses speculation.
+        assert!(pool.update_available_at(Some(256 * MIB), start));
+        let constrained_pool = pool.policy().pool_bytes();
+        assert_eq!(pool.tier(), Some(Tier::Constrained));
+        assert!(!pool.speculative_allowed());
+
+        // Failed OS query (`None`) after a low reading must keep the
+        // constrained tile allowance instead of expanding back to 16 GiB.
+        assert!(!pool.update_available_at(None, start + Duration::from_secs(1)));
+        assert_eq!(pool.tier(), Some(Tier::Constrained));
+        assert_eq!(pool.policy().pool_bytes(), constrained_pool);
+        assert!(!pool.speculative_allowed());
+
+        // Healthy reading starts 30 s confirmation; `None` at deadline clears
+        // `recovered_since` so remaining confirmation becomes `None` (no 1 ms spin).
+        let t_healthy = start + Duration::from_secs(15);
+        assert!(pool.update_available_at(Some(8 * GIB), t_healthy));
+        assert!(pool.speculative_recovery_remaining(t_healthy).is_some());
+        let t_deadline = t_healthy + SPECULATIVE_RECOVERY_WINDOW;
+        let _ = pool.update_available_at(None, t_deadline);
+        assert!(!pool.speculative_allowed());
+        assert_eq!(pool.speculative_recovery_remaining(t_deadline), None);
     }
 }

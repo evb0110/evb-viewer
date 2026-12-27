@@ -978,12 +978,12 @@ fn long_jobs_share_one_idle_sleep_blocker_until_the_last_worker_settles(
 }
 
 #[test]
-fn reconsider_queued_admits_waiting_long_job_when_capacity_recovers() {
+fn queued_long_job_admits_on_supervisor_recheck_without_raster_pressure() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    let fixture = Fixture::new("reconsider-queued");
+    let fixture = Fixture::new("queued-recheck");
     let capacity = Arc::new(AtomicUsize::new(1));
-    let supervisor = Supervisor::new_with_capacity_override_for_test(
+    let supervisor = Supervisor::new_with_capacity_override_and_recheck_for_test(
         Config {
             engine: fixture.engine.clone(),
             root: fixture.root.clone(),
@@ -991,6 +991,7 @@ fn reconsider_queued_admits_waiting_long_job_when_capacity_recovers() {
             inactivity_timeout: DEFAULT_INACTIVITY_TIMEOUT,
         },
         capacity.clone(),
+        Duration::from_millis(25),
     );
 
     let gate1_path = fixture.pid_file("gate-1");
@@ -1000,18 +1001,25 @@ fn reconsider_queued_admits_waiting_long_job_when_capacity_recovers() {
     let gate2 = fs::File::create(&gate2_path).unwrap();
     gate2.lock().unwrap();
 
+    // Job 1 starts immediately; with an empty queue the supervisor must NOT arm
+    // any background admission recheck.
     let (tx1, rx1) = mpsc::channel();
     let mut job1 = spec(1, json!({"holdUntilReleased": gate1_path}), false);
     job1.job["kind"] = json!("images-to-pdf");
     let id1 = supervisor.submit(job1, tx1).unwrap();
     assert!(matches!(next(&rx1).report, Report::Started { .. }));
+    assert!(!supervisor.admission_recheck_armed_for_test());
+    assert_eq!(supervisor.admission_recheck_ticks_for_test(), 0);
 
-    // While live capacity is 1, a second long job stays queued.
+    // Moderate pressure (e.g. 1.5 GiB free on 16 GiB host -> live cap 1, above
+    // the 512 MiB raster-pressure threshold so no raster event occurs):
+    // submitting a second long job queues it and arms the supervisor's recheck.
     let (tx2, rx2) = mpsc::channel();
     let mut job2 = spec(2, json!({"holdUntilReleased": gate2_path}), false);
-    job2.job["kind"] = json!("optimize");
+    job2.job["kind"] = json!("images-to-pdf");
     let id2 = supervisor.submit(job2, tx2).unwrap();
     assert_eq!(supervisor.running(), 1);
+    assert!(supervisor.admission_recheck_armed_for_test());
     assert!(
         supervisor
             .active_jobs()
@@ -1020,12 +1028,40 @@ fn reconsider_queued_admits_waiting_long_job_when_capacity_recovers() {
         "second long job must wait in queue while capacity is 1"
     );
 
-    // Memory recovers -> capacity grows to 2 -> reconsider_queued() starts job 2
-    // immediately without waiting for job 1 to finish.
+    // Memory recovers -> capacity grows to 2 -> supervisor's own recheck starts
+    // job 2 automatically without waiting for job 1 or any raster-pressure event.
     capacity.store(2, Ordering::SeqCst);
-    supervisor.reconsider_queued();
     assert!(matches!(next(&rx2).report, Report::Started { .. }));
     assert_eq!(supervisor.running(), 2);
+
+    // Once the queue is empty, the recheck thread stops cleanly (zero idle polling).
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while supervisor.admission_recheck_armed_for_test() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !supervisor.admission_recheck_armed_for_test(),
+        "admission recheck must stop as soon as the queue empties"
+    );
+    assert!(supervisor.admission_recheck_ticks_for_test() >= 1);
+
+    // Cancelling a waiting queued job must also disarm the recheck cleanly.
+    capacity.store(1, Ordering::SeqCst);
+    let (tx3, rx3) = mpsc::channel();
+    let mut job3 = spec(3, json!({"holdUntilReleased": gate2_path}), false);
+    job3.job["kind"] = json!("optimize");
+    let id3 = supervisor.submit(job3, tx3).unwrap();
+    assert!(supervisor.admission_recheck_armed_for_test());
+    assert!(supervisor.cancel(id3));
+    assert!(matches!(next(&rx3).report, Report::Cancelled));
+    let cancel_deadline = Instant::now() + Duration::from_secs(2);
+    while supervisor.admission_recheck_armed_for_test() && Instant::now() < cancel_deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !supervisor.admission_recheck_armed_for_test(),
+        "cancelling the last queued job must stop the admission recheck"
+    );
 
     drop(gate1);
     drop(gate2);
@@ -1033,4 +1069,5 @@ fn reconsider_queued_admits_waiting_long_job_when_capacity_recovers() {
     assert!(matches!(ending(&rx2).report, Report::Completed { .. }));
     assert!(supervisor.forget(id1));
     assert!(supervisor.forget(id2));
+    assert!(supervisor.forget(id3));
 }

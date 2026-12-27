@@ -28,7 +28,7 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard, Weak,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -42,6 +42,11 @@ const MAX_QUEUED_PER_OWNER: usize = 64;
 
 /// Default per-job inactivity timeout (30 minutes, PR-P07 / Stable `jobBroker.ts`).
 pub const DEFAULT_INACTIVITY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Low-frequency admission recheck interval while a queued long job is waiting
+/// for dynamic live-memory capacity to recover. Never armed when the queue is
+/// empty or on fixed-capacity supervisors.
+const QUEUED_ADMISSION_RECHECK_INTERVAL: Duration = Duration::from_secs(15);
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -243,14 +248,6 @@ pub fn existing_app() -> Option<Supervisor> {
     APP.get().cloned()
 }
 
-/// Reconsiders queued jobs on the existing app supervisor once after memory
-/// recovers without creating a supervisor if none exists.
-pub(crate) fn reconsider_queued_jobs() {
-    if let Some(supervisor) = existing_app() {
-        supervisor.reconsider_queued();
-    }
-}
-
 /// Detects the host resource tier from logical cores and physical RAM,
 /// matching BASE `resolveDetectedHostResourceTier`.
 pub fn detect_host_tier(logical_cpus: usize, total_ram_bytes: Option<u64>) -> HostTier {
@@ -339,86 +336,35 @@ pub(crate) fn live_native_process_capacity_for(
     base.min(avail_bound).max(1)
 }
 
-/// Like `live_native_process_capacity_for`, keeping `last_known` when the live
-/// OS query failed (`None`) instead of jumping back up to the full base cap.
-pub(crate) fn live_native_process_capacity_or_keep(
-    logical_cpus: usize,
-    scheduling_total_bytes: Option<u64>,
-    available_ram_bytes: Option<u64>,
-    last_known: usize,
-) -> usize {
-    let base = native_process_capacity_for(logical_cpus, scheduling_total_bytes, None);
-    match available_ram_bytes {
-        Some(avail) => {
-            live_native_process_capacity_for(logical_cpus, scheduling_total_bytes, Some(avail))
-        }
-        None if last_known > 0 => last_known.clamp(1, base),
-        None => base,
-    }
-}
-
-static LAST_SAFE_PROCESS_CAPACITY: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-static LAST_SAFE_HOST_TIER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-fn encode_tier(tier: HostTier) -> u8 {
-    match tier {
-        HostTier::Low => 1,
-        HostTier::Medium => 2,
-        HostTier::High => 3,
-    }
-}
-
-fn decode_tier(value: u8) -> Option<HostTier> {
-    match value {
-        1 => Some(HostTier::Low),
-        2 => Some(HostTier::Medium),
-        3 => Some(HostTier::High),
-        _ => None,
-    }
-}
-
 /// Current host resource tier from logical cores, physical RAM, and tight
-/// live available RAM (`EVB_MEMORY_MIB` aware). Keeps the last known safe tier
-/// when the live OS memory query fails (`None`).
+/// live available RAM (`EVB_MEMORY_MIB` aware). Reuses the single remembered
+/// available-memory sample when the live OS memory query fails (`None`).
 pub fn host_tier() -> HostTier {
     let host = crate::ledger::resources::Resources::current();
     if crate::ledger::resources::memory_override().is_some() {
         return host_tier_for(host.cpus, host.scheduling_memory(), None);
     }
-    match crate::ledger::host_available_memory() {
-        Some(avail) => {
-            let tier = host_tier_for(host.cpus, host.scheduling_memory(), Some(avail));
-            LAST_SAFE_HOST_TIER.store(encode_tier(tier), Ordering::Relaxed);
-            tier
-        }
-        None => decode_tier(LAST_SAFE_HOST_TIER.load(Ordering::Relaxed))
-            .unwrap_or_else(|| host_tier_for(host.cpus, host.scheduling_memory(), None)),
-    }
+    host_tier_for(
+        host.cpus,
+        host.scheduling_memory(),
+        crate::ledger::host_available_memory_or_last(),
+    )
 }
 
 /// Engines that may run at once across all windows, bounded by physical RAM
 /// tier rules and live available memory without double-subtracting reserves.
-/// Keeps the last known safe capacity when the live OS memory query fails (`None`).
+/// Reuses the single remembered available-memory sample when the live OS
+/// memory query fails (`None`).
 pub fn native_process_capacity() -> usize {
     let host = crate::ledger::resources::Resources::current();
     if crate::ledger::resources::memory_override().is_some() {
         return live_native_process_capacity_for(host.cpus, host.scheduling_memory(), None);
     }
-    match crate::ledger::host_available_memory() {
-        Some(avail) => {
-            let cap =
-                live_native_process_capacity_for(host.cpus, host.scheduling_memory(), Some(avail));
-            LAST_SAFE_PROCESS_CAPACITY.store(cap, Ordering::Relaxed);
-            cap
-        }
-        None => live_native_process_capacity_or_keep(
-            host.cpus,
-            host.scheduling_memory(),
-            None,
-            LAST_SAFE_PROCESS_CAPACITY.load(Ordering::Relaxed),
-        ),
-    }
+    live_native_process_capacity_for(
+        host.cpus,
+        host.scheduling_memory(),
+        crate::ledger::host_available_memory_or_last(),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -490,11 +436,17 @@ struct State {
     /// Reports dropped because their attempt was stale or stopped.
     stale: u64,
     sleep_changes: Option<futures::channel::mpsc::Sender<()>>,
+    /// True while one low-frequency admission recheck waiter is active for
+    /// queued jobs waiting on dynamic live-memory capacity.
+    admission_recheck_armed: bool,
+    #[cfg(test)]
+    admission_recheck_ticks: usize,
 }
 
 struct Shared {
     config: Config,
     dynamic_capacity: bool,
+    recheck_interval: Duration,
     #[cfg(test)]
     capacity_override: Option<Arc<std::sync::atomic::AtomicUsize>>,
     engine_identity: String,
@@ -537,6 +489,7 @@ impl Supervisor {
                 engine_identity: checkpoint::engine_identity(&config.engine),
                 config,
                 dynamic_capacity,
+                recheck_interval: QUEUED_ADMISSION_RECHECK_INTERVAL,
                 #[cfg(test)]
                 capacity_override: None,
                 checkpoints,
@@ -549,9 +502,10 @@ impl Supervisor {
     }
 
     #[cfg(test)]
-    pub(crate) fn new_with_capacity_override_for_test(
+    pub(crate) fn new_with_capacity_override_and_recheck_for_test(
         config: Config,
         capacity: Arc<std::sync::atomic::AtomicUsize>,
+        recheck_interval: Duration,
     ) -> Self {
         let checkpoints = Box::new(DirCheckpoints::new(&config.root));
         Self {
@@ -559,6 +513,7 @@ impl Supervisor {
                 engine_identity: checkpoint::engine_identity(&config.engine),
                 config,
                 dynamic_capacity: true,
+                recheck_interval,
                 capacity_override: Some(capacity),
                 checkpoints,
                 state: Mutex::new(State::default()),
@@ -568,14 +523,14 @@ impl Supervisor {
         }
     }
 
-    /// Re-evaluates queued jobs once after host memory recovers so a long job
-    /// held back during a temporary memory dip starts without waiting for a
-    /// running job to finish.
-    pub(crate) fn reconsider_queued(&self) {
-        let mut state = self.shared.lock();
-        if !state.closed && !state.queue.is_empty() {
-            self.shared.admit(&mut state);
-        }
+    #[cfg(test)]
+    pub(crate) fn admission_recheck_armed_for_test(&self) -> bool {
+        self.shared.lock().admission_recheck_armed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admission_recheck_ticks_for_test(&self) -> usize {
+        self.shared.lock().admission_recheck_ticks
     }
 
     /// A completed job restored from the document owns scratch just like a fresh result.
@@ -729,6 +684,7 @@ impl Supervisor {
         for id in ids {
             self.shared.stop(&mut state, id, keep_checkpoints);
         }
+        self.shared.settled.notify_all();
         while state.running > 0 {
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 return false;
@@ -974,6 +930,9 @@ impl Shared {
                 job.phase = Phase::Ended;
                 Self::send_to(id, job, Report::Cancelled);
                 state.queue.retain(|queued| *queued != id);
+                if state.queue.is_empty() && state.admission_recheck_armed {
+                    self.settled.notify_all();
+                }
                 true
             }
             Phase::Running => {
@@ -1076,8 +1035,69 @@ impl Shared {
                 }
             }
         }
+        if state.queue.is_empty() {
+            if state.admission_recheck_armed {
+                self.settled.notify_all();
+            }
+        } else {
+            self.maybe_arm_admission_recheck(state);
+        }
         if let Some(changes) = &mut state.sleep_changes {
             let _ = changes.try_send(());
+        }
+    }
+
+    /// Arms a single low-frequency admission recheck while queued jobs are
+    /// waiting on dynamic live-memory capacity. Stops immediately when the
+    /// queue empties, the supervisor closes, or all `Supervisor` handles drop.
+    fn maybe_arm_admission_recheck(self: &Arc<Self>, state: &mut State) {
+        if !self.dynamic_capacity
+            || state.closed
+            || state.queue.is_empty()
+            || state.admission_recheck_armed
+        {
+            return;
+        }
+        state.admission_recheck_armed = true;
+        let weak: Weak<Self> = Arc::downgrade(self);
+        let interval = self.recheck_interval;
+        if thread::Builder::new()
+            .name("evb-job-admission".into())
+            .spawn(move || {
+                loop {
+                    let Some(shared) = weak.upgrade() else {
+                        return;
+                    };
+                    let state = shared.lock();
+                    if state.closed || state.queue.is_empty() {
+                        let mut state = state;
+                        state.admission_recheck_armed = false;
+                        return;
+                    }
+                    let (mut state, wait) = shared
+                        .settled
+                        .wait_timeout(state, interval)
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    if state.closed || state.queue.is_empty() {
+                        state.admission_recheck_armed = false;
+                        return;
+                    }
+                    if wait.timed_out() {
+                        #[cfg(test)]
+                        {
+                            state.admission_recheck_ticks += 1;
+                        }
+                        shared.admit(&mut state);
+                        if state.queue.is_empty() {
+                            state.admission_recheck_armed = false;
+                            return;
+                        }
+                    }
+                }
+            })
+            .is_err()
+        {
+            state.admission_recheck_armed = false;
         }
     }
 
@@ -1440,14 +1460,8 @@ mod capacity_tests {
             live_native_process_capacity_for(8, Some(16 * GIB), Some(0)),
             1
         );
-        // A genuinely failed OS query (`None`) keeps the last known safe
-        // capacity (1) rather than jumping back up to base (4).
         assert_eq!(
-            live_native_process_capacity_or_keep(8, Some(16 * GIB), None, 1),
-            1
-        );
-        assert_eq!(
-            live_native_process_capacity_or_keep(8, Some(16 * GIB), Some(8 * GIB), 1),
+            live_native_process_capacity_for(8, Some(16 * GIB), Some(8 * GIB)),
             4
         );
     }
