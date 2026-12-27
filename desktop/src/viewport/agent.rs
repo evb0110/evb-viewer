@@ -5,6 +5,7 @@
 mod annotations;
 mod jobs;
 mod metadata;
+mod rotation;
 
 use super::{PilotEdit, Status, Viewer, Zoom};
 use crate::{
@@ -401,11 +402,30 @@ impl Viewer {
         if LOCKED.contains(&id) && self.agent_locked(cx) {
             return Ok(Run::Done(busy()));
         }
+        let rotation = match id {
+            "page_ops.rotate_cw_selected" | "page_ops.rotate_ccw_selected" => {
+                let clockwise = id == "page_ops.rotate_cw_selected";
+                let plan =
+                    rotation::Rotation::plan(input, clockwise, self.pages().len() as u32, || {
+                        self.selected_page_targets().pages
+                    })?;
+                Some((clockwise, plan, self.shown_generation()))
+            }
+            _ => None,
+        };
         if dry_run {
-            return Ok(Run::Done(json!({"dryRun": true, "wouldRun": true})));
+            let mut reply = rotation
+                .as_ref()
+                .map_or_else(|| json!({}), |(_, plan, _)| plan.reply());
+            reply["dryRun"] = true.into();
+            reply["wouldRun"] = true.into();
+            return Ok(Run::Done(reply));
         }
         if LOCKED.contains(&id) && !self.finish_image(true, cx) {
             return Err("The picture being placed could not be applied.".into());
+        }
+        if let Some((clockwise, plan, generation)) = rotation {
+            return self.agent_rotate(clockwise, plan, generation, window, cx);
         }
         let done = |value: Value| Ok(Run::Done(value));
         match id {
