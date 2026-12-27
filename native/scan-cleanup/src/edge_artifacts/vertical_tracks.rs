@@ -586,15 +586,14 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
         .color
         .map(|color| PaperColorModel::estimate(search.raw, color));
     let mut ribbons: Vec<(f64, Vec<Knot>)> = Vec::new();
-    let mut track_support = Vec::new();
-    let mut candidate = false;
+    let mut owner = VerticalOwnership::default();
     let divider = divider_core(
         search,
         &components,
         x_height,
         &scale,
-        &mut candidate,
-        &mut track_support,
+        color_model.as_ref(),
+        &mut owner,
     );
     if !search.seam_supported {
         accepted.retain(|t| {
@@ -606,19 +605,29 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
                     .any(|r| r.width() != t.track.runs[0].width())
         });
     }
-    let divider_x = divider.as_ref().map(|(x, _)| *x);
-    let mut same_fold = false;
-    if let Some((_, knots)) = divider {
-        // A nearby clean gutter is independent. Compare real runs over the
-        // height, including the middle row where the cutter is displayed.
+    if let Some((x, knots)) = divider {
+        owner.divider_x = Some(x);
+        owner.uncertain_divider = false;
+        // A clean gutter stays independent. A slanted, grainy shoulder may
+        // cross the old cut for only part of the height.
         let overlap = |y: usize, a: usize, b: usize| {
             ribbon_columns_at(&knots, y, width, height).is_some_and(|(l, r)| {
                 a < r && l < b && (a.max(l)..b.min(r)).any(|x| search.ink.ink.get(x, y))
             })
         };
         let cut = search.binding_hints[0].floor() as usize;
-        same_fold = overlap(height / 2, cut, cut + 1)
-            && (0..height).filter(|&y| overlap(y, cut, cut + 1)).count() * 2 > height;
+        owner.same_fold = if owner.track_support.is_empty() {
+            overlap(height / 2, cut, cut + 1)
+                && (0..height).filter(|&y| overlap(y, cut, cut + 1)).count() * 2 > height
+        } else {
+            owner
+                .track_support
+                .iter()
+                .filter(|&&(y, l, r)| l <= cut && cut < r && search.raw.get(cut, y) < 128)
+                .count()
+                * 10
+                > height
+        };
         accepted.retain(|t| {
             t.track.kind != TrackKind::Binding
                 || t.track
@@ -655,7 +664,7 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
             track,
             x_height,
         );
-        track_support.extend(unambiguous);
+        owner.track_support.extend(unambiguous);
         let mut chain_gaps: Vec<(usize, usize)> = track
             .track
             .segments
@@ -716,13 +725,8 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
         .chain(ribbons.into_iter().map(|(_, knots)| knots))
         .collect();
     ribbons.sort_by_key(|knots| (knots[0].y, knots[0].left));
-    VerticalOwnership {
-        ribbons,
-        track_support,
-        divider_x,
-        same_fold,
-        uncertain_divider: candidate && divider_x.is_none(),
-    }
+    owner.ribbons = ribbons;
+    owner
 }
 
 /// Vote with packed starts of consecutive black pixels. A connected letter
@@ -777,8 +781,8 @@ fn divider_core(
     map: &ComponentMap,
     x_height: f64,
     scale: &Scale,
-    candidate: &mut bool,
-    support: &mut Vec<(usize, usize, usize)>,
+    color: Option<&PaperColorModel>,
+    owner: &mut VerticalOwnership,
 ) -> Option<(f64, Vec<Knot>)> {
     use crate::calibration::DIVIDER_MAX_WIDTH;
     let (width, height) = (search.raw.width(), search.raw.height());
@@ -814,7 +818,7 @@ fn divider_core(
     if !search.seam_supported && widths.iter().all(|&n| n == typical) && runs.len() == height {
         return None;
     }
-    *candidate = true;
+    owner.uncertain_divider = true;
     if first != 0
         || last + 1 != height
         || search.raw.get(center(0), 0) >= 128
@@ -847,8 +851,6 @@ fn divider_core(
         return None;
     }
     let envelope = trunk_quantile_envelope(&track, pixels(20.0), 1, 2);
-    let (left, right) = envelope[track.runs.partition_point(|r| r.y < height / 2)];
-    let x = (left + right + 1.0) * 0.5;
     let mut joined = Vec::new();
     for (r, &(l, u)) in track.runs.iter().zip(&envelope) {
         if search
@@ -866,7 +868,7 @@ fn divider_core(
     }
     // A recurring isolated scanner shoulder is distinct from a continuous
     // protrusion. The latter may be a numeral stem joined to the core.
-    let isolated = |left: bool| {
+    let shoulders = [true, false].map(|left| {
         let excess = |i: usize| {
             let r = track.runs[i];
             if left {
@@ -879,8 +881,7 @@ fn divider_core(
             .filter(|&i| excess(i) && !excess(i - 1) && !excess(i + 1))
             .count()
             > height / 12
-    };
-    let shoulders = [isolated(true), isolated(false)];
+    });
     let inner = trunk_quantile_envelope(&track, pixels(20.0), 1, 4);
     let mut groups = row_groups(&joined, 3);
     while groups.len() > 7 {
@@ -917,26 +918,20 @@ fn divider_core(
         cap_gaps: vec![],
         priority: f64::INFINITY,
     };
-    let color = search
-        .color
-        .map(|im| PaperColorModel::estimate(search.raw, im));
     let labels = vec![false; map.components().len() + 1];
-    let protection = protect_rows(
-        search,
-        color.as_ref(),
-        scale,
-        map,
-        &labels,
-        &owned,
-        x_height,
-    );
+    let protection = protect_rows(search, color, scale, map, &labels, &owned, x_height);
     let mut knots = knots;
     for _ in 0..MAX_RIBBON_KNOTS {
-        let Err((row, col)) =
-            check_envelope(search, color.as_ref(), map, &protection.authored, &knots)
+        let Err((row, col)) = check_envelope(search, color, map, &protection.authored, &knots)
         else {
-            grain_support(search, &center, pixels(14.0), support);
-            return Some((x, knots));
+            grain_support(search, &center, pixels(14.0), &mut owner.track_support);
+            let core = if owner.track_support.is_empty() {
+                &envelope
+            } else {
+                &inner
+            };
+            let (l, r) = core[owned.track.runs.partition_point(|r| r.y < height / 2)];
+            return Some(((l + r + 1.0) * 0.5, knots));
         };
         // Pull the offending segment inside the protected pixel, then
         // validate the actual decoded envelope again.
@@ -964,38 +959,27 @@ fn grain_support(
     support: &mut Vec<(usize, usize, usize)>,
 ) {
     let h = search.raw.height();
-    let dark = |y: usize, dx: isize| search.raw.get(center(y).saturating_add_signed(dx), y) < 128;
-    let mut extents = [0, 0];
+    // Follow contiguous columns with material across the sheet. A scratch
+    // can interrupt one band. Correlated grain persists for several rows.
+    let raw = search.raw;
     let mut texture = 0;
-    for (i, sign) in [-1, 1].into_iter().enumerate() {
-        for d in 1..=reach {
+    let mut extents = [0, 0];
+    for (side, sign) in [-1, 1].into_iter().enumerate() {
+        for d in 1..=reach.min(raw.width() / 4) {
             let dx = sign * d as isize;
-            if (0..h).any(|y| {
-                center(y)
-                    .checked_add_signed(dx)
-                    .is_none_or(|x| x >= search.raw.width())
-            }) {
-                break;
-            }
-            // A strip of alternating black and white must persist across
-            // the sheet, not merely across a block of printed lines.
-            let mut occupied = 0;
-            let mut flips = 0;
-            for band in 0..8 {
-                let rows = band * h / 8..(band + 1) * h / 8;
-                let hits = rows.clone().filter(|&y| dark(y, dx)).count();
-                if hits * 20 >= rows.len() {
-                    occupied += 1;
-                }
-                flips += rows
-                    .filter(|&y| y > 0 && dark(y, dx) != dark(y - 1, dx))
-                    .count();
-            }
+            let dark = |y| raw.get(center(y).saturating_add_signed(dx), y) < 128;
+            let occupied = (0..8)
+                .filter(|&b| {
+                    let rows = b * h / 8..(b + 1) * h / 8;
+                    rows.clone().filter(|&y| dark(y)).count() * 20 >= rows.len()
+                })
+                .count();
             if occupied < 7 {
                 break;
             }
-            texture += usize::from(flips * 5 > h);
-            extents[i] = d;
+            let flips = (1..h).filter(|&y| dark(y) != dark(y - 1)).count();
+            texture += usize::from(flips * 20 >= h);
+            extents[side] = d;
         }
     }
     if texture < 3 {
@@ -1004,10 +988,13 @@ fn grain_support(
     for y in 0..h {
         let l = center(y) - extents[0];
         let r = center(y) + extents[1] + 1;
-        if !search
-            .manual_protected
-            .is_some_and(|m| (l..r).any(|x| m.get(x, y)))
-        {
+        let protected = |x| {
+            search.manual_protected.is_some_and(|m| m.get(x, y))
+                || search
+                    .color
+                    .is_some_and(|im| is_raw_chromatic(im.get(x, y)))
+        };
+        if !(l..r).any(protected) {
             support.push((y, l, r));
         }
     }
