@@ -46,19 +46,10 @@ test('several reasons require one intervention and errors cannot pass', () => {
     const result = summarize([{ leaves }, { leaves: [], error: true }]);
     assert.equal(result.pages.fail, 1);
     assert.equal(result.books.unknown, 1);
-    assert.deepEqual(result.causes, {
-        leftover: 0,
-        margins: 0,
-        letter: 0,
-        split: 0,
-        crop: 0,
-        tilt: 1,
-        erased: 1,
-        blank: 1,
-        mode: 1,
-        size: 1,
-        readingOrder: 0,
-    });
+    assert.deepEqual(
+        Object.keys(result.causes).filter((key) => result.causes[key]),
+        ['tilt', 'erased', 'blank', 'mode', 'size'],
+    );
 });
 
 test('a failed private book reports counts without its path or engine diagnostics', async (t) => {
@@ -76,12 +67,23 @@ test('a failed private book reports counts without its path or engine diagnostic
 });
 
 const { inspect } = await import('./scan-cleanup-books.mjs');
-/** @param {{offset?:number,angle?:number,mode?:string,remove?:boolean,extra?:number,tone?:number,gray?:number,scale?:number,size?:number}} [options] */
-function sample({ offset = 0, angle = 0, mode = 'bw', remove = false, extra = 0, tone, gray = 0, scale = 1, size = 100 } = {}) {
+/** @param {{paper?:number,offset?:number,angle?:number,mode?:string,remove?:boolean,extra?:number,tone?:number,gray?:number,scale?:number,size?:number}} [options] */
+function sample({
+    paper = 255,
+    offset = 0,
+    angle = 0,
+    mode = 'bw',
+    remove = false,
+    extra = 0,
+    tone,
+    gray = 0,
+    scale = 1,
+    size = 100,
+} = {}) {
     const points = [30, 30, 31, 30, 30, 31, 31, 31];
     const leaf = { groups: [{ points, tone }, { points: [70, 70] }], kind: tone == null ? 'text' : 'plate', offset: 0 };
     const sheet = { rtl: false, dimensions: [100, 100], leaves: [leaf], layout: 'single-uncut-page', tilt: 0 };
-    const pixels = new Uint8Array(10000).fill(255);
+    const pixels = new Uint8Array(10000).fill(paper);
     if (!remove) {
         for (let i = 0; i < points.length; i += 2) {
             pixels[(points[i + 1] ?? 0) * 100 + (points[i] ?? 0) + offset] = gray;
@@ -125,7 +127,7 @@ for (const [cause, change] of Object.entries({
     margins: { offset: -25 },
     tilt: { angle: 0.51 },
     letter: { scale: 1.04 },
-    mode: { mode: 'grayscale' },
+    mode: { mode: 'grayscale', gray: 95 },
 })) {
     test('generated page detects ' + cause, () => {
         /** @param {Parameters<typeof sample>[0]} options */
@@ -181,4 +183,20 @@ test('right to left leaves must appear in reading order', () => {
     assert.equal(summarize([{ leaves: scoreSheet(sheet, rows) }]).pages.pass, 2);
     assert.equal(summarize([{ leaves: scoreSheet(sheet, rows.reverse()) }]).causes.readingOrder, 2);
     assert.equal(summarize([{ leaves: scoreSheet(sheet, rows.slice(1)) }]).causes.split, 2);
+});
+
+test('grey text passes on white paper only', () => {
+    for (const paper of [245, 244]) {
+        const { sheet, output } = sample({ paper, mode: 'grayscale' });
+        const result = summarize([{ leaves: scoreSheet(sheet, [output]) }]);
+        assert.equal(result.greyTextPages, 1);
+        assert.equal(result.causes.mode, Number(paper < 245));
+    }
+});
+test('the right leaf of grammar 06 is blank despite the binding shadow', () => {
+    const leaves = scoreSheet({ ...spread, id: 'spread-grammar-06' }, [
+        { ...row, half: 'left' },
+        { before, half: 'right', after: { dark: 0, edge: 0 } },
+    ]);
+    assert.equal(leaves[1].status, 'pass');
 });

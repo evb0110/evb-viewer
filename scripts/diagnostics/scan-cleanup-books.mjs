@@ -8,7 +8,7 @@ const height = 720;
 
 // Record the actual glyph pixels before adding scanner defects. Each group
 // must survive independently, including each digit and each patch of a plate.
-/** @typedef {{points:number[],tone?:number|undefined}} Group */
+/** @typedef {{points:number[],ink?:number,tone?:number|undefined}} Group */
 /** @typedef {{groups:Group[],kind:string,offset:number}} Leaf */
 /** @param {number} width @param {number} page @param {boolean} rtl @param {string} kind @param {()=>number} random */
 function leaf(width, page, rtl, kind, random) {
@@ -28,7 +28,7 @@ function leaf(width, page, rtl, kind, random) {
         if (!points.length) {
             throw new Error('Empty generated mark');
         }
-        groups.push({ points, tone });
+        groups.push({ points, tone, ink: data[4 * ((points[1] ?? y) - y) * w + 4 * ((points[0] ?? x) - x)] ?? 0 });
     }
     ctx.font = '17px ScanFixture';
     const words = rtl ? ['שלום', 'ספר', 'שמש', 'מים', 'אור'] : ['paper', 'lines', 'morning', 'book', 'summer'];
@@ -165,8 +165,9 @@ export function inspect(sheet, leaf, row, { pixels, width }, box) {
         minY = H,
         maxX = 0,
         maxY = 0;
-    for (const { points, tone } of leaf.groups) {
-        let hits = 0,
+    for (const { points, tone, ink = 0 } of leaf.groups) {
+        let darkest = 255,
+            hits = 0,
             sum = 0;
         for (let j = 0; j < points.length; j += 2) {
             const x = (points[j] ?? NaN) + leaf.offset + 0.5 - w / 2,
@@ -194,17 +195,19 @@ export function inspect(sheet, leaf, row, { pixels, width }, box) {
             for (let iy = Math.max(0, py - radius); iy <= Math.min(H - 1, py + radius); iy++) {
                 for (let ix = Math.max(0, px - radius); ix <= Math.min(width - 1, px + radius); ix++) {
                     mask[iy * width + ix] = 1;
-                    found ||= (pixels[iy * width + ix] ?? 255) < (tone == null ? 190 : 240);
+                    const sample = pixels[iy * width + ix] ?? 255;
+                    darkest = Math.min(darkest, sample);
+                    found ||= sample < (tone == null ? 190 : 240);
                 }
             }
             if (found) {
                 hits++;
             }
         }
-        if (hits < (0.9 * points.length) / 2) {
+        if ((tone == null || tone < 190) && hits < (0.9 * points.length) / 2) {
             row.erased = true;
         }
-        if (tone != null && Math.abs(sum / (points.length / 2) - tone) > 35) {
+        if (tone != null ? Math.abs(sum / (points.length / 2) - tone) > 35 : hits && darkest > ink + 48) {
             row.toneLost = true;
         }
     }
@@ -213,11 +216,19 @@ export function inspect(sheet, leaf, row, { pixels, width }, box) {
     row.margins =
         leaf.groups.length > 0 &&
         Math.min((Math.min(minX, width - 1 - maxX) * box[0]) / width, (Math.min(minY, H - 1 - maxY) * box[1]) / H) * mm < 4;
-    let outside = 0;
+    let outside = 0,
+        paper = 0,
+        background = 0;
     for (let i = 0; i < pixels.length; i++) {
-        if (!mask[i] && (pixels[i] ?? 255) < 150) {
-            outside++;
+        if (!mask[i]) {
+            const gray = pixels[i] ?? 255;
+            outside += Number(gray < 150);
+            paper += gray;
+            background++;
         }
+    }
+    if (leaf.kind !== 'plate' && leaf.groups.length && paper < 245 * background) {
+        row.toneLost = true;
     }
     row.leftover = outside >= 12;
     row.inspected = true;
@@ -257,7 +268,7 @@ export async function labelSynthetic(sheet, png) {
                 ? 'tone' + Math.floor(x / 60) + '-' + Math.floor(y / 60) + '-' + Math.floor(value / 32)
                 : Math.floor(y / 20) * w + Math.floor(x / 12);
             if (!map.has(key)) {
-                map.set(key, { points: [], tone: picture ? value : undefined });
+                map.set(key, { points: [], ink: value, tone: picture ? value : undefined });
             }
             map.get(key).points.push(x, y);
         }

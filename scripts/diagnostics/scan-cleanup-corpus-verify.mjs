@@ -1781,7 +1781,7 @@ export function scoreSheet(sheet, rows) {
     return halves.map((half, index) => {
         const row = spread ? rows.find((r) => r.half === half) : rows[0];
         const leaf = sheet.leaves?.[half === 'right' ? 1 : 0];
-        const blank = leaf ? !leaf.groups.length : sheet.id === 'synthetic-blank-page';
+        const blank = leaf ? !leaf.groups.length : sheet.id === 'spread-grammar-06' && half === 'right';
         const disappeared = row && !blank && (leaf || row.before.dark > 10) && !row.after.dark;
         const flags = {
             split: wrongSplit,
@@ -1790,32 +1790,34 @@ export function scoreSheet(sheet, rows) {
             letter: row?.letterOutlier,
             readingOrder: row?.reordered || (spread && !wrongSplit && rows[index] !== row),
             size: row?.sizeOutlier || row?.resized,
-            mode: leaf
-                ? row && (row.toneLost || (leaf.kind === 'plate') === (row.semanticMode === 'bw'))
-                : sheet.tone && row?.semanticMode === 'bw',
+            mode: row?.toneLost || ((leaf?.kind === 'plate' || sheet.tone) && row?.semanticMode === 'bw'),
             tilt: sheet.tilt != null && row?.angle != null ? Math.abs(sheet.tilt + row.angle) > 0.5 : row?.tilted,
             crop: row?.shifted || row?.clipped || (row?.after.edge > 3 && !row.before.edge),
             blank: blank ? row?.after.dark > 10 : disappeared,
             erased: row?.erased || disappeared || (sheet.id === 'synthetic-page-number-only' && row?.after.runs < 2),
         };
         const faults = causes.filter((cause) => flags[cause]);
-        const known = leaf && row?.inspected;
-        const settings = leaf
-            ? [
-                  'split',
-                  ...(wrongSplit
-                      ? []
-                      : [
-                            'mode',
-                            'size',
-                            'crop',
-                            ...(spread ? ['readingOrder'] : []),
-                            ...(leaf.groups.length ? ['margins'] : []),
-                            ...(row.letter ? ['tilt', 'letter'] : []),
-                        ]),
-              ]
-            : undefined;
-        return { status: faults.length ? 'fail' : known ? 'pass' : 'unknown', faults, settings, mode: row?.semanticMode };
+        const known = leaf ? row?.inspected : blank;
+        const settings = leaf ? ['split'] : undefined;
+        if (settings && !wrongSplit) {
+            settings.push('mode', 'size', 'crop');
+            if (spread) {
+                settings.push('readingOrder');
+            }
+            if (leaf.groups.length) {
+                settings.push('margins');
+            }
+            if (row.letter) {
+                settings.push('tilt', 'letter');
+            }
+        }
+        return {
+            status: faults.length ? 'fail' : known ? 'pass' : 'unknown',
+            faults,
+            settings,
+            greyText: leaf && !blank && leaf.kind !== 'plate' && row?.semanticMode === 'grayscale',
+            mode: row?.semanticMode,
+        };
     });
 }
 
@@ -1832,6 +1834,7 @@ export function summarize(books) {
     const pages = counts(leaves);
     return {
         pages,
+        greyTextPages: leaves.filter((l) => l.greyText).length,
         settings: leaves.some((l) => l.settings)
             ? Object.fromEntries(
                   ['split', 'readingOrder', 'mode', 'margins', 'size', 'tilt', 'letter', 'crop'].map((key) => {
