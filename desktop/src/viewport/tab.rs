@@ -6160,6 +6160,19 @@ pub(super) mod tests {
         Entity<Viewer>,
         &'a mut gpui::VisualTestContext,
     ) {
+        open_with_catalog(name, None, cx)
+    }
+
+    fn open_with_catalog<'a>(
+        name: &str,
+        catalog: Option<crate::engine::PdfCatalog>,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        PathBuf,
+        PathBuf,
+        Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
         let dir = crate::store::testing::scratch(name);
         let path = dir.join("book.pdf");
         let page = crate::layout::PageBox {
@@ -6186,7 +6199,7 @@ pub(super) mod tests {
             );
         });
         let readers = cx.update(|cx| cx.global::<session::Session>().readers.clone());
-        let _keep = readers.inert_pdf_pages(path.clone(), vec![page; 6]);
+        let _keep = readers.inert(path.clone(), vec![page; 6], catalog, None);
         let opened = Opened::open(path.clone(), None, readers.clone(), None).unwrap();
         let (viewer, cx) = cx.add_window_view(|window, cx| {
             Viewer::tab(
@@ -6206,6 +6219,31 @@ pub(super) mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|_, cx| viewer.update(cx, |v, _| v.viewport = (1000.0, 760.0)));
         (dir, path, viewer, cx)
+    }
+
+    #[gpui::test]
+    fn right_to_left_book_and_reader_choice(cx: &mut gpui::TestAppContext) {
+        let catalog = serde_json::from_value(serde_json::json!({"rightToLeft": true})).unwrap();
+        let (dir, path, viewer, cx) = open_with_catalog("page-order", Some(catalog), cx);
+        cx.update(|_, cx| {
+            viewer.update(cx, |v, cx| {
+                v.set_view_mode(ViewMode::Facing);
+                let order = |v: &mut Viewer, rtl| {
+                    for continuous in [true, false] {
+                        v.continuous = continuous;
+                        let layout = v.layout(v.viewport, v.scale_factor);
+                        let pages = &layout.page_rects;
+                        assert_eq!(pages[0].left > pages[1].left, rtl);
+                    }
+                };
+                order(v, true);
+                v.remember(cx);
+            })
+        });
+        cx.run_until_parked();
+        let kept = cx.update(|_, cx| kept_view(&path, cx)).unwrap();
+        assert_eq!(ViewState::from_reading(kept).view_mode, ViewMode::Facing);
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// A01.03: another program put a different PDF at the path while the view still shows the old one.
