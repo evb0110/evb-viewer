@@ -2518,6 +2518,75 @@ mod tests {
         cx.read(|cx| forced(false, cx));
     }
 
+    fn ready_export(v: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>) {
+        v.open_output(Action::ExportPdf, w, cx);
+        let d = v.output_dialog_mut().unwrap();
+        let pages = d.pages(cx).unwrap();
+        d.picture.set_ready(
+            (pages, d.layout, 1, d.conversion),
+            Ok((1, vec![1], [612., 792.], None)),
+        );
+    }
+
+    #[gpui::test]
+    fn pdf_export_asks_before_a_decrypted_copy(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("copy-protection", cx);
+        view.update_in(cx, |v, w, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+            v.shared()
+                .unwrap()
+                .update(cx, |doc, _| doc.protected = true);
+            ready_export(v, w, cx);
+            v.choose_row(Row::Apply, 1, w, cx);
+            assert_eq!(
+                v.unprotected_rows(),
+                ["dont-show:false", "cancel", "continue", "close"]
+            );
+            v.activate_row(1, 1, w, cx);
+            assert!(v.output_dialog_mut().is_some());
+        });
+        assert!(!cx.did_prompt_for_new_path());
+    }
+
+    #[gpui::test]
+    fn pdf_export_refuses_an_edit_made_in_another_pane(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("copy-revision", cx);
+        view.update_in(cx, |v, w, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("profile")).unwrap());
+            ready_export(v, w, cx);
+            v.shared().unwrap().update(cx, |doc, cx| {
+                let mut edits = doc.edits.clone().unwrap();
+                edits
+                    .create(
+                        crate::history::annotations::Kind::TextBox,
+                        0,
+                        serde_json::json!({"contents":"new"}),
+                    )
+                    .unwrap();
+                assert!(doc.set_edits("linked", edits, cx));
+            });
+            v.choose_row(Row::Apply, 1, w, cx);
+        });
+        assert!(!cx.did_prompt_for_new_path());
+        cx.run_until_parked();
+        view.update_in(cx, |v, _, _| {
+            assert!(v.output_dialog_mut().unwrap().picture.is_waiting())
+        });
+    }
+
+    #[gpui::test]
+    fn pdf_export_refused_print_keeps_the_draft(cx: &mut gpui::TestAppContext) {
+        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("copy-admission", cx);
+        view.update_in(cx, |v, w, cx| {
+            ready_export(v, w, cx);
+            v.shared().unwrap().update(cx, |doc, _| doc.generation += 1);
+            v.choose_row(Row::PrintLayout, 1, w, cx);
+            assert!(v.output_dialog_mut().is_some());
+        });
+    }
+
     #[gpui::test]
     fn save_requires_a_valid_plan_but_not_a_preview_image(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("pdf-preview", cx);

@@ -491,6 +491,141 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn export_pdf_respects_each_all_page_omission() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join("book.pdf");
+        fs::write(
+            &path,
+            super::super::tests::pdf_with_attachments_and_metadata(),
+        )
+        .unwrap();
+        let source = super::super::tests::local_source(&root, path);
+        let strings = crate::shell::catalog::Strings::default();
+        for (include_attachments, include_metadata) in [(false, true), (true, false)] {
+            let destination = root.join(format!("selection-{include_metadata}.pdf"));
+            let copy = source
+                .choose_copy(std::time::SystemTime::now(), destination.clone(), &strings)
+                .unwrap();
+            let request = Export {
+                format: Format::Pdf,
+                pages: vec![1, 2],
+                conversion: Conversion::Original,
+                bookmarks: false,
+            };
+            let layout = PdfLayout {
+                extras: super::super::ExtractOptions {
+                    include_attachments,
+                    include_metadata,
+                },
+                ..Default::default()
+            };
+            assert!(matches!(
+                request.save_layout(
+                    layout,
+                    &source,
+                    copy,
+                    &Stop::default(),
+                    &strings,
+                    &mut |_, _| {}
+                ),
+                super::super::Outcome::Saved { .. }
+            ));
+            let catalog = engine::read_pdf_catalog(&destination).unwrap();
+            assert_eq!(
+                (catalog.has_attachments, catalog.has_metadata),
+                (include_attachments, include_metadata)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn export_pdf_late_cancel_keeps_recovery_warning() {
+        use crate::store::drill::testing;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let source = super::super::tests::fixture_source(&root, "release/packaged-core-smoke.pdf");
+        let strings = crate::shell::catalog::Strings::default();
+        let destination = root.join("copy.pdf");
+        fs::write(&destination, b"original").unwrap();
+        let copy = source
+            .choose_copy(std::time::SystemTime::now(), destination, &strings)
+            .unwrap();
+        let request = Export {
+            pages: vec![1, 2],
+            format: Format::Pdf,
+            conversion: Conversion::Original,
+            bookmarks: false,
+        };
+        let stop = Stop::default();
+        let stopping = stop.clone();
+        testing::on("export-installed", move || {
+            stopping.stop();
+            Err(std::io::Error::other("late stop"))
+        });
+        testing::on("export-restore", || {
+            Err(std::io::Error::other("cannot restore"))
+        });
+        let result = request.save_layout(
+            PdfLayout::default(),
+            &source,
+            copy,
+            &stop,
+            &strings,
+            &mut |_, _| {},
+        );
+        testing::clear();
+        assert!(
+            matches!(result,super::super::Outcome::Warning(warning) if warning.line.contains("copy.pdf"))
+        );
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn export_pdf_preserves_lost_text_notice_after_imposition() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = super::super::tests::fixture_source(&root, "djvu/sources/search-marker.djvu")
+            .destination;
+        let mut bytes = fs::read(&path).unwrap();
+        let at = bytes.windows(4).position(|id| id == b"TXTz").unwrap();
+        bytes[at + 3] = b'a';
+        fs::write(&path, bytes).unwrap();
+        let mut source = super::super::tests::local_source(&root, path);
+        source.total = 1;
+        let strings = crate::shell::catalog::Strings::default();
+        for paper in [Paper::Original, Paper::A4] {
+            let copy = source
+                .choose_copy(
+                    std::time::SystemTime::now(),
+                    root.join(format!("converted-{}.pdf", paper == Paper::A4)),
+                    &strings,
+                )
+                .unwrap();
+            let request = Export {
+                pages: vec![1],
+                format: Format::Pdf,
+                conversion: Conversion::CompactBalanced,
+                bookmarks: false,
+            };
+            let result = request.save_layout(
+                PdfLayout {
+                    paper,
+                    ..Default::default()
+                },
+                &source,
+                copy,
+                &Stop::default(),
+                &strings,
+                &mut |_, _| {},
+            );
+            assert!(matches!(result,super::super::Outcome::Saved{text_lost,..} if text_lost==[1]));
+        }
+    }
+
+    #[test]
     fn print_warnings_remap_subset_indices_to_original_physical_pages() {
         let data = json!({
             "omittedAnnotationCount": 2,

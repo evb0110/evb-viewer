@@ -467,3 +467,46 @@ fn snapshot_requires_grant_and_lease_of_the_same_working_revision() {
 
     let _ = fs::remove_dir_all(root);
 }
+
+pub(crate) fn pdf_with_attachments_and_metadata() -> Vec<u8> {
+    let mut pdf = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    let embedded = "SECRET_ATTACHMENT_DESKTOP_3578";
+    let xmp = "<x:xmpmeta>SECRET_XMP_DESKTOP_3578</x:xmpmeta>";
+    let objects = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Names 5 0 R /AF [6 0 R] /Metadata 8 0 R >>\nendobj\n"
+                .to_owned(),
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>\nendobj\n"
+                .to_owned(),
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n".to_owned(),
+            "4 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n".to_owned(),
+            "5 0 obj\n<< /EmbeddedFiles << /Names [(note.txt) 6 0 R] >> >>\nendobj\n".to_owned(),
+            "6 0 obj\n<< /Type /Filespec /F (note.txt) /EF << /F 7 0 R >> >>\nendobj\n".to_owned(),
+            format!(
+                "7 0 obj\n<< /Type /EmbeddedFile /Length {} >>\nstream\n{embedded}\nendstream\nendobj\n",
+                embedded.len()
+            ),
+            format!(
+                "8 0 obj\n<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream\nendobj\n",
+                xmp.len()
+            ),
+            "9 0 obj\n<< /Title (Secret Title) /Author (Secret Author) >>\nendobj\n".to_owned(),
+        ];
+    for obj in &objects {
+        offsets.push(pdf.len());
+        pdf.push_str(obj);
+    }
+    let xref = pdf.len();
+    pdf.push_str(&format!(
+        "xref\n0 {}\n0000000000 65535 f \n",
+        objects.len() + 1
+    ));
+    for offset in offsets {
+        pdf.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    pdf.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R /Info 9 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    ));
+    pdf.into_bytes()
+}

@@ -130,7 +130,7 @@ impl Format {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 mod snapshot;
 use crate::{
