@@ -1285,14 +1285,22 @@ fn binding_bundle_preserves_touching_and_separate_letters() {
         });
         let mask = owner.mask(w, h);
         assert!(mask.get(400 * scale, 60 * scale));
+        let support = owner.cutter_support_mask(w, h);
+        for i in 0..5 {
+            for offset in [0, 46] {
+                let y = (110 + 110 * i + offset) * scale;
+                // The certified centre stays available on a closed row,
+                // even where touching print prevents erasure.
+                assert!(support.get(400 * scale, y), "cut {dpi} {i} {offset}");
+                if i >= 2 {
+                    assert!(mask.get(400 * scale, y), "bar {dpi} {i} {offset}");
+                }
+            }
+        }
         let foreground = scan_primitives::threshold::threshold_global(&image, 128);
         let (removed, _) =
             crate::edge_artifacts::remove_acquisition_edge_bars(&foreground, &mask, None, dpi, dpi);
         assert_eq!(removed.and(&print).count_black(), 0, "{dpi} dpi");
-        assert_eq!(
-            owner.cutter_support_mask(w, h).and(&print).count_black(),
-            0,
-            "cut at {dpi} dpi"
-        );
+        assert_eq!(support.and(&print).count_black(), 0, "cut at {dpi} dpi");
     }
 }
