@@ -1984,20 +1984,16 @@ impl Viewer {
     }
 
     /// PDF XYZ names the left and top edges of the window, even after a view turn.
-    fn reading_point(&self, clip: bool) -> Option<[f64; 2]> {
+    pub(super) fn reading_point(&self, number: usize, clip: bool) -> Option<[f64; 2]> {
         let g = self.geometry.as_ref()?;
-        let page = *self.pages().get(self.page.checked_sub(1)?)?;
-        let local = self.geometry_page(self.page).checked_sub(1)?;
-        if self.page_of(local) != self.page {
+        let local = self.geometry_page(number).checked_sub(1)?;
+        if self.page_of(local) != number {
             return None;
         }
         let rect = g.page_rects.get(local)?;
         let x = (self.scroll.left - rect.left) / rect.width;
         let y = (self.scroll.top + g.physical_scroll_origin - rect.top) / rect.height;
-        let turned = crate::layout::PageBox {
-            rotation: (page.rotation + self.rotation) % 360,
-            ..page
-        };
+        let turned = self.displayed_box(number)?;
         let point = if clip {
             [x, y].map(|v| v.clamp(0., 1.))
         } else {
@@ -2008,7 +2004,7 @@ impl Viewer {
 
     fn current_bookmark(&self, title: &str) -> Value {
         let index = self.page.saturating_sub(1);
-        let Some([x, y]) = self.reading_point(true) else {
+        let Some([x, y]) = self.reading_point(self.page, true) else {
             return new_entry_at(title, index as u32, 0.);
         };
         let [_, ratio] = crate::pilot_edit::geometry::marker_point(self.pages()[index], [x, y]);
@@ -2035,7 +2031,7 @@ impl Viewer {
             // A retained edge can lie on the neighbouring leaf. Only the viewport
             // bounds constrain it, even when it falls outside the destination page.
             let inherited = dest
-                .retaining(|| self.reading_point(false))
+                .retaining(|| self.reading_point(self.page, false))
                 .fractions(page, self.rotation);
             [axes[0].or(inherited[0]), axes[1].or(inherited[1])]
         } else {
@@ -6955,6 +6951,161 @@ mod tests {
             assert_eq!(bookmarks[55]["items"][1]["title"], expected_roman);
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn back_after_deletion_uses_the_next_surviving_page(cx: &mut gpui::TestAppContext) {
+        use crate::history::pages::PageMap;
+        use crate::workspace::navigation::Step;
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.viewport = (600., 400.);
+            viewer.zoom = crate::viewport::Zoom::Manual(8.);
+            viewer.continuous = true;
+            viewer.view_mode = crate::layout::ViewMode::Single;
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages[1].view_box = [0., 0., 612., 5000.];
+            doc.pages[2].view_box = [0., 0., 612., 180.];
+            doc.pages_generation += 1;
+            viewer.jump_to_page_fraction(2, 0.9, cx);
+            viewer.explicit_jump(4, cx);
+            let map = PageMap::delete(4, &[1]).unwrap();
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages.remove(1);
+            doc.pages_generation += 1;
+            viewer.tab.history.follow(&map);
+            viewer.jump(3);
+            viewer.navigate(Step::Back, cx);
+            assert_eq!(viewer.page, 2);
+            let g = viewer.geometry.as_ref().unwrap();
+            let replacement = g.page_rects[1];
+            let top = viewer.scroll.top + g.physical_scroll_origin;
+            assert!(top <= replacement.top && top + viewer.viewport.1 > replacement.top);
+            viewer.navigate(Step::Forward, cx);
+            assert_eq!(viewer.page, 3);
+        });
+    }
+
+    #[gpui::test]
+    fn back_projects_a_removed_point_onto_the_crop_edge(cx: &mut gpui::TestAppContext) {
+        use crate::workspace::navigation::Step;
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.viewport = (600., 400.);
+            viewer.continuous = true;
+            viewer.view_mode = crate::layout::ViewMode::Single;
+            viewer.zoom = crate::viewport::Zoom::Manual(8.);
+            viewer.jump_to_page_fraction(2, 0.25, cx);
+            let [x, y] = viewer.reading_point(2, false).unwrap();
+            assert!(y > 400.);
+            viewer.explicit_jump(4, cx);
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages[1].view_box = [0., 0., 612., 400.];
+            doc.pages_generation += 1;
+            viewer.jump(4);
+            viewer.navigate(Step::Back, cx);
+            assert_eq!(viewer.page, 2);
+            let [left, top] = viewer.reading_point(2, false).unwrap();
+            assert!((left - x).abs() < 0.1 && (top - 400.).abs() < 0.1);
+        });
+    }
+
+    #[gpui::test]
+    fn back_and_forward_keep_the_bookmarked_point_through_turns(cx: &mut gpui::TestAppContext) {
+        use crate::engine::{DjvuDocument, DjvuPageSize};
+        use crate::layout::ViewMode;
+        use crate::shell::commands::Action;
+        use crate::viewport::Zoom;
+        use crate::viewport::tab::tests::{linked, operated};
+        use crate::workspace::navigation::Step;
+        for case in ["menu", "assistant", "djvu"] {
+            let (tabs, cx) = linked(cx, &format!("physical-history-{case}"));
+            let (view, log, dir) = cx.read(|cx| {
+                let tabs = tabs.read(cx);
+                (tabs.a.clone(), tabs.log.clone(), tabs.dir.clone())
+            });
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    if case == "djvu" {
+                        let size = DjvuPageSize {
+                            width: 600,
+                            height: 800,
+                            dpi: 96,
+                            rotation: 0,
+                        };
+                        let (source, pages) = crate::viewport_djvu::Djvu::new(DjvuDocument {
+                            epoch: 1,
+                            page_count: 4,
+                            doc_type: "single".into(),
+                            pages: vec![Some(size); 4],
+                        })
+                        .unwrap();
+                        let doc = viewer.document.as_mut().unwrap();
+                        doc.source = Source::Djvu(source);
+                        doc.pages = pages;
+                        doc.pages_generation += 1;
+                    }
+                    viewer.viewport = (600., 400.);
+                    viewer.view_mode = ViewMode::Facing;
+                    viewer.continuous = true;
+                    viewer.zoom = Zoom::Manual(10.);
+                    viewer.jump(2);
+                    let rect = viewer.geometry.as_ref().unwrap().page_rects[1];
+                    viewer.scroll.left = rect.left + rect.width * 0.32;
+                    viewer.scroll.top = rect.top + rect.height * 0.78;
+                    let start = viewer.reading_point(viewer.page, false).unwrap();
+                    let item = json!({"title":"Low","pageIndex":3,"pageYRatio":0.8,"items":[],
+                    "originalDestination":{"kind":"XYZ","coordinates":[180,120,null]}});
+                    viewer.go_to_bookmark(&rows(&[item], &BTreeSet::new())[0], cx);
+                    assert_eq!(viewer.page, 4);
+                    if case == "djvu" {
+                        viewer.rotate(1);
+                    } else {
+                        if case == "menu" {
+                            viewer.page_menu(Some(2), gpui::point(px(10.), px(10.)), window, cx);
+                            let choice = viewer
+                                .controls
+                                .menu_choice(Action::RotatePagesClockwise, cx)
+                                .unwrap();
+                            viewer.chosen(choice, window, cx);
+                        } else {
+                            let input = json!({"pages":[2]});
+                            let _ = viewer
+                                .agent_action(
+                                    "page_ops.rotate_cw_selected",
+                                    input.as_object().unwrap(),
+                                    false,
+                                    window,
+                                    cx,
+                                )
+                                .unwrap();
+                        }
+                        assert_eq!(operated(&log, "tab-a"), [json!([2])]);
+                        // The linked reader is inert. Supply the changed page box
+                        // that the engine returns after the dispatched quarter turn.
+                        let doc = viewer.document.as_mut().unwrap();
+                        doc.pages[1].rotation = 90;
+                        doc.pages_generation += 1;
+                    }
+                    let end = viewer.reading_point(viewer.page, false).unwrap();
+                    let check = |v: &Viewer, page, expected: [f64; 2]| {
+                        assert_eq!(v.page, page);
+                        let actual = v.reading_point(v.page, false).unwrap();
+                        for (got, want) in actual.into_iter().zip(expected) {
+                            assert!(
+                                (got - want).abs() < 0.1,
+                                "page {page}: {actual:?} vs {expected:?}"
+                            );
+                        }
+                    };
+                    viewer.navigate(Step::Back, cx);
+                    check(viewer, 2, start);
+                    viewer.rotate(1);
+                    viewer.navigate(Step::Forward, cx);
+                    check(viewer, 4, end);
+                })
+            });
+            cx.run_until_parked();
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[gpui::test]

@@ -1234,7 +1234,7 @@ impl Viewer {
         if let Some(anchor) = &mut view.anchor {
             anchor.page = place(anchor.page);
         }
-        view.history.follow(&place);
+        view.history.follow(map);
     }
 
     pub(super) fn capture_view(&self, history: bool) -> ViewState {
@@ -1948,10 +1948,7 @@ impl Viewer {
                     match &moved {
                         Ok(Some(map)) => {
                             selection.follow(map);
-                            let place = |page: usize| {
-                                map.locate(page.saturating_sub(1) as u32) as usize + 1
-                            };
-                            viewer.tab.history.follow(&place);
+                            viewer.tab.history.follow(map);
                         }
                         Ok(None) => {}
                         Err(document::Forgotten) => {
@@ -2160,10 +2157,24 @@ impl Viewer {
         self.shared().map(|shared| shared.read(cx).key)
     }
 
-    pub(super) fn history_anchor(&self) -> navigation::Target {
-        navigation::Target {
+    pub(super) fn displayed_box(&self, number: usize) -> Option<crate::layout::PageBox> {
+        let mut page = *self.pages().get(number.checked_sub(1)?)?;
+        page.rotation = (page.rotation + self.rotation) % 360;
+        Some(page)
+    }
+
+    pub(super) fn history_anchor(&self) -> navigation::Position {
+        let sheet = self.live_anchor().page;
+        let point = self.reading_point(sheet, false);
+        let inside = point.map_or([false; 2], |p| {
+            let bounds = self.pages()[sheet - 1].view_box;
+            [0, 1].map(|i| (bounds[i]..=bounds[i + 2]).contains(&p[i]))
+        });
+        navigation::Position {
             page: self.page,
-            ..self.live_anchor().into()
+            sheet,
+            point,
+            inside,
         }
     }
 
@@ -2253,10 +2264,31 @@ impl Viewer {
         };
         self.clear_quiet();
         self.wheel.fence();
-        self.position_anchor(target, None);
+        let mut anchor = Anchor::page_start(target.sheet);
+        if let (Some(point), Some(page)) = (target.point, self.displayed_box(target.sheet)) {
+            let point = [0, 1].map(|i| {
+                if target.inside[i] {
+                    point[i].clamp(page.view_box[i], page.view_box[i + 2])
+                } else {
+                    point[i]
+                }
+            });
+            let [x, y] = crate::pilot_edit::geometry::marker_point(page, point);
+            anchor.page_x_fraction = x;
+            anchor.page_y_fraction = y;
+            anchor.viewport_x_fraction = 0.;
+            anchor.affinity = crate::layout::Affinity::Center;
+        }
+        self.position_anchor(
+            super::NavigationTarget {
+                page: target.page,
+                ..anchor.into()
+            },
+            None,
+        );
         self.record(
             json!({"event": "navigate", "step": format!("{step:?}"), "page": target.page,
-            "pageY": target.anchor.page_y_fraction}),
+            "pageY": anchor.page_y_fraction}),
         );
         cx.notify();
     }
