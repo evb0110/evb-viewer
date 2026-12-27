@@ -2065,3 +2065,91 @@ fn facing_page_proof_handles_diagonal_unrelated_moved_divider_and_tilted_page() 
         "table rule crossing cut on tilted page must stay preserved (kept {tilted_rule})"
     );
 }
+
+#[test]
+#[ignore = "print per-leaf measurements with --ignored --nocapture"]
+fn generated_leaf_measurements() {
+    let options = CleanupOptions {
+        dpi: 150.0,
+        source_dpi: Some(150.0),
+        output_mode: OutputMode::Bw,
+        layout: crate::LayoutMode::Single,
+        crop_content: false,
+        match_page_size: false,
+        skip_blank_pages: true,
+        manual_skew_degrees: Some(0.0),
+        ..CleanupOptions::default()
+    };
+    for i in 0..45 {
+        let mut gray = GrayImage::new(620, 877, 236);
+        let x = 280 + i * 3;
+        let y = 680 + i;
+        let mut paint = |x, y, w, h, tone| {
+            for r in y..y + h {
+                for c in x..x + w {
+                    gray.set(c, r, tone);
+                }
+            }
+        };
+        if i < 20 {
+            for j in 0..8 {
+                paint(
+                    37 + (j * 137 + i * 53) % 540,
+                    50 + (j * 71 + i * 17) % 730,
+                    2,
+                    2,
+                    164 + j as u8 * 6,
+                );
+            }
+            if i % 2 == 1 {
+                for j in 0..12 {
+                    paint(j, 0, 1, 877, 180 + 4 * j as u8);
+                }
+            }
+            if i % 4 >= 2 {
+                for j in 0..30 {
+                    paint(90 + j * 11, 304, 6, 9, 229);
+                }
+            }
+        } else {
+            match i / 5 {
+                4 => paint(x, y, 2, 10, 40),
+                5 => {
+                    for j in 0..7 {
+                        paint(x + j, y + 6 - j, 2, 2, 172);
+                    }
+                }
+                6 => paint(x, y, 2, 2, 55),
+                7 => {
+                    paint(x, y, 6, 2, 110);
+                    paint(x, y, 2, 5, 110);
+                }
+                _ => {
+                    for row in 0..32 {
+                        for col in 0..38 {
+                            paint(65 + col * 12, 70 + row * 20, 5, 9, 45);
+                        }
+                    }
+                }
+            }
+        }
+        let start = std::time::Instant::now();
+        let result = clean_page_with_color(&gray, None, &options, 0).unwrap();
+        let us = start.elapsed().as_micros();
+        if let Some(out) = result.outputs.first() {
+            let image = out.image.to_gray();
+            let bytes = if out.emitted_output_mode == OutputMode::Bw {
+                image.width().div_ceil(8) * image.height()
+            } else {
+                image.width() * image.height()
+            };
+            let mark = (y - 3..y + 14).any(|r| (x - 3..x + 14).any(|c| image.get(c, r) < 200));
+            println!(
+                "leaf {i} kept {:?} {bytes} {us} {mark}",
+                out.emitted_output_mode
+            );
+        } else {
+            println!("leaf {i} blank - 0 {us} false");
+        }
+    }
+}
