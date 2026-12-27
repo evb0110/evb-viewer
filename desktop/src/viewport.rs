@@ -873,6 +873,7 @@ pub struct Viewer {
     /// Rotated stand-ins of closed sessions and placed pictures no longer painted, awaiting
     /// `window.drop_image`.
     retired_stand_ins: Vec<Arc<RenderImage>>,
+    owner_window: gpui::AnyWindowHandle,
     /// Keep painted originals until the reader, preview and worker all let go.
     painted_scan_originals: std::collections::HashMap<gpui::ImageId, Arc<RenderImage>>,
     #[cfg(test)]
@@ -1124,6 +1125,7 @@ impl Viewer {
             document: None,
             closing: Vec::new(),
             retired_stand_ins: Vec::new(),
+            owner_window: window.window_handle(),
             painted_scan_originals: std::collections::HashMap::new(),
             #[cfg(test)]
             dropped_image_ptrs: Vec::new(),
@@ -1241,6 +1243,7 @@ impl Viewer {
         .detach();
         // Another window's share shrank or grew: let every window replan.
         cx.on_release(|viewer: &mut Self, cx| {
+            viewer.retire_tab_images(cx);
             let line = json!({"event": "window-released", "ledger": viewer.ledger_json()});
             viewer.record(line);
             cx.refresh_windows();
@@ -1288,7 +1291,7 @@ impl Viewer {
             self.scan_clear_compare_original();
             self.rail.cancel_drag();
             let _ = self.scan_clear_loading_original();
-            let _ = self.scan.clear_caches(false);
+            let _ = self.scan.clear_caches(false, |_| false);
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -1369,6 +1372,34 @@ impl Viewer {
         freed
     }
 
+    fn drain_unused_scan_originals(&mut self) -> impl Iterator<Item = Arc<RenderImage>> + '_ {
+        self.painted_scan_originals
+            .extract_if(|_, image| Arc::strong_count(image) == 1)
+            .map(|(_, image)| image)
+    }
+
+    // A detached tab will never paint in this window again. GPUI defers removal
+    // of any atlas entry still used by the window's current frame.
+    fn retire_tab_images(&mut self, cx: &mut gpui::App) {
+        let mut images = std::mem::take(&mut self.retired_stand_ins);
+        images.extend(self.painted_scan_originals.drain().map(|(_, image)| image));
+        self.drop_on_owner_window(images, cx);
+    }
+
+    fn drop_on_owner_window(&self, images: Vec<Arc<RenderImage>>, cx: &mut gpui::App) {
+        if images.is_empty() {
+            return;
+        }
+        let owner = self.owner_window;
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |_, window, _| {
+                for image in images {
+                    let _ = window.drop_image(image);
+                }
+            });
+        });
+    }
+
     /// Releases rebuildable tiles and caches according to `scope`, preserving
     /// page, zoom, running jobs, unsaved edits, and any active visible hold.
     pub(crate) fn release_for_memory(
@@ -1429,24 +1460,34 @@ impl Viewer {
                 .saturating_add(before.saturating_sub(self.ledger.used()))
                 .saturating_add(Self::clear_document_preview_caches(doc));
         }
-        freed = freed.saturating_add(self.scan.clear_caches(keeps_visible));
+        freed = freed.saturating_add(self.scan.clear_caches(keeps_visible, |id| {
+            self.painted_scan_originals.contains_key(&id)
+        }));
         retired.append(&mut self.retired_stand_ins);
         let mut seen = std::collections::HashSet::with_capacity(retired.len());
         retired.retain(|img| seen.insert(Arc::as_ptr(img) as usize));
         retired.retain(|img| Arc::strong_count(img) == 1 && !self.holds_picture(img));
+        // A borrowed reader tile already contributed its lease to the ledger delta.
+        for image in self.drain_unused_scan_originals() {
+            if !seen.contains(&(Arc::as_ptr(&image) as usize)) {
+                freed =
+                    freed.saturating_add(image.as_bytes(0).map_or(0, |bytes| bytes.len() as u64));
+            }
+            retired.push(image);
+        }
         (freed, retired)
     }
 
     /// Empties rebuildable page tiles, thumbnails, stand-ins, and preview caches without
     /// changing page, zoom, or unsaved edits. Returns the approximate bytes released.
-    pub(crate) fn free_rebuildable_caches(&mut self, cx: &mut Context<Self>) -> u64 {
+    pub(crate) fn free_rebuildable_caches(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> (u64, Vec<Arc<RenderImage>>) {
         let (freed, retired) = self.release_for_memory(ReleaseScope::DropAll);
-        if self.pane_visible {
-            self.retired_stand_ins.extend(retired);
-        }
         self.controls.clear_caches();
         cx.notify();
-        freed
+        (freed, retired)
     }
 
     pub(crate) fn should_log_stall(&self, now: Instant) -> bool {
@@ -2691,6 +2732,7 @@ impl Viewer {
     }
 
     fn position_anchor(&mut self, anchor: Anchor) {
+        let previous = self.page;
         self.hold_for_jump(anchor.page);
         self.page = anchor.page;
         self.land(&anchor);
@@ -2698,6 +2740,30 @@ impl Viewer {
             (self.continuous && self.view_mode != layout::ViewMode::Single).then_some(self.scroll);
         self.resize_anchor = None;
         self.rested = false;
+        if !self.continuous && self.page != previous {
+            self.publish_paged_turn(previous);
+        }
+    }
+
+    /// Publishes a paged row change to the reader immediately at click time so
+    /// abandoned decodes cancel without waiting for the next paint frame, and
+    /// stale replies cannot dispatch more tiles for the old row.
+    fn publish_paged_turn(&mut self, previous: usize) {
+        let Some(document) = self.document.as_mut() else {
+            return;
+        };
+        let total = document.pages.len();
+        if total == 0 {
+            return;
+        }
+        let next = self.view_mode.row_bounds(self.page, total);
+        if self.view_mode.row_bounds(previous, total) == next {
+            return;
+        }
+        let keep = document
+            .tiles
+            .invalidate_for_turn(next.0 as u32..=next.1 as u32, &mut self.ledger);
+        document.session.plan(&keep);
     }
 
     /// An explicit jump to `fraction` down page `page` (an annotation's top), placed a third of the way down
@@ -2746,6 +2812,7 @@ impl Viewer {
         if let Some(sidebar) = &mut self.tab.sidebar {
             sidebar.selected = target;
         }
+        let previous = self.page;
         self.hold_for_jump(target);
         self.page = target;
         let fraction = fraction.clamp(0., 1.);
@@ -2768,6 +2835,9 @@ impl Viewer {
         self.geometry = Some(geometry);
         self.resize_anchor = None;
         self.rested = false;
+        if !self.continuous && self.page != previous {
+            self.publish_paged_turn(previous);
+        }
     }
 
     fn rotate(&mut self, quarter_turns: u16) {
@@ -3903,7 +3973,7 @@ impl Viewer {
                 push_page(&mut viewport_wanted, page);
             }
         }
-        let (rail_wanted, rail_overscan, ahead, near, bases) = if speculative {
+        let (rail_wanted, rail_overscan, ahead, near, primary_ahead, bases) = if speculative {
             // The visible rail (rank 0), then its render overscan (rank 1, SB-T4/T5).
             let rail_wanted = self.rail.wanted().to_vec();
             let rail_overscan = self.rail.wanted_overscan().to_vec();
@@ -3911,7 +3981,7 @@ impl Viewer {
             wanted.extend(rail_wanted.iter().cloned());
             // Direction-aware leading-edge read-ahead (V-R04, V-R17): 1/2/4 pages
             // by tier, plus adjacent horizontal tiles when zoomed wider than view.
-            let (ahead, near) =
+            let (ahead, near, primary_ahead) =
                 self.plan_read_ahead(placed, viewport, scale_factor, &wanted, driven);
             let other = wanted
                 .iter()
@@ -3930,9 +4000,16 @@ impl Viewer {
                     .filter_map(|page| self.page_base(page, &viewport_wanted, &other))
                     .collect()
             };
-            (rail_wanted, rail_overscan, ahead, near, bases)
+            (
+                rail_wanted,
+                rail_overscan,
+                ahead,
+                near,
+                primary_ahead,
+                bases,
+            )
         } else {
-            (Vec::new(), Vec::new(), Vec::new(), 0, Vec::new())
+            (Vec::new(), Vec::new(), Vec::new(), 0, 0, Vec::new())
         };
         self.near_ahead = near;
         let mut wanted = viewport_wanted.clone();
@@ -3971,7 +4048,9 @@ impl Viewer {
                 };
                 keep.retain(|key| !document.tiles.refused(key));
                 document.session.plan(&keep);
-                document.tiles.set_two_neighbour_ahead(!self.continuous);
+                document
+                    .tiles
+                    .set_paged_ahead((!self.continuous).then_some(primary_ahead));
                 document.tiles.plan_with_bases(
                     viewport_wanted,
                     rail_wanted,
@@ -3991,13 +4070,13 @@ impl Viewer {
         scale_factor: f32,
         wanted: &[TileKey],
         active_motion: bool,
-    ) -> (Vec<TileKey>, usize) {
+    ) -> (Vec<TileKey>, usize, usize) {
         let Some(geometry) = &self.geometry else {
-            return (Vec::new(), 0);
+            return (Vec::new(), 0, 0);
         };
         let budget_pages = self.ledger.policy().read_ahead_pages;
         if budget_pages == 0 {
-            return (Vec::new(), 0);
+            return (Vec::new(), 0, 0);
         }
         let sf = f64::from(scale_factor);
         let device = (
@@ -4021,7 +4100,8 @@ impl Viewer {
                 [next, previous]
             };
             let limit = self.ledger.policy().read_ahead_views();
-            for target_page in targets.into_iter().flatten().take(limit) {
+            let mut primary = 0usize;
+            for (row_index, target_page) in targets.into_iter().flatten().take(limit).enumerate() {
                 let (first, last) = self.view_mode.row_bounds(target_page, pages.len());
                 let target_scale = self.scale_for_target(target_page, viewport);
                 let target_geom = self.layout_cache.borrow_mut().paged_row_geometry(
@@ -4079,9 +4159,12 @@ impl Viewer {
                         }
                     }
                 }
+                if row_index == 0 {
+                    primary = ahead.len();
+                }
             }
             let near = ahead.len();
-            return (ahead, near);
+            return (ahead, near, primary);
         }
 
         let mut near = 0;
@@ -4213,7 +4296,7 @@ impl Viewer {
                 }
             }
         }
-        (ahead, near)
+        (ahead, near, 0)
     }
 
     /// The one answer for every request, while something moves or after it.
@@ -4329,7 +4412,7 @@ impl Viewer {
                 .map_err(|error| error.to_string())
             };
         // Priority 1 (full-res): visible viewport tiles only.
-        while failed.is_none() && document.tiles.in_flight_len() < max_in_flight {
+        while failed.is_none() && document.tiles.visible_in_flight_len() < max_in_flight {
             let next_id = self.tile_request_id.wrapping_add(1);
             let Some(key) = document.tiles.next_visible_request(next_id, &self.ledger) else {
                 break;
@@ -5054,11 +5137,7 @@ impl Viewer {
         dropped.retain(|image| {
             !self.holds_picture(image) && !self.painted_scan_originals.contains_key(&image.id)
         });
-        dropped.extend(
-            self.painted_scan_originals
-                .extract_if(|_, image| Arc::strong_count(image) == 1)
-                .map(|(_, image)| image),
-        );
+        dropped.extend(self.drain_unused_scan_originals());
         let had_closing = !self.closing.is_empty();
         self.closing.retain(|tiles| tiles.draining() > 0);
         if had_closing && self.closing.is_empty() {
@@ -8578,6 +8657,117 @@ mod tests {
     }
 
     #[gpui::test]
+    fn paged_facing_first_single_reserves_cover_to_spread_and_spread_to_last_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let page_box = PageBox {
+                view_box: [0.0, 0.0, 504.0, 715.68],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.tiles.close(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.pages = vec![page_box; 4];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            }
+            viewer.planned.clear();
+            viewer.ahead.clear();
+            let small_pool = crate::ledger::Pool::new(crate::ledger::Policy::for_memory(Some(
+                4 * 1024 * 1024 * 1024,
+            )));
+            viewer.ledger = small_pool.join();
+            viewer.view_mode = layout::ViewMode::FacingFirstSingle;
+            viewer.continuous = false;
+            viewer.zoom = Zoom::Manual(1.2);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1400.), px(1035.)));
+            let mut gen_id = 1u64;
+
+            let settle_view = |viewer: &mut Viewer, gen_id: &mut u64, cx: &mut Context<Viewer>| {
+                for _ in 0..8 {
+                    viewer.prepare(bounds, 2.0, false, cx);
+                    let wanted = viewer.planned.clone();
+                    let mut progressed = false;
+                    let doc = viewer.document.as_mut().unwrap();
+                    while let Some(key) = doc
+                        .tiles
+                        .next_visible_request(*gen_id, &viewer.ledger)
+                        .or_else(|| doc.tiles.next_base_request(*gen_id))
+                        .or_else(|| doc.tiles.next_ahead_request(*gen_id, &viewer.ledger))
+                    {
+                        progressed = true;
+                        assert_eq!(
+                            doc.tiles.delivered(*gen_id, true, &mut viewer.ledger),
+                            tiles::Delivery::Ready(key.clone())
+                        );
+                        let img = page_picture(image::RgbaImage::from_pixel(
+                            key.rect[2].clamp(1, 4),
+                            key.rect[3].clamp(1, 4),
+                            image::Rgba([240, 240, 240, 255]),
+                        ))
+                        .unwrap();
+                        doc.tiles.uploaded(&key, img, &mut viewer.ledger);
+                        *gen_id += 1;
+                    }
+                    for key in &wanted {
+                        doc.tiles.painted(key, &mut viewer.ledger);
+                    }
+                    doc.tiles.frame_painted(&mut viewer.ledger);
+                    if !progressed && !doc.tiles.needs_plan() {
+                        break;
+                    }
+                }
+            };
+
+            // 1. Single cover page 1 -> coming spread [2, 3]: both pages must be settled
+            // together even under the 4 GiB tier's tighter cap.
+            viewer.jump(1);
+            settle_view(viewer, &mut gen_id, cx);
+            let ahead_cover: std::collections::BTreeSet<u32> =
+                viewer.ahead.iter().map(|k| k.page).collect();
+            assert_eq!(
+                ahead_cover,
+                std::collections::BTreeSet::from([2, 3]),
+                "cover page must queue the full coming spread [2, 3]"
+            );
+            assert!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .all_ready(&viewer.ahead),
+                "both pages of the coming spread after the cover must be admitted and ready"
+            );
+
+            // 2. Spread [2, 3] -> single last page [4]: only page 4 is admitted on 4 GiB.
+            viewer.turn(true);
+            assert_eq!(viewer.page, 2);
+            settle_view(viewer, &mut gen_id, cx);
+            let ahead_spread: std::collections::BTreeSet<u32> =
+                viewer.ahead.iter().map(|k| k.page).collect();
+            assert_eq!(
+                ahead_spread,
+                std::collections::BTreeSet::from([4]),
+                "4 GiB tier on spread [2, 3] must queue only single last page 4"
+            );
+            assert!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .all_ready(&viewer.ahead),
+                "single last page 4 after spread [2, 3] must be admitted and ready"
+            );
+            assert!(viewer.ledger.used() <= viewer.ledger.share());
+        });
+    }
+
+    #[gpui::test]
     fn continuous_mode_keeps_leading_edge_read_ahead_and_constrained_reads_nothing(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -8892,7 +9082,7 @@ mod tests {
                 document.dropped_stand_ins.push(already_retired);
                 let page = viewer.page;
                 viewer.set_pane_visible(false);
-                let freed = viewer.free_rebuildable_caches(cx);
+                let freed = viewer.free_rebuildable_caches(cx).0;
                 assert_eq!(viewer.page, page);
                 assert!(freed >= 16 * 16 * 4);
                 assert!(
@@ -11325,5 +11515,271 @@ mod tests {
         assert!(std::hint::black_box(recent::LIMIT) >= 50);
         assert!(std::hint::black_box(navigation::MAX_ENTRIES) >= 200);
         assert_eq!(80.0_f64.clamp(0.0, MARGIN_MAX_MM), 80.0);
+    }
+
+    #[gpui::test]
+    fn paged_turn_immediately_invalidates_old_plan_and_allows_new_visible_requests(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = crate::store::testing::scratch("paged-turn");
+        tab::tests::install(cx, Some(dir.clone()), None);
+        let path = dir.join("paged-turn.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let (wake, _wake_rx) = std::sync::mpsc::sync_channel(1);
+        let page = PageBox {
+            view_box: [0.0, 0.0, 612.0, 792.0],
+            user_unit: 1.0,
+            rotation: 0,
+        };
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(tab::tests::test_options(), "paged-turn".into(), window, cx)
+        });
+        let _opened = cx.update(|_, cx| {
+            let readers = cx
+                .global::<crate::workspace::session::Session>()
+                .readers
+                .clone();
+            readers.unanswered_pdf_pages(path.clone(), vec![page; 5], wake)
+        });
+        view.update(cx, |viewer, cx| {
+            viewer.open_path(path.clone(), cx);
+        });
+        cx.run_until_parked();
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(900.)));
+
+        // Plan page 1 and dispatch its initial visible tiles (filling policy.in_flight).
+        view.update(cx, |viewer, cx| {
+            viewer.continuous = false;
+            viewer.zoom = Zoom::Manual(2.0);
+            viewer.prepare(bounds, 1.0, false, cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.tiles.visible_in_flight_len() > 0);
+            assert!(!doc.tiles.needs_plan());
+            assert!(doc.reader.active_requests() > 0);
+
+            // Turning in paged mode immediately invalidates the old plan and
+            // withdraws page 1's queued requests before prepare() runs.
+            viewer.turn(true);
+            let doc = viewer.document.as_ref().unwrap();
+            assert_eq!(viewer.page, 2);
+            assert!(doc.tiles.needs_plan());
+            assert_eq!(doc.tiles.visible_in_flight_len(), 0);
+            assert_eq!(doc.reader.queued_tiles(), Vec::<(u32, bool)>::new());
+
+            // The next frame plans page 2 and immediately dispatches its visible
+            // tiles even while page 1's abandoned entries remain accounted for.
+            viewer.prepare(bounds, 1.0, false, cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(!doc.tiles.needs_plan());
+            assert!(doc.tiles.visible_in_flight_len() > 0);
+            let queued = doc.reader.queued_tiles();
+            assert!(
+                !queued.is_empty() && queued.iter().all(|(p, preview)| *p == 2 && !preview),
+                "expected visible page 2 tiles queued immediately, got {queued:?}"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn rapid_paged_reversal_re_requests_page_a_without_waiting_for_abandoned_slots(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for plan_b in [false, true] {
+            let label = if plan_b {
+                "rapid-reversal-with-b-planned"
+            } else {
+                "rapid-reversal-no-b-frame"
+            };
+            let dir = crate::store::testing::scratch(label);
+            tab::tests::install(cx, Some(dir.clone()), None);
+            let path = dir.join(format!("{label}.pdf"));
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            let (wake, _wake_rx) = std::sync::mpsc::sync_channel(8);
+            let page = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                user_unit: 1.0,
+                rotation: 0,
+            };
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                Viewer::new(tab::tests::test_options(), label.into(), window, cx)
+            });
+            let _opened = cx.update(|_, cx| {
+                let readers = cx
+                    .global::<crate::workspace::session::Session>()
+                    .readers
+                    .clone();
+                readers.unanswered_pdf_pages(path.clone(), vec![page; 5], wake)
+            });
+            view.update(cx, |viewer, cx| {
+                viewer.open_path(path.clone(), cx);
+            });
+            cx.run_until_parked();
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(900.)));
+
+            // Fill all visible in-flight slots on page A (page 1).
+            let (abandoned_a_gens, initial_pid, abandoned_gate, abandoned_worker) =
+                view.update(cx, |viewer, cx| {
+                    viewer.continuous = false;
+                    viewer.zoom = Zoom::Manual(2.0);
+                    viewer.prepare(bounds, 1.0, false, cx);
+                    let policy_in_flight = viewer.ledger.policy().in_flight.max(1);
+                    let doc = viewer.document.as_ref().unwrap();
+                    let initial_entries = doc.tiles.in_flight_entries();
+                    assert_eq!(
+                        doc.tiles.visible_in_flight_len(),
+                        policy_in_flight,
+                        "{label}: all in-flight slots for page A must be decoding"
+                    );
+                    assert!(
+                        initial_entries.iter().all(|(key, _)| key.page == 1),
+                        "{label}: initial decoding slots must belong to page A"
+                    );
+                    let abandoned_a_gens: Vec<u64> =
+                        initial_entries.iter().map(|(_, id)| *id).collect();
+                    let initial_pid = doc.session.process_id();
+                    // Hold a real barrier representing the still-running abandoned decodes;
+                    // page A must become sharp before this barrier is ever released.
+                    let abandoned_gate = Arc::new(std::sync::Barrier::new(2));
+                    let worker_gate = Arc::clone(&abandoned_gate);
+                    let worker_gens = abandoned_a_gens.clone();
+                    let worker = std::thread::spawn(move || {
+                        worker_gate.wait();
+                        worker_gens
+                    });
+                    (abandoned_a_gens, initial_pid, abandoned_gate, worker)
+                });
+
+            // A -> B (optionally preparing B) -> A, then prepare A while the
+            // abandoned requests stay blocked behind `abandoned_gate`.
+            let abandoned_b_gens = view.update(cx, |viewer, cx| {
+                viewer.turn(true);
+                assert_eq!(viewer.page, 2);
+                let mut abandoned_b_gens = Vec::new();
+                if plan_b {
+                    viewer.prepare(bounds, 1.0, false, cx);
+                    let doc = viewer.document.as_ref().unwrap();
+                    assert!(
+                        doc.tiles.visible_in_flight_len() > 0,
+                        "{label}: B must dispatch visible tiles when planned"
+                    );
+                    abandoned_b_gens = doc
+                        .tiles
+                        .in_flight_entries()
+                        .into_iter()
+                        .filter(|(key, _)| key.page == 2)
+                        .map(|(_, id)| id)
+                        .collect();
+                    assert!(!abandoned_b_gens.is_empty());
+                }
+                viewer.turn(false);
+                assert_eq!(viewer.page, 1);
+                viewer.prepare(bounds, 1.0, false, cx);
+
+                assert!(
+                    viewer.health.problem.is_none(),
+                    "{label}: rapid reversal must not record a fault/restart"
+                );
+                let doc = viewer.document.as_ref().unwrap();
+                assert_eq!(
+                    doc.session.process_id(),
+                    initial_pid,
+                    "{label}: rapid reversal must not restart the reader session"
+                );
+                assert!(
+                    doc.tiles.visible_in_flight_len() > 0,
+                    "{label}: page A must immediately admit fresh requests without waiting for abandoned work"
+                );
+                let queued = doc.reader.queued_tiles();
+                assert!(
+                    !queued.is_empty() && queued.iter().all(|(p, preview)| *p == 1 && !preview),
+                    "{label}: reader must immediately receive fresh visible tiles for page A, got {queued:?}"
+                );
+                let fresh_gens: Vec<u64> = doc
+                    .tiles
+                    .in_flight_entries()
+                    .into_iter()
+                    .filter(|(key, id)| key.page == 1 && !abandoned_a_gens.contains(id))
+                    .map(|(_, id)| id)
+                    .collect();
+                assert!(
+                    !fresh_gens.is_empty(),
+                    "{label}: page A must be assigned fresh request generations"
+                );
+
+                // Complete all fresh visible tiles of page A while `abandoned_gate`
+                // has NOT been released yet: page A must become completely sharp.
+                for _ in 0..32 {
+                    let pending_fresh: Vec<(TileKey, u64)> = viewer
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .tiles
+                        .in_flight_entries()
+                        .into_iter()
+                        .filter(|(key, id)| {
+                            key.page == 1
+                                && !abandoned_a_gens.contains(id)
+                                && !abandoned_b_gens.contains(id)
+                        })
+                        .collect();
+                    if pending_fresh.is_empty() {
+                        break;
+                    }
+                    let doc = viewer.document.as_mut().unwrap();
+                    for (key, id) in pending_fresh {
+                        assert_eq!(
+                            doc.tiles.delivered(id, true, &mut viewer.ledger),
+                            tiles::Delivery::Ready(key.clone()),
+                            "{label}: fresh generation {id} for page A must deliver ready"
+                        );
+                        let img = page_picture(image::RgbaImage::new(4, 4)).unwrap();
+                        doc.tiles.uploaded(&key, img, &mut viewer.ledger);
+                    }
+                    viewer.send_requests(cx);
+                }
+                let doc = viewer.document.as_ref().unwrap();
+                let vp = doc.tiles.viewport_plan().to_vec();
+                assert!(!vp.is_empty());
+                assert!(
+                    matches!(
+                        doc.tiles.reveal_page(&vp[0], &vp),
+                        tiles::PageReveal::Complete(ref imgs) if imgs.len() == vp.len()
+                    ),
+                    "{label}: page A must become sharp before abandoned requests are released"
+                );
+                assert_eq!(
+                    doc.session.process_id(),
+                    initial_pid,
+                    "{label}: completing page A must not restart the reader session"
+                );
+                abandoned_b_gens
+            });
+
+            // Now release the barrier for the abandoned requests and feed any late
+            // cancellations: page A must stay sharp and no leases may leak.
+            abandoned_gate.wait();
+            let late_gens = abandoned_worker.join().unwrap();
+            view.update(cx, |viewer, _cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                for id in late_gens.into_iter().chain(abandoned_b_gens) {
+                    let _ = doc.tiles.cancelled(id, &mut viewer.ledger);
+                }
+                let vp = doc.tiles.viewport_plan().to_vec();
+                assert!(
+                    matches!(
+                        doc.tiles.reveal_page(&vp[0], &vp),
+                        tiles::PageReveal::Complete(ref imgs) if imgs.len() == vp.len()
+                    ),
+                    "{label}: late abandoned cancellations must not disturb sharp page A"
+                );
+                assert_eq!(doc.tiles.in_flight_len(), 0);
+                doc.tiles.close(&mut viewer.ledger);
+                let _ = doc.tiles.frame_painted(&mut viewer.ledger);
+                let _ = doc.tiles.frame_painted(&mut viewer.ledger);
+                assert!(viewer.ledger.is_empty(), "{label}: no leases may leak");
+            });
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
