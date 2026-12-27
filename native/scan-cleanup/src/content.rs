@@ -571,6 +571,31 @@ fn detect_content_at_analysis_scale(
                 detached.push((rect, component.label, component.area));
             }
         }
+        // Only crop evidence discounts repeated bed grain at 20% coverage.
+        if base_borders.count_black() != 0 {
+            let contact = rail_map.mask_counts_by_component(&dilate(&base_borders, 1, 1));
+            let limit = calibration.nominal_text_height() * calibration.stroke_width_px;
+            let substantial = calibration.despeckle_substantial_area(calibration.effective_dpi);
+            let grain = |label: u32| {
+                let i = label as usize;
+                let area = rail_map.components()[i - 1].area;
+                contact[i] != 0 && area < substantial && area as f64 <= limit
+            };
+            let (mut rows, mut cols) = (vec![0; h], vec![0; w]);
+            rail_map.for_each_run(|y, start, end, label| {
+                if grain(label) {
+                    rows[y] += end - start;
+                    for col in &mut cols[start..end] {
+                        *col += 1;
+                    }
+                }
+            });
+            detached.retain(|&(r, label, _)| {
+                !grain(label)
+                    || (rows[r.top..=r.bottom].iter().any(|n| n * 5 < w)
+                        && cols[r.left..=r.right].iter().any(|n| n * 5 < h))
+            });
+        }
     }
     let mut artifact_free_binary = binary.subtract(crop_artifacts.as_ref().unwrap_or(&borders));
     if let Some(qualification) = early_picture_qualification.as_ref() {
@@ -6458,6 +6483,60 @@ mod tests {
             fill(left, top, width, height);
         }
         page
+    }
+
+    #[test]
+    fn irregular_bed_grain_does_not_claim_corner_connected_print() {
+        let mut page = two_column_page(&[(0, 0, 1240, 40)]);
+        let mut seed = 594u32;
+        let mut draw = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed >> 16
+        };
+        // Stagger one- to three-pixel runs along the bed. The row density
+        // falls as runs end. Leave space to add each print control below.
+        for x in (0..1236).step_by(4) {
+            if (592..644).contains(&x) {
+                continue;
+            }
+            page.set(x, 40, 0);
+            let mut y = 41;
+            let mut dx = 1;
+            while y < 50 {
+                let len = 1 + draw() as usize % 3;
+                for row in y..(y + len).min(50) {
+                    page.set(x + dx, row, 0);
+                }
+                if draw().is_multiple_of(50) {
+                    break;
+                }
+                y += len;
+                dx = 3 - dx;
+            }
+        }
+        assert!(crop_of(&page).y >= 100.);
+        for marks in [
+            &[(600, 41, 1, 20)][..],
+            &[
+                (600, 41, 8, 1),
+                (600, 48, 8, 1),
+                (600, 42, 1, 6),
+                (607, 42, 1, 6),
+            ],
+            &[(600, 41, 36, 1), (600, 42, 1, 7)],
+        ] {
+            let mut printed = page.clone();
+            printed.set(599, 40, 0);
+            for &(x, y, w, h) in marks {
+                for j in y..y + h {
+                    for i in x..x + w {
+                        printed.set(i, j, 0);
+                    }
+                }
+            }
+            let crop = crop_of(&printed);
+            assert!(crop.y <= 41., "{marks:?} cropped to {crop:?}");
+        }
     }
 
     fn crop_of(page: &GrayImage) -> Rect {
