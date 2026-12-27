@@ -2656,6 +2656,44 @@ fn protect_rows(
             }
         }
     }
+    // Closing may link a separate line end to a binding stroke. Use the
+    // bundle for tracking only. A short excursion cannot enlarge either
+    // the cutter evidence or the decoded removal ribbon.
+    if owned.track.kind == TrackKind::Binding && !track_is_tonal {
+        for run in &mut runs {
+            let y = run.y;
+            if wedge.contains(&y) || flare_at(y).is_some() {
+                continue;
+            }
+            let Some((left, right)) = envelope_at(y) else {
+                continue;
+            };
+            let axis = ((left + right) * 0.5).round() as usize;
+            let Some(stroke) = run_at(ink, y, axis) else {
+                protect(y, y, halo_pad);
+                joined[y] = true;
+                continue;
+            };
+            if left - stroke.left as f64 >= sustained as f64
+                || stroke.right as f64 - right >= sustained as f64
+                || (run.left..=run.right).any(|x| {
+                    let label = components.label_at(x, y);
+                    label != 0
+                        && (x < stroke.left || x > stroke.right)
+                        && glyph_sized(&components.components()[label as usize - 1])
+                })
+            {
+                protect(y, y, halo_pad);
+                joined[y] = true;
+            }
+            run.left = run.left.max(stroke.left).max(left as usize);
+            run.right = run.right.min(stroke.right).min(right as usize);
+            if run.left > run.right {
+                protect(y, y, halo_pad);
+                joined[y] = true;
+            }
+        }
+    }
     let unambiguous = runs
         .iter()
         .filter(|run| !joined[run.y])

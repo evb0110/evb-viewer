@@ -375,7 +375,7 @@ fn drop_acquisition_owned_components_keeps_light_plate_touching_halo() {
             acq_dilated.set(x, y, true);
         }
     }
-    let retained = drop_acquisition_owned_components(&mask, &raw, &acq_dilated);
+    let retained = drop_acquisition_owned_components(&mask, &raw, &acq_dilated, false);
     assert!(
         retained.get(80, 60),
         "light plate with zero below-Otsu dark pixels touching the halo must be retained"
@@ -592,7 +592,7 @@ fn acquisition_halo_does_not_follow_grain_into_print() {
             assert_eq!(print.and(&background).count_black(), 0);
             let halo = dilate(&bar, scale, scale);
             let raw = GrayImage::new(size, size, 255);
-            let tones = drop_acquisition_owned_components(&ink, &raw, &halo);
+            let tones = drop_acquisition_owned_components(&ink, &raw, &halo, false);
             assert_eq!(
                 print.subtract(&tones).count_black(),
                 0,
