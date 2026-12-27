@@ -217,16 +217,17 @@ pub(super) struct Key {
 }
 
 /// Cache key for the unturned raw original raster (R2.4, R24.1): binds the cached image to the
-/// exact file edition (`generation`, `input`, `file_revision`), page, effective sampling policy
-/// (`high_dpi`), and detection records identity (`alternateView`).
+/// exact file edition (`generation`, `input`, `file_revision`), page, page view
+/// (`alternate_view`), and effective sampling policy (`high_dpi`) — every input `preview_raw`
+/// reads.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct RawKey {
     pub(super) generation: u64,
     pub(super) input: std::path::PathBuf,
     pub(super) file_revision: Option<String>,
     pub(super) page: u32,
+    pub(super) alternate_view: bool,
     pub(super) high_dpi: bool,
-    pub(super) records: usize,
 }
 
 pub(super) type TurnedOriginals = Vec<(u16, Arc<RenderImage>)>;
@@ -6223,8 +6224,8 @@ mod tests {
             input: std::path::PathBuf::from("synthetic.pdf"),
             file_revision: Some("rev-1".to_owned()),
             page: 1,
+            alternate_view: false,
             high_dpi: true,
-            records: 0,
         };
         let limit = 1024 * 1024 * 64;
 
@@ -6326,8 +6327,8 @@ mod tests {
                 input: std::path::PathBuf::from("sample.pdf"),
                 file_revision: Some("rev-1".to_owned()),
                 page,
+                alternate_view: false,
                 high_dpi: false,
-                records: 0,
             };
             let shown = Arc::new(Rendered::from_turned_parts(
                 shown_key.clone(),
