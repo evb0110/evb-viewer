@@ -8910,6 +8910,17 @@ mod tests {
                     assert_ne!(shown(&new), old, "{name}");
                     assert_eq!(viewer.scroll, landing, "{name}: the picture moved twice");
                     assert!(viewer.page_to_reveal().is_none(), "{name}");
+                    if !continuous && name.starts_with("search") {
+                        // Select A again while the cold B still holds A's text and picture.
+                        let hit = find::tests::hit(3, 1, 0, "A");
+                        viewer.found_mut().unwrap().results.push(hit);
+                        viewer.select_match(1, cx);
+                        assert_eq!(viewer.page, 3);
+                        assert!(viewer.page_turn_hold.is_some());
+                        viewer.select_match(0, cx);
+                        assert_eq!(viewer.page, 1);
+                        assert_eq!(shown(&viewer.prepare(bounds, 2., false, cx)), new);
+                    }
                 });
             }
         }
