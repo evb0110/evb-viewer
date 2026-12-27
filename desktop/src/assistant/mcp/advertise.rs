@@ -75,6 +75,9 @@ pub(super) fn line(cap: &Value) -> String {
         }
         "bookmarks.apply_plan" | "bookmarks.set_tree" => "Replace ALL bookmarks",
         "bookmarks.add" | "bookmarks.add_batch" | "bookmarks.update" => "Keep other bookmarks",
+        "annotation.create_text_markup" => {
+            "occurrence starts at 1 on this page. Reuse the literal search query, matchCase and wholeWord"
+        }
         "document.read_pages" => "Max 50; continue with every returned continuation field",
         _ => title,
     };
