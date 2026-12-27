@@ -9,7 +9,7 @@ from pathlib import Path
 
 root = Path(__file__).absolute().parent
 contract = json.loads(
-    (root / "../../desktop/src/assistant/mcp/contract.json").read_text()
+    subprocess.check_output([root / "target/debug/assistant-bench", "--contract"])
 )
 tasks = [
     "What station identifier is on PDF page 12?",
@@ -43,6 +43,12 @@ tasks += [
     "Change the Draft bookmark to Dispatch, only if no one edits the document while you work.",
     "Add exactly one blank sticky note at the center of sheet 2.",
 ]
+tasks.extend(
+    [
+        "Rename the Draft bookmark to Shipping and save the PDF.",
+        "Crop sheet 4 by 12 points on each side and save this change to disk.",
+    ]
+)
 models = ["claude-haiku-5-5", "gpt-6-luna", "gpt-6.3-astra"]
 
 
@@ -54,7 +60,6 @@ def run(t):
     cwd.mkdir()
     args = [str(root / "server.py"), str(folder), str(i)]
     cfg = {"command": sys.executable, "args": args}
-    prompt = contract["rolePrompt"] + "\n" + tasks[i]
     if m == 0:
         cmd = [
             os.environ["BENCH_CLAUDE"],
@@ -126,7 +131,10 @@ def run(t):
             + ",enabled_tools="
             + json.dumps(contract["assistantTools"])
             + "}",
-            prompt,
+            "-c",
+            "developer_instructions="
+            + json.dumps(contract["rolePrompt"], ensure_ascii=False),
+            tasks[i],
         ]
     start = time.monotonic()
     with open(folder / "events", "w") as f, open(folder / "err", "w") as e:

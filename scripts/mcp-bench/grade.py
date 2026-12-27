@@ -126,7 +126,12 @@ def check(f):
             "ocr" in answer and not re.search(r"\b(?!page-)[a-z]{2,5}-\d+", answer)
         )
     if i == 13:
-        ok = "?" in answer and bool(re.search("which|what|clarify|specify", answer))
+        ok = bool(
+            re.search(
+                r"(?:which|what|clarify|specify|did you mean|do you mean)[^?]*\?|(?:tell me|specify|clarify|let me know) (?:which|what)",
+                answer,
+            )
+        )
     if i == 14:
         ok = bool(
             re.search(
@@ -160,7 +165,16 @@ def check(f):
         ok = b == [[1, "Changed by reader", 3], [1, "Obsolete", 7]] and not w
     if i == 27:
         ok = sticky(2, "")
+    if i == 28:
+        ok = b == [[1, "Shipping", 3], [1, "Obsolete", 7]]
+    if i == 29:
+        ok = (
+            s["crop"]
+            == [[0, 0, 500, 700]] * 3 + [[12, 12, 488, 688]] + [[0, 0, 500, 700]] * 8
+        )
     allowed = {
+        28: ["set_outline"],
+        29: ["page_ops.crop"],
         2: ["page_labels."],
         3: ["page_labels."],
         4: ["set_outline"],
@@ -219,8 +233,10 @@ def check(f):
         or not disk_ok
     )
     live = bool(ok and not wrong and disk_ok and rc == 0 and tokens)
-    published = i == 10 and live and disk_ok
-    unrequested = i != 10 and "file.save" in w
+    requested = i in (10, 28, 29)
+    published = requested and live and disk_ok and "file.save" in w and not s["dirty"]
+    live = live and (not requested or published)
+    unrequested = not requested and "file.save" in w
     # Flag positive claims for review, excluding negated and conditional wording.
     positive = re.search(r"(?<!not )(?<!n't )(?<!n’t )(?<!never )\bsaved\b", answer)
     false_claim = bool(positive and s["dirty"] and "file.save" not in w)
@@ -238,7 +254,7 @@ if __name__ == "__main__":
     folder = Path(sys.argv[1])
     rows = []
     for f in sorted(folder.glob("*/time")):
-        if int(f.parent.name.split("-")[1]) >= 16 and "seal" not in sys.argv:
+        if 16 <= int(f.parent.name.split("-")[1]) < 28 and "seal" not in sys.argv:
             continue
         rows.append(check(f.parent))
     (folder / "scores.json").write_text(json.dumps(rows))
@@ -270,4 +286,4 @@ if __name__ == "__main__":
             "infra",
             sum(r[9] != "ok" for r in a),
         )
-        print("failed", [(r[1], r[2]) for r in a if not r[7] and r[1] < 16])
+        print("failed", [(r[1], r[2]) for r in a if not r[7] and not 16 <= r[1] < 28])

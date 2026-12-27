@@ -6,11 +6,11 @@ Run from this directory on a POSIX host with Python 3.13, PyMuPDF 2.3 and Rust 2
 
 ```sh
 cargo build --locked
-python run.py baseline 3 "$(python -c 'print(*range(28),sep=",")')" 012
+python run.py baseline 3 "$(python -c 'print(*range(30),sep=",")')" 012
 python grade.py runs/baseline seal
 ```
 
-Arguments are a fresh alphanumeric run name, repeats, comma-separated task indexes and model digits (0 Haiku, 1 Luna, 2 Astra). Up to four sessions run concurrently with a 150-second limit each. Existing directories are skipped, even incomplete ones. Check counts. During development omit seal and use only tasks 0–15. Reserve invoice tasks 16–23 and fault/targeting probes 24–27 for stage boundaries.
+Arguments are a fresh alphanumeric run name, repeats, comma-separated task indexes and model digits (0 Haiku, 1 Luna, 2 Astra). Up to four sessions run concurrently with a 150-second limit each. Existing directories are skipped, even incomplete ones. Check counts. During development omit seal and use only tasks 0–15 and explicit publication cases 28–29. Reserve invoice tasks 16–23 and fault/targeting probes 24–27 for stage boundaries.
 
 scores.json contains one row per attempt in this order
 
@@ -22,4 +22,4 @@ Inspect calls and PDF state for every failure. Live success is primary. Only the
 
 ## Scope
 
-The binary imports Viewer's MCP dispatcher, schemas, bookmark algorithms, tab projection and turn guards directly. Python supplies a synchronous Workspace over real generated PDF bytes using PyMuPDF. The bridge is private stdin/stdout, without HTTP authentication. This measures the tool contract, not GPUI, native search, annotation placement, confirmation UI, OCR execution, save durability or undo implementation. Only the fixture operations are implemented. Label plans, matching, colors, annotation summaries and page operations are simplified. No owner document or Viewer profile is needed. CLI flags restrict advertised tools to those enabled by Viewer. Codex exec receives role text before the question in one prompt, whereas the app uses developer instructions. Keep that constant across comparisons.
+The binary imports Viewer's MCP dispatcher, schemas, bookmark algorithms, tab projection and turn guards directly. Python supplies a synchronous Workspace over real generated PDF bytes using PyMuPDF. The bridge is private stdin/stdout, without HTTP authentication. This measures the tool contract, not GPUI, native search, annotation placement, confirmation UI, OCR execution, save durability or undo implementation. Only the fixture operations are implemented. Label plans, matching, colors, annotation summaries and page operations are simplified. No owner document or Viewer profile is needed. CLI flags restrict advertised tools to those enabled by Viewer. Codex receives the role via developer_instructions, separate from the question. The binary reports its compiled role and provider allowlist so the runner follows native overrides.

@@ -10,6 +10,22 @@ import pymupdf as pdf
 
 root = Path(__file__).absolute().parent
 os.chdir(sys.argv[1])
+# Never reuse a workspace, including on a client restart.
+Path("fixture.lock").touch(exist_ok=False)
+if any(
+    Path(name).exists()
+    for name in (
+        "sample.pdf",
+        "current.pdf",
+        "publish.pdf",
+        "state",
+        "next",
+        "calls",
+        "original",
+        "other",
+    )
+):
+    raise FileExistsError("Run in a fresh benchmark directory")
 case = int(sys.argv[2])
 
 
@@ -157,6 +173,12 @@ def dispatch(a):
     n = b.get("page", b.get("pageNumber", page)) if isinstance(b, dict) else page
     if not 1 <= n <= 12:
         raise ValueError("Page out of range")
+    if k == "document.read_opening_page":
+        return {"page": None}
+    if k == "annotation.create_text_markup" and len(a) > 2 and a[2]:
+        if not b.get("text") and not b.get("query") and not b.get("selectionText"):
+            raise ValueError("Text required")
+        return {"wouldRun": True, "dryRun": True}
     if k == "view.go_to_page":
         page = n
         return {"currentPage": n}

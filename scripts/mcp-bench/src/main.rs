@@ -251,6 +251,14 @@ impl Workspace for Pdf {
     }
 }
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--contract") {
+        let contract = mcp::contract();
+        println!(
+            "{}",
+            json!({"rolePrompt": contract.role_prompt, "assistantTools": contract.assistant_tools, "tools": contract.tools.iter().map(|t| json!({"name": t["name"]})).collect::<Vec<_>>()})
+        );
+        return;
+    }
     let id = mcp::Identity {
         name: "evb_viewer".into(),
         title: "EVB Viewer".into(),
