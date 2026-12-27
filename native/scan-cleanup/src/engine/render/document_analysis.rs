@@ -2145,7 +2145,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 && split.decision_basis != crate::split::LayoutDecisionBasis::AbstentionFallback
             {
                 if let Some((gx, prob)) = perception_spread_gutter() {
-                    split = crate::split::perception_spread_at(
+                    split = crate::split::observed_spread_at(
                         rotated.width(),
                         rotated.height(),
                         gx,

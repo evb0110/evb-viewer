@@ -197,6 +197,15 @@ pub(super) fn resolve(
             })
         }
     };
+    if let Some(x) = ownership.divider_x.filter(|_| {
+        sealed.is_none()
+            && !options.has_split_evidence()
+            && matches!(options.layout, LayoutMode::Auto | LayoutMode::TwoPage)
+    }) {
+        *split = crate::split::observed_spread_at(full_width, full_height, x / scale_x, 0.95);
+        split.diagnostics.decision_x = x;
+        split.diagnostics.whitespace_x = 0.0;
+    }
     let manual_physical_fold = options
         .manual_split_x
         .is_some()

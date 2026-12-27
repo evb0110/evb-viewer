@@ -76,15 +76,16 @@ export async function generatedBooks(root, seed) {
         throw new Error('Missing fixture font');
     }
     const books = [];
-    for (const name of ['copy', 'hebrew', 'camera', 'mixed', 'clean']) {
+    for (const name of ['copy', 'hebrew', 'camera', 'mixed', 'clean', 'divider']) {
         const rtl = name === 'hebrew';
-        const spread = rtl || name === 'copy';
+        const divider = name === 'divider';
+        const spread = rtl || name === 'copy' || divider;
         const pdf = await PDFDocument.create();
         const sheets = [];
         for (let i = 0; i < (spread ? 10 : 20); i++) {
             const mixed = name === 'mixed';
             const kind = mixed ? (['blank', 'dust', 'dot', 'plate', 'foldout', 'plate'][i] ?? (i === 14 ? 'faint' : 'text')) : name;
-            const w = kind === 'foldout' ? 960 : mixed && i % 3 === 0 ? 440 : 500;
+            const w = divider ? 425 : kind === 'foldout' ? 960 : mixed && i % 3 === 0 ? 440 : 500;
             const width = spread ? w * 2 : w;
             const dpi = mixed && i % 4 === 2 ? 210 : 150;
             const tilt = name === 'camera' ? random() * 5 - 2.5 : 0;
@@ -96,7 +97,14 @@ export async function generatedBooks(root, seed) {
             ctx.fillStyle = paper;
             ctx.fillRect(0, 0, width, height);
             ctx.fillStyle = '#222';
-            if (spread) {
+            if (divider) {
+                const bar = [7, 10, 15][i % 3] ?? 10;
+                for (let y = 0; y < height; y++) {
+                    if (i % 2 === 0 || y % 120 < 111) {
+                        ctx.fillRect(w - Math.floor(bar / 2) + Math.round((y - height / 2) * (i % 3 === 2 ? 0.02618 : 0)), y, bar, 1);
+                    }
+                }
+            } else if (spread) {
                 ctx.fillRect(w - 5, 0, 10, height);
                 ctx.fillRect(0, 0, 4, height);
             }

@@ -430,6 +430,7 @@ fn has_seed_ink(search: &TrackSearch<'_>, y: usize, from: usize, to: usize) -> b
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct VerticalOwnership {
     pub(crate) ribbons: Vec<Vec<Knot>>,
+    pub(crate) divider_x: Option<f64>,
     /// Rows `(y, left, right_exclusive)` of every qualified track, including
     /// rows where removal abstains beside a disjoint glyph, but never a row a
     /// glyph joins. A cut through them crosses acquisition ink only.
@@ -440,7 +441,7 @@ impl VerticalOwnership {
     pub(crate) fn from_ribbons(ribbons: Vec<Vec<Knot>>) -> Self {
         Self {
             ribbons,
-            track_support: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -672,7 +673,69 @@ pub(crate) fn detect_vertical_tracks(search: &TrackSearch<'_>) -> VerticalOwners
     VerticalOwnership {
         ribbons,
         track_support,
+        divider_x: accepted
+            .iter()
+            .find_map(|owned| divider_x(search, &owned.track, &components, x_height)),
     }
+}
+
+/// Only a qualified acquisition track can supply a cut. Its protected
+/// ribbons remain the sole authority for what gets painted away.
+fn divider_x(
+    search: &TrackSearch<'_>,
+    track: &Track,
+    map: &ComponentMap,
+    x_height: f64,
+) -> Option<f64> {
+    use crate::calibration::{
+        DIVIDER_END_MARGIN, DIVIDER_MAX_WIDTH, DIVIDER_MIN_COVERAGE, DIVIDER_MIN_WIDTH,
+    };
+    let (w, h) = (search.raw.width() as f64, search.raw.height() as f64);
+    if track.kind != TrackKind::Binding
+        || w < 1.15 * h
+        || track.top() as f64 > h * DIVIDER_END_MARGIN
+        || ((track.bottom() + 1) as f64) < h * (1.0 - DIVIDER_END_MARGIN)
+    {
+        return None;
+    }
+    let first = track.runs.first()?;
+    let last = track.runs.last()?;
+    let x = (first.center() + last.center() + 1.0) * 0.5;
+    if (x - w * 0.5).abs() > binding_reach(w as usize, search.dpi) {
+        return None;
+    }
+    let slope = (last.center() - first.center()) / (last.y - first.y) as f64;
+    let dark = track
+        .runs
+        .iter()
+        .filter(|r| {
+            let width = r.width() as f64;
+            let predicted = first.center() + slope * (r.y - first.y) as f64;
+            width >= DIVIDER_MIN_WIDTH * w
+                && width <= DIVIDER_MAX_WIDTH * w
+                && (r.center() - predicted).abs() <= width * 0.5
+                && search.raw.row(r.y)[r.left..=r.right]
+                    .iter()
+                    .filter(|&&v| v <= HARD_INK_SEED)
+                    .count()
+                    * 4
+                    >= 3 * r.width()
+        })
+        .count();
+    if (dark as f64) < h * DIVIDER_MIN_COVERAGE {
+        return None;
+    }
+    let mut glyphs = [0; 2];
+    let mut plate = [false; 2];
+    for c in map.components() {
+        if c.left as f64 <= x && c.right as f64 >= x {
+            continue;
+        }
+        let side = usize::from(c.left as f64 > x);
+        glyphs[side] += usize::from(crate::content::is_glyph_sized(c, x_height));
+        plate[side] |= (c.right - c.left) as f64 > w * 0.2 && (c.bottom - c.top) as f64 > h * 0.3;
+    }
+    ((glyphs[0] >= 8 && (glyphs[1] >= 8 || plate[1])) || (glyphs[1] >= 8 && plate[0])).then_some(x)
 }
 
 /// The outer acquisition zone of each side as one ribbon: the outer sides of
