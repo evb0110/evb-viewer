@@ -597,10 +597,19 @@ fn detect_content_at_analysis_scale(
             picture_mask_overlap_pixels,
         });
     }
+    let acquisition_evidence = crop_artifacts.as_ref().unwrap_or(&borders);
+    let acquisition_owned = (acquisition_evidence.count_black() > 0).then(|| {
+        let owned_reach = dilate(acquisition_evidence, 1, 1);
+        map.mask_counts_by_component(&owned_reach)
+            .into_iter()
+            .map(|count| count > 0)
+            .collect::<Vec<_>>()
+    });
     let clustered = cluster_content_blocks(
         &map,
         &candidates,
         analysis_picture_mask,
+        acquisition_owned.as_deref(),
         &distance_peaks,
         calibration,
         matches!(purpose, ContentAnalysisPurpose::Crop { .. })
@@ -1164,6 +1173,7 @@ fn cluster_content_blocks(
     map: &ComponentMap,
     candidates: &[ContentCandidate<'_>],
     picture_mask: Option<&BinaryImage>,
+    acquisition_owned: Option<&[bool]>,
     distance_peaks: &[(usize, usize)],
     calibration: PageCalibration,
     judge_marks: bool,
@@ -1171,9 +1181,15 @@ fn cluster_content_blocks(
     let print = judge_marks
         .then(|| PagePrint::read(map, candidates, calibration))
         .flatten();
-    let loose = match &print {
-        Some(print) => loose_marks(map, print, calibration),
-        None => vec![false; map.components().len() + 1],
+    let loose = match (&print, acquisition_owned) {
+        (Some(print), Some(owned)) => {
+            let mut marks = loose_marks(map, print, calibration);
+            for (label, flag) in marks.iter_mut().enumerate() {
+                *flag &= owned.get(label).copied().unwrap_or(false);
+            }
+            marks
+        }
+        _ => vec![false; map.components().len() + 1],
     };
     let mut candidate_labels = vec![false; map.components().len() + 1];
     for candidate in candidates {
@@ -1285,6 +1301,7 @@ fn cluster_content_blocks(
             print,
             &component_blocks,
             &blocks,
+            acquisition_owned,
             (block_map.width(), block_map.height()),
             calibration,
         ),
@@ -1386,6 +1403,7 @@ fn classify_block_marks(
     print: &PagePrint,
     component_blocks: &[usize],
     blocks: &[BlockStats],
+    acquisition_owned: Option<&[bool]>,
     (page_width, page_height): (usize, usize),
     calibration: PageCalibration,
 ) -> Vec<BlockMarks> {
@@ -1399,6 +1417,15 @@ fn classify_block_marks(
         glyphs[block] += usize::from(is_glyph_sized(component, nominal));
         on_a_line[block] |= print.is_level_with_a_line(component);
     }
+    let block_acquisition_owned = |block: &BlockStats| {
+        acquisition_owned.is_some_and(|owned| {
+            !block.labels.is_empty()
+                && block
+                    .labels
+                    .iter()
+                    .all(|&label| owned.get(label as usize).copied().unwrap_or(false))
+        })
+    };
     blocks
         .iter()
         .zip(glyphs)
@@ -1420,7 +1447,7 @@ fn classify_block_marks(
             let dark_corner =
                 reaches_corner && glyphs <= 1 && width.max(height) as f64 >= 2.0 * nominal;
             let thin_strip = strip && (width.min(height) as f64) < 0.85 * nominal && glyphs < 3;
-            if short && (thin_strip || dark_corner) {
+            if short && (thin_strip || dark_corner) && block_acquisition_owned(block) {
                 BlockMarks::RasterEnd
             } else if glyphs >= PRINTED_LINE_GLYPHS {
                 BlockMarks::PrintedLine
@@ -5475,11 +5502,46 @@ mod tests {
         );
     }
 
+    fn crop_of_with_acquisition(page: &GrayImage, acquisition: &BinaryImage) -> Rect {
+        let calibration = PageCalibration::estimate(page, 150.0, CalibrationConfig::default());
+        match detect_content_at_analysis_scale(
+            page,
+            None,
+            ContentAnalysisPurpose::Crop {
+                manual_picture_authority: None,
+                faint_stroke_masks: [None, None],
+                acquisition_artifacts: Some(acquisition),
+            },
+            calibration,
+            None,
+        ) {
+            ContentScan::Crop(Some(bounds), _) => bounds,
+            ContentScan::Crop(None, _) => panic!("a page of text establishes a crop"),
+            ContentScan::Semantic(_) => unreachable!(),
+        }
+    }
+
+    fn acquisition_bordering(
+        (width, height): (usize, usize),
+        rects: &[(usize, usize, usize, usize)],
+    ) -> BinaryImage {
+        let mut mask = BinaryImage::new(width, height);
+        for &(left, top, w, h) in rects {
+            for y in top..(top + h).min(height) {
+                for x in left..(left + w).min(width) {
+                    mask.set(x, y, true);
+                }
+            }
+        }
+        mask
+    }
+
     #[test]
     fn loose_specks_beside_the_text_set_no_edge() {
-        // 4 mm, 9 mm and 15 mm from the text, one of them as tall as a letter.
+        // 4 mm, 9 mm and 15 mm from the text. Unowned specks stay out via
+        // despeckling/outlier distance, while a thin upright mark right beside
+        // the text stays unless positive acquisition evidence owns it.
         assert_marks_set_no_edge("one speck", &[(1143, 700, 3, 3)]);
-        assert_marks_set_no_edge("thin speck", &[(1144, 700, 2, 9)]);
         assert_marks_set_no_edge("far blot", &[(1210, 900, 5, 9)]);
         assert_marks_set_no_edge(
             "sparse dust between the lines",
@@ -5493,6 +5555,14 @@ mod tests {
                 (59, 494, 2, 2),
             ],
         );
+        let thin_page = two_column_page(&[(1144, 700, 2, 9)]);
+        let bare = crop_of(&two_column_page(&[]));
+        assert!(
+            crop_of(&thin_page).right() >= 1146.0,
+            "uncertain thin mark without acquisition ownership must stay"
+        );
+        let owned = acquisition_bordering((1240, 1650), &[(1146, 700, 2, 9)]);
+        assert_eq!(crop_of_with_acquisition(&thin_page, &owned), bare);
     }
 
     #[test]
@@ -5504,7 +5574,23 @@ mod tests {
             (1172, 340, 2, 5),
             (1172, 520, 2, 14),
         ];
-        assert_marks_set_no_edge("leaf edge", &fragments);
+        let page = two_column_page(&fragments);
+        let bare = crop_of(&two_column_page(&[]));
+        assert!(
+            crop_of(&page).right() >= 1174.0,
+            "unowned broken vertical marks must not be dropped without acquisition evidence"
+        );
+        let owned = acquisition_bordering(
+            (1240, 1650),
+            &[
+                (1175, 200, 1, 20),
+                (1175, 231, 1, 4),
+                (1176, 262, 1, 52),
+                (1175, 340, 1, 5),
+                (1175, 520, 1, 14),
+            ],
+        );
+        assert_eq!(crop_of_with_acquisition(&page, &owned), bare);
         // One unbroken bar of the same length is a change bar.
         let bar = crop_of(&two_column_page(&[(1172, 200, 3, 150)]));
         assert!(bar.right() >= 1175.0, "{bar:?}");
@@ -5512,9 +5598,70 @@ mod tests {
 
     #[test]
     fn a_dark_strip_at_the_end_of_the_sheet_sets_no_edge() {
-        assert_marks_set_no_edge("strip", &[(700, 6, 90, 3)]);
+        let bare = crop_of(&two_column_page(&[]));
+        // A solid isolated dirt square is already rejected by inscribed-radius
+        // dirt filtering; a short dark top rule or thin corner rule stays in
+        // the crop unless positive acquisition evidence owns it.
         assert_marks_set_no_edge("corner", &[(1080, 6, 28, 26)]);
-        assert_marks_set_no_edge("thin leaf corner", &[(20, 1556, 4, 88), (20, 1640, 150, 4)]);
+        for (name, marks, acq) in [
+            ("strip", &[(700, 6, 90, 3)][..], &[(700, 0, 90, 5)][..]),
+            (
+                "thin leaf corner",
+                &[(20, 1556, 4, 88), (20, 1640, 150, 4)],
+                &[(20, 1645, 150, 5)],
+            ),
+        ] {
+            let page = two_column_page(marks);
+            let unowned = crop_of(&page);
+            assert_ne!(
+                unowned, bare,
+                "{name} without acquisition ownership must stay in the crop"
+            );
+            let owned = acquisition_bordering((1240, 1650), acq);
+            assert_eq!(
+                crop_of_with_acquisition(&page, &owned),
+                bare,
+                "{name} owned by acquisition evidence should be excluded"
+            );
+        }
+    }
+
+    #[test]
+    fn unowned_header_rule_and_ornament_stay_in_crop_without_acquisition_evidence() {
+        // Short dark header rule (> half body column width, < half sheet width)
+        // printed close to the top and separated from the first text line:
+        // previously matched RasterEnd before dominant/top-furniture checks.
+        let mut page = GrayImage::new(1240, 1650, 255);
+        let mut fill = |left: usize, top: usize, width: usize, height: usize| {
+            for y in top..top + height {
+                for x in left..left + width {
+                    page.set(x, y, 0);
+                }
+            }
+        };
+        // Body column spans x=260..980 (width 720), starting at y=180.
+        for top in (180..1500).step_by(29) {
+            for letter in 0..45 {
+                let left = 260 + letter * 16;
+                fill(left, top, 3, 14);
+                fill(left + 9, top, 3, 14);
+                fill(left, top, 12, 3);
+            }
+        }
+        // Header rule: width 460 (> 360 = half body, < 620 = half sheet), y=10..13.
+        fill(390, 10, 460, 3);
+        let crop = crop_of(&page);
+        assert!(
+            crop.y <= 12.0,
+            "unowned short dark header rule near the top must stay in the crop: {crop:?}"
+        );
+        // When positive acquisition evidence owns that top strip, RasterEnd excludes it.
+        let owned = acquisition_bordering((1240, 1650), &[(390, 0, 460, 9)]);
+        let owned_crop = crop_of_with_acquisition(&page, &owned);
+        assert!(
+            owned_crop.y >= 175.0,
+            "acquisition-owned top raster-end strip should be excluded: {owned_crop:?}"
+        );
     }
 
     #[test]
