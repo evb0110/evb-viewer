@@ -1824,6 +1824,27 @@ mod tests {
     }
 
     #[gpui::test]
+    fn assistant_docx_start_does_not_cancel_the_readers_export(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("agent-docx-running", cx);
+        let stop = Stop::default();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.export.running = Some((Running::Docx(stop.clone()), 1, 5));
+                let result =
+                    viewer.agent_action("export.docx", &serde_json::Map::new(), false, window, cx);
+                assert!(
+                    !stop.stopped(),
+                    "the Assistant cancelled the reader's export"
+                );
+                assert!(result.is_err());
+                assert!(viewer.exporting_docx());
+                assert_eq!(viewer.dialog_kind(), None);
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn export_docx_command_while_running_cancels_instead_of_opening_dialog(
         cx: &mut gpui::TestAppContext,
     ) {

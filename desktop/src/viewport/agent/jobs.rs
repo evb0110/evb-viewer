@@ -1610,6 +1610,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn assistant_ocr_never_silently_ignores_a_custom_range(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("agent-ocr-scope", cx);
+        cx.executor().allow_parking();
+        cx.update(|window, cx| {
+            let shared = view.read(cx).shared().cloned().unwrap();
+            view.update(cx, |viewer, cx| {
+                let mut input =
+                    object(json!({"customRange":"2","replaceAllAcknowledged":true,"open":false}));
+                for mode in [None, Some("all"), Some("current")] {
+                    if let Some(mode) = mode {
+                        input.insert("pageRange".into(), mode.into());
+                    }
+                    for dry in [true, false] {
+                        assert!(
+                            viewer
+                                .agent_action("ocr.start", &input, dry, window, cx)
+                                .is_err(),
+                            "mode {mode:?}, preview {dry}"
+                        );
+                        assert!(!shared.read(cx).ocr.active());
+                    }
+                }
+                input.insert("pageRange".into(), "custom".into());
+                assert!(
+                    viewer
+                        .agent_action("ocr.start", &input, true, window, cx)
+                        .is_ok()
+                );
+                assert!(matches!(
+                    viewer.agent_action("ocr.start", &input, false, window, cx),
+                    Ok(Run::Change(..))
+                ));
+                assert_eq!(
+                    shared
+                        .read(cx)
+                        .ocr
+                        .run
+                        .as_ref()
+                        .unwrap()
+                        .pages
+                        .numbers()
+                        .collect::<Vec<_>>(),
+                    [2]
+                );
+                shared.update(cx, |doc, _| doc.ocr.cancel());
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn an_ocr_request_is_answered_and_stopped_by_its_own_run(cx: &mut gpui::TestAppContext) {
         use crate::ocr::{chooser::Pages, run::Handle};
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("agent-ocr-run", cx);

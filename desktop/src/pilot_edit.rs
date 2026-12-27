@@ -2713,6 +2713,14 @@ impl PilotEdit {
         }
     }
 
+    pub(crate) fn accept_agent_note(
+        &mut self,
+        note: PreparedNote,
+        _original: &Entity,
+    ) -> Result<(), Error> {
+        self.accept_note(note)
+    }
+
     /// Adds a checked note to the history the document holds now, or changes the label it edits.
     pub fn accept_note(&mut self, note: PreparedNote) -> Result<(), Error> {
         self.accept_note_session(note, None).map(|_| ())
