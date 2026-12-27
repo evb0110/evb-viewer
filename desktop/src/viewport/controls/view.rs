@@ -2237,7 +2237,7 @@ impl Viewer {
                                 TaskTrigger {
                                     id: "toolbar-scan-ocr",
                                     label_key: "toolbar.scanAndOcr",
-                                    icon: (!show_label).then_some("ph:scan"),
+                                    icon: (!show_label).then_some(icons::SCAN_TEXT),
                                     show_label,
                                     actions: super::SCAN_OCR_MENU,
                                 },
