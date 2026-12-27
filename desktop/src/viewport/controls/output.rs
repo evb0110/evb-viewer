@@ -2262,8 +2262,8 @@ impl Viewer {
                 .when(narrow, |el| el.flex_none().w_full())
                 .min_w_0()
                 .gap(pad(tokens::SPACE_MD));
-            let height =
-                pad(if narrow { 125. } else { 300. }).min(window.viewport_size().height * 0.39);
+            let height = pad(if narrow { 125. } else { 300. })
+                .min((window.viewport_size().height - pad(400.)).max(pad(96.)));
             let mut canvas = div()
                 .h(height)
                 .w_full()
@@ -2367,7 +2367,7 @@ impl Viewer {
                 _ => {}
             }
             div()
-                .min_h(pad(if d.djvu { 680. } else { 465. }))
+                .min_h(pad(if d.djvu { 680. } else { 420. }))
                 .flex()
                 .gap(pad(tokens::SPACE_12XL))
                 .when(narrow, |el| el.flex_col())
