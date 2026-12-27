@@ -136,7 +136,7 @@ def dispatch(a):
             t = d[i - 1].get_text()
             pat = b if a[5] else re.escape(b)
             if a[4]:
-                pat = r"\b" + pat + r"\b"
+                pat = r"(?<!\w)" + pat + r"(?!\w)"
             if a[5]:
                 return None
             for j, m in enumerate(re.finditer(pat, t, 0 if a[3] else re.IGNORECASE)):
