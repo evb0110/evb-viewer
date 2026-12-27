@@ -1046,7 +1046,7 @@ pub(crate) fn canvas_fit_for(
     fit_margin_axis(margin_top, margin_bottom, canvas.height_px);
     let margins_reduced = requested_margins != requested_before_fit;
     let cropped = options.crop_content && content_detected;
-    let (paper_scale, undersized_paper) = if cropped {
+    let (paper_scale, undersized_paper) = if cropped || options.original_paper.is_some() {
         (1.0, false)
     } else {
         let paper_w = paper_width.max(1.0) / options.placement_dpi() * 72.0;

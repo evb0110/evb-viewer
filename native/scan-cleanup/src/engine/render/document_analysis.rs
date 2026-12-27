@@ -283,7 +283,32 @@ pub(crate) fn analyze_page(
         } else {
             Rect::new(0.0, 0.0, region.width, region.height)
         };
+        // The shipped content box can deliberately omit scanner marks. Verify
+        // the perimeter on the original samples, including marks outside it.
+        let w = source.width();
+        let h = source.height();
+        let intact_straight_frame = options.measure_paper
+            && half == PageHalf::Full
+            && options.rotation == OrthogonalRotation::None
+            && options.crop_content
+            && w > 4
+            && h > 4
+            && (0..2).all(|i| {
+                (0..w).all(|x| source.get(x, i) >= 225 && source.get(x, h - 1 - i) >= 225)
+                    && (0..h).all(|y| source.get(i, y) >= 225 && source.get(w - 1 - i, y) >= 225)
+            })
+            && acquisition_edge_mask
+                .as_ref()
+                .is_none_or(|mask| mask.count_black() == 0)
+            && crate::deskew::detect_skew_excluding(
+                &working,
+                prepared.calibration.effective_dpi,
+                content_picture_mask.as_ref(),
+            )
+            .angle_degrees
+                == 0.;
         Ok(AnalysisOutputMetadata {
+            intact_straight_frame,
             half,
             source_region: region,
             content_box: content.content,

@@ -20,7 +20,7 @@ pub const MANUAL_SKEW_MAX_DEGREES: f64 = 15.0;
 pub const AUTO_DEWARP_DEPTH_MIN: f64 = 0.5;
 pub const AUTO_DEWARP_DEPTH_MAX: f64 = 4.0;
 /// `SCAN_CLEANUP_PAGE_PLAN_RECIPE_EPOCH` and `SCAN_CLEANUP_PRINT_FRAME_EPOCH`.
-const PAGE_PLAN_EPOCH: u32 = 2;
+const PAGE_PLAN_EPOCH: u32 = 3;
 const PRINT_FRAME_EPOCH: u32 = 2;
 
 macro_rules! choice {
@@ -437,6 +437,9 @@ pub struct Options {
     pub binarization: Binarization,
     pub normalize_illumination: bool,
     pub thickness: i8,
+    /// Missing in old saved choices, whose defaults may have been deliberate.
+    #[serde(default)]
+    pub automatic_geometry: bool,
     pub crop: bool,
     pub match_page_size: bool,
     pub page_alignment: Alignment,
@@ -463,6 +466,7 @@ impl Default for Options {
             binarization: Binarization::Auto,
             normalize_illumination: true,
             thickness: 0,
+            automatic_geometry: true,
             crop: true,
             match_page_size: true,
             page_alignment: Alignment::Ink,
@@ -517,9 +521,10 @@ impl Options {
     }
 
     /// `setScanCleanupPageOverride`: a page equal to the inherited defaults keeps no entry, and its
-    /// margins are kept only where they differ from the document's (when defaults do not override them).
+    /// explicit margins also opt the page out of automatic geometry, even at the default width.
     pub fn set_page(&mut self, page: u32, mut value: PageOverride) {
-        if value.margins_mm == Some(self.margins_mm)
+        if !self.automatic_geometry
+            && value.margins_mm == Some(self.margins_mm)
             && self.page_override_defaults.margins_mm.is_none()
         {
             value.margins_mm = None;
@@ -553,7 +558,7 @@ impl Options {
     pub fn edit_all_pages(&mut self, mut edit: impl FnMut(&mut PageOverride)) {
         let mut defaults = self.page_override_defaults.clone();
         edit(&mut defaults);
-        if defaults.margins_mm == Some(self.margins_mm) {
+        if !self.automatic_geometry && defaults.margins_mm == Some(self.margins_mm) {
             defaults.margins_mm = None;
         }
         let existing: Vec<u32> = self.page_overrides.keys().copied().collect();
@@ -574,7 +579,7 @@ impl Options {
         scope: CopyScope,
     ) {
         let mut source = self.page(leader);
-        if source.margins_mm == Some(self.margins_mm) {
+        if !self.automatic_geometry && source.margins_mm == Some(self.margins_mm) {
             source.margins_mm = None;
         }
         match scope {
@@ -628,6 +633,7 @@ impl Options {
     /// explicit page overrides that now equal the document margins (matching Stable's
     /// `updateScopeMargins` / `updateMargin`).
     pub fn set_document_margins(&mut self, margins: Margins) {
+        self.automatic_geometry = false;
         self.margins_mm = margins.clamped();
         self.page_override_defaults.margins_mm = None;
         let pages: Vec<u32> = self.page_overrides.keys().copied().collect();
@@ -713,7 +719,12 @@ mod tests {
             assert_eq!(case["name"], name);
             assert_eq!(
                 numeric(options.engine_settings()),
-                numeric(case["settings"].clone()),
+                numeric({
+                    let mut expected = case["settings"].clone();
+                    // Native jobs opt in explicitly. The Electron fixture predates this field.
+                    expected["automaticGeometry"] = json!(name != "redundant-page");
+                    expected
+                }),
                 "{name}"
             );
             assert_eq!(
@@ -786,7 +797,10 @@ mod tests {
             page.output_mode_override = Some(OutputMode::Grayscale);
         });
         cases.push(("turned-spread", turned));
-        let mut redundant = Options::default();
+        let mut redundant = Options {
+            automatic_geometry: false,
+            ..Default::default()
+        };
         redundant.edit_page(4, |page| page.margins_mm = Some(Margins::default()));
         cases.push(("redundant-page", redundant));
         let document = Options {
@@ -803,6 +817,17 @@ mod tests {
         };
         cases.push(("document", document));
         cases
+    }
+
+    #[test]
+    fn explicit_default_width_still_requests_margins_on_automatic_paper() {
+        let mut book = Options::default();
+        book.edit_page(1, |page| page.margins_mm = Some(Margins::default()));
+        assert_eq!(book.page(1).margins_mm, Some(Margins::default()));
+        assert_eq!(book.page(2).margins_mm, None);
+        book.set_document_margins(Margins::default());
+        assert!(!book.automatic_geometry);
+        assert_eq!(book.page(1).margins_mm, None);
     }
 
     #[test]

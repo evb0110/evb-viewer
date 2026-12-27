@@ -1815,6 +1815,7 @@ export function scoreSheet(sheet, rows) {
             status: faults.length ? 'fail' : known ? 'pass' : 'unknown',
             faults,
             settings,
+            narrowInput: row?.narrowInput,
             greyText: leaf && !blank && leaf.kind !== 'plate' && row?.semanticMode === 'grayscale',
             mode: row?.semanticMode,
         };
@@ -1834,6 +1835,7 @@ export function summarize(books) {
     const pages = counts(leaves);
     return {
         pages,
+        narrowInputPages: leaves.filter((l) => l.narrowInput).length,
         greyTextPages: leaves.filter((l) => l.greyText).length,
         settings: leaves.some((l) => l.settings)
             ? Object.fromEntries(
@@ -1949,7 +1951,13 @@ async function assess(book, root, settings, inspect) {
 
 async function reportQuality(args) {
     const { DEFAULT_SCAN_CLEANUP_PREFERENCES } = await importTs('../../packages/contracts/scan-cleanup/scanCleanupSettings.ts');
-    const settings = { ...DEFAULT_SCAN_CLEANUP_PREFERENCES, layoutMode: 'auto', outputMode: 'auto', pageOverrides: {} };
+    const settings = {
+        ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
+        automaticGeometry: true,
+        layoutMode: 'auto',
+        outputMode: 'auto',
+        pageOverrides: {},
+    };
     const [folder] = args;
     if (args.length > 1 || folder === '') {
         throw new Error('Expected one PDF directory');
@@ -2000,7 +2008,7 @@ async function reportQuality(args) {
             result.details = books.map(({ name, seed, leaves, conversionMs, firstSeconds }) => ({
                 name,
                 seed,
-                leaves: leaves.map(({ status, faults, mode }) => ({ status, faults, mode })),
+                leaves: leaves.map(({ status, faults, mode, narrowInput }) => ({ status, faults, mode, narrowInput })),
                 firstSeconds,
                 seconds: conversionMs / 1000,
             }));

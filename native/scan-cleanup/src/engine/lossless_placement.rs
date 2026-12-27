@@ -650,7 +650,9 @@ pub(crate) fn plan_lossless_page(
         .map(|(output, crop)| {
             let fitted = frame_for(output);
             let (paper_width, paper_height) = paper(output.half);
-            let paper_scale = if options.crop_content && output.content_box.is_some() {
+            let paper_scale = if options.original_paper.is_some()
+                || (options.crop_content && output.content_box.is_some())
+            {
                 1.0
             } else {
                 fit_scale(box_width, box_height, paper_width, paper_height)
@@ -1050,6 +1052,7 @@ mod tests {
             input_width: input.0,
             input_height: input.1,
             pdf_placement: None,
+            intact_straight_frame: false,
             print_landmarks: None,
         }
     }
@@ -2013,6 +2016,7 @@ mod tests {
                 input_width: 800,
                 input_height: 600,
                 pdf_placement: None,
+                intact_straight_frame: false,
                 print_landmarks: None,
             };
         // Left half overflows (360 > 300 pt) because of likely surplus; right half fits (280 <= 300 pt).

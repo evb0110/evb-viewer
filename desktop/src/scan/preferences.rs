@@ -132,6 +132,18 @@ fn preferences(stored: &Value, pre_ink: bool) -> Options {
             .as_f64()
             .filter(|v| v.is_finite())
             .map_or(d.thickness, |v| v.trunc().clamp(-5.0, 5.0) as i8),
+        automatic_geometry: flag(
+            "automaticGeometry",
+            ![
+                "crop",
+                "matchPageSize",
+                "pageAlignment",
+                "marginsMm",
+                "marginMm",
+            ]
+            .iter()
+            .any(|key| stored.get(key).is_some()),
+        ),
         crop: flag("crop", d.crop),
         match_page_size: flag("matchPageSize", d.match_page_size),
         page_alignment: alignment,
@@ -154,6 +166,7 @@ pub(crate) fn preferences_value(options: &Options) -> Value {
         "normalizeIllumination": options.normalize_illumination,
         "readingOrder": options.reading_order,
         "thickness": options.thickness,
+        "automaticGeometry": options.automatic_geometry,
         "crop": options.crop,
         "matchPageSize": options.match_page_size,
         "pageAlignment": options.page_alignment,
@@ -297,6 +310,7 @@ pub fn merge_edits_with_uncertain(
     merge_field!(binarization);
     merge_field!(normalize_illumination);
     merge_field!(thickness);
+    merge_field!(automatic_geometry);
     merge_field!(crop);
     merge_field!(match_page_size);
     merge_field!(page_alignment);
@@ -748,6 +762,7 @@ pub fn hash_unchanged(
 pub fn document_choices_differ(a: &Options, b: &Options) -> bool {
     a.page_overrides != b.page_overrides
         || a.page_override_defaults != b.page_override_defaults
+        || a.automatic_geometry != b.automatic_geometry
         || a.margins_mm != b.margins_mm
         || a.layout_mode != b.layout_mode
         || a.output_mode != b.output_mode
@@ -823,7 +838,7 @@ impl Saved {
             })
             .unwrap_or_default();
         entries.retain(|key, _| !key.eq_ignore_ascii_case(sha256));
-        let mut own = false;
+        let mut own = options.automatic_geometry != self.preferences.automatic_geometry;
         for (key, value) in [
             ("overrides", (!pages.is_empty()).then(|| json!(pages))),
             (
@@ -855,6 +870,10 @@ impl Saved {
             }
         }
         if own {
+            entry.insert(
+                "automaticGeometry".into(),
+                json!(options.automatic_geometry),
+            );
             // Later than every other entry even if the clock went back, so the times keep the order.
             let used = entries
                 .values()
@@ -928,6 +947,8 @@ impl Saved {
         }
         entry["lastUsedAtMs"].as_f64().filter(|used| *used >= 0.0)?;
         let mut options = self.preferences.clone();
+        options.automatic_geometry =
+            entry["automaticGeometry"] == true && self.preferences.automatic_geometry;
         if entry["marginsMm"].is_object() {
             options.margins_mm = margins(&entry["marginsMm"], Margins::default());
         }
@@ -939,7 +960,7 @@ impl Saved {
         };
         if let Some(defaults) = entry.get("pageOverrideDefaults") {
             let mut defaults = stored_page(defaults)?;
-            if defaults.margins_mm == Some(options.margins_mm) {
+            if !options.automatic_geometry && defaults.margins_mm == Some(options.margins_mm) {
                 defaults.margins_mm = None;
             }
             options.page_override_defaults = defaults;
@@ -980,6 +1001,10 @@ impl Saved {
         }
         if let Some(v) = patch.thickness {
             self.preferences.thickness = v;
+        }
+        if patch.crop.is_some() || patch.match_page_size.is_some() || patch.page_alignment.is_some()
+        {
+            self.preferences.automatic_geometry = false;
         }
         if let Some(v) = patch.crop {
             self.preferences.crop = v;
@@ -1274,6 +1299,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn old_saved_geometry_is_never_inferred_from_default_values() {
+        let fresh = Options::default();
+        let mut stored = preferences_value(&fresh);
+        assert!(preferences(&stored, false).automatic_geometry);
+        stored.as_object_mut().unwrap().remove("automaticGeometry");
+        let old = preferences(&stored, false);
+        assert!(!old.automatic_geometry);
+        assert!(!preferences(&preferences_value(&old), false).automatic_geometry);
     }
 
     #[test]

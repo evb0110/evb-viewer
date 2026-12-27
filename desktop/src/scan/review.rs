@@ -864,6 +864,13 @@ impl Review {
     pub fn edit(&mut self, edit: impl FnOnce(&mut Options)) -> bool {
         let before = self.options.clone();
         edit(&mut self.options);
+        if before.crop != self.options.crop
+            || before.match_page_size != self.options.match_page_size
+            || before.page_alignment != self.options.page_alignment
+            || before.margins_mm != self.options.margins_mm
+        {
+            self.options.automatic_geometry = false;
+        }
         // More zones than the engine takes would stop the run and make the saved entry unreadable.
         if !preferences::zones_within_limits(&self.options)
             && preferences::zones_within_limits(&before)

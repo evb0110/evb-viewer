@@ -939,6 +939,8 @@ fn supplied_canvas(review: &V) -> Option<MatchedCanvas> {
             width_px: 0,
             height_px: 0,
         },
+        papers: serde_json::from_value(review["matchedPageSize"]["originalPapers"].clone())
+            .unwrap_or_default(),
         cropped_margin_scale: positive("croppedMarginScale"),
     })
 }
@@ -1104,7 +1106,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             return Err(format!("Page {n} has pictures that could not be read").into());
         }
         if !own_page_only && supplied_canvas.is_none() {
-            canvas_acc.add(&page, &record);
+            canvas_acc.add(&page, &record, &options.settings);
         }
         if keep {
             records[index] = record;
@@ -1117,9 +1119,9 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
         .unwrap_or(options.detection == Some(true));
     let (matched, matched_size_review) = canvas_acc.finish_with_review(review_settled);
     let matched = matched.or(supplied_canvas);
-    if let Some(scale) = matched.and_then(|m| m.cropped_margin_scale) {
+    if let Some(plan) = matched {
         for page in &mut pages {
-            page.options.cropped_margin_scale = Some(scale);
+            plan.place(page, &records[page.index], &options.settings);
         }
     }
     let mut canvas = matched.map(|m| m.canvas);

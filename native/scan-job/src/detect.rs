@@ -72,7 +72,11 @@ fn project(m: &V, s: &Sheet, number: usize, boxes: bool) -> V {
         let Some(half) = out["half"].as_str() else {
             continue;
         };
-        for key in ["textToneDiagnostics", "printLandmarks"] {
+        for key in [
+            "textToneDiagnostics",
+            "printLandmarks",
+            "intactStraightFrame",
+        ] {
             if !out[key].is_null() {
                 plan["outputs"][half][key] = out[key].clone();
             }
@@ -286,7 +290,7 @@ pub fn detect(host: &impl Host, options: &DetectOptions) -> Result<Report> {
             if collect_sizes {
                 let page =
                     sheets[i as usize].page(i as usize, &options.settings, &record, false)?;
-                canvas_acc.add(&page, &record);
+                canvas_acc.add(&page, &record, &options.settings);
             }
             visit(i + 1, &record, None)?;
         }

@@ -5039,6 +5039,7 @@ mod tests {
                             reference_height_points: Some(600.0),
                             width_driver: None,
                             height_driver: None,
+                            original_papers: Default::default(),
                             cropped_margin_scale: None,
                             total_count: 1,
                             entries: vec![MatchedSizeEntry {

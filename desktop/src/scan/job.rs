@@ -149,6 +149,7 @@ pub struct MatchedSizeReview {
     pub reference_height_points: Option<f64>,
     pub width_driver: Option<MatchedSizeDriver>,
     pub height_driver: Option<MatchedSizeDriver>,
+    pub original_papers: [Option<(f64, f64)>; 2],
     pub cropped_margin_scale: Option<f64>,
 }
 
@@ -210,6 +211,8 @@ impl MatchedSizeReview {
             height_driver: obj
                 .get("heightDriver")
                 .and_then(MatchedSizeDriver::from_value),
+            original_papers: serde_json::from_value(value["originalPapers"].clone())
+                .unwrap_or_default(),
             cropped_margin_scale: positive("croppedMarginScale"),
         })
     }
@@ -412,6 +415,7 @@ impl Basis {
 fn matched_size_override_signature(page: &PageOverride) -> Value {
     json!({
         "excluded": page.excluded,
+        "placementOverrides": page.placement_overrides,
         "manualContentBoxes": page.manual_content_boxes,
         "marginsMm": page.margins_mm,
         "outputModeOverride": page.output_mode_override,
@@ -432,6 +436,8 @@ pub fn matched_size_signature(options: &Options) -> String {
     json!({
         "detection": options.detection_signature(),
         "marginsMm": options.margins_mm,
+        "automaticGeometry": options.automatic_geometry,
+        "pageAlignment": options.page_alignment,
         "matchPageSize": options.match_page_size,
         "outputMode": options.output_mode,
         "skipBlankPages": options.skip_blank_pages,
@@ -484,12 +490,16 @@ impl Records {
             target_width_points: Some(width),
             target_height_points: Some(height),
             cropped_margin_scale,
+            original_papers,
             ..
         }) = self.matched_size_for(&matched_size_signature(options))
         {
             let mut size = json!({"widthPoints": width, "heightPoints": height});
             if let Some(scale) = cropped_margin_scale {
                 size["croppedMarginScale"] = json!(scale);
+            }
+            if original_papers.iter().any(Option::is_some) {
+                size["originalPapers"] = json!(original_papers);
             }
             review["matchedPageSize"] = size;
         }
