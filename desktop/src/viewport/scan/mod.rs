@@ -788,7 +788,7 @@ pub(super) fn text(cx: &App, key: &'static str) -> String {
 }
 
 impl Viewer {
-    pub(super) fn scan_open(&self) -> bool {
+    pub(crate) fn scan_open(&self) -> bool {
         self.scan.open
     }
 
@@ -2621,6 +2621,7 @@ mod tests {
                 cx.run_until_parked();
                 for id in [
                     "scan-back",
+                    "scan-split-view",
                     "scan-zoomout",
                     "scan-zoomreset",
                     "scan-zoomin",
