@@ -637,6 +637,8 @@ mod tests {
         let first = Instance::claim(&profile, &[], false, tx).unwrap().unwrap();
         let input = [
             profile.join("a #1.pdf"),
+            #[cfg(windows)]
+            PathBuf::from(r"\\localhost\share\Мои файлы\100% #1.pdf"),
             PathBuf::new(),
             profile.join("ܫܠܡܐ.djvu"),
         ];
