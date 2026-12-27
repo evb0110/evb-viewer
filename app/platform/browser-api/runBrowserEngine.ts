@@ -415,7 +415,7 @@ async function runWorker(job: Job, inputs: readonly Blob[], options: IBrowserOpt
 // work still uses the local worker and does not block on background processing.
 const androidJobs: readonly string[] = ['images-to-pdf', 'optimize', 'scan-detect', 'scan-convert', 'djvu-to-pdf', 'ocr'];
 
-async function runService(job: Exclude<Job, { kind: 'fingerprint' }>, inputs: readonly Blob[], options: IBrowserOptions) {
+async function runService(job: Extract<Job, { options: unknown }>, inputs: readonly Blob[], options: IBrowserOptions) {
     const { runAndroidEngine } = await import('@app/platform/android/androidEngine');
     const outputPath = options.outputPath;
     if (!outputPath) {
