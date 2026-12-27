@@ -824,10 +824,18 @@ impl Viewer {
             return true;
         }
         if carry.inline.is_some() {
-            self.drop_label(&carry, window, cx);
+            if crate::application::update::sealed(cx) {
+                self.editor.feedback_key("updates.restartingStatus");
+            } else {
+                self.drop_label(&carry, window, cx);
+            }
             return true;
         }
         if let Some(draft) = self.editor.image.as_mut() {
+            if crate::application::update::sealed(cx) {
+                self.editor.feedback_key("updates.restartingStatus");
+                return true;
+            }
             let page = self.document.as_ref().unwrap().pages[carry.page_index as usize];
             if let Some(patch) = carry.patch(draft, page) {
                 draft.fields.extend(patch);
@@ -937,8 +945,10 @@ impl Viewer {
             Ok(true) => {
                 let generation = edits.generation();
                 let can_undo = edits.can_undo();
+                if !self.commit_edits(edits, cx) {
+                    return;
+                }
                 self.editor.select(None);
-                self.commit_edits(edits, cx);
                 if can_undo {
                     self.record_annotation_removed(generation);
                 }

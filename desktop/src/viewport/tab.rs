@@ -6459,4 +6459,171 @@ pub(super) mod tests {
         assert_eq!(render(&path), expected);
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[gpui::test]
+    fn seal_during_handover_ends_drag_refuses_stroke_and_typing_with_notice_and_reopens(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::editor::Tool;
+        use crate::application::update::{StateSummary, test_support};
+
+        let (dir, view, cx) = editable_tab("seal-handover-ui", cx);
+        cx.update(|_, cx| {
+            test_support::install_mock(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+        });
+        let bounds = page_bounds(&view, cx).unwrap();
+        let at = bounds.origin + gpui::point(px(40.), px(50.));
+
+        // 1. An ink drag in progress is ended when Rechecking seals editing.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.arm(Tool::Draw, cx);
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(25.), px(30.)));
+                assert!(viewer.editor.stroke.is_some());
+            });
+            test_support::set_state(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            view.update(cx, |viewer, cx| viewer.seal_for_update_restart(cx));
+        });
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(
+                viewer.editor.stroke.is_none(),
+                "seal must end in-progress stroke drag"
+            );
+        });
+
+        // 2. A refused stroke during Rechecking does NOT stay visible and shows the restarting notice.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(30.), px(45.)));
+                viewer.stroke_end(cx);
+            });
+        });
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.editor.stroke.is_none());
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .live()
+                    .count(),
+                0,
+                "refused stroke must not stay visible in the view"
+            );
+            assert_eq!(
+                viewer
+                    .shared()
+                    .unwrap()
+                    .read(cx)
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .live()
+                    .count(),
+                0,
+                "refused stroke must not be admitted to SharedDocument"
+            );
+            assert_eq!(
+                viewer.editor.feedback_state().map(|n| n.key()),
+                Some("updates.restartingStatus"),
+                "refused edit must show existing restarting notice"
+            );
+        });
+
+        // 3. Reopening on cancel/failure clears the notice and allows opening a note;
+        // sealing again locks typing so refused letters do not appear; reopening unlocks typing & ink.
+        cx.update(|window, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            view.update(cx, |viewer, cx| {
+                viewer.dismiss_update_restart_prompt(window, cx);
+                assert!(viewer.editor.feedback_state().is_none());
+                viewer.arm(Tool::Note, cx);
+                assert!(viewer.note_pointer(at, false, window, cx));
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("before");
+        cx.update(|_, cx| {
+            test_support::set_state(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            view.update(cx, |viewer, cx| viewer.seal_for_update_restart(cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" blocked");
+        cx.read(|cx| {
+            let text = view.read(cx).editor.note_draft(cx).unwrap().text;
+            assert_eq!(text, "before", "typed text while sealed must not appear");
+        });
+
+        // Reopen again: typing and drawing work normally.
+        cx.update(|window, cx| {
+            test_support::set_state(
+                StateSummary::Ready {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+            view.update(cx, |viewer, cx| {
+                viewer.dismiss_update_restart_prompt(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input(" after");
+        cx.read(|cx| {
+            let text = view.read(cx).editor.note_draft(cx).unwrap().text;
+            assert_eq!(text, "before after", "typing must work again after reopen");
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.cancel_note(window, cx);
+                viewer.arm(Tool::Draw, cx);
+                assert!(viewer.stroke_from(at));
+                viewer.stroke_to(at + gpui::point(px(30.), px(45.)));
+                viewer.stroke_end(cx);
+            });
+        });
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .edits
+                    .as_ref()
+                    .unwrap()
+                    .live()
+                    .count(),
+                1,
+                "drawing must succeed and stay visible after reopen"
+            );
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
 }

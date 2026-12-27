@@ -553,6 +553,14 @@ impl Editor {
     pub(super) fn restore_note(&mut self, note: NoteDraft, cx: &mut Context<Viewer>) {
         self.draft = Some(Draft::new(note, cx));
     }
+
+    pub(super) fn drop_draft_composition(&self, cx: &mut gpui::App) {
+        if let Some(draft) = &self.draft {
+            draft
+                .field
+                .update(cx, |field, cx| field.drop_composition(cx));
+        }
+    }
 }
 
 impl Draft {
@@ -741,15 +749,28 @@ impl Viewer {
     }
 
     /// The edits after a change in this view: the shared document takes them, and every view shows them.
-    pub(super) fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) {
+    pub(super) fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) -> bool {
+        if let Some(shared) = self.shared().cloned() {
+            if !shared.update(cx, |shared, cx| {
+                shared.set_edits(&self.tab.id, edits.clone(), cx)
+            }) {
+                if crate::application::update::sealed(cx) {
+                    self.editor.feedback_key("updates.restartingStatus");
+                }
+                cx.notify();
+                return false;
+            }
+        } else if crate::application::update::sealed(cx) {
+            self.editor.feedback_key("updates.restartingStatus");
+            cx.notify();
+            return false;
+        }
         // What the view shows changes: the next settled frame is a new rest.
         self.rested = false;
         if let Some(document) = &mut self.document {
-            document.set_edits(edits.clone());
+            document.set_edits(edits);
         }
-        if let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |shared, cx| shared.set_edits(&self.tab.id, edits, cx));
-        }
+        true
     }
 
     pub(super) fn apply_armed_markup(&mut self, cx: &mut Context<Self>) {
@@ -1223,7 +1244,9 @@ impl Viewer {
         let paths = stroke.finish();
         match edits.ink(page_index, &paths, color, width, opacity) {
             Ok(id) => {
-                self.commit_edits(edits, cx);
+                if !self.commit_edits(edits, cx) {
+                    return true;
+                }
                 if self.keep_tool_active(Tool::Draw, cx) {
                     self.editor.select(None);
                 } else {
@@ -1337,6 +1360,11 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if crate::application::update::sealed(cx) {
+            self.editor.feedback_key("updates.restartingStatus");
+            cx.notify();
+            return true;
+        }
         if let Some(tool) = self.editor.tool
             && !self.keep_tool_active(tool, cx)
         {
@@ -1828,8 +1856,12 @@ impl Viewer {
             }
             match result {
                 Ok((edits, next_key)) => {
+                    let committed_entity =
+                        keep_open.then(|| edits.get(&note_id).cloned()).flatten();
+                    if !viewer.commit_edits(edits, cx) {
+                        return;
+                    }
                     if keep_open {
-                        let committed_entity = edits.get(&note_id).cloned();
                         if let Some(draft) = &mut viewer.editor.draft
                             && draft.field.entity_id() == field_id
                         {
@@ -1839,7 +1871,6 @@ impl Viewer {
                                 draft.note.sync_committed(entity, &committed_style);
                             }
                         }
-                        viewer.commit_edits(edits, cx);
                         viewer.hide_edited_label();
                         viewer.sync_note(cx);
                         viewer.editor.feedback_key("");
@@ -1847,7 +1878,6 @@ impl Viewer {
                             run(viewer, window, cx);
                         }
                     } else {
-                        viewer.commit_edits(edits, cx);
                         viewer.editor.draft = None;
                         let keep_selected = !sticky_note || markup_comment;
                         if !keep_selected && viewer.editor.selected() == Some(note_id.as_str()) {

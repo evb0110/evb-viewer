@@ -171,6 +171,9 @@ impl SharedDocument {
         shown_revision: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
+        if crate::application::update::sealed(cx) {
+            return Err("updates.restartingStatus");
+        }
         if self.scan.run.is_some() || self.scan.has_queued_run() {
             return Err("scanCleanup.errors.alreadyRunning");
         }
@@ -1574,7 +1577,10 @@ impl SharedDocument {
         pages: u32,
         edit: impl FnOnce(&mut crate::scan::settings::Options),
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        if crate::application::update::sealed(cx) {
+            return false;
+        }
         let held = self.scan_geometry_held(cx);
         let edited = self.scan.edit(|options| {
             let mut next = options.clone();
@@ -1588,9 +1594,13 @@ impl SharedDocument {
             self.save_scan(cx);
             cx.notify();
         }
+        edited
     }
 
-    pub fn step_scan(&mut self, pages: u32, redo: bool, cx: &mut Context<Self>) {
+    pub fn step_scan(&mut self, pages: u32, redo: bool, cx: &mut Context<Self>) -> bool {
+        if crate::application::update::sealed(cx) {
+            return false;
+        }
         let stepped = if redo {
             self.scan.redo()
         } else {
@@ -1601,6 +1611,7 @@ impl SharedDocument {
             self.save_scan(cx);
             cx.notify();
         }
+        stepped
     }
 }
 

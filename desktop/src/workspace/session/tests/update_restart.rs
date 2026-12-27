@@ -722,3 +722,301 @@ fn the_restart_asks_when_a_picture_being_placed_cannot_be_kept(cx: &mut gpui::Te
         std::fs::remove_dir_all(&profile.root).unwrap();
     }
 }
+
+/// Proof (1): during Next -> EVB Viewer handover (`StateSummary::Rechecking`),
+/// once preservation has settled and the successor has started from that
+/// snapshot, Next must not accept further edits (otherwise the accepted edit
+/// never reaches the successor and is lost).
+#[gpui::test]
+fn prove_next_edit_during_rechecking_is_not_admitted(cx: &mut gpui::TestAppContext) {
+    let profile = Profile::new("w45-prove-next-rechecking");
+    let mut next_app = cx.new_app();
+    let (writes, shared) = next_app.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        crate::application::update::test_support::install_mock(
+            crate::application::update::StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        let (shared, seed) = profile.changed("one.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        (writes, shared)
+    });
+    settle(&writes, &profile.checkpoints, &mut next_app);
+
+    let ready = ask_restart(&mut next_app);
+    settle(&writes, &profile.checkpoints, &mut next_app);
+    assert_eq!(ready.get(), Some(true), "preservation settles cleanly");
+
+    // Recheck starts and launches the successor, which opens the preserved snapshot.
+    next_app.update(|cx| {
+        crate::application::update::test_support::set_state(
+            crate::application::update::StateSummary::Rechecking {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+    });
+    let revision = crate::engine::file_revision(&profile.root.join("one.pdf")).unwrap();
+    let mut successor_edits = claim(&profile.checkpoints)
+        .unwrap()
+        .recovered
+        .into_values()
+        .next()
+        .unwrap()
+        .unwrap()
+        .edits;
+    read(&mut successor_edits, &revision);
+    assert_eq!(successor_edits.metadata().opening, Some(Opening(Some(1))));
+
+    // While Next is still in Rechecking after the successor started, an edit arrives.
+    edit(&shared, 2, &mut next_app);
+    let next_opening = next_app.read(|cx| {
+        shared
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .metadata()
+            .opening
+            .clone()
+    });
+    assert_eq!(
+        next_opening,
+        Some(Opening(Some(1))),
+        "Next must refuse edits during Rechecking; otherwise the edit to page 2 is accepted in Next while the successor already opened page 1"
+    );
+    std::fs::remove_dir_all(&profile.root).unwrap();
+}
+
+/// Proof (2): during Stable `Rechecking` (between `finish_preservation` and
+/// `Event::Exit`, e.g. while an administrator password is asked), edits must be
+/// refused so an edit cannot slip past `prove_drafts` and be lost when draft
+/// persistence fails (since `shutdown::relaunch` exits with `allow_unpreserved = true`).
+#[gpui::test]
+fn prove_stable_edit_between_preservation_and_exit(cx: &mut gpui::TestAppContext) {
+    let profile = Profile::new("w45-prove-stable-unwritable");
+    let mut before = cx.new_app();
+    let (writes, shared) = before.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        crate::application::update::test_support::install_mock(
+            crate::application::update::StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        let (shared, seed) = profile.changed("one.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        (writes, shared)
+    });
+    settle(&writes, &profile.checkpoints, &mut before);
+
+    let ready = ask_restart(&mut before);
+    settle(&writes, &profile.checkpoints, &mut before);
+    assert_eq!(ready.get(), Some(true));
+
+    before.update(|cx| {
+        crate::application::update::test_support::set_state(
+            crate::application::update::StateSummary::Rechecking {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+    });
+
+    // Break draft writes after preservation already passed, then try to edit during Rechecking.
+    hooks::on("commit", || Err(std::io::ErrorKind::StorageFull.into()));
+    edit(&shared, 2, &mut before);
+    let in_memory = before.read(|cx| {
+        shared
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .metadata()
+            .opening
+            .clone()
+    });
+    before.update(finish_update_restart);
+    let preserved = before.update(preserve);
+    settle(&writes, &profile.checkpoints, &mut before);
+    let _ = futures::executor::block_on(preserved);
+    hooks::clear();
+
+    let revision = crate::engine::file_revision(&profile.root.join("one.pdf")).unwrap();
+    let mut recovered_edits = claim(&profile.checkpoints)
+        .unwrap()
+        .recovered
+        .into_values()
+        .next()
+        .unwrap()
+        .unwrap()
+        .edits;
+    read(&mut recovered_edits, &revision);
+    assert_eq!(in_memory, Some(Opening(Some(1))));
+    assert_eq!(recovered_edits.metadata().opening, Some(Opening(Some(1))));
+    std::fs::remove_dir_all(&profile.root).unwrap();
+}
+
+/// Sealing during `Rechecking` and `Exiting` refuses document, page, review, and
+/// scan mutations; leaving `Rechecking` (failed launch, cancelled password prompt,
+/// or 60s timeout) reopens editing immediately; `Held` and `Preserving` stay
+/// unsealed so saving behaves as on `main`.
+#[gpui::test]
+fn seal_covers_all_edit_owners_reopens_on_every_exit_and_keeps_held_unsealed(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::update::{StateSummary, sealed, test_support};
+
+    let profile = Profile::new("w45-seal-owners-reopen");
+    let (writes, shared) = cx.update(|cx| {
+        let (options, writes) = profile.app(cx);
+        test_support::install_mock(
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            cx,
+        );
+        let (shared, seed) = profile.changed("one.pdf", cx);
+        window::open(options, vec![seed], None, cx);
+        (writes, shared)
+    });
+    settle(&writes, &profile.checkpoints, cx);
+
+    // Opposite harm: Held and Preserving must NOT be sealed.
+    for unsealed in [
+        StateSummary::Preserving {
+            version: "0.2.1".into(),
+        },
+        StateSummary::Held {
+            version: "0.2.1".into(),
+            refusal: false,
+        },
+    ] {
+        cx.update(|cx| test_support::set_state(unsealed.clone(), cx));
+        assert!(
+            !cx.read(sealed),
+            "{unsealed:?} must stay unsealed so Held/Preserving saving works as on main"
+        );
+    }
+
+    // Both Rechecking and Exiting seal all edit owners.
+    let review_page = crate::ocr::review::Page {
+        number: 1,
+        text: "hello".into(),
+        incomplete: false,
+        layout: None,
+        word_map: None,
+        digest: "d1".into(),
+    };
+    for sealed_state in [
+        StateSummary::Rechecking {
+            version: "0.2.1".into(),
+        },
+        StateSummary::Exiting {
+            version: "0.2.1".into(),
+        },
+    ] {
+        cx.update(|cx| test_support::set_state(sealed_state.clone(), cx));
+        assert!(cx.read(sealed), "{sealed_state:?} must be sealed");
+
+        let (set_ok, pages_err, scan_ok, scan_step_ok, review_ok) = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                let mut next = doc.edits.clone().unwrap();
+                open_at(&mut next, 2);
+                let set_ok = doc.set_edits("", next, cx);
+                let generation = doc.generation;
+                let pages_err = doc
+                    .run_pages(
+                        crate::pilot_edit::PageOp::Rotate {
+                            pages: vec![0],
+                            angle: 90,
+                        },
+                        std::sync::Arc::from([PAGE]),
+                        generation,
+                        false,
+                        cx,
+                    )
+                    .err()
+                    .map(|e| e.message);
+                let scan_ok = doc.edit_scan(1, |opts| opts.crop = !opts.crop, cx);
+                let scan_step_ok = doc.step_scan(1, false, cx);
+                let page_arc = std::sync::Arc::new(review_page.clone());
+                let base = std::sync::Arc::new(crate::ocr::review::Draft::new(&page_arc));
+                let review_ok = doc.edit_review_shared(&page_arc, &base, |_| {}, cx);
+                (set_ok, pages_err, scan_ok, scan_step_ok, review_ok)
+            })
+        });
+        assert!(!set_ok, "{sealed_state:?}: set_edits must be refused");
+        assert_eq!(
+            pages_err.as_deref(),
+            Some("updates.restartingStatus"),
+            "{sealed_state:?}: run_pages must return restarting notice"
+        );
+        assert!(!scan_ok, "{sealed_state:?}: edit_scan must be refused");
+        assert!(!scan_step_ok, "{sealed_state:?}: step_scan must be refused");
+        assert!(
+            !review_ok,
+            "{sealed_state:?}: edit_review_shared must be refused"
+        );
+    }
+
+    // Never stay sealed after failed launch, cancelled password question, or 60s timeout.
+    for (label, next_state, next_page) in [
+        (
+            "failed launch",
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            2,
+        ),
+        (
+            "cancelled password prompt",
+            StateSummary::Ready {
+                version: "0.2.1".into(),
+            },
+            3,
+        ),
+        ("60s handover timeout", StateSummary::Idle, 4),
+    ] {
+        cx.update(|cx| {
+            test_support::set_state(
+                StateSummary::Rechecking {
+                    version: "0.2.1".into(),
+                },
+                cx,
+            );
+        });
+        assert!(cx.read(sealed));
+        cx.update(|cx| {
+            clear_update_restart(cx);
+            test_support::set_state(next_state, cx);
+        });
+        assert!(!cx.read(sealed), "{label}: seal must reopen");
+        edit(&shared, next_page, cx);
+        let opening = cx.read(|cx| {
+            shared
+                .read(cx)
+                .edits
+                .as_ref()
+                .unwrap()
+                .metadata()
+                .opening
+                .clone()
+        });
+        assert_eq!(
+            opening,
+            Some(Opening(Some(next_page))),
+            "{label}: editing must work again"
+        );
+        let scan_edited = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.edit_scan(1, |opts| opts.crop = !opts.crop, cx)
+            })
+        });
+        assert!(scan_edited, "{label}: scan editing must work again");
+    }
+
+    std::fs::remove_dir_all(&profile.root).unwrap();
+}

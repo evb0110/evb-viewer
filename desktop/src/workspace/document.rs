@@ -950,7 +950,15 @@ impl SharedDocument {
     }
 
     /// Replaces the history after a change made in one view; every view projects it.
-    pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) {
+    pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) -> bool {
+        if crate::application::update::sealed(cx) {
+            session::log(
+                serde_json::json!({"event": "edit-held", "reason": "update-restart"}),
+                cx,
+            );
+            cx.notify();
+            return false;
+        }
         // Editing waits while a page operation runs; its result replaces the live state.
         if self.paging {
             session::log(
@@ -958,7 +966,7 @@ impl SharedDocument {
                 cx,
             );
             cx.notify();
-            return;
+            return false;
         }
         // Commit an admitted composition and its edit in one draft write.
         self.notes.remove(tab);
@@ -998,6 +1006,7 @@ impl SharedDocument {
             self.refresh_previews(cx);
         }
         cx.notify();
+        true
     }
 
     /// One shaping worker for the current shared history, not one per linked
@@ -1049,6 +1058,9 @@ impl SharedDocument {
     /// including a view in another window, cannot erase a different draft.
     pub fn set_note(&mut self, tab: &str, note: Option<NoteDraft>, cx: &mut Context<Self>) {
         let note = note.filter(NoteDraft::worth_recovering);
+        if note.is_some() && crate::application::update::sealed(cx) {
+            return;
+        }
         if self.notes.get(tab) == note.as_ref() {
             return;
         }
@@ -1076,6 +1088,9 @@ impl SharedDocument {
         generation: u64,
         cx: &mut Context<Self>,
     ) -> Result<std::sync::Arc<()>, Error> {
+        if crate::application::update::sealed(cx) {
+            return Err(Error::new("busy", "updates.restartingStatus"));
+        }
         self.current(generation)?;
         if self.paging {
             return Err(Error::new(
@@ -1108,6 +1123,9 @@ impl SharedDocument {
         placed: Option<Annotation>,
         cx: &mut Context<Self>,
     ) {
+        if placed.is_some() && crate::application::update::sealed(cx) {
+            return;
+        }
         let weak = std::sync::Arc::downgrade(lease);
         let Some(index) = self
             .pictures
@@ -1153,6 +1171,9 @@ impl SharedDocument {
         author: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<PilotEdit, Error> {
+        if crate::application::update::sealed(cx) {
+            return Err(Error::new("busy", "updates.restartingStatus"));
+        }
         if self.paging {
             return Err(Error::new(
                 "busy",
@@ -1233,10 +1254,14 @@ impl SharedDocument {
         base: &std::sync::Arc<crate::ocr::review::Draft>,
         change: impl FnOnce(&mut crate::ocr::review::Draft),
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        if crate::application::update::sealed(cx) {
+            return false;
+        }
         self.review.edit_shared(page, base, change);
         self.persist_drafts(cx);
         cx.notify();
+        true
     }
 
     /// Work the crash checkpoint keeps, including drafts that a PDF Save cannot apply.

@@ -239,7 +239,7 @@ pub fn focused_edit_state(window: &Window, cx: &App) -> Option<EditState> {
     if field.disabled || !field.focus_handle.is_focused(window) {
         return None;
     }
-    let writable = !field.is_locked();
+    let writable = !field.is_locked(cx);
     let has_selection = field.mode != Mode::Password && !field.selection().is_empty();
     Some(EditState {
         can_cut: writable && has_selection,
@@ -741,14 +741,15 @@ impl Field {
         self.disabled
     }
 
-    /// Whether the text cannot change now: by its owner's wish, or while it is being saved.
-    fn is_locked(&self) -> bool {
-        self.read_only || self.mode == Mode::Pending
+    /// Whether the text cannot change now: by its owner's wish, while it is being saved,
+    /// or while an update restart is sealed.
+    fn is_locked(&self, cx: &App) -> bool {
+        self.read_only || self.mode == Mode::Pending || crate::application::update::sealed(cx)
     }
 
     /// Whether the user can change the text, by typing or through an assistive tool.
-    fn takes_input(&self) -> bool {
-        !self.disabled && !self.is_locked()
+    fn takes_input(&self, cx: &App) -> bool {
+        !self.disabled && !self.is_locked(cx)
     }
 
     pub(crate) fn set_disabled(
@@ -858,20 +859,26 @@ impl Field {
         Some((bounds.top(), bounds.bottom(), glyph_top, glyph_bottom))
     }
 
+    pub(crate) fn drop_composition(&mut self, cx: &mut Context<Self>) {
+        if let Some(composition) = self.composition.take() {
+            self.drag = DragMode::None;
+            self.text = composition.before.text;
+            self.anchor = composition.before.anchor;
+            self.head = composition.before.head;
+            self.affinity = composition.before.affinity;
+            self.goal_x = None;
+            self.typing = false;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         if self.read_only == read_only {
             return;
         }
         self.read_only = read_only;
         if read_only {
-            if let Some(composition) = self.composition.take() {
-                self.drag = DragMode::None;
-                self.text = composition.before.text;
-                self.anchor = composition.before.anchor;
-                self.head = composition.before.head;
-                self.affinity = composition.before.affinity;
-                self.goal_x = None;
-            }
+            self.drop_composition(cx);
             self.typing = false;
         }
         cx.notify();
@@ -997,7 +1004,7 @@ impl Field {
 
     /// Empties a field and its undo history, keeping its kind and focus.
     pub fn clear_text(&mut self, cx: &mut Context<Self>) {
-        if self.text.is_empty() || self.mode == Mode::Pending || self.read_only {
+        if self.text.is_empty() || self.is_locked(cx) {
             return;
         }
         self.reset();
@@ -1083,7 +1090,7 @@ impl Field {
 
     /// The whole new text from an assistive tool: one undo step, with the caret after it.
     fn accept_value(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.takes_input() || self.composition.is_some() {
+        if !self.takes_input(cx) || self.composition.is_some() {
             return;
         }
         // A field that keeps its text when it loses focus needs the focus first.
@@ -1157,7 +1164,7 @@ impl Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
+        if self.is_locked(cx) {
             return;
         }
         let room = self.max_bytes.map_or(usize::MAX, |max| {
@@ -1318,7 +1325,7 @@ impl Field {
     }
 
     fn delete_word(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled || self.read_only {
+        if !self.takes_input(cx) {
             return;
         }
         let mut range = self.selection();
@@ -1488,7 +1495,7 @@ impl Field {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled || self.read_only {
+        if !self.takes_input(cx) {
             return;
         }
         let mut range = self.selection();
@@ -1502,7 +1509,7 @@ impl Field {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled || self.read_only {
+        if !self.takes_input(cx) {
             return;
         }
         let mut range = self.selection();
@@ -1516,7 +1523,7 @@ impl Field {
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled || self.read_only || self.mode == Mode::Password {
+        if !self.takes_input(cx) || self.mode == Mode::Password {
             return;
         }
         self.edit(self.selection(), "\n", window, cx);
@@ -1536,7 +1543,7 @@ impl Field {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled || self.read_only || self.mode == Mode::Password {
+        if !self.takes_input(cx) || self.mode == Mode::Password {
             return;
         }
         let range = self.selection();
@@ -1582,7 +1589,7 @@ impl Field {
     fn write_primary(&self, _: &App) {}
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled || self.read_only || self.mode == Mode::Pending {
+        if !self.takes_input(cx) {
             return;
         }
         let item = evb_pointer::clipboard::Wanted::Text.read(|| cx.read_from_clipboard());
@@ -1603,7 +1610,7 @@ impl Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled || self.read_only || self.mode == Mode::Pending {
+        if !self.takes_input(cx) {
             return;
         }
         window.focus(&self.focus_handle, cx);
@@ -1653,7 +1660,7 @@ impl Field {
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled || self.read_only {
+        if !self.takes_input(cx) {
             return;
         }
         if self.cancel_composition(window, cx) {
@@ -1672,7 +1679,7 @@ impl Field {
     }
 
     fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled || self.read_only {
+        if !self.takes_input(cx) {
             return;
         }
         if self.cancel_composition(window, cx) {
@@ -2037,8 +2044,8 @@ impl Field {
 }
 
 impl EntityInputHandler for Field {
-    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.takes_input()
+    fn accepts_text_input(&self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.takes_input(cx)
     }
 
     fn text_for_range(
@@ -2091,7 +2098,7 @@ impl EntityInputHandler for Field {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mode == Mode::Pending || self.read_only {
+        if self.is_locked(cx) {
             return;
         }
         if self.mode == Mode::Probe {
@@ -2110,7 +2117,7 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled || self.read_only || self.mode == Mode::Pending {
+        if !self.takes_input(cx) {
             return;
         }
         let range = range_utf16
@@ -2138,7 +2145,7 @@ impl EntityInputHandler for Field {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.disabled || self.read_only || self.mode == Mode::Pending {
+        if !self.takes_input(cx) {
             return;
         }
         let range = range_utf16
@@ -2324,6 +2331,9 @@ impl Render for Field {
             self.ink = colors.text;
         }
         let focused = !self.disabled && self.focus_handle.is_focused(window);
+        if self.is_locked(cx) && self.composition.is_some() {
+            self.drop_composition(cx);
+        }
         if focused {
             cx.set_global(ActiveField(Some(cx.entity().downgrade())));
         }
@@ -2342,7 +2352,7 @@ impl Render for Field {
             })
             // GPUI keeps one closure per element, so the state and the text share it.
             .a11y_synthetic_children({
-                let (disabled, read_only) = (self.disabled, self.is_locked());
+                let (disabled, read_only) = (self.disabled, self.is_locked(cx));
                 let access = access.clone();
                 move |tree| {
                     if disabled {
@@ -2368,7 +2378,7 @@ impl Render for Field {
                 access.clone().filter(|_| !self.disabled),
                 |input, access| access.attach(input, cx),
             )
-            .when(self.takes_input(), |input| {
+            .when(self.takes_input(cx), |input| {
                 accessibility::accept_value(input, cx)
             })
             .cursor(if self.disabled {
@@ -3155,15 +3165,15 @@ mod tests {
         assert_eq!(told(cx), [true, true, false, false]);
 
         field.update(cx, |field, cx| {
-            assert!(!field.is_locked());
+            assert!(!field.is_locked(cx));
             assert!(field.begin_commit(cx).is_some());
-            assert!(field.is_locked());
+            assert!(field.is_locked(cx));
         });
         assert_eq!(told(cx), [false, true, false, true]);
 
         field.update(cx, |field, cx| {
             field.finish_commit(false, cx);
-            assert!(!field.is_locked());
+            assert!(!field.is_locked(cx));
             field.set_disabled(true, None, cx);
         });
         assert_eq!(told(cx), [false, false, true, false]);

@@ -1119,6 +1119,19 @@ pub(crate) fn accepting(cx: &App) -> bool {
         .is_none_or(Owner::accepts_mutations)
 }
 
+/// True once preservation has settled and the update handoff is running
+/// (`Rechecking`) or exiting (`Exiting`). Document, page, review, scan, and
+/// inline-field edits are refused while sealed and reopen automatically as
+/// soon as `Rechecking` ends without exiting.
+pub(crate) fn sealed(cx: &App) -> bool {
+    cx.try_global::<Owner>().is_some_and(|owner| {
+        matches!(
+            owner.summary(),
+            StateSummary::Rechecking { .. } | StateSummary::Exiting { .. }
+        )
+    })
+}
+
 pub(crate) fn progress(cx: &App) -> Option<Option<u8>> {
     let owner = cx.try_global::<Owner>()?;
     match owner.summary() {
@@ -2863,6 +2876,7 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
             session::present_restart_held(cx);
         }
         InstallStep::Recheck(job) => {
+            session::seal_for_update_restart(cx);
             cx.global_mut::<Owner>().check_origin = Origin::Manual;
             let (tx, mut rx) = mpsc::unbounded();
             job.when_cancel_changes(move || {

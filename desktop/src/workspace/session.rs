@@ -3026,6 +3026,19 @@ pub fn cancel_update_restart(cx: &mut App) {
     crate::application::update::cancel_restart(cx);
 }
 
+/// Ends in-progress pointer drags and IME compositions across every window once
+/// an update restart enters `Rechecking` and editing is sealed.
+pub(crate) fn seal_for_update_restart(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.seal_for_update_restart(cx);
+        });
+    }
+}
+
 /// Drops pending update-restart answers without invoking updater cancellation
 /// (used after a recheck failure or refusal once the updater has left
 /// `Preserving`).

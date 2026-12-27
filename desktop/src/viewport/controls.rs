@@ -643,6 +643,15 @@ impl Viewer {
         }
     }
 
+    /// Ends in-progress pointer drags and IME compositions once an update restart
+    /// enters `Rechecking` and editing is sealed.
+    pub(crate) fn seal_for_update_restart(&mut self, cx: &mut Context<Self>) {
+        self.cancel_annotation();
+        self.scan_cancel_pointer();
+        self.editor.drop_draft_composition(cx);
+        cx.notify();
+    }
+
     /// Dismisses an update-restart confirmation dialog when the restart is
     /// cancelled externally (for example, by a new file activation or Cancel).
     pub(crate) fn dismiss_update_restart_prompt(
@@ -650,6 +659,14 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .editor
+            .feedback_state()
+            .is_some_and(|notice| notice.key() == "updates.restartingStatus")
+        {
+            self.editor.feedback_key("");
+            cx.notify();
+        }
         if matches!(
             self.controls.dialog.as_ref().map(|d| &d.panel),
             Some(Panel::ConfirmClose {

@@ -4177,6 +4177,12 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(super) fn seal_for_update_restart(&mut self, cx: &mut Context<Self>) {
+        for viewer in self.tabs.values().cloned().collect::<Vec<_>>() {
+            viewer.update(cx, |viewer, cx| viewer.seal_for_update_restart(cx));
+        }
+    }
+
     pub(super) fn dismiss_update_restart_prompt(
         &mut self,
         window: &mut Window,
