@@ -6634,13 +6634,13 @@ mod tests {
             viewer.prepare(bounds, 1.0, false, cx);
             assert_eq!(viewer.page, 502);
 
-            // Enabling equalizePageWidths clamps the 4094 pt outlier by 1/8 -> 511.75 pt (272%),
-            // unchanged from Stable L06.
+            // With equalizePageWidths the 4094 pt outlier takes the common width too,
+            // so every page still fills the view (301%).
             viewer.set_equalize_widths(true);
             viewer.prepare(bounds, 1.0, false, cx);
-            let expected_eq_fw = (1432.0 - 40.0) / (4094.0 / 8.0);
+            let expected_eq_fw = expected_ordinary_fw;
             assert!((viewer.scale(viewer.viewport) - expected_eq_fw).abs() < 1e-6);
-            assert_eq!(viewer.zoom_label(), "272%");
+            assert_eq!(viewer.zoom_label(), "301%");
             viewer.jump(2275);
             viewer.prepare(bounds, 1.0, false, cx);
             assert!((viewer.scale(viewer.viewport) - expected_eq_fw).abs() < 1e-6);
