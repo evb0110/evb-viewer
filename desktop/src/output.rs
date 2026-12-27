@@ -485,7 +485,9 @@ impl Export {
             if format == Format::Pdf {
                 let count = self.pages.len() as u32;
                 if report["pageCount"].as_u64() != Some(u64::from(count))
-                    || engine::read_page_sizes(&output.path)?.page_count != count
+                    || engine::read_page_sizes_cancellable(&output.path, &|| stop.stopped())?
+                        .page_count
+                        != count
                 {
                     return Err(Error::new("output", "Invalid converted PDF"));
                 }
@@ -538,10 +540,12 @@ fn optimize(owner: u64, output: Output, count: u32, stop: &Stop) -> Result<Outpu
         && fs::metadata(&candidate.path).is_ok_and(|m| {
             m.len() > 0 && fs::metadata(&output.path).is_ok_and(|o| m.len() < o.len())
         })
-        && engine::read_page_sizes(&candidate.path).is_ok_and(|s| s.page_count == count)
+        && engine::read_page_sizes_cancellable(&candidate.path, &|| stop.stopped())
+            .is_ok_and(|s| s.page_count == count)
     {
         return Ok(candidate);
     }
+    snapshot::check(stop)?;
     Ok(output)
 }
 

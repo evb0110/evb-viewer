@@ -96,24 +96,16 @@ impl Request {
                 return Err(OutputNotice::diagnostic(title.to_owned(), error).with_receipt(receipt));
             }
         };
-        match self.export(&snapshot.inputs[0], destination, stop, progress) {
-            Ok(outcome) => Ok(outcome),
-            Err(Failure::Failed(error))
+        let input = &snapshot.inputs[0];
+        let failed = |failure| match failure {
+            Failure::Failed(error)
                 if stop.stopped() && error.kind() == io::ErrorKind::Interrupted =>
             {
                 Ok(Outcome::Cancelled)
             }
-            Err(failure) => Err(failure.report(strings)),
-        }
-    }
-
-    fn export(
-        &self,
-        input: &Path,
-        destination: Destination,
-        stop: &Stop,
-        progress: &dyn Fn(u32, u32),
-    ) -> Result<Outcome, Failure> {
+            failure => Err(failure.report(strings)),
+        };
+        let mut unreadable = 0usize;
         let target_pages: Vec<u32> = match &self.pages {
             Some(pages) => pages.clone(),
             None => (1..=self.source.total).collect(),
@@ -133,42 +125,52 @@ impl Request {
                 }
                 let end = (offset + WINDOW as usize).min(target_pages.len());
                 let numbers = &target_pages[offset..end];
-                let read = catalog::read_pages(input, numbers)
-                    .map_err(|error| io::Error::other(error.to_string()))?;
+                let read =
+                    catalog::read_pages(input, numbers, &|| stop.stopped()).map_err(|error| {
+                        if error.code == "cancelled" {
+                            io::ErrorKind::Interrupted.into()
+                        } else {
+                            io::Error::other(error.to_string())
+                        }
+                    })?;
                 for (number, page) in read {
                     snapshot::check(stop)?;
                     drill::delay_at("docx-page");
-                    match page {
-                        Read::Page(page) => {
-                            if page.incomplete && unavailable.len() <= 5 {
-                                unavailable.push(number);
-                            }
-                            let docx = to_docx(&page, &self.reviewed);
-                            if !docx.text.trim().is_empty() {
-                                queued.push_back(docx);
-                            }
+                    if matches!(&page, Read::Unavailable)
+                        || matches!(&page, Read::Page(p) if p.incomplete)
+                    {
+                        unreadable += 1;
+                        if unavailable.len() <= 5 {
+                            unavailable.push(number);
                         }
-                        Read::Unavailable => {
-                            if unavailable.len() <= 5 {
-                                unavailable.push(number);
-                            }
+                    }
+                    if let Read::Page(page) = page {
+                        let docx = to_docx(&page, &self.reviewed);
+                        if !docx.text.trim().is_empty() {
+                            queued.push_back(docx);
                         }
-                        Read::Empty => {}
                     }
                 }
                 offset = end;
                 progress(offset as u32, total);
             }
         };
-        let Some(first) = next_page(&mut unavailable)? else {
-            return Ok(if stop.stopped() {
-                Outcome::Cancelled
-            } else {
-                Outcome::NoText
-            });
+        let mut pending = match next_page(&mut unavailable) {
+            Ok(None) => {
+                if stop.stopped() {
+                    return Ok(Outcome::Cancelled);
+                }
+                if unreadable > 0 {
+                    return Err(OutputNotice::plain(
+                        strings.count("errors.copy.unreadable", unreadable),
+                    ));
+                }
+                return Ok(Outcome::NoText);
+            }
+            Ok(Some(page)) => Some(page),
+            Err(error) => return failed(error.into()),
         };
-        let mut pending = Some(first);
-        destination.write(
+        match destination.write(
             self.source.store.root(),
             &|| snapshot::check(stop),
             |file| {
@@ -180,7 +182,9 @@ impl Request {
                     stop.stopped()
                 })
             },
-        )?;
-        Ok(Outcome::Saved { unavailable })
+        ) {
+            Ok(_) => Ok(Outcome::Saved { unavailable }),
+            Err(error) => failed(error),
+        }
     }
 }

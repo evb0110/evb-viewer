@@ -64,7 +64,7 @@ pub(super) struct Export {
     /// The outcome of an extraction, whose PDF takes the front in its own tab.
     extracted: Option<u64>,
     /// Outcome of the most recent completed export run, for agent waiters.
-    last_result: Option<Result<(), String>>,
+    last_result: Option<Result<serde_json::Value, String>>,
     /// Non-blocking print warning toast (omitted annotations / layout warnings, matching Stable).
     print_warning: Option<(String, String)>,
     /// Per-open-document dismiss state for the floating DjVu banner.
@@ -184,12 +184,15 @@ impl Viewer {
         self.export.last_result = None;
     }
 
-    pub(super) fn export_result(&self) -> Option<Result<(), String>> {
+    pub(super) fn export_result(&self) -> Option<Result<serde_json::Value, String>> {
         self.export.last_result.clone()
     }
 
     #[cfg(test)]
-    pub(super) fn set_export_result_for_test(&mut self, result: Option<Result<(), String>>) {
+    pub(super) fn set_export_result_for_test(
+        &mut self,
+        result: Option<Result<serde_json::Value, String>>,
+    ) {
         self.export.last_result = result;
     }
 
@@ -367,7 +370,14 @@ impl Viewer {
                 }
                 let strings = &cx.global::<Settings>().active.strings;
                 viewer.export.last_result = Some(match &result {
-                    Ok(Outcome::Saved { .. }) => Ok(()),
+                    Ok(Outcome::Saved { unavailable }) if !unavailable.is_empty() => {
+                        Ok(serde_json::json!({
+                            "partial": true,
+                            "unavailablePages": &unavailable[..unavailable.len().min(5)],
+                            "more": unavailable.len() > 5,
+                        }))
+                    }
+                    Ok(Outcome::Saved { .. }) => Ok(serde_json::json!({})),
                     Ok(Outcome::NoText) => Err(strings.text("errors.ocr.noText").to_owned()),
                     Ok(Outcome::Cancelled) => Err("DOCX export was cancelled.".into()),
                     Err(message) => Err(message.receipt_text()),
@@ -1299,7 +1309,7 @@ impl Viewer {
                 }
                 let strings = &cx.global::<Settings>().active.strings;
                 viewer.export.last_result = Some(match &result {
-                    output::Outcome::Saved { .. } => Ok(()),
+                    output::Outcome::Saved { .. } => Ok(serde_json::json!({})),
                     output::Outcome::Warning(message) => Err(message.receipt_text()),
                     output::Outcome::Cancelled => Err("The export was cancelled.".into()),
                 });
@@ -2340,6 +2350,40 @@ mod tests {
         });
         assert_eq!(guard.waiting_count(), 0, "Stop withdraws a queued print");
         guard.release();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn export_docx_ends_with_a_partial_receipt_for_incomplete_text(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("partial-word", cx);
+        let path = dir.join("sample.pdf");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../tests/fixtures/electron/interop/print-semitic/reference.pdf"),
+            &path,
+        )
+        .unwrap();
+        cx.update(|_, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store =
+                Some(crate::store::Store::open(&dir.join("store")).unwrap());
+            view.update(cx, |viewer, cx| {
+                viewer.document.as_mut().unwrap().grant =
+                    crate::application::grant::Grant::acquire(path).unwrap();
+                viewer.export_docx_pages(vec![1], viewer.shown_generation(), cx);
+            });
+        });
+        let output = dir.join("partial.docx");
+        cx.simulate_new_path_selection(|_| Some(output.clone()));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(output.exists());
+            assert!(viewer.export.outcome.as_ref().unwrap().warn);
+            let receipt = viewer.export_result().unwrap().unwrap();
+            assert_eq!(receipt["partial"], true);
+            assert_eq!(receipt["unavailablePages"], serde_json::json!([1]));
+        });
         let _ = fs::remove_dir_all(dir);
     }
 
