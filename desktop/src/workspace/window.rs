@@ -1282,6 +1282,10 @@ impl WorkspaceWindow {
         if !self.tabs.get(tab).is_some_and(asks) {
             session::call_off_close(window, cx);
         }
+        let leaving_settings = self.model.active_tab().map(String::as_str) != Some(tab)
+            && self
+                .active_viewer()
+                .is_some_and(|v| v.read(cx).is_settings_page());
         if self.model.active_tab().map(String::as_str) != Some(tab)
             && let Some(prev) = self.active_viewer().cloned()
         {
@@ -1290,6 +1294,9 @@ impl WorkspaceWindow {
             });
         }
         self.model.activate(tab);
+        if leaving_settings {
+            crate::assistant::runtime::recheck_on_return(cx);
+        }
         // Choosing the shown tab again also brings it back into view.
         if let Some(pane) = self.model.pane_of(tab) {
             self.tab_shown.get_mut().remove(&pane.id);
@@ -4394,6 +4401,7 @@ impl WorkspaceWindow {
         let Some(viewer) = self.tabs.remove(tab) else {
             return;
         };
+        let was_settings = viewer.read(cx).is_settings_page();
         self.activation_order.retain(|id| id != tab);
         self.subscriptions.remove(tab);
         self.checked_kept_notices.remove(tab);
@@ -4434,6 +4442,9 @@ impl WorkspaceWindow {
         self.sync_menus(window, cx);
         self.reconcile_tab_lifecycle(cx);
         self.settle_restore(tab, false, cx);
+        if was_settings {
+            crate::assistant::runtime::recheck_on_return(cx);
+        }
         crate::assistant::runtime::schedule_retire_documents(cx);
         self.schedule_checkpoint(cx);
         cx.notify();

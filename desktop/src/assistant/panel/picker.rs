@@ -172,12 +172,14 @@ fn score_model_search(item: &PickerItem, tokens: &[&str], joined: &str) -> Optio
     }
     let driver = item.instance.driver.id().to_owned();
     let instance_label = normalize_query(&item.instance.label());
+    let maker_label = normalize_query(&crate::assistant::providers::maker_label(&item.instance));
     let combined = normalize_query(&format!(
-        "{} {} {} {}",
+        "{} {} {} {} {}",
         item.model.label,
         item.model.id,
         driver,
-        item.instance.label()
+        item.instance.label(),
+        maker_label
     ));
     let fields = [
         name.as_str(),
@@ -697,6 +699,10 @@ pub(super) fn render_picker_control(
         .instances
         .clone()
         .unwrap_or_default();
+    let statuses = &cx.global::<Assistant>().statuses;
+    let clear_name = |inst: &Instance| {
+        crate::assistant::providers::clear_label(inst, &all_instances, statuses, false)
+    };
 
     let effort_label = snapshot
         .selected_model
@@ -727,14 +733,14 @@ pub(super) fn render_picker_control(
             if is_checking {
                 Some(String::new())
             } else {
-                snapshot.selected_instance.as_ref().map(|inst| inst.label())
+                snapshot.selected_instance.as_ref().map(clear_name)
             }
         })
         .unwrap_or_else(|| text(cx, "assistant.selectInstance"));
 
     let mut detail_parts = Vec::new();
     if let Some(ref inst) = snapshot.selected_instance {
-        detail_parts.push(inst.label());
+        detail_parts.push(clear_name(inst));
     } else {
         detail_parts.push(text(cx, "assistant.selectInstance"));
     }
@@ -873,11 +879,23 @@ pub(super) fn render_picker_control(
     .into_any_element()
 }
 
-fn provider_rail_tooltip(instance: &Instance, has_models: bool, cx: &App) -> String {
+fn provider_rail_tooltip(
+    instance: &Instance,
+    all_instances: &[Instance],
+    has_models: bool,
+    cx: &App,
+) -> String {
+    let assistant = cx.global::<Assistant>();
+    let name = crate::assistant::providers::clear_label(
+        instance,
+        all_instances,
+        &assistant.statuses,
+        false,
+    );
     if has_models {
-        return instance.label();
+        return name;
     }
-    let catalog = cx.global::<Assistant>().catalogs.get(&instance.id);
+    let catalog = assistant.catalogs.get(&instance.id);
     let signed_out = sign_in_needed(instance, cx);
     let (state_key, detail) = match catalog {
         Some(Catalog::Checking) => ("assistant.stateChecking", None),
@@ -888,8 +906,8 @@ fn provider_rail_tooltip(instance: &Instance, has_models: bool, cx: &App) -> Str
     };
     let state = text(cx, state_key);
     match detail {
-        Some(msg) if !msg.is_empty() => format!("{}: {state}. {msg}", instance.label()),
-        _ => format!("{}: {state}", instance.label()),
+        Some(msg) if !msg.is_empty() => format!("{name}: {state}. {msg}"),
+        _ => format!("{name}: {state}"),
     }
 }
 
@@ -933,18 +951,7 @@ fn render_picker_content(
     // ── Left Provider Rail ───────────────────────────────────────────────
     let show_rail = !snapshot.instances.is_empty();
     let enabled_rail_ids: Vec<String> = std::iter::once(FAVORITES_TAB.to_owned())
-        .chain(
-            snapshot
-                .instances
-                .iter()
-                .filter(|inst| {
-                    snapshot
-                        .items
-                        .iter()
-                        .any(|item| item.instance.id == inst.id)
-                })
-                .map(|inst| inst.id.clone()),
-        )
+        .chain(snapshot.instances.iter().map(|inst| inst.id.clone()))
         .collect();
 
     let rail_el = if show_rail {
@@ -1029,7 +1036,7 @@ fn render_picker_content(
                 .any(|item| item.instance.id == inst.id);
             let is_selected = snapshot.tab == inst.id && !snapshot.is_searching;
             let badge = instance_badge(inst, all_instances);
-            let tooltip = provider_rail_tooltip(inst, has_models, cx);
+            let tooltip = provider_rail_tooltip(inst, all_instances, has_models, cx);
             let focus = panel.picker_state.rail_focus.get(&inst.id).cloned();
             let click_owner = owner.clone();
             let click_id = inst.id.clone();
@@ -1049,24 +1056,19 @@ fn render_picker_content(
                             .id(("assistant-rail-provider", idx))
                             .role(A11y::Button)
                             .aria_label(SharedString::from(tooltip.clone()))
-                            .when_some(focus.filter(|_| has_models), |el, fh| el.track_focus(&fh))
-                            .when(has_models, |el| {
-                                el.keyboard_control(theme)
-                                    .control_states(theme.raised, is_selected)
-                                    .on_click(move |_: &ClickEvent, window, cx| {
-                                        select_tab(&click_owner, click_id.clone(), window, cx);
-                                    })
-                                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                                            && !event.keystroke.modifiers.modified()
-                                        {
-                                            select_tab(&key_owner, key_id.clone(), window, cx);
-                                            cx.stop_propagation();
-                                        }
-                                    })
+                            .when_some(focus, |el, fh| el.track_focus(&fh))
+                            .keyboard_control(theme)
+                            .control_states(theme.raised, is_selected)
+                            .on_click(move |_: &ClickEvent, window, cx| {
+                                select_tab(&click_owner, click_id.clone(), window, cx);
                             })
-                            .when(!has_models, |el| {
-                                el.opacity(tokens::OPACITY_DISABLED).cursor_default()
+                            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                    && !event.keystroke.modifiers.modified()
+                                {
+                                    select_tab(&key_owner, key_id.clone(), window, cx);
+                                    cx.stop_propagation();
+                                }
                             })
                             .size(px(36.0))
                             .flex()
@@ -1316,14 +1318,19 @@ fn render_picker_content(
                 };
                 let show_star = is_highlighted || (item.is_favorite && !hide_star_until_hover);
 
+                let inst_name = crate::assistant::providers::clear_label(
+                    &item.instance,
+                    all_instances,
+                    &cx.global::<Assistant>().statuses,
+                    false,
+                );
                 list_box = list_box.child(
                     div()
                         .id(("assistant-picker-row", index))
                         .role(A11y::ListBoxOption)
                         .aria_label(SharedString::from(format!(
                             "{}, {}",
-                            item.model.label,
-                            item.instance.label()
+                            item.model.label, inst_name
                         )))
                         .aria_selected(is_active)
                         .flex_none()

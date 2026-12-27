@@ -109,6 +109,23 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
     };
     let width = cx.global::<Settings>().active.assistant_width as f32;
     let field = cx.new(|cx| Field::composer(composer::composer_field_width(width), cx));
+    let watch_owner = owner.clone();
+    let field_watch = cx.observe(&field, move |_, cx| {
+        let changed = cx
+            .global::<Assistant>()
+            .panels
+            .get(&watch_owner)
+            .is_some_and(|p| {
+                p.pending_send
+                    .as_ref()
+                    .and_then(|q| q.draft.as_ref())
+                    .is_some_and(|s| composer::current_draft(p, cx) != *s)
+            });
+        if changed && let Some(p) = cx.global_mut::<Assistant>().panels.get_mut(&watch_owner) {
+            p.pending_send = None;
+            cx.refresh_windows();
+        }
+    });
     let search_label = text(cx, "assistant.searchModels");
     let picker_search = cx.new(|cx| Field::inline_search("", search_label, cx));
     let popover = crate::ui::Popover::new(cx);
@@ -118,6 +135,9 @@ pub(super) fn ensure(owner: &DocumentTab, cx: &mut App) {
         field,
         scroll: ScrollHandle::new(),
         buttons: (0..4).map(|_| cx.focus_handle().tab_stop(true)).collect(),
+        chooser_focus: Vec::new(),
+        chooser_hint_focused: false,
+        _field_watch: field_watch,
         images: Vec::new(),
         error: None,
         popover,
@@ -173,9 +193,7 @@ pub fn inherit_open(
     };
     let owner = DocumentTab::of(tab.to_owned(), viewer.read(cx), cx);
     ensure(&owner, cx);
-    runtime::load_instances(cx);
-    #[cfg(not(test))]
-    runtime::probe_enabled(cx);
+    runtime::recheck_on_return(cx);
     if let Some(panel) = cx.global_mut::<Assistant>().panels.get_mut(&owner) {
         panel.open = true;
     }
@@ -198,9 +216,7 @@ pub(super) fn set_open(
     cx: &mut App,
 ) {
     if open {
-        runtime::load_instances(cx);
-        #[cfg(not(test))]
-        runtime::probe_enabled(cx);
+        runtime::recheck_on_return(cx);
     }
     let Some((field, popover)) = cx
         .global_mut::<Assistant>()
@@ -208,6 +224,7 @@ pub(super) fn set_open(
         .get_mut(owner)
         .map(|panel| {
             panel.open = open;
+            panel.chooser_hint_focused = false;
             if !open {
                 panel.expanded_image = None;
                 panel.pending_send = None;
@@ -454,12 +471,36 @@ fn mount_with_state(
         return None;
     }
     ensure(&owner, cx);
+    let existing = match cx.global::<Assistant>().panels.get(&owner) {
+        Some(p) if p.open => p.chooser_focus.len(),
+        _ => return None,
+    };
+    let (candidates, hinted) = header::chooser_candidates(&owner, cx);
+    let extra: Vec<_> = (existing..candidates.len())
+        .map(|_| cx.focus_handle().tab_stop(true))
+        .collect();
+    if let Some(handle) = cx
+        .global_mut::<Assistant>()
+        .panels
+        .get_mut(&owner)
+        .and_then(|p| {
+            p.chooser_focus.extend(extra);
+            if candidates.is_empty() {
+                p.chooser_hint_focused = false;
+                None
+            } else if hinted && !p.chooser_hint_focused {
+                p.chooser_hint_focused = true;
+                p.chooser_focus.first().cloned()
+            } else {
+                None
+            }
+        })
+    {
+        window.focus(&handle, cx);
+    }
     let theme = Theme::new(cx.global::<Settings>().active.dark);
     let assistant = cx.global::<Assistant>();
     let panel = assistant.panels.get(&owner)?;
-    if !panel.open {
-        return None;
-    }
     let strings = cx.global::<Settings>().active.strings.clone();
     let target = Target {
         owner: owner.clone(),

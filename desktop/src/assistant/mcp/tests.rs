@@ -1192,6 +1192,7 @@ fn search_uses_stable_hit_fields_regex_and_25_100_result_limits() {
     let first = &body["results"][0];
     assert_eq!(first["pageNumber"], 1);
     assert_eq!(first["pageMatchIndex"], 0);
+    assert!(first.get("occurrence").is_none());
     assert_eq!(first["matchIndex"], 0);
     assert_eq!(first["startOffset"], 0);
     assert_eq!(first["endOffset"], 9);
@@ -1472,6 +1473,25 @@ fn truncated_coverage_and_empty_requested_pages_never_report_complete() {
 
     let empty_requested = super::requested_pages_text_status(&[], &[]);
     assert_eq!(empty_requested["status"], "unknown");
+}
+
+#[test]
+fn capture_delivers_one_image_and_keeps_the_page_metadata() {
+    let reply = tool_result(json!({
+        "pageNumber": 8, "crop": {"width": 0.5},
+        "image": {"mimeType": "image/png", "sizeBytes": 3, "data": "YWJj"}
+    }));
+    assert_eq!(
+        reply["content"][1],
+        json!({
+            "type": "image", "mimeType": "image/png", "data": "YWJj"
+        })
+    );
+    let text = reply["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("8") && text.contains("3"));
+    assert_eq!(reply.to_string().matches("YWJj").count(), 1);
+    assert_eq!(reply["structuredContent"]["crop"]["width"], 0.5);
+    assert_eq!(reply["structuredContent"]["image"]["sizeBytes"], 3);
 }
 
 #[test]

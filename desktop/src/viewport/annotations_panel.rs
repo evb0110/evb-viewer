@@ -1,6 +1,6 @@
 //! The Annotations sidebar panel (`PdfAnnotationsPanel.vue`): three stacked
 //! parts — tools (with active-mode chips only when a mode is on), the
-//! `Viewer::notes_element(cx)` list, and the inline style inspector below it.
+//! `Viewer::notes_element(column, cx)` list, and the inline style inspector below it.
 //!
 //! All style calculations, steppers, sliders, colour pickers, and numeric
 //! editors are shared directly with `viewport/styles.rs` (single owner).
@@ -208,17 +208,12 @@ impl Viewer {
         let scale = active.scale();
         let labels = active.strings.clone();
 
+        let column = ui::panel::Column::new(sidebar_width, scale);
+        let sidebar_width = column.inner;
         let tools = self.annotations_tools_section(sidebar_width, scale, theme, &labels, cx);
-        let list = self.notes_element(cx);
-        let inspector = self.annotations_inspector_section(
-            sidebar_width,
-            scale,
-            theme,
-            palette,
-            &labels,
-            window,
-            cx,
-        );
+        let list = self.notes_element(column, cx);
+        let inspector =
+            self.annotations_inspector_section(column, scale, theme, palette, &labels, window, cx);
 
         crate::ui::focus_ring_scroll_y("annotations-panel", scale)
             .debug_selector(|| "annotations-panel".into())
@@ -227,7 +222,8 @@ impl Viewer {
             .gap(px(tokens::SIDEBAR_ROW_GAP * scale))
             .pt(px(tokens::SIDEBAR_CONTENT_PADDING * scale))
             .child(
-                div()
+                column
+                    .element()
                     .debug_selector(|| "annotations-tools-slot".into())
                     .flex_none()
                     .child(tools),
@@ -255,7 +251,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
-        let inner_width = (sidebar_width - 2.0 * tokens::SIDEBAR_CONTENT_PADDING * scale).max(0.0);
+        let inner_width = sidebar_width;
         // Stable `@container (max-width: 12rem)` switches 6 columns -> 4 columns.
         let cols: usize = if inner_width <= 192.0 * scale { 4 } else { 6 };
         let visual_busy = self.visual_busy_shown(cx);
@@ -480,7 +476,7 @@ impl Viewer {
     #[expect(clippy::too_many_arguments)]
     fn annotations_inspector_section(
         &mut self,
-        sidebar_width: f32,
+        column: ui::panel::Column,
         scale: f32,
         theme: Theme,
         palette: tokens::Palette,
@@ -510,7 +506,7 @@ impl Viewer {
         let body = if let Some(controls) = controls {
             self.annotations_inspector_controls(
                 controls,
-                sidebar_width,
+                column.inner,
                 scale,
                 theme,
                 palette,
@@ -556,7 +552,8 @@ impl Viewer {
                 .into_any_element()
         };
 
-        div()
+        column
+            .element()
             .id("annotation-inspector-region")
             .debug_selector(|| "annotation-inspector".into())
             .role(Role::Region)
@@ -634,9 +631,8 @@ impl Viewer {
             let current = self.current_color(cx).map(str::to_owned);
             let color_prefix = labels.text("annotationProperties.color").to_owned();
             // Swatches stay at least 24×24; narrow panels show two balanced rows of 5
-            // sized against the actual interior width inside `tab.rs`'s `.px_2()` + overlay border.
-            let inspector_inner =
-                (sidebar_width - 2.0 * tokens::SIDEBAR_CONTENT_PADDING - 1.0).max(0.0);
+            // sized against the actual interior width of the panel column.
+            let inspector_inner = (sidebar_width - 1.0).max(0.0);
             let desired_size = tokens::ANNOTATION_COLOR_CONTROL_SIZE * scale;
             let single_row_gap = tokens::SPACE_XS * scale;
             let two_rows = inspector_inner < 10.0 * desired_size + 9.0 * single_row_gap;
