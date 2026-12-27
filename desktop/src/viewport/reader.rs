@@ -9,6 +9,8 @@ use crate::{
     viewport_djvu::{self, Djvu},
 };
 use serde_json::Value;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::{
     collections::VecDeque,
     sync::{
@@ -79,6 +81,8 @@ pub(super) struct Reader {
     restart_requested: Arc<AtomicBool>,
     /// A page was asked for, so none is prepared ahead any more.
     asked: AtomicBool,
+    #[cfg(test)]
+    release_count: AtomicUsize,
 }
 
 /// Nobody can ask for a page again. The worker ends a request under way with
@@ -264,6 +268,8 @@ impl Readers {
             pid: pid.clone(),
             restart_requested: restart_requested.clone(),
             asked: AtomicBool::new(false),
+            #[cfg(test)]
+            release_count: AtomicUsize::new(0),
         });
         let djvu_restart = reader.djvu.as_ref().map(|view| DjvuRestart {
             epoch: view.counters.epoch,
@@ -330,6 +336,12 @@ impl Reader {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Count of `Client::release` calls requested on this reader in tests.
+    #[cfg(test)]
+    pub(crate) fn release_count(&self) -> usize {
+        self.release_count.load(Ordering::Relaxed)
     }
 
     /// Requests a clean restart of the backing `evb-engine view` process on the
@@ -417,6 +429,7 @@ impl Reader {
             pid: Arc::new(AtomicU32::new(0)),
             restart_requested: Arc::new(AtomicBool::new(false)),
             asked: AtomicBool::new(false),
+            release_count: AtomicUsize::new(0),
         })
     }
 }
@@ -546,10 +559,48 @@ struct Queue {
     pending: VecDeque<Batch>,
     /// The reader or its worker is gone, so nobody waits for a reply or none will come.
     closed: bool,
+    /// True once an idle release ran with no later engine work submitted.
+    clean: bool,
+    /// Deferred release run only once `active` and `pending` drain.
+    release_when_idle: bool,
 }
 
 impl Queue {
+    fn request_idle_release(&mut self, force: bool) -> bool {
+        if self.closed || (!force && self.clean) || self.release_when_idle {
+            return false;
+        }
+        self.release_when_idle = true;
+        true
+    }
+
+    fn next_or_idle_release(&mut self) -> Option<Arc<Demand>> {
+        self.next().or_else(|| {
+            if self.release_when_idle && self.active.is_empty() && self.pending.is_empty() {
+                self.release_when_idle = false;
+                self.clean = true;
+                let demand = Arc::new(Demand {
+                    key: None,
+                    work: Work::Release,
+                    optional_base: false,
+                });
+                self.active.push_back(Batch {
+                    demand: demand.clone(),
+                    views: Vec::new(),
+                    failures: 0,
+                    rests_until: None,
+                });
+                Some(demand)
+            } else {
+                None
+            }
+        })
+    }
+
     fn submit(&mut self, demand: Demand, view: Interest) {
+        if !matches!(demand.work, Work::Release) {
+            self.clean = false;
+        }
         // No ordinary demand joins or waits behind an optional base that has not
         // started. A running base gets the existing cumulative cancellation.
         for batch in self
@@ -597,6 +648,7 @@ impl Queue {
         if !self.active.is_empty() || !self.pending.is_empty() {
             return false;
         }
+        self.clean = false;
         self.pending.push_back(Batch::new(demand, view));
         true
     }
@@ -857,6 +909,27 @@ impl Client {
     pub fn release(&self) -> Result<(), Error> {
         self.submit(Work::Release, None, 0)
     }
+
+    /// Schedules an engine cache release to run once this reader becomes idle,
+    /// never cancelling or withdrawing an active conversion or optional base.
+    pub fn release_when_idle(&self, force: bool) -> Result<bool, Error> {
+        let mut queue = self.reader.queue.lock().unwrap();
+        if queue.closed {
+            return Err(Error::new("ended", "The document reader stopped"));
+        }
+        if !queue.request_idle_release(force) {
+            return Ok(false);
+        }
+        drop(queue);
+        #[cfg(test)]
+        self.reader.release_count.fetch_add(1, Ordering::Relaxed);
+        match self.reader.wake.try_send(()) {
+            Ok(()) | Err(mpsc::TrySendError::Full(())) => Ok(true),
+            Err(mpsc::TrySendError::Disconnected(())) => {
+                Err(Error::new("ended", "The document reader stopped"))
+            }
+        }
+    }
 }
 
 impl Drop for Client {
@@ -997,6 +1070,8 @@ fn stop(session: &mut Session, queue: &Mutex<Queue>, pid: &AtomicU32, error: &Er
     let mut guard = queue.lock().unwrap();
     pid.store(0, Ordering::Release);
     guard.closed |= ended;
+    guard.release_when_idle = false;
+    guard.clean = true;
     let q = &mut *guard;
     for batch in q.active.drain(..).chain(q.pending.drain(..)) {
         deliver(
@@ -1070,6 +1145,7 @@ fn record_work(
             Err(_) => "error",
             Ok(Reply::Failed { error, .. }) if error.code == "cancelled" => "cancelled",
             Ok(Reply::Failed { .. }) => "failed",
+            Ok(Reply::Released) => "ready",
             Ok(_) if !wanted => "discarded",
             Ok(_) => "ready",
         };
@@ -1171,6 +1247,11 @@ fn run(
     while wait(&wake, queue) {
         loop {
             if !running {
+                {
+                    let mut guard = queue.lock().unwrap();
+                    guard.release_when_idle = false;
+                    guard.clean = true;
+                }
                 let asked = restart_requested.swap(false, Ordering::AcqRel);
                 if !asked && queue.lock().unwrap().pending.is_empty() {
                     break;
@@ -1320,8 +1401,9 @@ fn run(
             }
 
             // Single-request serialized path (in_flight == 1, text reads, appearances, release).
-            let demand = queue.lock().unwrap().next();
-            let Some(demand) = demand else { break };
+            let Some(demand) = queue.lock().unwrap().next_or_idle_release() else {
+                break;
+            };
             serial += 1;
             let started = crate::app_log::interactions_enabled().then(Instant::now);
             let mut result = execute(&mut session, &demand, serial, queue);
@@ -2440,6 +2522,63 @@ mod tests {
         );
         assert!(!queue.active[0].wanted());
         assert!(matches!(queue.next().unwrap().work, Work::Text(_)));
+    }
+
+    #[test]
+    fn idle_release_never_withdraws_running_base_and_waits_until_idle() {
+        let mut queue = Queue::default();
+        // Start an optional whole-page base render (simulates an active shown-page
+        // base or DjVu conversion in progress).
+        let (base_interest, _rx) = interest(1);
+        let sender = base_interest.sender.clone();
+        let mut base_demand = demand_for(1, false);
+        base_demand.optional_base = true;
+        let base_key = base_demand.key.clone().unwrap();
+        assert!(queue.try_submit_base(base_demand, base_interest));
+        let _active = queue.next().expect("optional base starts");
+        assert!(queue.active[0].wanted());
+
+        // Withdrawing non-visible tiles while keeping viewport + visible base plan
+        // and requesting an idle release MUST NOT mark the running base unwanted.
+        queue.withdraw(&sender, Some(&[base_key]));
+        assert!(queue.request_idle_release(false));
+        assert!(
+            queue.active[0].wanted(),
+            "idle release must never withdraw a running optional base or conversion"
+        );
+        assert!(
+            queue.next_or_idle_release().is_none(),
+            "idle release must wait until active work finishes"
+        );
+        // Duplicate release request while already pending is coalesced.
+        assert!(!queue.request_idle_release(false));
+
+        // Once the active conversion completes and queue is idle, release runs.
+        let _ = queue.active.pop_front();
+        let release_demand = queue
+            .next_or_idle_release()
+            .expect("idle release fires once active work finishes");
+        assert!(matches!(release_demand.work, Work::Release));
+        let _ = queue.active.pop_front();
+        assert!(queue.clean);
+        assert!(!queue.request_idle_release(false));
+
+        // Later work marks the reader dirty again so a subsequent release runs.
+        queue.submit(demand_for(2, false), interest(2).0);
+        assert!(!queue.clean);
+        assert!(queue.request_idle_release(false));
+        let work = queue
+            .next_or_idle_release()
+            .expect("pending work runs first");
+        assert!(
+            !matches!(work.work, Work::Release),
+            "pending work must finish before idle release"
+        );
+        let _ = queue.active.pop_front();
+        assert!(matches!(
+            queue.next_or_idle_release().unwrap().work,
+            Work::Release
+        ));
     }
 
     /// The engine cancels only work nobody wants. If it cancels work a view
