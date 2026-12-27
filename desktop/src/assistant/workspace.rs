@@ -34,6 +34,7 @@ pub struct TabView {
     pub file_name: Option<String>,
     pub path: Option<PathBuf>,
     pub kind: Kind,
+    pub undo: Option<String>,
     pub dirty: bool,
     pub saving: bool,
     pub opening: bool,
@@ -78,7 +79,7 @@ impl TabView {
             .as_ref()
             .zip(path.as_ref())
             .map(|(token, path)| json!({"version": 1, "documentRef": path, "token": token}));
-        json!({
+        let mut tab = json!({
             "tabId": self.tab_id,
             "paneId": self.pane_id,
             "fileName": self.file_name,
@@ -95,7 +96,11 @@ impl TabView {
             "currentPage": self.current_page,
             "totalPages": self.total_pages,
             "readiness": readiness,
-        })
+        });
+        if let Some(step) = &self.undo {
+            tab["undo"] = json!(step);
+        }
+        tab
     }
 }
 
@@ -434,6 +439,7 @@ pub mod double {
             file_name: Some(name.into()),
             path: Some(PathBuf::from(format!("/books/{name}"))),
             kind: Kind::Pdf,
+            undo: None,
             dirty: false,
             saving: false,
             opening: false,

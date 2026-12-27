@@ -179,7 +179,28 @@ pub(crate) fn analyze_page(
         let manual_picture_crop_authority = manual_picture_crop_authority
             .as_ref()
             .map(|mask| crop_binary(mask, analysis_region));
-        let (detected_content, content_diagnostics) = if let Some(manual) =
+        use blankness_policy::LeafKind;
+        let kind = if options.has_leaf_manual_override(
+            half,
+            region,
+            (prepared.full_width, prepared.full_height),
+        ) || prepared.preserve_confirmed_photo_tones
+        {
+            LeafKind::Ordinary
+        } else {
+            blankness_policy::leaf_kind(
+                &crop_gray_cow(&prepared.canonical_routing_source, region),
+                prepared.canonical_routing_dpi,
+                prepared.source_effectively_blank,
+            )
+        };
+        let blank_verdict = match kind {
+            LeafKind::Blank => BlankVerdict::Blank,
+            LeafKind::Sparse(_) | LeafKind::Ordinary => BlankVerdict::Kept,
+        };
+        let (detected_content, content_diagnostics) = if !matches!(kind, LeafKind::Ordinary) {
+            (None, None)
+        } else if let Some(manual) =
             options.resolved_content_for(half, prepared.full_width, prepared.full_height)
         {
             let left = manual.x.clamp(0.0, region.width.max(1.0) - 1.0);
@@ -284,6 +305,7 @@ pub(crate) fn analyze_page(
             Rect::new(0.0, 0.0, region.width, region.height)
         };
         Ok(AnalysisOutputMetadata {
+            blank_verdict,
             half,
             source_region: region,
             content_box: content.content,

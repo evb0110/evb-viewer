@@ -1107,6 +1107,7 @@ export default {
         singleShort: 'Única',
         facingShort: 'Dupla',
         facingFirstShort: '1ª',
+        memoryLimited: 'Memória insuficiente para este nível de zoom. A vista atual foi mantida.',
     },
     textReview: {
         title: 'Revisão do texto',
@@ -1428,6 +1429,11 @@ export default {
             makePrimaryAria: 'Tornar principal: {language}',
             multiLanguageNote:
                 'O idioma principal orienta a disposição e a ordem de leitura. Cada sistema de escrita adicional exige uma passagem de reconhecimento extra.',
+            suggested: '{language} · sugestão',
+            looksLike: 'Parece {language}.',
+            useLanguage: 'Usar {language}',
+            suggestionDetail: 'Sugestão baseada no texto de 2 páginas',
+            uncertain: '{language} · confirme',
             inventoryLoading: 'A verificar…',
             inventoryUnavailable: 'A disponibilidade dos dados de idioma não está disponível. Tente novamente antes de iniciar o OCR.',
             downloadAndStart: 'Transferir e iniciar OCR',

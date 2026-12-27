@@ -1112,6 +1112,7 @@ export default {
         singleShort: 'Einzel',
         facingShort: 'Doppel',
         facingFirstShort: '1.',
+        memoryLimited: 'Nicht genügend Arbeitsspeicher für diese Zoomstufe. Die aktuelle Ansicht bleibt erhalten.',
     },
     textReview: {
         title: 'Textprüfung',
@@ -1434,6 +1435,11 @@ export default {
             makePrimaryAria: 'Als primär festlegen: {language}',
             multiLanguageNote:
                 'Die primäre Sprache bestimmt Layout und Lesereihenfolge. Jedes weitere Schriftsystem erfordert einen zusätzlichen Erkennungsdurchlauf.',
+            suggested: '{language} · Vorschlag',
+            looksLike: 'Das sieht nach {language} aus.',
+            useLanguage: '{language} verwenden',
+            suggestionDetail: 'Anhand des Textes von 2 Seiten vorgeschlagen',
+            uncertain: '{language} · bitte prüfen',
             inventoryLoading: 'Pakete prüfen…',
             inventoryUnavailable: 'Die Verfügbarkeit der Sprachdaten ist unbekannt. Versuchen Sie es vor dem OCR-Start erneut.',
             downloadAndStart: 'Herunterladen und OCR starten',

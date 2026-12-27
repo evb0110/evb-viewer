@@ -400,6 +400,23 @@ fn long_jobs_stay(supervisor: &Supervisor, ids: [JobId; 2]) -> bool {
     ids.map(phase) == [Some(Phase::Running), Some(Phase::Queued)]
 }
 
+#[test]
+fn a_probe_never_queues_or_blocks_a_real_job() {
+    let fixture = Fixture::new("ocr-probe");
+    let supervisor = fixture.supervisor(1);
+    let permit = supervisor.language_probe().unwrap();
+    assert!(supervisor.language_probe().is_none());
+    let (tx, rx) = mpsc::channel();
+    supervisor
+        .submit(spec(1, json!({"steps":10000,"delayMs":5}), false), tx)
+        .unwrap();
+    while !matches!(next(&rx).report, Report::Started { .. }) {}
+    assert!(supervisor.probe_interrupted());
+    drop(permit);
+    assert!(supervisor.language_probe().is_none());
+    assert!(supervisor.stop_all(false, Instant::now() + Duration::from_secs(20)));
+}
+
 /// A Save waits for this read, and a long job can take hours.
 #[test]
 fn the_annotations_a_save_needs_are_read_while_a_long_job_has_the_only_place() {

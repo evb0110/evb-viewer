@@ -241,6 +241,8 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         Job::DjvuRead(_) => String::from("djvu-read"),
         Job::Fingerprint
+        | Job::OcrLanguage(_)
+        | Job::OcrScanLanguage(_)
         | Job::PdfOperation(_)
         | Job::PdfStructure(_)
         | Job::Optimize(_)
@@ -302,6 +304,8 @@ fn execute(request: &Request, control: &Control, notify: &dyn Fn(Event)) -> Resu
                 sha256: hex(hash)?,
             })
         }
+        Job::OcrScanLanguage(pages) => Outcome::OcrScanLanguage(ocr::scan_language(&host, *pages)?),
+        Job::OcrLanguage(pages) => Outcome::OcrLanguage(ocr::suggest_language(&host, *pages)?),
         Job::Ocr(options) => {
             if request.inputs.len() != options.models.len() + 1 {
                 return Err("Each OCR model needs one input after the PDF".into());

@@ -313,9 +313,14 @@ impl Viewer {
             has_metric = true;
         }
         if has_metric && !self.scan_open() {
-            let zoom_text = strings
+            let pending = self.pending_zoom_percents();
+            let shown = pending.map_or_else(|| self.zoom_percent(), |(s, _)| s);
+            let mut zoom_text = strings
                 .text("status.zoomValue")
-                .replace("{zoom}", &self.zoom_percent().to_string());
+                .replace("{zoom}", &shown.to_string());
+            if let Some((_, wanted)) = pending {
+                zoom_text = format!("{zoom_text} → {}", Self::format_zoom_pct(&strings, wanted));
+            }
             metrics = metrics.child(divider(theme, scale)).child(
                 div()
                     .id("status-zoom")

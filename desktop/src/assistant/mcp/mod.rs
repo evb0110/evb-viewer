@@ -1,7 +1,7 @@
 //! The EVB MCP protocol core, one policy inventory for both servers (12.2).
 //! `contract.json` is captured from the TypeScript core by
-//! `scripts/export-mcp-contract.mjs`: every client-visible name, schema,
-//! prompt and instruction comes from it. Each capability is dispatched here
+//! `scripts/export-mcp-contract.mjs`. Native discovery and the embedded role
+//! are tailored here for the native clients. Each capability is dispatched here
 //! or reported unavailable with a reason, so a client can tell what this
 //! build does without trying it.
 mod advertise;
@@ -33,6 +33,7 @@ const UNAVAILABLE: &[(&str, &str)] = &[];
 
 /// Read actions that never bring their tab to the front (`useAgentWorkspaceSnapshot` `passive`).
 pub(crate) const PASSIVE: &[&str] = &[
+    "document.capture_page_image",
     "ocr.status",
     "bookmarks.preview_tree",
     "page_labels.preview",
@@ -53,7 +54,6 @@ pub(crate) const DIALOG: &[&str] = &[
 
 /// An embedded turn runs these only while its tab is shown in a pane; it never takes the focus.
 pub(crate) const VISUAL: &[&str] = &[
-    "document.capture_page_image",
     "ui.close_popups",
     "ocr.open_popup",
     "annotation.open_note",
@@ -124,6 +124,33 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
         }
     };
 
+    let rotation = json!({
+        "pages":{"type":"array","items":{"type":"integer","minimum":1},"description":"One-based PDF pages, without duplicates. Omit both pages and range to use selected thumbnails."},
+        "range":{"type":"string","description":"One-based PDF pages or inclusive ranges such as 2-4,7. Use instead of pages."},
+        "angle":{"type":"integer","enum":[90,180,270],"description":"Degrees to turn in the named direction, relative to each page. Default 90."}
+    });
+    let rotates = |id: &str| {
+        matches!(
+            id,
+            "page_ops.rotate_cw_selected" | "page_ops.rotate_ccw_selected"
+        )
+    };
+    // Keep the run branch for existing clients. New clients can use the read tool.
+    if let Some(capture) = tools
+        .iter()
+        .find(|t| t["name"] == "evb_run_action")
+        .and_then(|t| t["inputSchema"]["oneOf"].as_array())
+        .and_then(|branches| {
+            branches
+                .iter()
+                .find(|b| b["properties"]["id"]["const"] == "document.capture_page_image")
+        })
+        .cloned()
+        && let Some(read) = tools.iter_mut().find(|t| t["name"] == "evb_read_action")
+        && let Some(branches) = read["inputSchema"]["oneOf"].as_array_mut()
+    {
+        branches.push(capture);
+    }
     for tool in tools {
         let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_owned) else {
             continue;
@@ -149,6 +176,7 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
                         let cap_id = branch
                             .pointer("/properties/id/const")
                             .and_then(Value::as_str);
+                        let turn = cap_id.is_some_and(rotates);
                         let ocr = cap_id == Some("ocr.start");
                         let addition = match cap_id {
                             Some("document.read_pages") => Some((char_offset.0, &char_offset.1)),
@@ -159,6 +187,9 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
                             && let Some(input_schema) = branch.pointer_mut("/properties/input")
                         {
                             insert_prop(input_schema, addition);
+                        }
+                        if turn {
+                            branch["properties"]["input"]["properties"] = rotation.clone();
                         }
                         if ocr && let Some(schema) = branch.pointer_mut("/properties/input") {
                             offer_layouts(schema);
@@ -171,6 +202,22 @@ pub(crate) fn apply_next_schema_additions(tools: &mut [Value], capabilities: &mu
     }
 
     for capability in capabilities {
+        if capability["id"] == "document.capture_page_image" {
+            capability["risk"] = "read".into();
+            capability["title"] = "Capture PDF image".into();
+            capability["summary"] =
+                "Render a PDF page or normalized crop as PNG without changing the view.".into();
+        }
+        if capability["id"].as_str().is_some_and(rotates) {
+            capability["inputSchema"]["properties"] = rotation.clone();
+            capability["title"] = if capability["id"] == "page_ops.rotate_cw_selected" {
+                "Rotate clockwise"
+            } else {
+                "Rotate counterclockwise"
+            }
+            .into();
+            capability["summary"] = "Turn named PDF pages or ranges by a relative angle. Without a target, use selected thumbnails.".into();
+        }
         if capability["id"] == "ocr.start"
             && let Some(schema) = capability.get_mut("inputSchema")
         {
@@ -221,10 +268,7 @@ pub fn contract() -> &'static Contract {
             prompt_texts: serde_json::from_value(take(&mut data, "promptTexts"))
                 .unwrap_or_default(),
             capabilities,
-            role_prompt: take(&mut data, "rolePrompt")
-                .as_str()
-                .unwrap_or_default()
-                .into(),
+            role_prompt: include_str!("role.txt").trim().into(),
             pi_extension: take(&mut data, "piExtension")
                 .as_str()
                 .unwrap_or_default()
@@ -651,7 +695,7 @@ impl Context<'_> {
             params.as_object().unwrap_or(&Map::new()),
             tab.current_page.or(tab.total_pages.map(|_| 1)),
             tab.total_pages,
-        );
+        )?;
         let max = params
             .get("maxCharsPerPage")
             .and_then(Value::as_f64)
@@ -1410,6 +1454,16 @@ fn action_hint(name: &str, arguments: &Value, error: String) -> String {
     )
 }
 
+fn merge_alias(input: &mut Map<String, Value>, key: &str, other: &str) -> Result<(), String> {
+    if let Some(value) = input.remove(other) {
+        if input.get(key).is_some_and(|v| *v != value) {
+            return Err(format!("{other} conflicts with {key}."));
+        }
+        input.insert(key.into(), value);
+    }
+    Ok(())
+}
+
 fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
     let tool = contract()
         .tools
@@ -1452,6 +1506,13 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
             ));
         };
         let id = capability["id"].as_str().unwrap();
+        if let (Some(outer), Some(inner)) = (
+            fields.get("tabId"),
+            fields.get("input").and_then(|i| i.get("tabId")),
+        ) && outer != inner
+        {
+            return Err("input.tabId conflicts with tabId.".into());
+        }
         if let Some(input) = fields.get_mut("input") {
             if matches!(
                 id,
@@ -1465,6 +1526,33 @@ fn validate_tool(name: &str, arguments: &Value) -> Result<Value, String> {
             }
             if id == "annotation.create_text_markup" {
                 normalize_position(input, "occurrence")?;
+            }
+            if let Some(input) = input.as_object_mut() {
+                if let (Some(a), Some(b)) = (input.get("page"), input.get("pageNumber"))
+                    && a != b
+                    && !(a.is_number() && b.is_number() && a.as_f64() == b.as_f64())
+                {
+                    return Err("pageNumber conflicts with page.".into());
+                }
+                match id {
+                    "annotation.create_text_markup" => {
+                        merge_alias(input, "text", "selectionText")?;
+                        merge_alias(input, "text", "query")?;
+                        merge_alias(input, "markup", "kind")?;
+                        merge_alias(input, "markup", "tool")?;
+                        merge_alias(input, "matchCase", "caseSensitive")?;
+                        merge_alias(input, "withNote", "openNote")?;
+                    }
+                    "annotation.create_shape" => {
+                        merge_alias(input, "shape", "kind")?;
+                        merge_alias(input, "shape", "tool")?;
+                    }
+                    "annotation.update_note" => {
+                        merge_alias(input, "text", "note")?;
+                        merge_alias(input, "text", "noteText")?;
+                    }
+                    _ => {}
+                }
             }
         }
         let mut canonical = arguments.clone();
