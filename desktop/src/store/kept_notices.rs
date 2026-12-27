@@ -50,6 +50,15 @@ pub enum KeptCause {
     Unverified,
 }
 
+/// Whether pre-move `expect` wrote this notice's receipt to an active profile list or failed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Listed {
+    #[default]
+    None,
+    In(PathBuf),
+    Owed,
+}
+
 /// The earlier version of `original` that a Save kept beside it.
 #[derive(Clone, Debug, Eq)]
 pub struct KeptOriginal {
@@ -63,6 +72,8 @@ pub struct KeptOriginal {
     found_at: Option<u64>,
     /// Pre-move version fact carried from `expect`, so deferred notes keep their evidence without drive I/O.
     version: Option<String>,
+    /// Listing state established by `expect` under the sibling lock.
+    listed: Listed,
 }
 
 impl PartialEq for KeptOriginal {
@@ -82,19 +93,24 @@ impl PartialEq for KeptOriginal {
 
 impl KeptOriginal {
     pub fn new(original: &Path, kept: PathBuf, cause: KeptCause) -> Self {
-        let (receipt, version) = expected(|it| {
-            let known = it.as_ref()?.keys.get(&kept)?;
-            Some((known.receipt.clone(), known.version.clone()))
-        })
-        .unwrap_or_else(|| (fsio::random_hex(8), None));
         Self {
             original: original.to_owned(),
             kept,
             cause,
-            receipt: Some(receipt),
+            receipt: Some(fsio::random_hex(8)),
             found_at: None,
-            version,
+            version: None,
+            listed: Listed::None,
         }
+    }
+
+    pub(super) fn is_owed(&self) -> bool {
+        self.listed == Listed::Owed
+    }
+
+    pub(super) fn at(mut self, kept: PathBuf) -> Self {
+        self.kept = kept;
+        self
     }
 
     /// Whether `self` should replace an already-shown notice for the same `(original, kept)` pair.
@@ -954,58 +970,55 @@ fn tell(notices: &mut Notices, wanted: &Wanted, mut told: Vec<Copy>) {
     }
 }
 
-/// The list of this process, and what it knows of each copy that it was to take before the move.
-struct Expected {
-    profile: PathBuf,
-    keys: HashMap<PathBuf, Known>,
-}
-
-struct Known {
-    receipt: String,
-    is_listed: bool,
-    version: Option<String>,
-}
+#[cfg(not(test))]
+static PROFILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 #[cfg(not(test))]
-static EXPECTED: Mutex<Option<Expected>> = Mutex::new(None);
-
-#[cfg(not(test))]
-fn expected<T>(work: impl FnOnce(&mut Option<Expected>) -> T) -> T {
-    work(&mut EXPECTED.lock().unwrap_or_else(|poison| poison.into_inner()))
+fn active_profile() -> Option<PathBuf> {
+    PROFILE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
 }
 
 // Many tests stand for as many apps, each on its own thread.
 #[cfg(test)]
 thread_local! {
-    static EXPECTED: std::cell::RefCell<Option<Expected>> = const { std::cell::RefCell::new(None) };
+    static PROFILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
 #[cfg(test)]
-fn expected<T>(work: impl FnOnce(&mut Option<Expected>) -> T) -> T {
-    EXPECTED.with_borrow_mut(work)
+fn active_profile() -> Option<PathBuf> {
+    PROFILE.with_borrow(Clone::clone)
 }
 
 /// Every copy that a Save keeps from now on gets on the list of `profile` before its file moves.
 pub(crate) fn begin(profile: &Path) {
-    let begun = Expected {
-        profile: profile.to_owned(),
-        keys: HashMap::new(),
-    };
-    expected(|expected| *expected = Some(begun));
+    #[cfg(not(test))]
+    {
+        *PROFILE.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(profile.to_owned());
+    }
+    #[cfg(test)]
+    PROFILE.with_borrow_mut(|slot| *slot = Some(profile.to_owned()));
 }
 
-/// Writes down that the version of `original` at `source` is about to get the name `kept`, or has it already. An
-/// error says that the list does not have it for good, and `is_owed` that then.
+/// Writes down that the version of `original` at `source` is about to get the name `kept`, or has it already.
+/// Returns the notice bound to this operation's receipt and pre-move version evidence alongside the write result;
+/// an error leaves `notice.is_owed()` true.
 pub(super) fn expect(
     original: &Path,
     source: &Path,
     kept: &Path,
     cause: KeptCause,
-) -> io::Result<()> {
-    let Some(profile) = expected(|expected| expected.as_ref().map(|it| it.profile.clone())) else {
-        return Ok(());
+) -> (KeptOriginal, io::Result<()>) {
+    let Some(profile) = active_profile() else {
+        return (KeptOriginal::new(original, kept.to_owned(), cause), Ok(()));
     };
-    reach::still_wanted()?;
+    if let Err(error) = reach::still_wanted() {
+        let mut notice = KeptOriginal::new(original, kept.to_owned(), cause);
+        notice.listed = Listed::Owed;
+        return (notice, Err(error));
+    }
     let (wanted, receipt) = (Wanted::new(original), fsio::random_hex(8));
     let fact = FileState::of(source).fact().map(str::to_owned);
     let [from, name] = [source, kept].map(|path| path.to_string_lossy().into_owned());
@@ -1059,41 +1072,42 @@ pub(super) fn expect(
     if let Err(error) = &written {
         log::warn!("a kept version is not written down before its move: {error}");
     }
-    let is_listed = written.is_ok();
     let receipt = listed.into_inner().unwrap_or(receipt);
-    expect_known(
-        kept,
-        Known {
-            receipt,
-            is_listed,
-            version: fact,
+    let notice = KeptOriginal {
+        original: original.to_owned(),
+        kept: kept.to_owned(),
+        cause,
+        receipt: Some(receipt),
+        found_at: None,
+        version: fact,
+        listed: if written.is_ok() {
+            Listed::In(profile)
+        } else {
+            Listed::Owed
         },
-    );
-    written
+    };
+    (notice, written)
 }
 
-/// Records that the copy `expect` wrote down now holds `kept` on disk, updates its version fact,
-/// and retires any entries for `kept` that positive version evidence proves were superseded.
-pub(super) fn established(original: &Path, kept: &Path) {
-    let Some((profile, receipt)) = expected(|expected| {
-        let expected = expected.as_ref()?;
-        let known = expected.keys.get(kept)?;
-        known
-            .is_listed
-            .then(|| (expected.profile.clone(), known.receipt.clone()))
-    }) else {
+/// Records that the copy `expect` wrote down now holds `notice.kept` on disk, updates its version fact,
+/// and retires any entries for `notice.kept` that positive version evidence proves were superseded.
+pub(super) fn established(notice: &KeptOriginal) {
+    let Listed::In(profile) = &notice.listed else {
         return;
     };
-    if is_receipt_dismissed(&profile, &receipt) {
+    let Some(receipt) = notice.receipt.as_deref() else {
+        return;
+    };
+    if is_receipt_dismissed(profile, receipt) {
         return;
     }
-    let wanted = Wanted::new(original);
-    let name = kept.to_string_lossy().into_owned();
-    let changed = change(&profile, |notices| {
+    let wanted = Wanted::new(&notice.original);
+    let name = notice.kept.to_string_lossy().into_owned();
+    let changed = change(profile, |notices| {
         let mut told = wanted.copies(notices);
         let Some(index) = told
             .iter()
-            .position(|copy| copy.receipt.as_deref() == Some(receipt.as_str()))
+            .position(|copy| copy.receipt.as_deref() == Some(receipt))
         else {
             // Already dismissed by the reader before we got here.
             return;
@@ -1102,14 +1116,14 @@ pub(super) fn established(original: &Path, kept: &Path) {
             .iter()
             .enumerate()
             .any(|(i, copy)| i != index && copy.kept == name);
-        let current = FileState::of(kept);
+        let current = FileState::of(&notice.kept);
         let current_fact = current.fact();
         let own = &mut told[index];
         let fallback = own.from.take().map(|(_, fact)| fact);
         own.version = resolved_version(fallback, current_fact, has_other);
         let own_snapshot = told[index].clone();
         let (kept_copies, retired): (Vec<_>, Vec<_>) = told.into_iter().partition(|copy| {
-            copy.receipt.as_deref() == Some(receipt.as_str())
+            copy.receipt.as_deref() == Some(receipt)
                 || !supersedes(&own_snapshot, copy, &name, current_fact)
         });
         tell(notices, &wanted, kept_copies);
@@ -1120,42 +1134,18 @@ pub(super) fn established(original: &Path, kept: &Path) {
     }
 }
 
-fn expect_known(kept: &Path, known: Known) {
-    expected(|expected| {
-        if let Some(expected) = expected {
-            expected.keys.insert(kept.to_owned(), known);
-        }
-    });
-}
-
-/// The version did not get the name `kept` and is still at `source`.
-pub(super) fn left_at(source: &Path, kept: &Path) {
-    let known = expected(|expected| expected.as_mut()?.keys.remove(kept));
-    if let Some(known) = known {
-        expect_known(source, known);
-    }
-}
-
-/// Whether the list was to have `kept` and did not take it.
-pub(super) fn is_owed(kept: &Path) -> bool {
-    let is_listed = |it: &mut Option<Expected>| Some(it.as_ref()?.keys.get(kept)?.is_listed);
-    expected(is_listed) == Some(false)
-}
-
-/// Another file took the name `kept` first.
-pub(super) fn take_back(original: &Path, kept: &Path) {
-    let found = expected(|expected| {
-        let expected = expected.as_mut()?;
-        let known = expected.keys.remove(kept)?;
-        Some((expected.profile.clone(), known.receipt))
-    });
-    let Some((profile, receipt)) = found else {
+/// Another file took the name `notice.kept` first.
+pub(super) fn take_back(notice: &KeptOriginal) {
+    let Listed::In(profile) = &notice.listed else {
         return;
     };
-    let wanted = Wanted::new(original);
-    let removed = change(&profile, |notices| {
+    let Some(receipt) = notice.receipt.as_deref() else {
+        return;
+    };
+    let wanted = Wanted::new(&notice.original);
+    let removed = change(profile, |notices| {
         let mut told = wanted.copies(notices);
-        told.retain(|copy| copy.receipt.as_deref() != Some(receipt.as_str()));
+        told.retain(|copy| copy.receipt.as_deref() != Some(receipt));
         tell(notices, &wanted, told);
     });
     if let Err(error) = removed {
@@ -1213,11 +1203,7 @@ pub fn note(profile: &Path, notice: &KeptOriginal) -> io::Result<Noted> {
 }
 
 fn is_listed(profile: &Path, notice: &KeptOriginal) -> bool {
-    expected(|expected| {
-        let expected = expected.as_ref().filter(|it| it.profile == profile);
-        let known = expected.and_then(|it| it.keys.get(&notice.kept));
-        known.is_some_and(|it| it.is_listed && Some(&it.receipt) == notice.receipt.as_ref())
-    })
+    matches!(&notice.listed, Listed::In(listed) if listed == profile)
 }
 
 /// Puts what `note` wrote of a copy in its place, beside those remembered before.
@@ -1447,6 +1433,7 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
             receipt: copy.receipt,
             found_at: Some(found_at),
             version: None,
+            listed: Listed::None,
         };
         // Of two with one name, a version-verified entry wins over an unverified one.
         if (told.get(&kept)).is_none_or(|(best, _)| *best <= rank) {
@@ -1637,11 +1624,14 @@ mod tests {
             fs::write(dir.join(name), b"%PDF-1.4\n").unwrap();
             dir.join(name)
         });
+        let mut notice = None;
         for _ in 0..2 {
             begin(&dir);
-            expect(&original, &hidden, &hidden, KeptCause::FailedSave).unwrap();
+            let (expected, written) = expect(&original, &hidden, &hidden, KeptCause::FailedSave);
+            written.unwrap();
+            notice = Some(expected);
         }
-        let notice = KeptOriginal::new(&original, hidden, KeptCause::FailedSave);
+        let notice = notice.unwrap();
         assert_eq!(find(&dir, &original), std::slice::from_ref(&notice));
         forget(&dir, &notice).unwrap();
         assert!(find(&dir, &original).is_empty());

@@ -17,7 +17,7 @@
 //! does not name, and settles a publish whose outcome is unknown.
 
 use super::installed::{inspection, next};
-use super::kept_notices::{self, KeptCause, KeptOriginal};
+use super::kept_notices::KeptOriginal;
 use super::lease::{self, Leases, ReadLease};
 use super::manifest::{
     self, DOCUMENTS_DIR, Foreign, HistoryRevision, MANIFEST_NAME, Manifest, PendingPublish,
@@ -137,7 +137,7 @@ pub enum SaveResult {
         /// written the destination since.
         sha256: Option<String>,
         /// Bytes another program wrote around the publication, kept beside the destination.
-        kept_original: Option<PathBuf>,
+        kept_original: Option<KeptOriginal>,
         /// The destination's volume refused the access rights the replaced file had of its own.
         lost_rights: bool,
         /// The destination was written but the acknowledgement failed; the record stays for recovery.
@@ -149,7 +149,7 @@ pub enum SaveResult {
     },
     /// The destination changed since it was last read or written: offer Save As.
     Conflict {
-        kept_original: Option<PathBuf>,
+        kept_original: Option<KeptOriginal>,
         acknowledgment_error: Option<String>,
         pending_publish: Option<PendingPublish>,
     },
@@ -2018,17 +2018,12 @@ impl DocumentDirectory {
                 &mut kept_originals,
             )
         };
-        self.kept_originals.extend(
-            kept_originals
-                .into_iter()
-                .map(|kept| KeptOriginal::new(&destination, kept, KeptCause::FailedSave)),
-        );
+        self.kept_originals.extend(kept_originals);
         let mut owed = Vec::new();
         for kept in &self.kept_originals {
-            if kept_notices::is_owed(&kept.kept) {
-                let destination = destination_text.clone();
+            if kept.is_owed() {
                 owed.push(PendingPublish::owed(
-                    destination,
+                    destination_text.clone(),
                     &kept.kept,
                     kept.cause,
                     None,
@@ -2041,12 +2036,13 @@ impl DocumentDirectory {
         ) = &published
         {
             // The file is saved, so these wait for the record that says so.
-            if let Some(kept) = kept_original
-                .as_ref()
-                .filter(|it| kept_notices::is_owed(it))
-            {
-                let (destination, cause) = (destination_text.clone(), KeptCause::OtherProgram);
-                owed.push(PendingPublish::owed(destination, kept, cause, None));
+            if let Some(kept) = kept_original.as_ref().filter(|it| it.is_owed()) {
+                owed.push(PendingPublish::owed(
+                    destination_text.clone(),
+                    &kept.kept,
+                    kept.cause,
+                    None,
+                ));
             }
         } else if !owed.is_empty() {
             let mut next = self.manifest.clone();
@@ -2548,13 +2544,7 @@ impl DocumentDirectory {
                     _ => None,
                 };
             let settled = publication::settle(record, expected).ok()?;
-            let destination = Path::new(&record.destination);
-            kept_originals.extend(
-                settled
-                    .kept_originals
-                    .into_iter()
-                    .map(|(kept, cause)| KeptOriginal::new(destination, kept, cause)),
-            );
+            kept_originals.extend(settled.kept_originals);
             Some(settled.witness)
         };
         let mut left = Vec::new();

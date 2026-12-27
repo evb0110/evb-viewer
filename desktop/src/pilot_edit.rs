@@ -20,7 +20,7 @@ use crate::{
             Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation, Name,
             SaveOptions, SaveResult, Source,
         },
-        kept_notices::{KeptCause, KeptOriginal},
+        kept_notices::KeptOriginal,
         lease,
         publication::{Destination, Expected},
         reach,
@@ -4202,12 +4202,9 @@ fn publish(
             ..
         }) => {
             slot.replaced.store(false, Ordering::Relaxed);
-            if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push(KeptOriginal::new(
-                    dest,
-                    kept.clone(),
-                    KeptCause::OtherProgram,
-                ));
+            let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
+            if let Some(kept) = kept_original {
+                kept_originals.push(kept);
             }
             (
                 Outcome::Published(
@@ -4220,7 +4217,7 @@ fn publish(
                     },
                 ),
                 // The window also shows `kept_originals`, so that notice is not lost.
-                Ok(match (kept_original, acknowledgment_error) {
+                Ok(match (kept_path, acknowledgment_error) {
                     _ if lost_rights => Saved::LostRights,
                     (Some(kept), _) => Saved::KeptOriginal(kept),
                     (None, Some(_)) => Saved::Unacknowledged,
@@ -4230,18 +4227,15 @@ fn publish(
             )
         }
         Ok(SaveResult::Conflict { kept_original, .. }) => {
-            if let (Some(dest), Some(kept)) = (&target_destination, &kept_original) {
-                kept_originals.push(KeptOriginal::new(
-                    dest,
-                    kept.clone(),
-                    KeptCause::OtherProgram,
-                ));
+            let kept_path = kept_original.as_ref().map(|kept| kept.kept.clone());
+            if let Some(kept) = kept_original {
+                kept_originals.push(kept);
             }
             (
                 unsaved(bindings),
                 Err(Error::new(
                     "conflict",
-                    match kept_original {
+                    match kept_path {
                         Some(kept) => format!(
                             "The file changed in another program; its version was kept as {}. Use Save As.",
                             kept.file_name().unwrap_or_default().to_string_lossy()

@@ -2613,11 +2613,10 @@ fn captured_dismiss_action_of_earlier_receipt_keeps_replacement(cx: &mut gpui::T
     std::fs::remove_file(&kept).unwrap();
     let hidden = crate::store::publication::displaced_path(&pdf);
     std::fs::write(&hidden, b"%PDF-1.4 version-b-longer\n").unwrap();
-    let kept_b =
+    let second =
         crate::store::publication::keep_original_beside(&hidden, &pdf, Some(KeptCause::FailedSave))
             .unwrap();
-    assert_eq!(kept_b, kept);
-    let second = KeptOriginal::new(&pdf, kept.clone(), KeptCause::FailedSave);
+    assert_eq!(second.kept, kept);
     cx.update(|cx| {
         remember_kept_originals(vec![second.clone()], cx);
     });

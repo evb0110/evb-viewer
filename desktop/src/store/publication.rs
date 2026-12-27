@@ -7,7 +7,7 @@
 //! when it holds the bytes the document knows (`Original`). Size, time and file id can survive a change,
 //! so other bytes stay beside the file as "(original)".
 
-use super::kept_notices::{self, KeptCause};
+use super::kept_notices::{self, KeptCause, KeptOriginal};
 use super::lease;
 use super::manifest::PendingPublish;
 use super::replace::{self, PathState, Target};
@@ -26,12 +26,12 @@ pub enum Outcome {
         installed: Installed,
         /// The SHA-256 of the bytes this publication wrote, whatever the destination holds since.
         sha256: Option<String>,
-        kept_original: Option<PathBuf>,
+        kept_original: Option<KeptOriginal>,
         /// The volume refused the access rights the replaced file had of its own.
         lost_rights: bool,
     },
     Conflict {
-        kept_original: Option<PathBuf>,
+        kept_original: Option<KeptOriginal>,
     },
 }
 
@@ -408,8 +408,8 @@ pub fn keep_original_beside(
     source: &Path,
     target: &Path,
     cause: Option<KeptCause>,
-) -> io::Result<PathBuf> {
-    keep_beside(source, target, cause, None)
+) -> io::Result<KeptOriginal> {
+    keep_beside(source, target, cause, None, false)
 }
 
 /// The metadata and content witness of `source`, read undisturbed before an owed move is recorded.
@@ -445,13 +445,14 @@ fn failed_before_move(source: &Path, kept: &Path, witness: &str) -> bool {
 }
 
 /// Where the list takes nothing, `owe` gets the name before the file does. Without it, or when that fails too,
-/// `source` stays where it is.
+/// `source` stays where it is; with `allow_left_owed` an owed notice naming `source` is returned instead of failing.
 fn keep_beside(
     source: &Path,
     target: &Path,
     cause: Option<KeptCause>,
     mut owe: Option<Owe<'_>>,
-) -> io::Result<PathBuf> {
+    allow_left_owed: bool,
+) -> io::Result<KeptOriginal> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let mut limit = MAX_PATH_COMPONENT_BYTES;
     let mut lost = 0;
@@ -486,32 +487,38 @@ fn keep_beside(
         };
         let mut owed = None;
         let mut from_witness = None;
+        let mut notice = None;
         if let Some(cause) = cause {
-            if let Err(error) = kept_notices::expect(target, source, &kept, cause) {
+            let (expected, written) = kept_notices::expect(target, source, &kept, cause);
+            if let Err(error) = written {
                 let written = match &mut owe {
                     Some(owe) => source_witness(source).and_then(|witness| {
                         owe(&kept, Some((source, &witness)), cause, true)?;
                         from_witness = Some(witness);
                         Ok(())
                     }),
+                    None if allow_left_owed && expected.is_owed() => {
+                        return Ok(expected.at(source.to_owned()));
+                    }
                     None => Err(error),
                 };
-                if written.is_err() {
-                    kept_notices::left_at(source, &kept);
-                }
                 written?;
                 owed = Some(cause);
             }
+            notice = Some(expected);
             drill::point("kept-listed")?;
         }
+        let finish = |notice: Option<KeptOriginal>, kept: PathBuf| {
+            let notice =
+                notice.unwrap_or_else(|| KeptOriginal::new(target, kept, KeptCause::OtherProgram));
+            if cause.is_some() && owed.is_none() {
+                kept_notices::established(&notice);
+            }
+            notice
+        };
         if found.is_err() {
             match fsio::move_to_new(source, &kept) {
-                Ok(()) => {
-                    if cause.is_some() && owed.is_none() {
-                        kept_notices::established(target, &kept);
-                    }
-                    return Ok(kept);
-                }
+                Ok(()) => return Ok(finish(notice, kept)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
                     if let Some((owe, cause)) = owe.as_mut().zip(owed)
@@ -519,7 +526,6 @@ fn keep_beside(
                         && failed_before_move(source, &kept, witness)
                     {
                         let _ = owe(&kept, Some((source, witness)), cause, false);
-                        kept_notices::left_at(source, &kept);
                     }
                     return Err(error);
                 }
@@ -530,10 +536,7 @@ fn keep_beside(
         if fsio::is_proved_same_file(&kept, source).unwrap_or(false) {
             drill::point("kept-proved")?;
             fsio::remove_on_drive(source)?;
-            if cause.is_some() && owed.is_none() {
-                kept_notices::established(target, &kept);
-            }
-            return Ok(kept);
+            return Ok(finish(notice, kept));
         }
         if let Some(witness) = from_witness.as_deref() {
             let source_stayed = witness::path_fact(source)
@@ -544,7 +547,9 @@ fn keep_beside(
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
         }
-        kept_notices::take_back(target, &kept);
+        if let Some(notice) = &notice {
+            kept_notices::take_back(notice);
+        }
         if let Some((owe, cause)) = owe.as_mut().zip(owed)
             && let Some(witness) = from_witness.as_deref()
         {
@@ -568,7 +573,7 @@ fn settle_displaced(
     kept: Option<&attributes::Attributes>,
     staging: Option<&Path>,
     owe: Option<Owe<'_>>,
-) -> io::Result<Option<PathBuf>> {
+) -> io::Result<Option<KeptOriginal>> {
     let displaced = displaced_path(destination);
     // Without a Save that has just installed its bytes, it is one that failed or never finished.
     let cause = match installed {
@@ -577,10 +582,7 @@ fn settle_displaced(
     };
     // The Save is done, so the version may stay where it is. The record of the Save names it then.
     let is_done = installed.is_some();
-    let keep_beside = || match keep_beside(&displaced, destination, Some(cause), owe) {
-        Err(_) if is_done && kept_notices::is_owed(&displaced) => Ok(Some(displaced.clone())),
-        kept => kept.map(Some),
-    };
+    let keep_beside = || keep_beside(&displaced, destination, Some(cause), owe, is_done).map(Some);
     let Some(found) = witness::path_fact(&displaced)? else {
         return Ok(None);
     };
@@ -633,7 +635,7 @@ fn settle_displaced(
 }
 
 /// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
-fn keep_displaced(destination: &Path, owe: Option<Owe<'_>>) -> io::Result<Option<PathBuf>> {
+fn keep_displaced(destination: &Path, owe: Option<Owe<'_>>) -> io::Result<Option<KeptOriginal>> {
     settle_displaced(destination, None, None, None, None, None, owe)
 }
 
@@ -710,7 +712,7 @@ pub(super) fn owns_temp(record: &PendingPublish, path: &Path) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settled {
     pub witness: Option<String>,
-    pub kept_originals: Vec<(PathBuf, KeptCause)>,
+    pub kept_originals: Vec<KeptOriginal>,
 }
 
 /// `settleInterruptedPublish`: ends what an interrupted publish left at its destination and answers the
@@ -802,7 +804,7 @@ pub fn settle(
                             same => same,
                         };
                         let finish_linked =
-                            |kept_originals: &mut Vec<(PathBuf, KeptCause)>| -> io::Result<()> {
+                            |kept_originals: &mut Vec<KeptOriginal>| -> io::Result<()> {
                                 if let Some(expected) = expected_content
                                     && !witness::holds(from, expected)?
                                 {
@@ -811,13 +813,15 @@ pub fn settle(
                                 if !fsio::is_proved_same_file(temp, from).unwrap_or(false) {
                                     return Err(replace::changed());
                                 }
-                                kept_notices::expect(destination, temp, temp, cause)?;
+                                let (notice, written) =
+                                    kept_notices::expect(destination, temp, temp, cause);
+                                written?;
                                 if !fsio::is_proved_same_file(temp, from).unwrap_or(false) {
-                                    kept_notices::take_back(destination, temp);
+                                    kept_notices::take_back(&notice);
                                     return Err(replace::changed());
                                 }
                                 fsio::remove_on_drive(from)?;
-                                kept_originals.push((temp.to_owned(), cause));
+                                kept_originals.push(notice);
                                 Ok(())
                             };
                         let _kept_lock = lease::beside(temp)?;
@@ -829,8 +833,10 @@ pub fn settle(
                             if same_as_temp()? {
                                 finish_linked(&mut kept_originals)?;
                             } else {
-                                kept_notices::expect(destination, temp, temp, cause)?;
-                                kept_originals.push((temp.to_owned(), cause));
+                                let (notice, written) =
+                                    kept_notices::expect(destination, temp, temp, cause);
+                                written?;
+                                kept_originals.push(notice);
                             }
                         } else if regular_file(from)? {
                             let source_proved = match expected_content {
@@ -847,8 +853,9 @@ pub fn settle(
                                 finish_linked(&mut kept_originals)?;
                             } else {
                                 regular_file(destination)?;
-                                let kept = keep_beside(from, destination, Some(cause), None)?;
-                                kept_originals.push((kept, cause));
+                                let kept =
+                                    keep_beside(from, destination, Some(cause), None, false)?;
+                                kept_originals.push(kept);
                             }
                         } else if temp_match.is_none()
                             || (expected_content.is_none() && regular_file(temp)?)
@@ -860,8 +867,8 @@ pub fn settle(
                     let cause = record.kept_cause();
                     // An absent destination is safe too. A directory or other special entry is not.
                     regular_file(destination)?;
-                    let kept = keep_beside(temp, destination, Some(cause), None)?;
-                    kept_originals.push((kept, cause));
+                    let kept = keep_beside(temp, destination, Some(cause), None, false)?;
+                    kept_originals.push(kept);
                 }
             }
         } else {
@@ -894,8 +901,8 @@ pub fn settle(
                     }
                     Err(_) => {
                         let cause = KeptCause::FailedSave;
-                        let kept = keep_beside(temp, destination, Some(cause), None)?;
-                        kept_originals.push((kept, cause));
+                        let kept = keep_beside(temp, destination, Some(cause), None, false)?;
+                        kept_originals.push(kept);
                     }
                 }
             }
@@ -915,8 +922,7 @@ pub fn settle(
     // A name that is only owed says nothing of a file moved aside, and the reader may have chosen the
     // destination because it is free.
     if !record.is_owed() {
-        let kept = keep_displaced(destination, None)?;
-        kept_originals.extend(kept.map(|kept| (kept, KeptCause::FailedSave)));
+        kept_originals.extend(keep_displaced(destination, None)?);
     }
     let last = witness::path_fact(destination)?;
     folder()?;
@@ -983,7 +989,7 @@ pub fn publish(
     expected: &Expected,
     original: Option<&Original>,
     journal: Journal<'_>,
-    kept_originals: &mut Vec<PathBuf>,
+    kept_originals: &mut Vec<KeptOriginal>,
 ) -> Result<Outcome, StoreError> {
     let is_fresh = matches!(expected, Expected::Fresh(_));
     let _lock = (!is_fresh)
@@ -1003,6 +1009,7 @@ pub fn publish(
             destination,
             Some(KeptCause::FailedSave),
             Some(&mut *journal.owe),
+            false,
         )?);
     }
     if !is_fresh {
