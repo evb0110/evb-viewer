@@ -1379,9 +1379,8 @@ fn divider_sheet(bar: usize, slope: f64, broken: bool, sparse: bool) -> GrayImag
     for y in 0..1101 {
         let center = (659.0 + slope * (y as f64 - 550.0)).round() as usize;
         if !broken || y % 180 < 166 {
-            for x in center - bar / 2..center + bar.div_ceil(2) {
-                image.set(x, y, if broken { 28 } else { 0 });
-            }
+            let start = center - bar / 2;
+            image.row_mut(y)[start..start + bar].fill(if broken { 28 } else { 0 });
         }
         for side in 0..2 {
             if sparse && side == 0 {
@@ -1396,9 +1395,7 @@ fn divider_sheet(bar: usize, slope: f64, broken: bool, sparse: bool) -> GrayImag
             {
                 for i in 0..if sparse { 14 } else { 42 } {
                     let start = 70 + side * 670 + i * 12;
-                    for x in start..start + 6 {
-                        image.set(x, y, 0);
-                    }
+                    image.row_mut(y)[start..start + 6].fill(0);
                 }
             }
         }

@@ -1249,16 +1249,7 @@ fn divider_bar_preserves_joined_line_ends() {
 
 #[test]
 fn divider_bar_requires_more_than_a_column_rule_or_picture_edge() {
-    for case in [
-        "column",
-        "newspaper",
-        "table",
-        "frame",
-        "photo",
-        "grey",
-        "thin",
-        "speckled",
-    ] {
+    for case in "column newspaper table frame photo grey thin speckled".split_whitespace() {
         let mut sheet = Sheet::new().text_blocks();
         match case {
             "column" => sheet.fill(594, 70, 12, 660, 0),
@@ -1290,13 +1281,16 @@ fn divider_bar_requires_more_than_a_column_rule_or_picture_edge() {
 #[test]
 fn divider_bar_follows_its_core_through_close_print() {
     for width in [4, 8, 12, 16] {
-        for slope in [0.0, 0.010, 0.024] {
+        for (slope, wave) in [(0.0, false), (0.010, false), (0.024, false), (0.010, true)] {
             let mut sheet = Sheet::new();
             let bounds = |y: usize| {
-                let l = 585 + (slope * y as f64).round() as usize;
+                let variation = 0.6 * (y as f64 / 70.0).sin();
+                let factor = if wave { 1.2 + variation } else { 1.0 };
+                let span = (width as f64 * factor).round() as usize;
+                let l = 585 + (slope * y as f64).round() as usize - span / 2;
                 (
                     l + usize::from(y % 5 == 1),
-                    l + width + usize::from(y % 7 == 2),
+                    l + span + usize::from(y % 7 == 2),
                 )
             };
             for y in 0..HEIGHT {
