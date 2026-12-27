@@ -2614,6 +2614,7 @@ fn protect_rows(
                 let axis = ((left + right) * 0.5).round() as usize;
                 let Some(stroke) = run_at(ink, y, axis) else {
                     protect(y, y, halo_pad);
+                    joined[y] = true;
                     continue;
                 };
                 let mut clearance = usize::MAX;
@@ -2634,6 +2635,7 @@ fn protect_rows(
                 run.right = run.right.min(stroke.right).min(right as usize);
                 if run.left > run.right {
                     protect(y, y, halo_pad);
+                    joined[y] = true;
                     continue;
                 }
                 let contact = left - stroke.left as f64 >= sustained as f64
