@@ -2519,55 +2519,43 @@ impl Viewer {
     /// An explicit jump to `fraction` down page `page` (an annotation's top), placed a third of the way down
     /// the view; Back returns from it.
     fn reveal_at(&mut self, page: usize, fraction: f64, cx: &gpui::App) {
-        self.wheel.fence();
         let count = self.pages().len();
         if count == 0 {
             return;
         }
-        if let Some(key) = self.history_key(cx) {
-            let live = self.live_anchor();
-            self.tab
-                .history
-                .explicit_jump(key, live, self.navigation_rows());
+        let mut anchor = Anchor::page_start(page.clamp(1, count));
+        if !self.continuous || self.zoom != Zoom::FitHeight {
+            anchor.page_y_fraction = fraction.clamp(0., 1.);
+            anchor.viewport_y_fraction = 0.3;
+            anchor.affinity = layout::Affinity::Center;
         }
-        if self.continuous && self.zoom == Zoom::FitHeight {
-            self.position_page(page);
-            return;
-        }
-        self.position_anchor(Anchor {
-            page: page.clamp(1, count),
-            page_x_fraction: 0.5,
-            page_y_fraction: fraction.clamp(0., 1.),
-            viewport_x_fraction: 0.5,
-            viewport_y_fraction: 0.3,
-            affinity: layout::Affinity::Center,
-            row_gap_fraction: None,
-            pointer_y: None,
-        });
+        self.explicit_anchor(anchor, cx);
     }
 
-    /// An explicit jump to `fraction` down `page`, placed at the top edge of the view without
-    /// changing zoom; Back returns from it.
-    fn jump_to_page_fraction(&mut self, page: usize, fraction: f64, cx: &gpui::App) {
-        self.wheel.fence();
-        let count = self.pages().len();
-        if count == 0 {
-            return;
+    fn destination_anchor(&self, page: usize, [x, y]: [Option<f64>; 2]) -> Anchor {
+        let mut anchor = Anchor::page_start(page);
+        if let Some(x) = x {
+            anchor.page_x_fraction = x;
+        } else if y.is_some()
+            && let Some(g) = &self.geometry
+        {
+            // XYZ with null left keeps the reader's horizontal position.
+            anchor.page_x_fraction = g.anchor_from_scroll(self.scroll, (0.5, 0.)).page_x_fraction;
         }
+        if let Some(y) = y.filter(|_| !self.continuous || self.zoom != Zoom::FitHeight) {
+            anchor.page_y_fraction = y;
+            anchor.affinity = layout::Affinity::Center;
+        }
+        anchor
+    }
+
+    fn explicit_anchor(&mut self, anchor: Anchor, cx: &gpui::App) {
+        self.wheel.fence();
         if let Some(key) = self.history_key(cx) {
             let live = self.live_anchor();
             self.tab
                 .history
                 .explicit_jump(key, live, self.navigation_rows());
-        }
-        let target = page.clamp(1, count);
-        if let Some(sidebar) = &mut self.tab.sidebar {
-            sidebar.selected = target;
-        }
-        let mut anchor = Anchor::page_start(target);
-        if fraction > 0.0 && !(self.continuous && self.zoom == Zoom::FitHeight) {
-            anchor.page_y_fraction = fraction.clamp(0., 1.);
-            anchor.affinity = layout::Affinity::Center;
         }
         self.position_anchor(anchor);
     }
@@ -6343,7 +6331,7 @@ mod tests {
                     viewer.zoom = Zoom::Manual(1.);
                     viewer.prepare(bounds, 1., false, cx);
                     viewer.jump(1);
-                    viewer.jump_to_page_fraction(page, 0.25, cx);
+                    viewer.explicit_anchor(viewer.destination_anchor(page, [None, Some(0.25)]), cx);
                     viewer.prepare(bounds, 1., false, cx);
                     assert_eq!(viewer.page, page, "{mode:?}, continuous={continuous}");
                 }
@@ -6380,7 +6368,10 @@ mod tests {
                         assert!(g.page_rects[page - 2].bottom() <= top + 0.001);
                         assert!(g.page_rects[page].top >= bottom - 0.001);
                         match step {
-                            2 => viewer.jump_to_page_fraction(201, 0.6, cx),
+                            2 => viewer.explicit_anchor(
+                                viewer.destination_anchor(201, [None, Some(0.6)]),
+                                cx,
+                            ),
                             0 => viewer.turn(true),
                             1 => viewer.turn(false),
                             _ => {}

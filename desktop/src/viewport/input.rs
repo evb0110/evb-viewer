@@ -87,41 +87,30 @@ impl Viewer {
             cx.open_url(url.as_str());
             return;
         }
-        let Some((number, at)) = self.link_place(target) else {
+        let Some(anchor) = self.link_place(target) else {
             return;
         };
-        self.input("link", json!({"page":number, (source):true}));
-        self.follow_link(number, cx);
-        if let (Some(fraction), Some(geometry)) = (at, &self.geometry) {
-            let anchor = Anchor {
-                affinity: layout::Affinity::Center,
-                page_y_fraction: fraction,
-                ..Anchor::page_start(self.geometry_page(number))
-            };
-            if !self.continuous || self.zoom != super::Zoom::FitHeight {
-                self.scroll = geometry.scroll_for_anchor(&anchor, None);
-                self.finish_landing();
-            }
-        }
+        self.input("link", json!({"page":anchor.page, (source):true}));
+        self.explicit_anchor(anchor, cx);
+        cx.notify();
     }
 
-    /// The page a link inside the document leads to, and the height on it.
-    fn link_place(&self, target: LinkTarget) -> Option<(usize, Option<f64>)> {
+    fn link_place(&self, target: LinkTarget) -> Option<Anchor> {
         use LinkTarget::*;
-        let (number, at) = match target {
+        let number = match target {
             External(_) => return None,
             Page(number, dest) => {
-                let page = self.pages().get(number - 1)?;
-                (number, dest.fraction(*page, self.rotation))
+                let page = self.pages().get(number.checked_sub(1)?)?;
+                return Some(self.destination_anchor(number, dest.fractions(*page, self.rotation)));
             }
-            NextPage => (self.page + 1, None),
-            PrevPage => (self.page - 1, None),
-            FirstPage => (1, None),
-            LastPage => (self.pages().len(), None),
+            NextPage => self.page + 1,
+            PrevPage => self.page.checked_sub(1)?,
+            FirstPage => 1,
+            LastPage => self.pages().len(),
         };
         (1..=self.pages().len())
             .contains(&number)
-            .then_some((number, at))
+            .then(|| Anchor::page_start(number))
     }
 
     /// The release of a middle or Cmd/Ctrl click on a link inside the document: another tab
@@ -138,16 +127,13 @@ impl Viewer {
         if event.button != button || f32::from(moved.x).hypot(f32::from(moved.y)) > 8.0 {
             return false;
         }
-        let Some((number, at)) = self.link_place(target) else {
+        let Some(anchor) = self.link_place(target) else {
             return false;
         };
         let path = self.document.as_ref().map(|doc| doc.grant.path.clone());
         let mut view = self.capture_view(false);
-        view.go_to(Anchor {
-            affinity: layout::Affinity::Center,
-            page_y_fraction: at.unwrap_or(0.),
-            ..Anchor::page_start(number)
-        });
+        let number = anchor.page;
+        view.go_to(anchor);
         self.input("link", json!({"page": number, "newTab": true}));
         cx.emit(super::TabEvent::OpenView {
             document: self.shared().cloned(),
@@ -1474,6 +1460,35 @@ mod pointer_tests {
 mod link_tests {
     use super::*;
     use crate::selection::tests::linked_page;
+
+    #[gpui::test]
+    fn a_link_to_the_far_column_keeps_the_right_leaf(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let text = linked_page(json!([
+                {"subtype":"Link","id":"column","rect":[100,680,150,720],
+                 "dest":[1,{"name":"XYZ"},580,594,null]}
+            ]));
+            viewer.view_mode = layout::ViewMode::Facing;
+            viewer.zoom = crate::viewport::Zoom::Manual(3.);
+            let bounds = gpui::Bounds::new(point(px(0.), px(0.)), gpui::size(px(700.), px(400.)));
+            for continuous in [true, false] {
+                viewer.continuous = continuous;
+                viewer.prepare(bounds, 1., false, cx);
+                viewer.jump(1);
+                let target = text.target_at(point(px(120.), px(92.))).unwrap();
+                viewer.activate_link(target, "pointer", cx);
+                viewer.prepare(bounds, 1., false, cx);
+                assert_eq!(viewer.page, 2);
+                let g = viewer.geometry.as_ref().unwrap();
+                let sheet = g.page_rects[1];
+                let x = sheet.left + sheet.width * (580. / 612.) - viewer.scroll.left;
+                assert!((0.0..viewer.viewport.0).contains(&x), "x={x}");
+                let y =
+                    sheet.top + sheet.height * 0.25 - g.physical_scroll_origin - viewer.scroll.top;
+                assert!(y.abs() < 1., "y={y}");
+            }
+        });
+    }
 
     #[gpui::test]
     fn a_named_link_lands_at_the_pdf_coordinate_during_a_coast(cx: &mut gpui::TestAppContext) {

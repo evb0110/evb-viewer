@@ -86,21 +86,40 @@ pub(crate) struct Destination {
 
 impl Destination {
     fn parse(dest: &Value) -> Self {
-        match dest[1]["name"].as_str() {
+        let Some(values) = dest.as_array().and_then(|a| a.get(2..)) else {
+            return Self::default();
+        };
+        Self::coordinates(dest[1]["name"].as_str(), values)
+    }
+
+    pub fn bookmark(dest: &Value) -> Self {
+        dest["coordinates"]
+            .as_array()
+            .map_or_else(Self::default, |values| {
+                Self::coordinates(dest["kind"].as_str(), values)
+            })
+    }
+
+    fn coordinates(kind: Option<&str>, values: &[Value]) -> Self {
+        let number = |index: usize| values.get(index).and_then(Value::as_f64);
+        match kind {
             Some("XYZ") => Self {
-                left: dest[2].as_f64(),
-                top: dest[3].as_f64(),
+                left: number(0),
+                top: number(1),
                 far: None,
             },
             Some("FitH" | "FitBH") => Self {
-                top: dest[2].as_f64(),
+                top: number(0),
                 ..Self::default()
             },
-            // [left, bottom, right, top]
-            Some("FitR") => match (dest[4].as_f64(), dest[3].as_f64()) {
+            Some("FitV" | "FitBV") => Self {
+                left: number(0),
+                ..Self::default()
+            },
+            Some("FitR") => match (number(2), number(1)) {
                 (Some(right), Some(bottom)) => Self {
-                    left: dest[2].as_f64(),
-                    top: dest[5].as_f64(),
+                    left: number(0),
+                    top: number(3),
                     far: Some([right, bottom]),
                 },
                 _ => Self::default(),
@@ -109,24 +128,30 @@ impl Destination {
         }
     }
 
-    /// Only one PDF axis contributes to the displayed height. A null
-    /// coordinate on the other axis is valid (e.g. XYZ with no left).
-    pub fn fraction(self, page: PageBox, rotation: u16) -> Option<f64> {
-        let ([_, b, _, d, _, y], _, height) = page_transform(
+    /// Each displayed axis depends on just one PDF axis, even on a quarter turn.
+    /// Centre a rectangle across the view and start at its upper edge.
+    pub fn fractions(self, page: PageBox, rotation: u16) -> [Option<f64>; 2] {
+        let ([a, b, c, d, x, y], width, height) = page_transform(
             page.view_box,
             page.user_unit,
             1.,
             (page.rotation + rotation) % 360,
         );
-        let mut offset = if b != 0. {
-            b * self.left?
-        } else {
-            d * self.top?
+        let axis = |u: f64, v: f64, offset: f64, size: f64, horizontal: bool| {
+            let (first, far, scale) = if u != 0. {
+                (self.left?, self.far.map(|p| p[0]), u)
+            } else {
+                (self.top?, self.far.map(|p| p[1]), v)
+            };
+            let project = |value: f64| ((scale * value + offset) / size).clamp(0., 1.);
+            let start = project(first);
+            Some(match far.map(project) {
+                Some(end) if horizontal => (start + end) / 2.,
+                Some(end) => start.min(end),
+                None => start,
+            })
         };
-        if let Some([right, bottom]) = self.far {
-            offset = offset.min(if b != 0. { b * right } else { d * bottom });
-        }
-        Some(((offset + y) / height).clamp(0., 1.))
+        [axis(a, c, x, width, true), axis(b, d, y, height, false)]
     }
 }
 

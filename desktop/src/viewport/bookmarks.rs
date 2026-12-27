@@ -17,6 +17,7 @@
 //! with auto-expand on collapsed parents and edge scrolling) and a trailing `⋯` actions menu
 //! trigger shown on hover, on the selected/current row, and with keyboard focus.
 use super::{Source, Viewer};
+use crate::selection::layer::Destination;
 use crate::shell::status::{Message as _, Voice};
 use crate::ui::ControlStates as _;
 use crate::{
@@ -182,6 +183,7 @@ struct Row {
     title: String,
     page: Option<u64>,
     page_y_ratio: Option<f64>,
+    destination: Destination,
     external_action: Option<ExternalAction>,
     children: bool,
     bold: bool,
@@ -994,6 +996,7 @@ fn rows(items: &[Value], collapsed: &BTreeSet<Path>) -> Vec<Row> {
                 title: item["title"].as_str().unwrap_or_default().to_owned(),
                 page,
                 page_y_ratio: page.and_then(|_| page_y_ratio(item)),
+                destination: Destination::bookmark(&item["originalDestination"]),
                 external_action,
                 children: !kids.is_empty(),
                 bold: item["bold"].as_bool().unwrap_or(false),
@@ -1923,25 +1926,42 @@ impl Viewer {
         }
     }
 
-    fn current_bookmark_place(&self) -> (u32, f64) {
-        let page_one_based = self.page.max(1);
-        let page_index = page_one_based.saturating_sub(1) as u32;
-        let ratio = self
-            .geometry
-            .as_ref()
-            .and_then(|geometry| {
-                let geom_page = self.geometry_page(page_one_based);
-                if self.page_of(geom_page.saturating_sub(1)) != page_one_based {
-                    return None;
-                }
-                let rect = geometry.page_rects.get(geom_page.checked_sub(1)?)?;
-                let top = self.scroll.top + geometry.physical_scroll_origin;
-                (rect.height > 0.0 && top > rect.top && top < rect.bottom())
-                    .then(|| ((top - rect.top) / rect.height).clamp(0.0, 1.0))
-            })
-            .filter(|ratio| ratio.is_finite())
-            .unwrap_or(0.0);
-        (page_index, ratio)
+    /// Save the reading edge in PDF coordinates. The legacy ratio is always
+    /// relative to the intrinsic page, independent of the temporary view turn.
+    fn current_bookmark(&self, title: &str) -> Value {
+        use crate::pilot_edit::geometry::{marker_point, pdf_point};
+        let index = self.page.saturating_sub(1);
+        let mut entry = new_entry_at(title, index as u32, 0.);
+        let Some(&page) = self.pages().get(index) else {
+            return entry;
+        };
+        let Some(g) = &self.geometry else {
+            return entry;
+        };
+        let local = self.geometry_page(self.page).saturating_sub(1);
+        if self.page_of(local) != self.page {
+            return entry;
+        }
+        let Some(rect) = g.page_rects.get(local) else {
+            return entry;
+        };
+        if rect.width <= 0. || rect.height <= 0. {
+            return entry;
+        }
+        let x = ((self.scroll.left + self.viewport.0 / 2. - rect.left) / rect.width).clamp(0., 1.);
+        let y =
+            ((self.scroll.top + g.physical_scroll_origin - rect.top) / rect.height).clamp(0., 1.);
+        let turned = crate::layout::PageBox {
+            rotation: (page.rotation + self.rotation) % 360,
+            ..page
+        };
+        let point = pdf_point(turned, [x, y]);
+        let [_, ratio] = marker_point(page, point);
+        entry["pageYRatio"] = json!(ratio.clamp(0., 1.));
+        entry["originalDestination"] = json!({
+            "sourceTarget": index, "kind": "XYZ", "coordinates": [point[0], point[1], null]
+        });
+        entry
     }
 
     fn default_bookmark_title(&self, page_one_based: usize, cx: &gpui::App) -> String {
@@ -1984,9 +2004,8 @@ impl Viewer {
         if is_djvu {
             return;
         }
-        let (page, page_y_ratio) = self.current_bookmark_place();
-        let fallback_title = self.default_bookmark_title(page as usize + 1, cx);
-        let entry = new_entry_at(&fallback_title, page, page_y_ratio);
+        let fallback_title = self.default_bookmark_title(self.page.max(1), cx);
+        let entry = self.current_bookmark(&fallback_title);
         let Some((new_path, anchor)) = self
             .tab
             .sidebar
@@ -3250,12 +3269,25 @@ impl Viewer {
             if let Some(outline) = self.outline() {
                 outline.active = Some(row.path.clone());
             }
-            match row.page_y_ratio {
-                Some(ratio) if ratio > 0.0 => {
-                    self.jump_to_page_fraction(page as usize + 1, ratio, cx)
-                }
-                _ => self.sidebar_jump(page as usize + 1, cx),
+            let Some(&sheet) = self.pages().get(page as usize) else {
+                return;
+            };
+            let number = page as usize + 1;
+            let mut axes = row.destination.fractions(sheet, self.rotation);
+            if axes == [None, None]
+                && let Some(y) = row.page_y_ratio.filter(|y| *y > 0.)
+            {
+                axes = match self.rotation {
+                    90 => [Some(1. - y), None],
+                    180 => [None, Some(1. - y)],
+                    270 => [Some(y), None],
+                    _ => [None, Some(y)],
+                };
             }
+            if let Some(sidebar) = &mut self.tab.sidebar {
+                sidebar.selected = number;
+            }
+            self.explicit_anchor(self.destination_anchor(number, axes), cx);
             self.record(json!({
                 "event": "bookmark-followed",
                 "page": page + 1,
@@ -6661,6 +6693,53 @@ mod tests {
             let bookmarks = edits.metadata().bookmarks.as_ref().unwrap();
             assert_eq!(bookmarks[55]["items"][1]["title"], expected_roman);
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_turned_bookmark_keeps_its_pdf_point_after_the_view_turns(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = outline_tab("turned-bookmark", Vec::new(), cx);
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(500.)));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, cx| {
+                viewer.zoom = crate::viewport::Zoom::Manual(3.);
+                viewer.continuous = true;
+                viewer.rotation = 90;
+                viewer.jump(2);
+                let g = viewer.geometry.as_ref().unwrap();
+                let rect = g.page_rects[1];
+                viewer.scroll.left = rect.left + rect.width * 0.5 - viewer.viewport.0 / 2.;
+                viewer.scroll.top = rect.top + rect.height * 0.25 - g.physical_scroll_origin;
+                viewer.add_bookmark_from_toolbar(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Corner");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        for (rotation, x, y) in [(0, 0.25, 0.5), (180, 0.75, 0.5), (270, 0.5, 0.75)] {
+            view.update(cx, |viewer, cx| {
+                viewer.rotation = rotation;
+                viewer.jump(1);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            click(&view, "Corner", Default::default(), cx);
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let g = viewer.geometry.as_ref().unwrap();
+                let rect = g.page_rects[1];
+                let left = rect.left + x * rect.width - viewer.scroll.left;
+                let top = rect.top + y * rect.height - g.physical_scroll_origin - viewer.scroll.top;
+                assert_eq!(viewer.page, 2);
+                assert!(
+                    (0.0..viewer.viewport.0).contains(&left),
+                    "{rotation}: {left}"
+                );
+                assert!(top.abs() < 1., "{rotation}: {top}");
+            });
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

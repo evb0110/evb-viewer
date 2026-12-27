@@ -2298,12 +2298,10 @@ impl Viewer {
 
     /// A jump to the top of `page` that Back returns from.
     pub(super) fn explicit_jump(&mut self, page: usize, cx: &gpui::App) {
-        if let Some(key) = self.history_key(cx) {
-            let live = self.live_anchor();
-            let rows = self.navigation_rows();
-            self.tab.history.explicit_jump(key, live, rows);
+        let count = self.pages().len();
+        if count > 0 {
+            self.explicit_anchor(Anchor::page_start(page.clamp(1, count)), cx);
         }
-        self.jump(page);
     }
 
     /// Number of pages in the open document, or 0 when none is loaded.
