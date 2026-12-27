@@ -192,10 +192,15 @@ impl SharedDocument {
             "errors.ocr.start"
         })?;
         let models = ocr_session::models(cx);
+        let mut settings = self.ocr.settings.clone();
+        let changed = self.ocr.sample != pages.sample();
+        if changed && let ocr_session::Origin::Suggested(previous) = &self.ocr.origin {
+            settings.languages.clone_from(previous);
+        }
         let request = Request {
             input: basis.input.clone(),
             pages: pages.clone(),
-            settings: self.ocr.settings.clone(),
+            settings,
             owner: self.key,
         };
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
@@ -206,6 +211,9 @@ impl SharedDocument {
             crate::app_log::error(&format!("cannot start OCR worker: {error}"));
             "errors.ocr.start"
         })?;
+        if changed {
+            self.ocr.revised();
+        }
         let run = Run::new(self.ocr.settings.clone(), pages, handle.clone());
         self.ocr.begin(run.clone());
         if self.ocr.origin == ocr_session::Origin::Manual {

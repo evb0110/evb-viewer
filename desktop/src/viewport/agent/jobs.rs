@@ -1521,17 +1521,22 @@ mod tests {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("agent-ocr-run", cx);
         // The real run ends on its own thread.
         cx.executor().allow_parking();
-        let input = json!({"open": false, "replaceAllAcknowledged": true, "languages": ["deu"]});
+        let input = json!({"open": false, "replaceAllAcknowledged": true, "pageRange": "current"});
         let input = input.as_object().cloned().unwrap();
         // One step: no event of the real run arrives, so each run ends as written here.
         cx.update(|window, cx| {
+            let shared = view.read(cx).shared().cloned().unwrap();
+            shared.update(cx, |doc, _| {
+                doc.ocr.sample = Some([2, 3]);
+                doc.ocr.origin = ocr_session::Origin::Suggested(vec!["deu"]);
+                doc.ocr.settings.languages = vec!["eng"];
+            });
             let start = view.update(cx, |viewer, cx| {
                 viewer.agent_action("ocr.start", &input, false, window, cx)
             });
             let Run::Change(mut first, _) = start.unwrap() else {
                 panic!("expected Change");
             };
-            let shared = view.read(cx).shared().cloned().unwrap();
             let second = Handle::default();
             shared.update(cx, |document, _| {
                 document.ocr.cancel();
