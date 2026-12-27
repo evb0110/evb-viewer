@@ -567,6 +567,9 @@ impl Viewer {
         let Some(document) = self.document.as_mut() else {
             return;
         };
+        if document.engine_held_page.take().is_some() {
+            document.session.release_picture(None);
+        }
         self.multiplied.clear();
         self.label_pictures.clear();
         if document.tiles.len() == 0 && document.tiles.draining() == 0 {

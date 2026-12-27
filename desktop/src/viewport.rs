@@ -273,6 +273,11 @@ struct Document {
     _preview_warm_task: Option<Task<()>>,
     /// A shared reader was busy with ordinary work when this base was offered.
     base_retry_task: Option<Task<()>>,
+    /// 1-based page for which a visible PDF tile was last sent to the engine,
+    /// so leaving that page or hitting host memory pressure drops its held
+    /// oversized picture immediately.
+    engine_held_page: Option<u32>,
+    last_pressure_check: Option<Instant>,
     /// Printed labels from the reader's catalog (A15).
     labels: PageLabels,
 }
@@ -1575,6 +1580,8 @@ impl Viewer {
             _preview_init_task: preview_init_task,
             _preview_warm_task: None,
             base_retry_task: None,
+            engine_held_page: None,
+            last_pressure_check: None,
             labels: reader
                 .catalog
                 .as_ref()
@@ -3366,6 +3373,27 @@ impl Viewer {
         }
         let placed = self.place(&geometry, scale_factor);
         self.geometry = Some(geometry);
+        if let Some(document) = self.document.as_mut()
+            && let Some(held_page) = document.engine_held_page
+        {
+            if !placed
+                .iter()
+                .any(|page| u32::try_from(page.page + 1).ok() == Some(held_page))
+            {
+                let keep = u32::try_from(self.page + 1).ok();
+                document.session.release_picture(keep);
+                document.engine_held_page = None;
+            } else if document
+                .last_pressure_check
+                .is_none_or(|checked| checked.elapsed() >= Duration::from_millis(500))
+            {
+                document.last_pressure_check = Some(Instant::now());
+                if crate::ledger::host_under_memory_pressure() {
+                    document.session.release_picture(None);
+                    document.engine_held_page = None;
+                }
+            }
+        }
         self.navigation_tick(cx);
         let places = self.placements(&placed, scale_factor);
         let held_places = self
@@ -4004,55 +4032,63 @@ impl Viewer {
         let mut failed = None;
         let mut retry_base = false;
         let max_in_flight = self.ledger.policy().in_flight.max(1);
-        let send_tile =
-            |document: &mut Document, key: TileKey, next_id: u64| -> Result<bool, String> {
-                let optional = document.tiles.is_base(&key);
-                let Source::Pdf(slice) = &document.source else {
-                    return if optional {
-                        document.session.try_render_djvu_base(key, next_id)
-                    } else {
-                        document.session.render_djvu(key, next_id).map(|_| true)
-                    }
-                    .map_err(|error| error.to_string());
-                };
-                let Some(page) = document.pages.get(key.page as usize - 1) else {
-                    return Err("A tile requests an absent page".to_string());
-                };
-                let (mut matrix, _, _) = page_transform(
-                    page.view_box,
-                    page.user_unit,
-                    f64::from_bits(key.scale),
-                    key.rotation,
-                );
-                matrix[4] -= f64::from(key.rect[0]);
-                matrix[5] -= f64::from(key.rect[1]);
-                let request = TileRequest {
-                    generation: next_id,
-                    page: key.page,
-                    matrix,
-                    width: key.rect[2],
-                    height: key.rect[3],
-                    preview: document.tiles.is_thumbnail(&key),
-                    view: document.tiles.unfinished_area(&key),
-                    opaque: true,
-                    slice: document
-                        .changed_pages
-                        .get(&key.page)
-                        .map_or(slice, |(edited, _)| edited)
-                        .clone(),
-                };
-                if optional {
-                    document
-                        .session
-                        .try_render_base(key, request, document.previews.clone())
+        let send_tile = |document: &mut Document,
+                         key: TileKey,
+                         next_id: u64,
+                         ahead: bool|
+         -> Result<bool, String> {
+            let optional = document.tiles.is_base(&key);
+            let Source::Pdf(slice) = &document.source else {
+                return if optional {
+                    document.session.try_render_djvu_base(key, next_id)
                 } else {
-                    document
-                        .session
-                        .render(key, request, document.previews.clone())
-                        .map(|_| true)
+                    document.session.render_djvu(key, next_id).map(|_| true)
                 }
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string());
             };
+            let Some(page) = document.pages.get(key.page as usize - 1) else {
+                return Err("A tile requests an absent page".to_string());
+            };
+            let (mut matrix, _, _) = page_transform(
+                page.view_box,
+                page.user_unit,
+                f64::from_bits(key.scale),
+                key.rotation,
+            );
+            matrix[4] -= f64::from(key.rect[0]);
+            matrix[5] -= f64::from(key.rect[1]);
+            let preview = document.tiles.is_thumbnail(&key);
+            let request = TileRequest {
+                generation: next_id,
+                page: key.page,
+                matrix,
+                width: key.rect[2],
+                height: key.rect[3],
+                preview,
+                ahead,
+                view: document.tiles.unfinished_area(&key),
+                opaque: true,
+                slice: document
+                    .changed_pages
+                    .get(&key.page)
+                    .map_or(slice, |(edited, _)| edited)
+                    .clone(),
+            };
+            if !preview && !ahead {
+                document.engine_held_page = Some(key.page);
+            }
+            if optional {
+                document
+                    .session
+                    .try_render_base(key, request, document.previews.clone())
+            } else {
+                document
+                    .session
+                    .render(key, request, document.previews.clone())
+                    .map(|_| true)
+            }
+            .map_err(|error| error.to_string())
+        };
         // Priority 1 (full-res): visible viewport tiles only.
         while failed.is_none() && document.tiles.in_flight_len() < max_in_flight {
             let next_id = self.tile_request_id.wrapping_add(1);
@@ -4060,7 +4096,7 @@ impl Viewer {
                 break;
             };
             self.tile_request_id = next_id;
-            if let Err(error) = send_tile(document, key, next_id) {
+            if let Err(error) = send_tile(document, key, next_id, false) {
                 failed = Some(error);
                 break;
             }
@@ -4098,7 +4134,7 @@ impl Viewer {
             let next_id = self.tile_request_id.wrapping_add(1);
             if let Some(key) = document.tiles.next_base_request(next_id) {
                 self.tile_request_id = next_id;
-                match send_tile(document, key, next_id) {
+                match send_tile(document, key, next_id, false) {
                     Ok(true) => {}
                     Ok(false) => {
                         document.tiles.defer_base(next_id);
@@ -4123,7 +4159,7 @@ impl Viewer {
                     break;
                 };
                 self.tile_request_id = next_id;
-                if let Err(error) = send_tile(document, key, next_id) {
+                if let Err(error) = send_tile(document, key, next_id, true) {
                     failed = Some(error);
                     break;
                 }
@@ -4151,7 +4187,7 @@ impl Viewer {
                     break;
                 };
                 self.tile_request_id = next_id;
-                if let Err(error) = send_tile(document, key, next_id) {
+                if let Err(error) = send_tile(document, key, next_id, false) {
                     failed = Some(error);
                     break;
                 }
@@ -4351,6 +4387,7 @@ impl Viewer {
             width,
             height,
             preview: true,
+            ahead: false,
             view: None,
             opaque: true,
             slice: slice.clone(),

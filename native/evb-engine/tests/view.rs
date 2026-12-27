@@ -560,7 +560,7 @@ fn an_oversized_picture_stays_decoded_for_a_run_of_tiles_only() {
     let input = first.join("\n") + "\n";
     let (idle_bytes_tx, idle_bytes_rx) = std::sync::mpsc::channel();
     let armed = std::rc::Rc::new(std::cell::Cell::new(false));
-    evb_engine::view::serve_with_idle_hook(
+    evb_engine::view::serve_with_idle_policy(
         std::io::BufReader::new(SilentUntilIdleInput {
             bytes: input.as_bytes(),
             picture_bytes: picture,
@@ -572,6 +572,13 @@ fn an_oversized_picture_stays_decoded_for_a_run_of_tiles_only() {
             picture_bytes: picture,
             armed: armed.clone(),
         },
+        evb_engine::view::IdlePolicy {
+            view_hold: std::time::Duration::from_millis(60),
+            picture_hold: Some(std::time::Duration::from_millis(180)),
+            pressure_poll: std::time::Duration::from_millis(30),
+            ..Default::default()
+        },
+        |_| false,
         || {
             if armed.get() {
                 let _ = idle_bytes_tx.send(bytes());
@@ -584,6 +591,194 @@ fn an_oversized_picture_stays_decoded_for_a_run_of_tiles_only() {
         "all three replies must flush before closing the session"
     );
     assert!((1..picture).contains(&bytes()), "the page itself stays");
+}
+
+#[test]
+fn oversized_picture_survives_pause_and_read_ahead_and_releases_on_leave_or_pressure() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    };
+    use std::time::Duration;
+
+    let scratch = Scratch::new("oversized-keep");
+    let pdf = scratch.0.join("scans.pdf");
+    // 6000x6000 Gray = 36 MB raw (64 MiB Vec capacity): > 32 MiB 2 GiB cache, <= 68 MiB held ceiling.
+    let picture = 6000 * 6000;
+    fs::write(&pdf, scan_pdf(&[(6000, 6000), (6000, 6000)])).unwrap();
+    let bytes = evb_pdf_page_ops::prepared_tile_page_bytes;
+    let held_bytes = evb_pdf_page_ops::held_tile_picture_bytes;
+    let ahead_tile = |generation, page| {
+        render(generation, page, (64, 64), 0.5, PLAIN)
+            .replace(r#""opaque""#, r#""ahead":true,"opaque""#)
+    };
+    let zoom_tile = |generation, page, scale| render(generation, page, (64, 64), scale, PLAIN);
+
+    // 1. Read-ahead and preview on page 2 never evict page 1's held oversized picture,
+    //    and page 2 never holds a second oversized picture.
+    let kept = view(&[
+        open(&pdf, "r"),
+        zoom_tile(1, 1, 0.5),
+        ahead_tile(2, 2),
+        preview(3, 2),
+        zoom_tile(4, 1, 0.75),
+    ]);
+    assert_eq!(kept[4].header["reused"], true);
+    assert!(
+        held_bytes() >= picture,
+        "page 1 oversized picture must stay held across read-ahead and preview (held={})",
+        held_bytes()
+    );
+    assert!(
+        bytes() < held_bytes() + picture,
+        "read-ahead must never hold a second oversized picture (total={}, held={})",
+        bytes(),
+        held_bytes()
+    );
+    // Pixel proof: warm zoom after read-ahead matches a cold render byte-for-byte.
+    let cold = view(&[open(&pdf, "r"), zoom_tile(1, 1, 0.75)]);
+    assert_eq!(kept[4].payload, cold[1].payload);
+
+    // 2. Explicit ReleasePicture (leaving page 1 for a cached page 2) drops it immediately.
+    view(&[
+        open(&pdf, "r"),
+        zoom_tile(1, 1, 0.5),
+        r#"{"releasePicture":{"keepPage":2}}"#.to_owned(),
+    ]);
+    assert!(
+        held_bytes() < picture && bytes() < picture,
+        "leaving page via ReleasePicture must release the oversized picture immediately (held={}, total={})",
+        held_bytes(),
+        bytes()
+    );
+
+    // 3. Stays warm past 250 ms VIEW_HOLD, then drops immediately under memory pressure.
+    struct ChannelInput {
+        rx: mpsc::Receiver<Vec<u8>>,
+        buf: Vec<u8>,
+        pos: usize,
+    }
+    impl std::io::Read for ChannelInput {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.pos >= self.buf.len() {
+                let Ok(next) = self.rx.recv() else {
+                    return Ok(0);
+                };
+                self.buf = next;
+                self.pos = 0;
+            }
+            let n = out.len().min(self.buf.len() - self.pos);
+            out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+    struct NotifyFlush {
+        tx: mpsc::Sender<usize>,
+    }
+    impl std::io::Write for NotifyFlush {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            let _ = self.tx.send(evb_pdf_page_ops::held_tile_picture_bytes());
+            Ok(())
+        }
+    }
+
+    let (in_tx, in_rx) = mpsc::channel();
+    let (flush_tx, flush_rx) = mpsc::channel();
+    let (idle_tx, idle_rx) = mpsc::channel();
+    let pressure = Arc::new(AtomicBool::new(false));
+    let pressure_hook = pressure.clone();
+
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            evb_engine::view::serve_with_idle_policy(
+                std::io::BufReader::new(ChannelInput {
+                    rx: in_rx,
+                    buf: Vec::new(),
+                    pos: 0,
+                }),
+                NotifyFlush { tx: flush_tx },
+                evb_engine::view::IdlePolicy {
+                    view_hold: Duration::from_millis(60),
+                    picture_hold: Some(Duration::from_secs(10)),
+                    pressure_poll: Duration::from_millis(25),
+                    ..Default::default()
+                },
+                move |_| pressure_hook.load(Ordering::Acquire),
+                move || {
+                    let _ = idle_tx.send(evb_pdf_page_ops::held_tile_picture_bytes());
+                },
+            )
+            .unwrap();
+        });
+
+        let send = |line: String| in_tx.send(format!("{line}\n").into_bytes()).unwrap();
+        send(open(&pdf, "r"));
+        let _ = flush_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        send(zoom_tile(1, 1, 0.5));
+        let held_after_render = flush_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(held_after_render >= picture);
+
+        // Wait well past view_hold (60 ms -> 300 ms): picture MUST still be held!
+        assert!(
+            idle_rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "oversized picture within ceiling must NOT be dropped after 250 ms"
+        );
+        send(zoom_tile(2, 1, 0.75));
+        let held_after_pause_zoom = flush_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(held_after_pause_zoom >= picture);
+
+        // Flip memory pressure -> must drop immediately on next pressure poll.
+        pressure.store(true, Ordering::Release);
+        let held_after_pressure = idle_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("memory pressure must release held oversized picture promptly");
+        assert!(
+            held_after_pressure < picture,
+            "held bytes after pressure should be < {picture}, got {held_after_pressure}"
+        );
+        drop(in_tx);
+    });
+
+    // 4. A picture larger than the tier held ceiling drops right at view_hold
+    //    instead of lingering for picture_hold.
+    let huge_input = [open(&pdf, "r"), zoom_tile(1, 1, 0.25)].join("\n") + "\n";
+    let (idle_bytes_tx, idle_bytes_rx) = mpsc::channel();
+    let armed = std::rc::Rc::new(std::cell::Cell::new(false));
+    evb_engine::view::serve_with_idle_policy(
+        std::io::BufReader::new(SilentUntilIdleInput {
+            bytes: huge_input.as_bytes(),
+            picture_bytes: picture,
+            idle_bytes_rx,
+        }),
+        ArmAfterFlushes {
+            flushes: 0,
+            expected: 2,
+            picture_bytes: picture,
+            armed: armed.clone(),
+        },
+        evb_engine::view::IdlePolicy {
+            view_hold: Duration::from_millis(60),
+            picture_hold: Some(Duration::from_secs(60)),
+            pressure_poll: Duration::from_millis(30),
+            held_limit: Some(picture - 1),
+        },
+        |_| false,
+        || {
+            if armed.get() {
+                let _ = idle_bytes_tx.send(bytes());
+            }
+        },
+    )
+    .unwrap();
+    assert!(armed.get());
+    assert!(
+        (1..picture).contains(&bytes()),
+        "picture above tier ceiling must drop at view_hold"
+    );
 }
 
 /// Pages that each show one gray picture of the given size.

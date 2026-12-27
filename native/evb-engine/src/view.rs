@@ -9,8 +9,9 @@ mod djvu;
 use crate::{djvu_read::DjvuReadTask, Result};
 use evb_native_support::{NativeError, NativeErrorCode, NativeErrorEnvelope};
 use evb_pdf_page_ops::{
-    evb_read_viewer_data, evb_read_viewer_slice_with_prefix, release_held_tile_pictures,
-    release_prepared_tile_pages, FileOperation, FileReport, FileRequest, FileRequestIo,
+    evb_read_viewer_data, evb_read_viewer_slice_with_prefix, held_tile_picture_bytes,
+    release_held_tile_pictures, release_held_tile_pictures_except, release_prepared_tile_pages,
+    release_view_tile_pictures, FileOperation, FileReport, FileRequest, FileRequestIo,
     FileRequestRunner,
 };
 use evb_pdf_reader::pdf_source::{viewer::ViewerSourceSession, ByteSource};
@@ -31,7 +32,7 @@ use std::{
         mpsc, Arc,
     },
     thread,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// A tile slice names an interned appearance document as `sha256:<hex>` in
@@ -40,9 +41,12 @@ const INTERNED: &str = "sha256:";
 /// Viewer data and slices are buffered so a failed read never sends a partial
 /// payload. Larger replies are refused.
 const MAX_READ_BYTES: usize = 256 << 20;
-/// A picture too large for the page's cache stays decoded between tiles that
-/// follow each other closely. Longer than any gap within one view's tiles.
-const PICTURE_HOLD: Duration = Duration::from_millis(250);
+/// Rendered viewport pictures stay decoded across one view's run of tiles,
+/// then drop quickly once the run finishes (a zoom step never reuses them).
+const VIEW_HOLD: Duration = Duration::from_millis(250);
+/// While an oversized decoded picture is kept warm for zoom on the visible
+/// page, poll host free memory at this interval so pressure drops it promptly.
+const PRESSURE_POLL: Duration = Duration::from_secs(2);
 
 #[derive(Deserialize)]
 #[serde(
@@ -70,6 +74,10 @@ enum Request {
         /// A thumbnail, which must not displace a page the viewer draws.
         #[serde(default)]
         preview: bool,
+        /// Offscreen read-ahead tile, which must not displace the oversized
+        /// picture held for the visible page.
+        #[serde(default)]
+        ahead: bool,
         /// `[x, y, width, height]` around the tiles of this view still to be
         /// requested, in pixels from this tile's corner. A page that costs as
         /// much for a tile as for all of them draws them together.
@@ -101,6 +109,12 @@ enum Request {
     /// Cancels queued requests and in-flight image bands at or below `generation`.
     Cancel {
         generation: u64,
+    },
+    /// Drops held oversized pictures on every page except `keep_page` (or all
+    /// pages when `None`). Fire-and-forget: sends no reply.
+    ReleasePicture {
+        #[serde(default)]
+        keep_page: Option<u32>,
     },
     Release,
     Close,
@@ -170,6 +184,7 @@ struct TilePayload<'a> {
     matrix: [f64; 6],
     revision: &'a str,
     preview: bool,
+    ahead: bool,
     prepare: bool,
     view: Option<[i32; 4]>,
     slice: &'a RawValue,
@@ -384,6 +399,7 @@ impl View {
                 height,
                 opaque,
                 preview,
+                ahead,
                 view,
                 slice,
             } => {
@@ -397,6 +413,7 @@ impl View {
                     matrix,
                     revision: &host.document.revision,
                     preview,
+                    ahead,
                     prepare: false,
                     view,
                     slice: &slice,
@@ -432,6 +449,7 @@ impl View {
                     matrix: [1., 0., 0., 1., 0., 0.],
                     revision: &host.document.revision,
                     preview: false,
+                    ahead: false,
                     prepare: true,
                     view: None,
                     slice: &slice,
@@ -516,7 +534,9 @@ impl View {
                 }
                 Ok((Reply::Released, Vec::new()))
             }
-            Request::Cancel { .. } => Ok((Reply::Released, Vec::new())),
+            Request::Cancel { .. } | Request::ReleasePicture { .. } => {
+                Ok((Reply::Released, Vec::new()))
+            }
             Request::Close => Ok((Reply::Closed, Vec::new())),
         }
     }
@@ -692,15 +712,90 @@ enum Incoming {
     IoError(io::Error),
 }
 
+/// Checks whether the host is below the section 5.5 free-memory reserve.
+/// On Linux `/proc/meminfo` is read without extra dependencies; on macOS and
+/// Windows the desktop process owns memory pressure checks and sends
+/// `Request::ReleasePicture`.
+fn host_under_memory_pressure(memory_mb: usize) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
+            return false;
+        };
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("MemAvailable:"))
+            .or_else(|| text.lines().find(|line| line.starts_with("MemFree:")));
+        let Some(kib) = line
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse::<u64>().ok())
+        else {
+            return false;
+        };
+        kib.saturating_mul(1024) < crate::page::free_reserve_bytes(memory_mb)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = memory_mb;
+        false
+    }
+}
+
+/// Idle retention policy for tests of the two-stage hold and pressure release.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct IdlePolicy {
+    pub view_hold: Duration,
+    pub picture_hold: Option<Duration>,
+    pub pressure_poll: Duration,
+    /// Optional override for the held oversized picture byte ceiling (defaults
+    /// to `page::held_picture_bytes(memory_mb)`).
+    pub held_limit: Option<usize>,
+}
+
+impl Default for IdlePolicy {
+    fn default() -> Self {
+        Self {
+            view_hold: VIEW_HOLD,
+            picture_hold: None,
+            pressure_poll: PRESSURE_POLL,
+            held_limit: None,
+        }
+    }
+}
+
 /// Serves requests from `input` until `close` or end of input.
 pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
-    serve_with_idle_hook(input, output, || {})
+    serve_with_idle_policy(
+        input,
+        output,
+        IdlePolicy::default(),
+        host_under_memory_pressure,
+        || {},
+    )
 }
 
 #[doc(hidden)]
 pub fn serve_with_idle_hook(
     input: impl BufRead + Send,
     output: impl Write,
+    on_idle_release: impl FnMut(),
+) -> io::Result<()> {
+    serve_with_idle_policy(
+        input,
+        output,
+        IdlePolicy::default(),
+        host_under_memory_pressure,
+        on_idle_release,
+    )
+}
+
+#[doc(hidden)]
+pub fn serve_with_idle_policy(
+    input: impl BufRead + Send,
+    output: impl Write,
+    policy: IdlePolicy,
+    mut under_pressure: impl FnMut(usize) -> bool,
     mut on_idle_release: impl FnMut(),
 ) -> io::Result<()> {
     let mut output = io::BufWriter::with_capacity(1 << 16, output);
@@ -754,20 +849,74 @@ pub fn serve_with_idle_hook(
                 }
             }
         });
+        let mut view_dirty = false;
+        let mut held_since: Option<Instant> = None;
         loop {
-            let incoming = match rx.recv_timeout(PICTURE_HOLD) {
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    release_held_tile_pictures();
-                    on_idle_release();
-                    rx.recv().ok()
+            let memory_mb = view.memory_mb.unwrap_or(2048);
+            let cache_limit = crate::page::image_cache_bytes(memory_mb);
+            let held_limit = policy
+                .held_limit
+                .unwrap_or_else(|| crate::page::held_picture_bytes(memory_mb));
+            let picture_hold = policy
+                .picture_hold
+                .unwrap_or_else(|| crate::page::picture_hold_duration(memory_mb));
+            let incoming = if view_dirty {
+                match rx.recv_timeout(policy.view_hold) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        release_view_tile_pictures();
+                        view_dirty = false;
+                        let held_bytes = held_tile_picture_bytes();
+                        if held_bytes > held_limit || under_pressure(memory_mb) {
+                            release_held_tile_pictures();
+                            held_since = None;
+                            on_idle_release();
+                        } else if held_bytes > cache_limit {
+                            held_since.get_or_insert_with(Instant::now);
+                        } else {
+                            held_since = None;
+                            on_idle_release();
+                        }
+                        continue;
+                    }
+                    incoming => incoming.ok(),
                 }
-                incoming => incoming.ok(),
+            } else if let Some(since) = held_since {
+                let left = picture_hold.saturating_sub(since.elapsed());
+                if left.is_zero() || under_pressure(memory_mb) {
+                    release_held_tile_pictures();
+                    held_since = None;
+                    on_idle_release();
+                    continue;
+                }
+                match rx.recv_timeout(left.min(policy.pressure_poll)) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if since.elapsed() >= picture_hold
+                            || under_pressure(memory_mb)
+                            || held_tile_picture_bytes() <= cache_limit
+                        {
+                            release_held_tile_pictures();
+                            held_since = None;
+                            on_idle_release();
+                        }
+                        continue;
+                    }
+                    incoming => incoming.ok(),
+                }
+            } else {
+                rx.recv().ok()
             };
             let Some(incoming) = incoming else { break };
             let (request, open_ack) = match incoming {
                 Incoming::IoError(error) => return Err(error),
                 Incoming::Request(request, ack) => (request, ack),
             };
+            if let Ok(Request::ReleasePicture { keep_page }) = request {
+                release_held_tile_pictures_except(keep_page);
+                if held_tile_picture_bytes() <= cache_limit {
+                    held_since = None;
+                }
+                continue;
+            }
             let generation = match &request {
                 Ok(
                     Request::Render { generation, .. }
@@ -778,6 +927,11 @@ pub fn serve_with_idle_hook(
                 Ok(Request::DjvuRender(request)) => Some(request.generation),
                 _ => None,
             };
+            let render_kind = match &request {
+                Ok(Request::Render { preview, ahead, .. }) => Some((*preview, *ahead)),
+                _ => None,
+            };
+            let resets_hold = matches!(request, Ok(Request::Open { .. } | Request::Release));
             let close = matches!(request, Ok(Request::Close));
             let cancelled =
                 || generation.is_some_and(|id| id < cancelled_before.load(Ordering::Acquire));
@@ -814,6 +968,21 @@ pub fn serve_with_idle_hook(
                     Vec::new(),
                 ),
             };
+            if resets_hold {
+                view_dirty = false;
+                held_since = None;
+            } else if let Some((preview, ahead)) = render_kind {
+                view_dirty = true;
+                if !preview && !ahead {
+                    let memory_mb = view.memory_mb.unwrap_or(2048);
+                    let cache_limit = crate::page::image_cache_bytes(memory_mb);
+                    if held_tile_picture_bytes() > cache_limit {
+                        held_since = Some(Instant::now());
+                    } else {
+                        held_since = None;
+                    }
+                }
+            }
             serde_json::to_writer(
                 &mut output,
                 &Header {

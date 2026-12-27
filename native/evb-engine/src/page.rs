@@ -17,7 +17,7 @@ use std::{
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub(super) fn image_budget(
     memory_mb: Option<usize>,
-    cancelled: impl Fn() -> bool + 'static,
+    cancelled: impl Fn() -> bool + Send + Sync + 'static,
 ) -> evb_pdf_tile::ImageBudget {
     // One eighth of the host's allowance. Keep ordinary 24 MP RGBA pictures
     // usable on small hosts and bound replay even on very large hosts.
@@ -47,6 +47,49 @@ pub(super) fn image_cache_bytes(memory_mb: usize) -> usize {
         _ => 64,
     };
     mib << 20
+}
+
+/// Maximum bytes one visible page may retain for its prepared slice, image
+/// cache, and one oversized decoded picture between zoom steps while staying
+/// on that page:
+/// - `<= 2 GiB`: 96 MiB (32 MiB cache + up to 64 MiB held picture)
+/// - `<= 4 GiB`: 128 MiB (40 MiB cache + up to 88 MiB held picture)
+/// - `<= 8 GiB`: 160 MiB (48 MiB cache + up to 112 MiB held picture)
+/// - `> 8 GiB`: 224 MiB (64 MiB cache + up to 160 MiB held picture)
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+pub(super) fn held_picture_bytes(memory_mb: usize) -> usize {
+    let mib = match memory_mb {
+        ..=2048 => 96,
+        2049..=4096 => 128,
+        4097..=8192 => 160,
+        _ => 224,
+    };
+    mib << 20
+}
+
+/// Minimum free host memory below which an idle oversized picture is dropped at
+/// once (matches the section 5.5 free-memory reserve table).
+#[cfg(all(
+    not(any(target_family = "wasm", target_os = "android")),
+    any(target_os = "linux", test)
+))]
+pub(super) fn free_reserve_bytes(memory_mb: usize) -> u64 {
+    let mib: u64 = match memory_mb {
+        ..=2048 => 384,
+        2049..=4096 => 512,
+        4097..=8192 => 768,
+        _ => 1024,
+    };
+    mib << 20
+}
+
+/// How long an idle visible page keeps its oversized decoded picture before
+/// releasing it on its own. Constrained hosts drop earlier so settled memory
+/// returns to baseline well before the 45 s G03 check.
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+pub(super) fn picture_hold_duration(memory_mb: usize) -> std::time::Duration {
+    let secs = if memory_mb <= 2048 { 15 } else { 30 };
+    std::time::Duration::from_secs(secs)
 }
 
 struct Stage<'a> {
@@ -203,5 +246,25 @@ fn image_cache_follows_the_job_tier_and_retains_a_full_scan() {
         for scan in [2480 * 3508 * 3, 2550 * 3300 * 3] {
             assert!(bytes >= scan);
         }
+    }
+}
+
+#[cfg(all(test, not(any(target_family = "wasm", target_os = "android"))))]
+#[test]
+fn held_picture_ceiling_and_reserve_follow_host_tiers() {
+    for (memory, held_mib, reserve_mib, hold_secs) in [
+        (1024, 96, 384, 15),
+        (2048, 96, 384, 15),
+        (4096, 128, 512, 30),
+        (8192, 160, 768, 30),
+        (16384, 224, 1024, 30),
+    ] {
+        assert_eq!(held_picture_bytes(memory), held_mib << 20);
+        assert_eq!(free_reserve_bytes(memory), reserve_mib << 20);
+        assert_eq!(
+            picture_hold_duration(memory),
+            std::time::Duration::from_secs(hold_secs)
+        );
+        assert!(held_picture_bytes(memory) > image_cache_bytes(memory));
     }
 }

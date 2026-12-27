@@ -13,7 +13,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -77,6 +77,9 @@ pub(super) struct Reader {
     wake: mpsc::SyncSender<()>,
     pid: Arc<AtomicU32>,
     restart_requested: Arc<AtomicBool>,
+    /// Encoded pending `ReleasePicture` signal: `0` = none, `1` = drop all
+    /// (`keep_page: None`), `page + 1` = keep `Some(page)`.
+    picture_release: Arc<AtomicU64>,
     /// A page was asked for, so none is prepared ahead any more.
     asked: AtomicBool,
 }
@@ -250,6 +253,7 @@ impl Readers {
         let queue = Arc::new(Mutex::new(Queue::default()));
         let pid = Arc::new(AtomicU32::new(session.process_id().unwrap_or_default()));
         let restart_requested = Arc::new(AtomicBool::new(false));
+        let picture_release = Arc::new(AtomicU64::new(0));
         let page_count = pages.len();
         let reader = Arc::new(Reader {
             grant: grant.clone(),
@@ -263,6 +267,7 @@ impl Readers {
             wake,
             pid: pid.clone(),
             restart_requested: restart_requested.clone(),
+            picture_release: picture_release.clone(),
             asked: AtomicBool::new(false),
         });
         let djvu_restart = reader.djvu.as_ref().map(|view| DjvuRestart {
@@ -281,6 +286,7 @@ impl Readers {
                     receiver,
                     &pid,
                     &restart_requested,
+                    &picture_release,
                 );
                 drop(lease);
             })?;
@@ -416,6 +422,7 @@ impl Reader {
             wake,
             pid: Arc::new(AtomicU32::new(0)),
             restart_requested: Arc::new(AtomicBool::new(false)),
+            picture_release: Arc::new(AtomicU64::new(0)),
             asked: AtomicBool::new(false),
         })
     }
@@ -797,6 +804,19 @@ impl Client {
     pub fn release(&self) -> Result<(), Error> {
         self.submit(Work::Release, None, 0)
     }
+
+    /// Asks the engine to drop held oversized pictures on every page except
+    /// `keep_page` (or all pages when `None`) without queuing a full `Release`.
+    pub fn release_picture(&self, keep_page: Option<u32>) {
+        if self.reader.djvu.is_some() {
+            return;
+        }
+        let encoded = keep_page.map_or(1, |page| u64::from(page) + 1);
+        self.reader
+            .picture_release
+            .store(encoded, Ordering::Release);
+        let _ = self.reader.wake.try_send(());
+    }
 }
 
 impl Drop for Client {
@@ -1009,6 +1029,17 @@ fn reply_matches(demand: &Demand, serial: u64, reply: &Reply) -> bool {
 /// pipelines up to 1/2/4 renders by tier (B1, B4 SB-T4).
 const PIPELINE_DEPTH: usize = 4;
 
+fn flush_picture_release(session: &mut Session, picture_release: &AtomicU64) {
+    let encoded = picture_release.swap(0, Ordering::AcqRel);
+    let keep_page = match encoded {
+        0 => return,
+        1 => None,
+        n => Some((n - 1) as u32),
+    };
+    let _ = session.release_picture(keep_page);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run(
     mut session: Session,
     grant: &Grant,
@@ -1017,6 +1048,7 @@ fn run(
     wake: mpsc::Receiver<()>,
     pid: &AtomicU32,
     restart_requested: &AtomicBool,
+    picture_release: &AtomicU64,
 ) {
     let max_in_flight = PIPELINE_DEPTH;
     let mut serial = 0u64;
@@ -1077,6 +1109,7 @@ fn run(
                 pid.store(session.process_id().unwrap_or_default(), Ordering::Release);
                 queue.lock().unwrap().requeue_active();
             }
+            flush_picture_release(&mut session, picture_release);
             // Fill the pipeline with eligible tile requests up to max_in_flight.
             let mut send_error: Option<Error> = None;
             while in_flight.len() < max_in_flight {
@@ -1119,7 +1152,7 @@ fn run(
                 let result = if let Some(error) = send_error {
                     Err(error)
                 } else {
-                    wait_pipelined(&mut session, &mut in_flight, queue)
+                    wait_pipelined(&mut session, &mut in_flight, queue, picture_release)
                 };
                 let mut result = result;
                 if let (Some(djvu), Ok(Reply::DjvuTile(tile))) = (&djvu_restart, &mut result) {
@@ -1171,7 +1204,7 @@ fn run(
             let demand = queue.lock().unwrap().next();
             let Some(demand) = demand else { break };
             serial += 1;
-            let mut result = execute(&mut session, &demand, serial, queue);
+            let mut result = execute(&mut session, &demand, serial, queue, picture_release);
             if let (Some(djvu), Ok(Reply::DjvuTile(tile))) = (&djvu_restart, &mut result) {
                 tile.counters.epoch = djvu.epoch;
             }
@@ -1224,8 +1257,10 @@ fn wait_pipelined(
     session: &mut Session,
     in_flight: &mut VecDeque<InFlight>,
     queue: &Mutex<Queue>,
+    picture_release: &AtomicU64,
 ) -> Result<Reply, Error> {
     loop {
+        flush_picture_release(session, picture_release);
         if let Some(result) = session.next(POLL_STEP) {
             match result? {
                 Reply::Opened | Reply::DjvuOpened(_) | Reply::Released => continue,
@@ -1274,11 +1309,13 @@ fn execute(
     demand: &Demand,
     serial: u64,
     queue: &Mutex<Queue>,
+    picture_release: &AtomicU64,
 ) -> Result<Reply, Error> {
     let deadline = Instant::now() + TIMEOUT;
     let cancellable = matches!(demand.work, Work::Pdf(..) | Work::Djvu);
     let mut cancel_sent: Option<Instant> = None;
     let mut next = |session: &mut Session| loop {
+        flush_picture_release(session, picture_release);
         if let Some(result) = session.next(POLL_STEP) {
             match result? {
                 Reply::Opened | Reply::DjvuOpened(_) => continue,
@@ -1393,6 +1430,7 @@ mod tests {
                     width: 1,
                     height: 1,
                     preview: false,
+                    ahead: false,
                     view: None,
                     opaque: true,
                     slice: json!({"intent":"display"}),
@@ -1931,7 +1969,15 @@ mod tests {
             engine.send((1, Ok(Reply::Tile(tile)))).unwrap();
         });
         // An error here makes the reader kill the process and its prepared pages.
-        assert!(wait_pipelined(&mut session, &mut in_flight, &Mutex::new(queue)).is_ok());
+        assert!(
+            wait_pipelined(
+                &mut session,
+                &mut in_flight,
+                &Mutex::new(queue),
+                &AtomicU64::new(0),
+            )
+            .is_ok()
+        );
         decode.join().unwrap();
     }
 
@@ -1987,7 +2033,12 @@ mod tests {
         queue.closed = true;
         // An error makes the worker drop the session, which kills the engine.
         let mut session = Session::from_replies(Vec::new());
-        let ended = wait_pipelined(&mut session, &mut in_flight, &Mutex::new(queue));
+        let ended = wait_pipelined(
+            &mut session,
+            &mut in_flight,
+            &Mutex::new(queue),
+            &AtomicU64::new(0),
+        );
         assert_eq!(ended.unwrap_err().code, "closed");
     }
 

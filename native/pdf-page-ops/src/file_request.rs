@@ -138,15 +138,50 @@ pub fn release_prepared_tile_pages() {
     PREPARED_PAGES.take();
 }
 
+/// Frees only rendered viewport pictures, keeping any held oversized decoded
+/// picture on the visible page warm for subsequent zoom steps.
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+pub fn release_view_tile_pictures() {
+    let mut pages = PREPARED_PAGES.take();
+    for entry in &mut pages {
+        entry.page.release_view();
+    }
+    PREPARED_PAGES.set(pages);
+}
+
 /// Frees the pictures kept for the next tile, but no page.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub fn release_held_tile_pictures() {
+    release_held_tile_pictures_except(None);
+}
+
+/// Frees held oversized pictures and rendered views on every prepared page
+/// except `keep_page` (or every page when `None`).
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+pub fn release_held_tile_pictures_except(keep_page: Option<u32>) {
     let mut pages = PREPARED_PAGES.take();
-    for (_, page) in &mut pages {
-        page.hold_oversized_picture(false);
-        page.release_view();
+    for entry in &mut pages {
+        if keep_page != Some(entry.key.page) {
+            entry.page.hold_oversized_picture(false);
+            entry.page.release_view();
+            entry.held_visible = false;
+        }
     }
     PREPARED_PAGES.set(pages);
+}
+
+/// Bytes currently retained by the visible page marked to hold an oversized
+/// picture (0 when no visible page is holding one).
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+pub fn held_tile_picture_bytes() -> usize {
+    let pages = PREPARED_PAGES.take();
+    let bytes = pages
+        .iter()
+        .filter(|entry| entry.held_visible)
+        .map(|entry| entry.page.retained_bytes())
+        .sum();
+    PREPARED_PAGES.set(pages);
+    bytes
 }
 
 /// Bytes this thread's prepared tile pages retain, for tests of their limit.
@@ -154,7 +189,7 @@ pub fn release_held_tile_pictures() {
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub fn prepared_tile_page_bytes() -> usize {
     let pages = PREPARED_PAGES.take();
-    let bytes = pages.iter().map(|(_, page)| page.retained_bytes()).sum();
+    let bytes = pages.iter().map(|entry| entry.page.retained_bytes()).sum();
     PREPARED_PAGES.set(pages);
     bytes
 }
@@ -189,7 +224,16 @@ impl TileKey {
 }
 
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-type PreparedPages = Vec<(TileKey, evb_pdf_tile::SinglePageSlice)>;
+struct PreparedPage {
+    key: TileKey,
+    page: evb_pdf_tile::SinglePageSlice,
+    /// True for the visible page allowed to retain an oversized decoded picture
+    /// across zoom pauses and read-ahead.
+    held_visible: bool,
+}
+
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+type PreparedPages = Vec<PreparedPage>;
 
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 thread_local! {
@@ -197,12 +241,19 @@ thread_local! {
     static PREPARED_PAGES: Cell<PreparedPages> = const { Cell::new(Vec::new()) };
 }
 
-/// Evicts the least recently used pages over `limit`, but keeps the last `kept`.
+/// Evicts the least recently used non-held pages over `limit`, keeping at least
+/// `kept` non-held pages (or the newest entry overall) while never letting
+/// speculative pages evict the visible page holding an oversized picture.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 fn trim_prepared_pages(pages: &mut PreparedPages, limit: usize, kept: usize) {
-    let mut bytes: usize = pages.iter().map(|(_, page)| page.retained_bytes()).sum();
-    while pages.len() > kept && (bytes > limit || pages.len() > MAX_PREPARED_PAGES) {
-        bytes -= pages.remove(0).1.retained_bytes();
+    let mut bytes: usize = pages.iter().map(|entry| entry.page.retained_bytes()).sum();
+    let mut non_held: usize = pages.iter().filter(|entry| !entry.held_visible).count();
+    while (non_held > kept && bytes > limit) || pages.len() > MAX_PREPARED_PAGES {
+        let Some(index) = pages.iter().position(|entry| !entry.held_visible) else {
+            break;
+        };
+        bytes -= pages.remove(index).page.retained_bytes();
+        non_held -= 1;
     }
 }
 
@@ -210,13 +261,19 @@ fn trim_prepared_pages(pages: &mut PreparedPages, limit: usize, kept: usize) {
 /// first to go, so it never takes the place of one the viewer draws.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 fn keep_prepared_page(
-    (key, preview): (TileKey, bool),
+    (key, preview, held_visible): (TileKey, bool, bool),
     page: evb_pdf_tile::SinglePageSlice,
     limit: usize,
 ) {
     let mut pages = PREPARED_PAGES.take();
-    pages.insert(if preview { 0 } else { pages.len() }, (key, page));
-    trim_prepared_pages(&mut pages, limit, 1);
+    let entry = PreparedPage {
+        key,
+        page,
+        held_visible,
+    };
+    pages.insert(if preview { 0 } else { pages.len() }, entry);
+    let kept = usize::from(!held_visible && !preview);
+    trim_prepared_pages(&mut pages, limit, kept);
     PREPARED_PAGES.set(pages);
 }
 
@@ -414,6 +471,11 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                     #[serde(default)]
                     preview: bool,
+                    /// Offscreen read-ahead tile. It must not displace the
+                    /// oversized picture held for the visible page.
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    #[serde(default)]
+                    ahead: bool,
                     /// Only gets the page ready for the tiles to come. Nothing is drawn.
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                     #[serde(default)]
@@ -498,31 +560,54 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     // Drop outdated pages before opening another, and every page
                     // on an unversioned request. A failed render drops its own,
                     // a cancelled one does not.
+                    let speculative = tile.preview || tile.ahead;
                     let mut pages = PREPARED_PAGES.take();
-                    pages
-                        .retain(|(old, _)| key.as_ref().is_some_and(|key| old.current_beside(key)));
+                    pages.retain(|entry| {
+                        key.as_ref()
+                            .is_some_and(|key| entry.key.current_beside(key))
+                    });
                     let cached = pages
                         .iter()
-                        .position(|(old, _)| Some(old) == key.as_ref())
-                        .map(|index| pages.remove(index).1)
-                        .and_then(|mut page| page.reuse_with_image_budget(&images).then_some(page));
+                        .position(|entry| Some(&entry.key) == key.as_ref())
+                        .map(|index| pages.remove(index))
+                        .and_then(|mut entry| {
+                            entry
+                                .page
+                                .reuse_with_image_budget(&images)
+                                .then_some((entry.page, entry.held_visible))
+                        });
                     // Only one oversized picture is ever decoded at a time.
-                    for (_, page) in &pages {
-                        page.hold_oversized_picture(false);
+                    // Foreground visible renders replace any other page's held
+                    // oversized picture; speculative requests (thumbnails and
+                    // read-ahead) leave the visible page's held picture warm.
+                    if !speculative && !tile.prepare {
+                        for entry in &mut pages {
+                            entry.page.hold_oversized_picture(false);
+                            entry.held_visible = false;
+                        }
                     }
                     if cached.is_none() {
                         trim_prepared_pages(&mut pages, limit, 0);
                     }
                     PREPARED_PAGES.set(pages);
                     let new_preview = tile.preview && cached.is_none();
-                    let page = match cached {
-                        Some(page) => page,
-                        None => prepare()?,
+                    let (page, was_held_visible) = match cached {
+                        Some((page, held_visible)) => (page, held_visible),
+                        None => (prepare()?, false),
+                    };
+                    let held_visible = if !speculative && !tile.prepare {
+                        self.host.holds_tile_picture() && key.is_some()
+                    } else {
+                        was_held_visible
                     };
                     // A preview only keeps a new page whose preparation takes
                     // much longer than drawing it.
                     let kept = !new_preview || page.has_drawing();
-                    (key.filter(|_| kept).map(|key| (key, new_preview)), page)
+                    (
+                        key.filter(|_| kept)
+                            .map(|key| (key, new_preview, held_visible)),
+                        page,
+                    )
                 };
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 if tile.prepare {
@@ -532,8 +617,12 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     return Ok(written_response(1));
                 }
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-                if self.host.holds_tile_picture() && key.is_some() {
-                    page.hold_oversized_picture(true);
+                if let Some((_, _, held_visible)) = &key {
+                    if *held_visible {
+                        page.hold_oversized_picture(true);
+                    } else if tile.preview || tile.ahead {
+                        page.hold_oversized_picture(false);
+                    }
                 }
                 let background = if tile.opaque {
                     TileBackground::OpaqueWhite

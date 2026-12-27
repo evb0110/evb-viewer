@@ -278,6 +278,7 @@ impl Viewer {
                 width: region.pixels[0],
                 height: region.pixels[1],
                 preview: false,
+                ahead: false,
                 view: None,
                 opaque: false,
                 slice,

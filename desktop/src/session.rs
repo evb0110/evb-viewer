@@ -23,6 +23,8 @@ pub struct TileRequest {
     pub height: u32,
     /// A thumbnail: the engine keeps the pages it has prepared instead.
     pub preview: bool,
+    /// Offscreen read-ahead: must not displace the visible page's held picture.
+    pub ahead: bool,
     /// The tiles of this view still to be requested, `[x, y, width, height]`
     /// from this tile's corner. The engine may draw them all at once.
     pub view: Option<[i32; 4]>,
@@ -225,6 +227,7 @@ impl Session {
             height: tile.height,
             opaque: tile.opaque,
             preview: tile.preview,
+            ahead: tile.ahead,
             view: tile.view,
             slice: tile.slice,
         };
@@ -273,6 +276,7 @@ impl Session {
             height: tile.height,
             opaque: tile.opaque,
             preview: tile.preview,
+            ahead: tile.ahead,
             view: tile.view,
             slice: tile.slice,
         };
@@ -312,6 +316,15 @@ impl Session {
         }
         match &mut self.process {
             Some(process) => process.send(&Request::Cancel { generation }),
+            None => Ok(()),
+        }
+    }
+
+    /// Drops held oversized pictures on every page except `keep_page` (or all
+    /// pages when `None`) without restarting the process.
+    pub fn release_picture(&mut self, keep_page: Option<u32>) -> Result<(), Error> {
+        match &mut self.process {
+            Some(process) => process.send(&Request::ReleasePicture { keep_page }),
             None => Ok(()),
         }
     }

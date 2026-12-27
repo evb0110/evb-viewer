@@ -972,6 +972,8 @@ pub enum Request {
         height: u32,
         opaque: bool,
         preview: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        ahead: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         view: Option<[i32; 4]>,
         slice: Value,
@@ -1012,6 +1014,12 @@ pub enum Request {
     /// Cancels queued engine requests at or below `generation`.
     Cancel {
         generation: u64,
+    },
+    /// Drops held oversized pictures on every page except `keep_page` (or all
+    /// pages when `None`). Fire-and-forget: sends no reply.
+    ReleasePicture {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        keep_page: Option<u32>,
     },
     Release,
     Close,

@@ -136,6 +136,28 @@ pub fn host_memory() -> Option<u64> {
     }
 }
 
+/// Free-memory reserve for each host tier (section 5.5). Below this floor the
+/// viewer drops idle engine oversized pictures immediately.
+pub fn free_reserve_bytes(total: Option<u64>) -> u64 {
+    match Tier::for_memory(total) {
+        Tier::Constrained => 384 * MIB,
+        Tier::Small => 512 * MIB,
+        Tier::Medium => 768 * MIB,
+        Tier::Large => 1024 * MIB,
+    }
+}
+
+/// True when reported available host memory is below the tier's free reserve.
+pub fn under_memory_pressure(total: Option<u64>, available: Option<u64>) -> bool {
+    available.is_some_and(|avail| avail < free_reserve_bytes(total))
+}
+
+/// Queries the OS once to decide whether idle oversized engine pictures should
+/// be dropped immediately.
+pub fn host_under_memory_pressure() -> bool {
+    under_memory_pressure(host_memory(), host_available_memory())
+}
+
 /// Available physical memory of this host, when the platform reports it (PR-P08).
 pub fn host_available_memory() -> Option<u64> {
     #[cfg(target_os = "linux")]
@@ -860,5 +882,22 @@ mod tests {
         let required = ledger.reserve_required(200 * MIB);
         assert_eq!(required.cpu(), 200 * MIB);
         ledger.release(required);
+    }
+
+    #[test]
+    fn memory_pressure_follows_section_5_5_free_reserves() {
+        for (total, reserve_mib) in [
+            (Some(2 * GIB), 384),
+            (Some(4 * GIB), 512),
+            (None, 512),
+            (Some(8 * GIB), 768),
+            (Some(16 * GIB), 1024),
+        ] {
+            let reserve = reserve_mib * MIB;
+            assert_eq!(free_reserve_bytes(total), reserve);
+            assert!(under_memory_pressure(total, Some(reserve - 1)));
+            assert!(!under_memory_pressure(total, Some(reserve)));
+            assert!(!under_memory_pressure(total, None));
+        }
     }
 }

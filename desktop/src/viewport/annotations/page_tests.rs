@@ -233,6 +233,7 @@ fn tile(engine: &mut Session, doc: &Document, key: &crate::tiles::TileKey) -> im
             width: key.rect[2],
             height: key.rect[3],
             preview: false,
+            ahead: false,
             view: None,
             opaque: true,
             slice: edited.map_or(plain, |(slice, _)| slice).clone(),

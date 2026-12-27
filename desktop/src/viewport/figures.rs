@@ -362,6 +362,7 @@ fn saved_pixels(
         width: columns as u32,
         height: rows as u32,
         preview: false,
+        ahead: false,
         view: None,
         opaque: false,
         slice: json!({"intent": "none", "stamp": object}),

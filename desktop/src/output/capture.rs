@@ -92,6 +92,7 @@ impl Plan {
                     width,
                     height,
                     preview: false,
+                    ahead: false,
                     view: None,
                     opaque: true,
                     slice: serde_json::json!({"intent":"display"}),
