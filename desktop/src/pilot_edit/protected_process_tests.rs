@@ -335,35 +335,164 @@ fn restrictions_alone_open_without_a_password_and_a_signed_original_needs_save_a
         "an unedited copy is not kept"
     );
 
-    // A signature field with a value: a plain Save would invalidate it.
     let signed = docs.join("signed-clear.pdf");
-    let objects = [
-        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>",
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
-        "<< /Length 0 >>\nstream\n\nendstream",
-        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig1) /Rect [0 0 0 0] /P 3 0 R /V 6 0 R >>",
-        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached \
-         /ByteRange [0 10 20 30] /Contents <00112233> >>",
-    ];
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (index, object) in objects.iter().enumerate() {
-        offsets.push(pdf.len());
-        pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
-    }
-    let xref = pdf.len();
-    pdf.extend(b"xref\n0 7\n0000000000 65535 f \n");
-    for offset in offsets {
-        pdf.extend(format!("{offset:010} 00000 n \n").bytes());
-    }
-    pdf.extend(format!("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
-    fs::write(&signed, pdf).unwrap();
+    signature_field(&signed, true);
     let source = docs.join("signed.pdf");
     encrypt(&signed, &source, SENTINEL);
     let edits = opened(PilotEdit::unlock(&source, &store, Some(&secret(SENTINEL))).unwrap());
     assert!(edits.needs_save_as(), "a signed original needs Save As");
-    edits.retire(true).unwrap();
+    check_signed_save(&source, edits, true);
+}
+
+fn signature_field(path: &Path, filled: bool) {
+    let value = if filled { "/V 6 0 R" } else { "" };
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [5 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>".into(),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig1) /Rect [0 0 0 0] /P 3 0 R {value} >>"
+        ),
+    ];
+    if filled {
+        objects.push("<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 30] /Contents <00112233> >>".into());
+    }
+    super::page_process_tests::write_pdf(path, objects);
+}
+
+fn check_signed_save(source: &Path, mut edits: PilotEdit, delete: bool) {
+    let original = fs::read(source).unwrap();
+    let input = edits
+        .working()
+        .map_or_else(|| source.to_owned(), |lease| lease.path.clone());
+    let revision = engine::file_revision(&input).unwrap();
+    edits
+        .import(PilotEdit::read_annotations(&input).unwrap(), &revision)
+        .unwrap();
+    let mut pages = boxes(&input);
+    if delete {
+        let op = super::PageOp::Delete { pages: vec![0] };
+        let ticket = edits.begin_pages(op, &revision, pages).unwrap();
+        edits.finish_pages(ticket.run()).unwrap();
+        let current = working(&edits);
+        pages = boxes(&current);
+        assert_eq!(pages.len(), 1);
+        edits
+            .import(PilotEdit::read_annotations(&current).unwrap(), &revision)
+            .unwrap();
+    }
+    edits
+        .highlight(
+            0,
+            pages[0],
+            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
+        )
+        .unwrap();
+    // Leave the first chooser unanswered, then retry, including a choice of the original.
+    for (target, code) in [
+        (None, "save-as"),
+        (None, "save-as"),
+        (Some(source), "signed-original"),
+    ] {
+        let result = edits.save(target, &revision, &pages);
+        assert_eq!(fs::read(source).unwrap(), original);
+        assert_eq!(result.unwrap_err().code, code);
+        assert!(edits.needs_save_as() && edits.dirty());
+    }
+    let copy = source.with_file_name("copy.pdf");
+    edits.save(Some(&copy), &revision, &pages).unwrap();
+    assert!(!edits.dirty());
+    assert_eq!(boxes(&copy).len(), pages.len());
+    assert!(
+        PilotEdit::read_annotations(&copy)
+            .unwrap()
+            .iter()
+            .any(|note| note.kind == crate::history::annotations::Kind::TextMarkup)
+    );
+    assert_eq!(fs::read(source).unwrap(), original);
+    edits.retire(false).unwrap();
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn ordinary_save_preserves_signed_originals_even_after_deleting_the_signature_page() {
+    for delete in [false, true] {
+        let (docs, store) = root(if delete {
+            "signed-delete"
+        } else {
+            "signed-mark"
+        });
+        let source = docs.join("signed.pdf");
+        signature_field(&source, true);
+        check_signed_save(&source, PilotEdit::new(source.clone(), Some(store)), delete);
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn ordinary_save_accepts_an_empty_signature_field() {
+    let (docs, store) = root("unsigned-field");
+    let source = docs.join("empty.pdf");
+    signature_field(&source, false);
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    let revision = engine::file_revision(&source).unwrap();
+    edits
+        .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
+        .unwrap();
+    let pages = boxes(&source);
+    edits
+        .highlight(
+            1,
+            pages[1],
+            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
+        )
+        .unwrap();
+    edits.save(None, &revision, &pages).unwrap();
+    assert!(!edits.dirty());
+    assert!(
+        PilotEdit::read_annotations(&source)
+            .unwrap()
+            .iter()
+            .any(|note| note.kind == crate::history::annotations::Kind::TextMarkup)
+    );
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn ordinary_save_checks_a_large_signed_original() {
+    use std::io::{Seek, SeekFrom, Write};
+    let (docs, store) = root("large-signed");
+    let source = docs.join("large.pdf");
+    signature_field(&source, true);
+    // Put the cross-reference table beyond 512 MiB. The gap is PDF whitespace, a sparse hole.
+    let pdf = fs::read_to_string(&source).unwrap();
+    let (body, table) = pdf.split_once("xref\n").unwrap();
+    let (table, _) = table.split_once("startxref\n").unwrap();
+    let offset = 512 * 1024 * 1024;
+    let mut file = fs::File::create(&source).unwrap();
+    file.write_all(body.as_bytes()).unwrap();
+    file.seek(SeekFrom::Start(offset)).unwrap();
+    write!(file, "xref\n{table}startxref\n{offset}\n%%EOF\n").unwrap();
+    drop(file);
+    let original = crate::preview_cache::hash_file(&source).unwrap();
+    let pages = boxes(&source);
+    let revision = engine::file_revision(&source).unwrap();
+    let mut edits = PilotEdit::new(source.clone(), Some(store));
+    edits
+        .import(PilotEdit::read_annotations(&source).unwrap(), &revision)
+        .unwrap();
+    edits
+        .highlight(
+            1,
+            pages[1],
+            &[[30., 130., 200., 130., 30., 100., 200., 100.]],
+        )
+        .unwrap();
+    let result = edits.save(None, &revision, &pages);
+    assert_eq!(crate::preview_cache::hash_file(&source).unwrap(), original);
+    assert_eq!(result.unwrap_err().code, "save-as");
+    assert!(edits.dirty());
 }
 
 /// A file cut off in transfer has lost its second page: the original stays as it is, and the repaired
